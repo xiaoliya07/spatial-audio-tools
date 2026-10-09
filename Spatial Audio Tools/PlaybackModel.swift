@@ -10,7 +10,7 @@ final class PlaybackModel: ObservableObject {
     @Published private(set) var isImporting = false
     @Published var seeking = false
     @Published var outputLevels: [Float] = [0, 0]
-    @Published var volume = 1.0 {
+    @Published var volume = 2.0 {
         didSet {
             let boundedVolume = volume.isFinite ? min(4, max(0, volume)) : 1
             if volume != boundedVolume {
@@ -40,6 +40,7 @@ final class PlaybackModel: ObservableObject {
     @Published var muted: Set<Int> = []
     @Published var solo: Set<Int> = []
     @Published var elapsed = 0.0
+    private(set) var startupTimings: [String: TimeInterval] = [:]
     private var decodedSessions: [PlaybackDecodeSession] = []
     @Published private(set) var outputMuted: Set<Int> = []
     @Published private(set) var outputSolo: Set<Int> = []
@@ -90,12 +91,12 @@ final class PlaybackModel: ObservableObject {
             let added = candidates.map(\.standardizedFileURL).filter { known.insert($0).inserted }
             files.append(contentsOf: added)
             onFilesAdded?(added)
-            if !playing, let first = added.first { select(first) }
             let requests = added.map { url in
                 let id = UUID()
                 metadataRequests[url] = id
                 return (url, id)
             }
+            if !playing, let first = added.first { select(first) }
             await withTaskGroup(of: (URL, UUID, PlaybackTrackMetadata).self) { group in
                 var next = 0
                 for _ in 0..<min(4, requests.count) {
@@ -120,30 +121,23 @@ final class PlaybackModel: ObservableObject {
 
     func select(_ url: URL, autoplay: Bool = true, initiallyPaused: Bool = false) {
         stop(); file = url; elapsed = 0; duration = 0; muted = []; solo = []; outputMuted = []; outputSolo = []
-        let selectionID = generation
         status = "已导入：\(url.lastPathComponent)"
         if let info = metadata[url] {
             duration = info.duration
-            if autoplay { play(initiallyPaused: initiallyPaused) }
-            return
+        } else if metadataRequests[url] == nil {
+            let requestID = UUID()
+            metadataRequests[url] = requestID
+            Task {
+                let info = await PlaybackMetadataReader.read(url)
+                guard metadataRequests[url] == requestID, files.contains(url) || file == url else { return }
+                metadataRequests[url] = nil
+                metadata[url] = info
+                if let data = info.artworkData { artwork[url] = NSImage(data: data) }
+                if file == url { duration = info.duration }
+            }
         }
-        Task {
-            let seconds = await Task.detached {
-                let probe = Process(), pipe = Pipe()
-                probe.executableURL = Bundle.main.resourceURL?.appendingPathComponent("OpenJOC/ffprobe")
-                probe.arguments = ["-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", url.path]
-                probe.standardOutput = pipe; probe.standardError = FileHandle.nullDevice
-                do {
-                    try probe.run()
-                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                    probe.waitUntilExit()
-                    return Double(String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
-                } catch { return 0.0 }
-            }.value
-            guard file == url, generation == selectionID else { return }
-            duration = seconds
-            if autoplay { play(initiallyPaused: initiallyPaused) }
-        }
+        // Decoding starts immediately; duration/tags/artwork are independent.
+        if autoplay { play(initiallyPaused: initiallyPaused) }
     }
 
     func remove(_ url: URL) {
@@ -303,6 +297,7 @@ final class PlaybackModel: ObservableObject {
         guard let file else { return }
         let start = position ?? (duration > 0 && elapsed >= duration - 0.05 ? 0 : elapsed)
         stop(); elapsed = start; clearPeaks(); clearAlarms()
+        startupTimings = ["requested": Date.timeIntervalSinceReferenceDate]
         guard let session = decodedSession(for: file) else { status = "无法读取解码引擎资源。"; return }
         isDecoding = true
         paused = initiallyPaused
@@ -335,7 +330,16 @@ final class PlaybackModel: ObservableObject {
                 let available = min(Int64(4096), snapshot.frames - cursor)
                 if available <= 0 {
                     if snapshot.finished {
-                        if audioStarted { state.lock.withLock { state.ended = true } }
+                        if audioStarted {
+                            Task { @MainActor in
+                                guard let self, self.generation == id else { return }
+                                let seconds = Double(snapshot.frames) / snapshot.rate
+                                if self.duration > 0, seconds + 0.25 < self.duration {
+                                    self.stop()
+                                    self.status = String(format: "解码不完整：源文件 %.3f 秒，PCM 仅 %.3f 秒。", self.duration, seconds)
+                                } else { state.lock.withLock { state.ended = true } }
+                            }
+                        }
                         else {
                             Task { @MainActor in
                                 guard let self, self.generation == id else { return }
@@ -366,7 +370,12 @@ final class PlaybackModel: ObservableObject {
                     cursor += available
                     if !audioStarted {
                         audioStarted = true
-                        Task { @MainActor in self?.startAudio(state, session: session, rate: snapshot.rate, id: id, start: start) }
+                        let readyAt = Date.timeIntervalSinceReferenceDate
+                        Task { @MainActor in
+                            guard let self, self.generation == id else { return }
+                            self.startupTimings["firstPCM"] = readyAt
+                            self.startAudio(state, session: session, rate: snapshot.rate, id: id, start: start)
+                        }
                     }
                 } catch {
                     let message = error.localizedDescription
@@ -382,11 +391,14 @@ final class PlaybackModel: ObservableObject {
 
     private func startAudio(_ state: PlaybackPCM, session: PlaybackDecodeSession, rate: Double, id: UUID, start: Double) {
         guard generation == id else { return }
+        startupTimings.merge(session.startupTimings) { _, latest in latest }
+        startupTimings["engineSetup"] = Date.timeIntervalSinceReferenceDate
         let audio = AVAudioEngine()
         let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2)!
         let node = Self.makeSourceNode(state: state, format: format)
         audio.attach(node); audio.connect(node, to: audio.mainMixerNode, format: format)
         do { try audio.start() } catch { stop(); status = error.localizedDescription; return }
+        startupTimings["engineReady"] = Date.timeIntervalSinceReferenceDate
         engine = audio; source = node; sampleRate = rate
         seeking = false
         // 解码阶段在首个可播放 PCM 到达后结束；后续状态属于播放/缓冲。
@@ -417,6 +429,9 @@ final class PlaybackModel: ObservableObject {
                     if peak >= 1 { self.alarms.insert(index) }
                 }
                 self.elapsed = start + Double(frames) / rate
+                if frames > 0, self.startupTimings["firstOutput"] == nil {
+                    self.startupTimings["firstOutput"] = Date.timeIntervalSinceReferenceDate
+                }
                 if self.duration > 0 { self.elapsed = min(self.elapsed, self.duration) }
                 self.prepareNextTrack()
                 if finished {

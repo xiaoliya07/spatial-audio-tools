@@ -75,7 +75,7 @@ struct PlaybackTransportView: View {
     }
 
     private var trackProgress: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        Group {
             Group {
                 if progressHovered || scrubbing {
                     HStack {
@@ -107,7 +107,10 @@ struct PlaybackTransportView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(height: 30)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: Self.height - 4)
+        .overlay(alignment: .bottom) {
             PlaybackSeekTrack(value: Binding(
                 get: { scrubbing ? position : min(max(0, player.elapsed), max(1, player.duration)) },
                 set: { position = $0 }
@@ -125,8 +128,8 @@ struct PlaybackTransportView: View {
             .disabled(player.duration <= 0)
             .accessibilityLabel("播放进度")
             .accessibilityValue("\(time(player.elapsed))，共 \(time(player.duration))")
+            .offset(y: 8)
         }
-        .frame(height: Self.height - 4)
         .contentShape(Rectangle())
         .onHover { progressHovered = $0 }
     }

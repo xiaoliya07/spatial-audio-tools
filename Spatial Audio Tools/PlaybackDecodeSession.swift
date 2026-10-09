@@ -26,6 +26,9 @@ final class PlaybackDecodeSession: @unchecked Sendable {
     private var finished = false
     private var failure: String?
     private var diagnostics = Data()
+    private var timings: [String: TimeInterval] = [:]
+
+    var startupTimings: [String: TimeInterval] { lock.withLock { timings } }
 
     init(file: URL, decoder: RenderEngine, layout: RenderLayout, duration: Double, resources: URL) {
         self.file = file
@@ -53,6 +56,7 @@ final class PlaybackDecodeSession: @unchecked Sendable {
     deinit { try? FileManager.default.removeItem(at: work) }
 
     private func decode() {
+        lock.withLock { timings["decodeWorker"] = Date.timeIntervalSinceReferenceDate }
         let task = Process(), output = Pipe(), errors = Pipe()
         var writer: FileHandle?
         defer {
@@ -99,7 +103,9 @@ final class PlaybackDecodeSession: @unchecked Sendable {
             }
             try lock.withLock {
                 if cancelled { throw CancellationError() }
+                timings["processLaunch"] = Date.timeIntervalSinceReferenceDate
                 try task.run()
+                timings["processLaunched"] = Date.timeIntervalSinceReferenceDate
                 process = task
             }
             let reader = output.fileHandleForReading
@@ -110,6 +116,7 @@ final class PlaybackDecodeSession: @unchecked Sendable {
                 header.append(block)
             }
             guard header.count == 8 else { throw CocoaError(.fileReadCorruptFile) }
+            lock.withLock { timings["header"] = Date.timeIntervalSinceReferenceDate }
             let sampleRate = header.withUnsafeBytes { Int32(littleEndian: $0.loadUnaligned(as: Int32.self)) }
             let channels = header.withUnsafeBytes { Int32(littleEndian: $0.loadUnaligned(fromByteOffset: 4, as: Int32.self)) }
             guard (8000...192000).contains(sampleRate), channels == layout.channels else {
@@ -119,7 +126,8 @@ final class PlaybackDecodeSession: @unchecked Sendable {
             var pending = Data()
             var committed: Int64 = 0
             while !lock.withLock({ cancelled }) {
-                let block = try reader.read(upToCount: 4096 * layout.channels * 4) ?? Data()
+                let blockFrames = committed == 0 ? 512 : 4096
+                let block = try reader.read(upToCount: blockFrames * layout.channels * 4) ?? Data()
                 if block.isEmpty { break }
                 pending.append(block)
                 let size = pending.count / (layout.channels * 4) * (layout.channels * 4)

@@ -37,9 +37,13 @@ struct PlaylistSmoke {
 
     @MainActor
     static func run() async throws {
+        let preparationStart = Date()
+        await PlaybackEngineWarmup.preparation.value
+        print(String(format: "STARTUP launch preparation %.3fs (silent, no audio device)", Date().timeIntervalSince(preparationStart)))
         let source = URL(fileURLWithPath: CommandLine.arguments[1])
         let duplicate = URL(fileURLWithPath: CommandLine.arguments[2])
         try validateOutputControls()
+        try await validateContinuousPlayback()
         let player = PlaybackModel()
         for detent in PlaybackSliderValues.volumeDetents {
             try check(PlaybackSliderValues.snappedVolume(detent + 0.04) == detent, "Volume should snap just above \(detent)")
@@ -47,7 +51,7 @@ struct PlaylistSmoke {
         }
         try check(PlaybackSliderValues.snappedVolume(1.5) == 1.5, "Volume must remain continuous between detents")
         try check(PlaybackSliderValues.snappedVolume(.nan) == 1, "Invalid slider value must recover")
-        try check(player.volume == 1, "Default volume must be 100%")
+        try check(player.volume == 2, "Default volume must be 200%")
         player.volume = 4
         try check(player.volume == 4, "400% gain is unavailable")
         player.volume = 5
@@ -113,7 +117,6 @@ struct PlaylistSmoke {
         try check(FileManager.default.fileExists(atPath: source.path), "Remove must keep source")
         player.stop()
         player.cancelDecodedSessions()
-        try await validateContinuousPlayback()
     }
 
     @MainActor
@@ -157,15 +160,18 @@ struct PlaylistSmoke {
             let player = PlaybackModel()
             player.decoder = decoder
             player.volume = 0
-            player.addFiles([a, b])
+            player.files = [a, b]
             defer { player.clearPlaylist() }
-            try await wait { !player.isImporting }
-            player.stop()
             let start = Date()
             player.select(a)
             try await wait { player.elapsed > 0.15 || !player.playing }
             try check(player.playing, "\(decoder.title) startup failed: \(player.status)")
             let startup = Date().timeIntervalSince(start)
+            let baseline = player.startupTimings["requested"] ?? 0
+            let timings = player.startupTimings.mapValues { $0 - baseline }
+            print("STARTUP \(decoder.title): \(timings)")
+            try check(startup < 3, "First uncached selection was slow: \(startup)s / \(timings)")
+            try await wait { player.duration > 0 }
             // Pause and jump within the decoded cache. No decoder restart or
             // decoding from the beginning should be required.
             player.pause()
@@ -188,7 +194,7 @@ struct PlaylistSmoke {
             try check(nextSeconds < 2, "Next song was not prepared: \(nextSeconds)s")
             try await wait { !player.playing }
             try check(player.file == b && player.status == "播放结束", "Last song unexpectedly looped or failed")
-            print(String(format: "PASS %@ first PCM %.3fs, cached seek %.3fs, prepared next %.3fs, auto advance and queue end", decoder.title, startup, seekSeconds, nextSeconds))
+            print(String(format: "PASS %@ uncached first selection %.3fs, cached seek %.3fs, prepared next %.3fs, auto advance and queue end", decoder.title, startup, seekSeconds, nextSeconds))
         }
     }
 }
