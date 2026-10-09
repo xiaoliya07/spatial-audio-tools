@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg id="_图层_3" data-name="图层 3" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1068.87 1068.87">
+  <defs>
+    <style>
+      .cls-1 {
+        fill: url(#_未命名的渐变_46);
+      }
+    </style>
+    <linearGradient id="_未命名的渐变_46" data-name="未命名的渐变 46" x1="3.52" y1="3.53" x2="1065.34" y2="1065.34" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1ca0ef"/>
+      <stop offset=".5" stop-color="#6d65f6"/>
+      <stop offset="1" stop-color="#b514fd"/>
+    </linearGradient>
+  </defs>
+  <g id="_图层_4" data-name="图层 4">
+    <rect class="cls-1" width="1068.87" height="1068.87" rx="12" ry="12"/>
+  </g>
+</svg>

@@ -6,39 +6,27 @@
 //
 
 import SwiftUI
+import AppKit
 
-@main
-struct Spatial_Audio_ToolsApp: App {
-    @StateObject private var model = AudioWorkspaceModel()
-    var body: some Scene {
-        WindowGroup {
-            ContentView(model: model)
-        }
-        .defaultSize(width: 1380, height: 830)
-        .windowToolbarStyle(.unifiedCompact)
-        .commands { WorkspaceCommands() }
+final class DecoderAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        true
     }
 }
 
-struct WorkspaceCommands: Commands {
-    @FocusedObject private var model: AudioWorkspaceModel?
-
-    var body: some Commands {
-        CommandGroup(after: .newItem) {
-            Button("导入音频…") { model?.isImporting = true }
-                .keyboardShortcut("o", modifiers: .command)
+@main
+struct Spatial_Audio_ToolsApp: App {
+    @NSApplicationDelegateAdaptor(DecoderAppDelegate.self) private var appDelegate
+    @StateObject private var model = ConversionModel()
+    @StateObject private var windowState = WindowState()
+    var body: some Scene {
+        WindowGroup {
+            ContentView(model: model, windowState: windowState)
+                .environmentObject(model)
+                .environmentObject(windowState)
         }
-        CommandMenu("音频") {
-            Button("播放 / 暂停") { model?.togglePlayback() }
-                .keyboardShortcut(.space, modifiers: [])
-                .disabled(model?.duration ?? 0 <= 0)
-            Button("后退 10 秒") { model?.seek(by: -10) }
-                .keyboardShortcut(.leftArrow, modifiers: .command)
-            Button("前进 10 秒") { model?.seek(by: 10) }
-                .keyboardShortcut(.rightArrow, modifiers: .command)
-            Divider()
-            Button("清除峰值") { model?.clearPeaks() }
-            Button("清除过载") { model?.clearAlarms() }
-        }
+        .defaultSize(width: 1120, height: 820)
+        .windowStyle(.hiddenTitleBar)
+        .windowToolbarStyle(.unifiedCompact)
     }
 }

@@ -1,34 +1,43 @@
-# Spatial Audio Tools
+# Spatial Audio Tools — eac3decode Xcode 移植
 
-Native macOS SwiftUI workspace inspired by the supplied Atmos monitoring reference.
+此工程移植自 `/Users/lichongxuan/Desktop/eac3decode`，使用原项目的 SwiftUI 页面、ConversionModel、PlaybackModel 和真实引擎。上一版简化实现已移除。原 Desktop 工程未改动。
 
-## Run
+## 构建与运行
 
-Open `Spatial Audio Tools.xcodeproj` in Xcode, or run:
+打开 `Spatial Audio Tools.xcodeproj`，选择 `Spatial Audio Tools` → My Mac → Run，或：
 
 ```sh
 ./script/build_and_run.sh
-./script/smoke_test.sh
+./script/build_and_run.sh --verify
+./script/smoke_test.sh "/path/to/Atmos.m4a"
+python3 script/verify_runtime.py
 ```
 
-Build products are staged in `/tmp/SpatialAudioTools-build`. The target keeps the existing macOS 15.6 deployment setting. Run uses the installed Xcode at `/Applications/Xcode.app` without changing the global developer directory.
+要求 Apple Silicon Mac、macOS 14+、Xcode。Dolby helper 和 DRPCore 使用原项目的 x86_64 内核，需要 Rosetta 2；CavernRenderer 和 OpenJOC 为 arm64。普通 Xcode 构建不需要 .NET SDK 或另行下载引擎。构建产物位于 `/tmp/SpatialAudioTools-build/Build/Products/Debug/Spatial Audio Tools.app`。
 
-## Structure
+## 移植范围
 
-- `ContentView`: navigation and screen composition.
-- `WorkspaceComponents`, `MeterPanel`, `MiniPlayer`, `QueuePanel`: reusable SwiftUI components.
-- `PlaybackWorkspace`, `RenderWorkspace`: feature surfaces. ADM screens share the export workflow.
-- `AudioWorkspaceModel`: file queue, player state, persisted engine/layout preference, renderer orchestration.
-- `AudioEngineService`: cancellable asynchronous subprocess boundary.
+- 播放 Atmos、渲染 Atmos、重构 ADM、渲染 ADM，保留原页逻辑。
+- Dolby Reference Player、Cavernize、OpenJOC，保留原引擎限制和选项。
+- 原扬声器布局，包括 5.1、7.1.4、9.1.6 和 OpenJOC 22.2。
+- 流式多声道 PCM 解码、真实输入声道电平、M/S 控制、系统设备立体声折叠监听。
+- 音轨检查、JOC 文件筛选、批处理、取消、重试、日志、覆盖确认。
+- 多声道 WAV/CAF、单声道拆分、ADM BWF 与原输出验证机制。
 
-OpenJOC and Cavernize binaries were staged from the existing local eac3decode distribution into `EngineRuntime/`. This directory is intentionally outside Git; the Xcode build phase copies it into the application bundle. For a fresh checkout, restore it from the local runtime archive described in `docs/VERIFICATION.md`. License files are included alongside the engines.
+`Spatial Audio Tools/` 保存 Swift 应用源码。`EngineRuntime/` 保存完整引擎及动态库、许可证、图标，已纳入 Git。Xcode 的 Stage Audio Engines 阶段通过 `script/stage_runtime.sh` 将它们复制到原模型使用的 bundle 资源位置；关键运行资源缺失会直接导致构建失败。`EngineRuntime.sha256.json` 可用于核对运行资源是否完整。
 
-Playback currently uses native two-channel monitoring. Raw E-AC-3/AC-3 and movie inputs are decoded through OpenJOC for stereo monitoring; speaker rendering and ADM export can use OpenJOC or Cavernize. The multichannel input monitor is prepared for a future live PCM engine; only L/R have live signal and active monitor controls in this version. Engine selection in the playback header also selects the export engine, while raw playback decoding currently uses OpenJOC.
+`EngineSources/` 保存原 CavernRenderer、Dolby helper、Cavern 源码及 OpenJOC 补丁说明。`script/rebuild_engines.sh` 可使用 .NET NativeAOT SDK 重建 CavernRenderer 和 clang 重建 helper，结果放在 `build/engines/`，不自动覆盖已验证运行资源。OpenJOC 和 Dolby 专有核心沿用原项目分发版本及其许可证。
 
-## Rollback
+Xcode 适配仅包含显式 Combine 导入、应用入口命名、资源打包及与原项目一致的 Swift 6 / macOS 14 编译设置。Swift 6 的音频回调改为在 nonisolated 工厂中创建，避免 Core Audio 线程触发 MainActor 断言。应用沿用原项目的非沙盒进程模型，以访问用户文件和启动嵌入的解码引擎。
 
-The original project configuration is committed as `99f8e24` and tagged `codex-ui-baseline-20261009`. UI work lives on `codex/spatial-audio-workspace`. To inspect the baseline without changing the current checkout:
+## 验证与回滚
+
+实际验证记录见 `docs/VERIFICATION.md`。OpenJOC 的 strict ADM 策略和原版本支持范围保持不变；对于未通过动态对象绑定验证的输入，原模型会拒绝导出并保留明确错误，不伪造 ADM。
+
+移植分支：`codex/port-eac3decode`。移植完成的回滚点为 `codex-eac3decode-port-20261010`；此前的工程与简化版分别保留为 `codex-ui-baseline-20261009`、`codex-ui-built-20261009`。安全查看任一版本：
 
 ```sh
-git worktree add /tmp/SpatialAudioTools-baseline codex-ui-baseline-20261009
+git worktree add /tmp/SpatialAudioTools-port codex-eac3decode-port-20261010
 ```
+
+移植版本的源码、运行资源与构建脚本均由 Git 管理，回滚无需依赖 Desktop 工程。

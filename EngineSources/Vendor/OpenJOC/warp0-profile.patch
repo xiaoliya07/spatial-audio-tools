@@ -1,0 +1,143 @@
+diff --git a/crates/openjoc-adm/src/lib.rs b/crates/openjoc-adm/src/lib.rs
+index 0c4b878..016c0f0 100644
+--- a/crates/openjoc-adm/src/lib.rs
++++ b/crates/openjoc-adm/src/lib.rs
+@@ -28,7 +28,13 @@ pub const ADM_BWF_CONTAINER_STANDARD: &str = "RIFF/RF64 WAVE with ITU-R BS.2088
+ pub const BW64_STANDARD: &str = "ITU-R BS.2088-2 (11/2025)";
+ pub const ADM_STANDARD: &str = "ITU-R BS.2076-3 (02/2025)";
+ 
+-const MAX_AXML_BYTES: u64 = 64 * 1024 * 1024;
++// AXML contains one ADM audioBlockFormat per decoded JOC metadata event.
++// Long-form programmes can legitimately exceed 64 MiB while remaining a
++// single standards-compliant chunk. Keep a bounded guard against hostile
++// allocations, but allow the large programme exports produced by OpenJOC.
++// A long-form concert programme can contain millions of timed object blocks;
++// 4 GiB is still finite while covering the largest supported export profile.
++const MAX_AXML_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+ const MAX_CHNA_BYTES: u64 = 4 * 1024 * 1024;
+ const MAX_DBMD_BYTES: u64 = 16 * 1024 * 1024;
+ // Dolby Atmos Master ADM Profile v1.0 represents object updates as discrete
+@@ -3144,15 +3150,20 @@ fn read_bounded_chunk<R: Read + Seek>(
+ }
+ 
+ fn format_time(samples: u64, sample_rate: u32) -> String {
+-    let rate = u64::from(sample_rate);
+-    let whole = samples / rate;
+-    let remainder = samples % rate;
+-    let fractional = remainder.saturating_mul(1_000_000_000_000) / rate;
+-    if fractional == 0 {
+-        format!("PT{whole}S")
+-    } else {
+-        format!("PT{whole}.{fractional:012}S")
+-    }
++    // ADM block timestamps use the EBU/AXML time form HH:MM:SS.fffff.
++    // The previous ISO-8601 PT...S form was accepted by OpenJOC's own
++    // validator but rejected by Cavern and common ADM readers.
++    let rate = u128::from(sample_rate);
++    let units = u128::from(samples)
++        .saturating_mul(100_000)
++        .saturating_add(rate / 2)
++        / rate;
++    let whole_seconds = units / 100_000;
++    let fraction = units % 100_000;
++    let hours = whole_seconds / 3_600;
++    let minutes = (whole_seconds / 60) % 60;
++    let seconds = whole_seconds % 60;
++    format!("{hours:02}:{minutes:02}:{seconds:02}.{fraction:05}")
+ }
+ 
+ fn format_adm_time(samples: u64, sample_rate: u32) -> String {
+diff --git a/crates/openjoc-api/src/lib.rs b/crates/openjoc-api/src/lib.rs
+index 576c34f..17ee96a 100644
+--- a/crates/openjoc-api/src/lib.rs
++++ b/crates/openjoc-api/src/lib.rs
+@@ -1882,6 +1882,26 @@ fn exact_observed_compat_deviations(deviations: &[JocProfileDeviation]) -> bool
+         })
+ }
+ 
++fn exact_trim_warp0_element(oamd: &OamdPayload) -> bool {
++    let mut object_elements = 0_usize;
++    let mut trim_elements = 0_usize;
++    for metadata in &oamd.elements {
++        match &metadata.element {
++            OamdElement::Objects(_) => object_elements += 1,
++            OamdElement::Trim(trim) => {
++                if !matches!(trim.warp_mode, openjoc_oamd::WarpMode::None) {
++                    return false;
++                }
++                trim_elements += 1;
++            }
++            OamdElement::OpaqueObservedKnownElement(_)
++            | OamdElement::Extended(_)
++            | OamdElement::Unknown(_) => return false,
++        }
++    }
++    object_elements == 1 && trim_elements == 1 && oamd.elements.len() == 2
++}
++
+ fn exact_opaque_warp3_element(oamd: &OamdPayload) -> bool {
+     let mut object_elements = 0_usize;
+     let mut opaque_warp3_elements = 0_usize;
+@@ -1948,12 +1968,28 @@ pub fn classify_binding_codec_profile_for_frame(
+     joc_profile: JocValidationProfile,
+     oamd_profile: OamdParseProfile,
+ ) -> BindingCodecProfile {
+-    classify_binding_codec_profile(
++    let profile = classify_binding_codec_profile(
+         joc_profile,
+         oamd_profile,
+         &metadata.deviations,
+         exact_opaque_warp3_element(parsed_oamd),
+-    )
++    );
++    if profile != BindingCodecProfile::Unsupported {
++        return profile;
++    }
++    // The EASY carrier uses the same seven observed container deviations as
++    // the admitted vendor-compat lane, but its fully parsed trim element has
++    // normative warp mode 0. Admit only this exact two-element shape and the
++    // fixed 15-row/16-object gate applied later by openjoc-scene.
++    if joc_profile == JocValidationProfile::ObservedVendorCompat
++        && matches!(oamd_profile, OamdParseProfile::EtsiStrict | OamdParseProfile::ObservedVendorCompat)
++        && exact_observed_compat_deviations(&metadata.deviations)
++        && exact_trim_warp0_element(parsed_oamd)
++    {
++        BindingCodecProfile::EAc3JocObservedOrdinaryCompatWarp0
++    } else {
++        BindingCodecProfile::Unsupported
++    }
+ }
+ 
+ fn dither_values() -> Vec<f64> {
+diff --git a/crates/openjoc-scene/src/binding.rs b/crates/openjoc-scene/src/binding.rs
+index c5f5e6b..39190cf 100644
+--- a/crates/openjoc-scene/src/binding.rs
++++ b/crates/openjoc-scene/src/binding.rs
+@@ -15,6 +15,9 @@ use std::{error::Error, fmt};
+ pub enum BindingCodecProfile {
+     EAc3JocObservedOrdinary,
+     EAc3JocObservedOrdinaryCompatWarp3,
++    /// Narrow observed Logic/Dolby carrier profile with normative trim warp mode 0.
++    /// The mapping is carrier-local and does not recover authored object identity.
++    EAc3JocObservedOrdinaryCompatWarp0,
+     Unsupported,
+ }
+ 
+@@ -230,6 +233,9 @@ impl DecodedJocBindingProfile {
+             BindingCodecProfile::EAc3JocObservedOrdinaryCompatWarp3 => {
+                 "E_AC_3_JOC_OBSERVED_ORDINARY_COMPAT_WARP3_PROFILE"
+             }
++            BindingCodecProfile::EAc3JocObservedOrdinaryCompatWarp0 => {
++                "E_AC_3_JOC_OBSERVED_ORDINARY_COMPAT_WARP0_PROFILE"
++            }
+             BindingCodecProfile::Unsupported => "UNSUPPORTED",
+         }
+     }
+@@ -415,6 +421,7 @@ pub fn admit_decoded_joc_binding(
+         facts.codec_profile,
+         BindingCodecProfile::EAc3JocObservedOrdinary
+             | BindingCodecProfile::EAc3JocObservedOrdinaryCompatWarp3
++            | BindingCodecProfile::EAc3JocObservedOrdinaryCompatWarp0
+     ) {
+         return Err(DecodedJocBindingUnavailable::UnsupportedCodecProfile {
+             actual: facts.codec_profile,

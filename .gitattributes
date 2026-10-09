@@ -1,1 +1,4 @@
+# Preserve imported engines and upstream source bytes, including patch context.
+EngineRuntime/** -text -whitespace
+EngineSources/Vendor/** -text -whitespace
 EngineRuntime/ADMOptimizer/Python/lib/python3.13/site-packages/llvmlite/binding/libllvmlite.dylib filter=lfs diff=lfs merge=lfs -text

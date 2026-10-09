@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <RuntimeIdentifier>osx-arm64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishAot>true</PublishAot>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>CavernRenderer</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../Vendor/Cavern/Cavern/Cavern.csproj" />
+    <ProjectReference Include="../../Vendor/Cavern/Cavern.Format/Cavern.Format.csproj" />
+    <ProjectReference Include="../../Vendor/Cavern/CavernSamples/Reusable/Cavernize.Logic/Cavernize.Logic.csproj" />
+  </ItemGroup>
+</Project>
