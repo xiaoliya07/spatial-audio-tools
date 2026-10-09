@@ -11,9 +11,19 @@ struct ContentView: View {
     @StateObject private var navigation = WorkspaceNavigation()
 
     var body: some View {
-        NavigationSplitView { sidebarContent } detail: { detailContent }
+        NavigationSplitView { sidebarContent } detail: {
+            // Keep the split column's sizing independent of live meter/text updates.
+            GeometryReader { geometry in
+                detailContent
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+            }
+            .frame(minWidth: 800, minHeight: 740)
+        }
             .inspector(isPresented: $navigation.playlistPresented) {
-                PlaybackPlaylistView(player: player, isPresented: $navigation.playlistPresented)
+                GeometryReader { geometry in
+                    PlaybackPlaylistView(player: player, isPresented: $navigation.playlistPresented)
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                }
                     .inspectorColumnWidth(min: 300, ideal: 340, max: 480)
             }
             .toolbar {
@@ -47,7 +57,6 @@ struct ContentView: View {
         .padding(.vertical, 20)
         .padding(.horizontal, 10)
         .animation(.snappy(duration: 0.28), value: navigation.page)
-        .frame(minWidth: 800, minHeight: 740)
         .onAppear {
             player.onFilesAdded = { urls in model.addInputURLs(urls) }
             configurePage(navigation.page)
