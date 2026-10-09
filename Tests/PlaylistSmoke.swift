@@ -8,7 +8,7 @@ struct PlaylistSmoke {
         Task { @MainActor in
             do {
                 try await run()
-                print("PASS real playlist metadata, duplicate filtering, removal, source preservation, pending-load invalidation")
+                print("PASS real playlist metadata, track transport, volume bounds, removal, source preservation, pending-load invalidation")
                 exit(0)
             } catch {
                 fputs("FAIL \(error)\n", stderr)
@@ -39,6 +39,15 @@ struct PlaylistSmoke {
         let source = URL(fileURLWithPath: CommandLine.arguments[1])
         let duplicate = URL(fileURLWithPath: CommandLine.arguments[2])
         let player = PlaybackModel()
+        try check(player.volume == 1, "Default volume must be 100%")
+        player.volume = 4
+        try check(player.volume == 4, "400% gain is unavailable")
+        player.volume = 5
+        try check(player.volume == 4, "Volume exceeded 400%")
+        player.volume = -1
+        try check(player.volume == 0, "Volume fell below 0%")
+        player.volume = .nan
+        try check(player.volume == 1, "Non-finite volume must recover to 100%")
         player.volume = 0
         player.addFiles([source, source, duplicate])
         try await wait { !player.isImporting }
@@ -55,7 +64,26 @@ struct PlaylistSmoke {
         player.select(duplicate)
         try await wait { player.elapsed > 0.3 }
         try check(player.playing && player.duration > 164, "Selecting cached metadata broke real playback")
+        try check(player.outputLevels.allSatisfy { $0 == 0 }, "0% volume must silence the real PCM output")
         player.pause()
+        player.previousTrack()
+        try check(player.file == source && player.playing && player.paused, "Previous track lost queue order or paused state")
+        player.nextTrack()
+        try check(player.file == duplicate && player.playing && player.paused, "Next track lost queue order or paused state")
+        try check(!player.canPlayNext, "Last track should disable Next")
+        player.nextTrack()
+        try check(player.file == duplicate && player.paused, "Next must not loop at queue end")
+        player.stop()
+        player.elapsed = 5
+        player.previousTrack()
+        try check(player.file == duplicate && player.elapsed == 0 && !player.playing, "Previous after 3 seconds must restart current track without starting stopped playback")
+        player.previousTrack()
+        try check(player.file == source && !player.playing, "Stopped previous should select previous without autoplay")
+        player.previousTrack()
+        try check(player.file == source && player.elapsed == 0, "Previous at queue start must not wrap")
+        player.nextTrack()
+        try check(player.file == duplicate && !player.playing, "Stopped next should not autoplay")
+        player.play(initiallyPaused: true)
         let current = player.file!
         player.remove(current)
         try check(!player.files.contains(current) && player.metadata[current] == nil, "Remove did not clear queue/cache")

@@ -34,7 +34,7 @@ struct ContentView: View {
 
     private var detailContent: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(navigation.page == "播放 Atmos" ? "播放 Atmos" : navigation.page)
+            Text(pageTitle)
                 .font(.largeTitle.weight(.semibold))
                 .contentTransition(.opacity)
             if navigation.page != "播放 Atmos" {
@@ -88,7 +88,7 @@ struct ContentView: View {
     private var playbackWorkspace: some View {
         VStack(spacing: 14) {
             PlaybackView(player: player, exportCurrentFile: exportPlaybackFile, showLibrary: false, showTransport: false)
-            miniTransport
+            PlaybackTransportView(player: player, playlistPresented: $navigation.playlistPresented)
         }
     }
 
@@ -396,34 +396,14 @@ struct ContentView: View {
         }
     }
 
-    private var miniTransport: some View {
-        HStack(spacing: 14) {
-            Button { player.seek(to: max(0, player.elapsed - 10)) } label: { Image(systemName: "backward.fill") }
-            Button { if player.playing { player.pause() } else { player.play() } } label: {
-                Image(systemName: player.playing && !player.paused ? "pause.fill" : "play.fill")
-                    .font(.title2)
-            }
-            Button { player.seek(to: min(player.duration, player.elapsed + 10)) } label: { Image(systemName: "forward.fill") }
-            Button {
-                withAnimation(.easeInOut(duration: 0.24)) { navigation.playlistPresented.toggle() }
-            } label: {
-                Image(systemName: navigation.playlistPresented ? "list.bullet.rectangle.fill" : "list.bullet.rectangle")
-            }
-            .help("显示或隐藏播放列表")
-            if let file = player.file {
-                if let image = player.artwork[file] { Image(nsImage: image).resizable().scaledToFill().frame(width: 34, height: 34).clipShape(RoundedRectangle(cornerRadius: 6)) }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(player.title(for: file)).lineLimit(1)
-                    Text(player.status).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-            } else { Text("未选择歌曲").foregroundStyle(.secondary) }
-            Spacer()
-            Slider(value: Binding(get: { player.elapsed }, set: { player.seek(to: $0) }), in: 0...max(1, player.duration))
-                .frame(maxWidth: 420)
+    private var pageTitle: String {
+        switch navigation.page {
+        case "播放 Atmos": return "Atmos 多声道解码播放"
+        case "渲染 Atmos": return "将 Atmos 按照声道布局渲染并导出"
+        case "重构 ADM": return "将 Atmos 重构到 ADM BWF 主文档"
+        case "渲染 ADM": return "将 ADM BWF 编码为 空间音频"
+        default: return navigation.page
         }
-        .padding(.horizontal, 22).padding(.vertical, 10)
-        .background(.regularMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(.secondary.opacity(0.18)))
     }
 
     private var outputLogPanel: some View {

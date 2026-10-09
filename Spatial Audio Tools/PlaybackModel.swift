@@ -68,7 +68,14 @@ final class PlaybackModel: ObservableObject {
     @Published var seeking = false
     @Published var outputLevels: [Float] = [0, 0]
     @Published var volume = 1.0 {
-        didSet { pcm?.lock.withLock { pcm?.volume = Float(volume) } }
+        didSet {
+            let boundedVolume = volume.isFinite ? min(4, max(0, volume)) : 1
+            if volume != boundedVolume {
+                volume = boundedVolume
+                return
+            }
+            pcm?.lock.withLock { pcm?.volume = Float(volume) }
+        }
     }
     @Published var decoder: RenderEngine = .dolbyReferencePlayer
     @Published var files: [URL] = []
@@ -226,6 +233,25 @@ final class PlaybackModel: ObservableObject {
 
     func title(for url: URL) -> String {
         metadata[url]?.title ?? url.deletingPathExtension().lastPathComponent
+    }
+
+    var canPlayNext: Bool {
+        guard let file, let index = files.firstIndex(of: file) else { return false }
+        return index + 1 < files.count
+    }
+
+    func previousTrack() {
+        guard let file, let index = files.firstIndex(of: file) else { return }
+        if elapsed > 3 || index == 0 {
+            seek(to: 0)
+        } else {
+            select(files[index - 1], autoplay: playing, initiallyPaused: paused)
+        }
+    }
+
+    func nextTrack() {
+        guard let file, let index = files.firstIndex(of: file), index + 1 < files.count else { return }
+        select(files[index + 1], autoplay: playing, initiallyPaused: paused)
     }
 
     func clearPeaks() { heldPeaks = Array(repeating: 0, count: layout.channels) }
