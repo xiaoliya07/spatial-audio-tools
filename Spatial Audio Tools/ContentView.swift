@@ -56,9 +56,9 @@ struct ContentView: View {
             GeometryReader { geometry in
                 PlaybackTransportView(player: player, playlistPresented: $navigation.playlistPresented)
                     .frame(width: min(geometry.size.width, max(420, geometry.size.width * 0.88)))
-                    .frame(width: geometry.size.width, height: 66)
+                    .frame(width: geometry.size.width, height: PlaybackTransportView.height)
             }
-            .frame(height: 66)
+            .frame(height: PlaybackTransportView.height)
         }
         .padding(.vertical, 20)
         .padding(.horizontal, 24)

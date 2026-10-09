@@ -2,6 +2,7 @@ import SwiftUI
 
 /// Shared transport for the real decoder; dragging seeks once on release.
 struct PlaybackTransportView: View {
+    static let height: CGFloat = 54
     @ObservedObject var player: PlaybackModel
     @Binding var playlistPresented: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -67,14 +68,14 @@ struct PlaybackTransportView: View {
             }
         }
         .padding(.horizontal, 18)
-        .frame(height: 62)
+        .frame(height: Self.height - 4)
         .padding(.vertical, 2)
         .background(.regularMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12)))
     }
 
     private var trackProgress: some View {
-        VStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
             Group {
                 if progressHovered || scrubbing {
                     HStack {
@@ -89,10 +90,12 @@ struct PlaybackTransportView: View {
                             Text(player.file.map { player.title(for: $0) } ?? "未选择歌曲")
                                 .font(.system(size: 12, weight: .semibold))
                                 .lineLimit(1)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             Text(trackSubtitle)
                                 .font(.system(size: 10))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         Spacer(minLength: 0)
                         if player.seeking || player.isDecoding {
@@ -103,8 +106,8 @@ struct PlaybackTransportView: View {
                     .help(player.status)
                 }
             }
-            .frame(height: 34)
-            Spacer(minLength: 8).frame(height: 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: 30)
             PlaybackSeekTrack(value: Binding(
                 get: { scrubbing ? position : min(max(0, player.elapsed), max(1, player.duration)) },
                 set: { position = $0 }
@@ -123,7 +126,7 @@ struct PlaybackTransportView: View {
             .accessibilityLabel("播放进度")
             .accessibilityValue("\(time(player.elapsed))，共 \(time(player.duration))")
         }
-        .frame(height: 62)
+        .frame(height: Self.height - 4)
         .contentShape(Rectangle())
         .onHover { progressHovered = $0 }
     }
