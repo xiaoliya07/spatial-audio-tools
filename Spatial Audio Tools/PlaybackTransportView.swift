@@ -12,16 +12,16 @@ struct PlaybackTransportView: View {
     @State private var scrubbedFile: URL?
 
     var body: some View {
-        HStack(spacing: 22) {
-            HStack(spacing: 6) {
+        HStack(spacing: 14) {
+            HStack(spacing: 4) {
                 transportButton("上一首", symbol: "backward.fill", action: player.previousTrack)
                     .disabled(player.file == nil)
                 Button {
                     if player.playing { player.pause() } else { player.play() }
                 } label: {
                     Image(systemName: player.playing && !player.paused ? "pause.fill" : "play.fill")
-                        .font(.system(size: 30, weight: .semibold))
-                        .frame(width: 44, height: 48)
+                        .font(.system(size: 22, weight: .semibold))
+                        .frame(width: 32, height: 34)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -35,16 +35,16 @@ struct PlaybackTransportView: View {
             trackProgress
                 .frame(maxWidth: .infinity)
 
-            HStack(spacing: 12) {
+            HStack(spacing: 8) {
                 Button {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
                         playlistPresented.toggle()
                     }
                 } label: {
                     Image(systemName: "list.bullet")
-                        .font(.system(size: 21, weight: .medium))
+                        .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(playlistPresented ? Color.accentColor : Color.primary)
-                        .frame(width: 32, height: 40)
+                        .frame(width: 28, height: 30)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -54,8 +54,8 @@ struct PlaybackTransportView: View {
 
                 Button { volumePresented.toggle() } label: {
                     Image(systemName: volumeSymbol)
-                        .font(.system(size: 21, weight: .medium))
-                        .frame(width: 32, height: 40)
+                        .font(.system(size: 15, weight: .medium))
+                        .frame(width: 28, height: 30)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -65,8 +65,8 @@ struct PlaybackTransportView: View {
                 .popover(isPresented: $volumePresented, arrowEdge: .top) { volumeControl }
             }
         }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 12)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 6)
         .background(.regularMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12)))
     }
@@ -80,16 +80,16 @@ struct PlaybackTransportView: View {
                         Spacer()
                         Text(player.duration > 0 ? "−" + time(max(0, player.duration - (scrubbing ? position : player.elapsed))) : "--:--")
                     }
-                    .font(.body.weight(.medium).monospacedDigit())
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
                 } else {
-                    HStack(spacing: 10) {
+                    HStack(spacing: 7) {
                         artwork
                         VStack(alignment: .leading, spacing: 2) {
                             Text(player.file.map { player.title(for: $0) } ?? "未选择歌曲")
-                                .font(.body.weight(.semibold))
+                                .font(.system(size: 12, weight: .semibold))
                                 .lineLimit(1)
                             Text(trackSubtitle)
-                                .font(.callout)
+                                .font(.system(size: 10))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
@@ -102,7 +102,7 @@ struct PlaybackTransportView: View {
                     .help(player.status)
                 }
             }
-            .frame(height: 44)
+            .frame(height: 30)
 
             Slider(value: Binding(
                 get: { scrubbing ? position : min(max(0, player.elapsed), max(1, player.duration)) },
@@ -139,7 +139,7 @@ struct PlaybackTransportView: View {
                 }
             }
         }
-        .frame(width: 44, height: 44)
+        .frame(width: 30, height: 30)
         .clipShape(RoundedRectangle(cornerRadius: 6))
         .accessibilityHidden(true)
     }
@@ -184,8 +184,8 @@ struct PlaybackTransportView: View {
     private func transportButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 19, weight: .semibold))
-                .frame(width: 36, height: 40)
+                .font(.system(size: 14, weight: .semibold))
+                .frame(width: 28, height: 30)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

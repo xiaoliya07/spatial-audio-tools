@@ -12,32 +12,23 @@ struct ContentView: View {
 
     var body: some View {
         NavigationSplitView { sidebarContent } detail: {
-            // Keep the split column's sizing independent of live meter/text updates.
-            GeometryReader { geometry in
-                detailContent
-                    .frame(width: geometry.size.width, height: geometry.size.height)
-            }
+            SplitColumnHost(content: detailContent)
             .frame(minWidth: 800, minHeight: 740)
         }
             .inspector(isPresented: $navigation.playlistPresented) {
-                GeometryReader { geometry in
-                    PlaybackPlaylistView(player: player, isPresented: $navigation.playlistPresented)
-                        .frame(width: geometry.size.width, height: geometry.size.height)
-                }
+                SplitColumnHost(content: PlaybackPlaylistView(player: player, isPresented: $navigation.playlistPresented))
                     .inspectorColumnWidth(min: 300, ideal: 340, max: 480)
             }
             .toolbar {
-                if navigation.page == "播放 Atmos" {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button {
-                            navigation.playlistPresented.toggle()
-                        } label: {
-                            Image(systemName: "sidebar.right")
-                        }
-                        .help("显示或隐藏播放列表")
-                        .accessibilityLabel("显示或隐藏播放列表")
-                        .keyboardShortcut("l", modifiers: [.command, .option])
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        navigation.playlistPresented.toggle()
+                    } label: {
+                        Image(systemName: "sidebar.right")
                     }
+                    .help("显示或隐藏播放列表")
+                    .accessibilityLabel("显示或隐藏播放列表")
+                    .keyboardShortcut("l", modifiers: [.command, .option])
                 }
             }
     }
@@ -47,12 +38,22 @@ struct ContentView: View {
             Text(pageTitle)
                 .font(.largeTitle.weight(.semibold))
                 .contentTransition(.opacity)
-            if navigation.page != "播放 Atmos" {
-                exportContent
-                    .transition(.opacity.combined(with: .move(edge: .trailing)))
-            } else {
-                playbackWorkspace
+            Group {
+                if navigation.page != "播放 Atmos" {
+                    exportContent
+                        .transition(.opacity.combined(with: .move(edge: .trailing)))
+                } else {
+                    PlaybackView(player: player, exportCurrentFile: exportPlaybackFile,
+                                 showLibrary: false, showTransport: false)
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            GeometryReader { geometry in
+                PlaybackTransportView(player: player, playlistPresented: $navigation.playlistPresented)
+                    .frame(width: geometry.size.width * 0.7)
+                    .frame(width: geometry.size.width, height: 56)
+            }
+            .frame(height: 56)
         }
         .padding(.vertical, 20)
         .padding(.horizontal, 10)
@@ -76,7 +77,6 @@ struct ContentView: View {
     }
 
     private func configurePage(_ page: String) {
-        if page != "播放 Atmos" { navigation.playlistPresented = false }
         if page == "渲染 Atmos" {
             model.setOutputMode(.speakerLayout)
         } else if page == "重构 ADM" || page == "渲染 ADM" {
@@ -92,13 +92,6 @@ struct ContentView: View {
         model.outputMonoFiles = false
         model.addInputURLs([url])
         navigation.page = "渲染 Atmos"
-    }
-
-    private var playbackWorkspace: some View {
-        VStack(spacing: 14) {
-            PlaybackView(player: player, exportCurrentFile: exportPlaybackFile, showLibrary: false, showTransport: false)
-            PlaybackTransportView(player: player, playlistPresented: $navigation.playlistPresented)
-        }
     }
 
     private func navigationIcon(for page: String) -> String {

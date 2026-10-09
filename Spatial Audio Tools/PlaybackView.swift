@@ -57,7 +57,7 @@ struct PlaybackView: View {
             return .handled
         }
     }
-    private let meterHeight: CGFloat = 340
+    private let meterHeight: CGFloat = 200
     @State private var layoutHelpPresented = false
 
     private var configurationBar: some View {
@@ -162,6 +162,7 @@ struct PlaybackView: View {
         return String(format: "%02d:%02d", value / 60, value % 60)
     }
     private var monitor: some View {
+        GeometryReader { viewport in
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(alignment: .top, spacing: 4) {
                     VStack(spacing: 6) {
@@ -182,7 +183,7 @@ struct PlaybackView: View {
                         selectionRow(soloMode: true)
                         selectionRow(soloMode: false)
                     }
-                    Divider().frame(height: meterHeight + 55).padding(.horizontal, 8)
+                    Divider().frame(height: meterHeight + 55).padding(.horizontal, 12)
                     VStack(spacing: 6) {
                         HStack(spacing: 4) {
                             outputChannel(0, "左")
@@ -192,13 +193,16 @@ struct PlaybackView: View {
                         outputSelectionRow(soloMode: false)
                     }
                 }
-                .padding(.vertical, 8)
+                .padding(.vertical, 20)
                 .padding(.horizontal, 18)
                 // Keep the border on the content-sized surface so it reaches past the
                 // final output channel instead of ending at the scroll viewport.
                 .background(Color(nsColor: .controlBackgroundColor).opacity(0.82), in: RoundedRectangle(cornerRadius: 16))
                 .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.primary.opacity(0.22), lineWidth: 1))
+                .frame(minWidth: viewport.size.width, alignment: .center)
         }
+        }
+        .frame(height: meterHeight + 150)
     }
     private func channel(_ index: Int, _ name: String) -> some View {
         let peak = player.levels.indices.contains(index) ? player.levels[index] : 0
