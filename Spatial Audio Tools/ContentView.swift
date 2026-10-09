@@ -11,7 +11,11 @@ struct ContentView: View {
     @StateObject private var navigation = WorkspaceNavigation()
 
     var body: some View {
-        NavigationSplitView { sidebarContent } detail: {
+        NavigationSplitView {
+            SplitColumnHost(content: sidebarContent, idealSize: CGSize(width: 220, height: 680))
+                .frame(minWidth: 150, minHeight: 540)
+                .navigationSplitViewColumnWidth(min: 150, ideal: 220, max: 220)
+        } detail: {
             SplitColumnHost(content: detailContent, idealSize: CGSize(width: 760, height: 680))
                 .frame(minWidth: 480, minHeight: 540)
         }
@@ -51,14 +55,18 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             GeometryReader { geometry in
                 PlaybackTransportView(player: player, playlistPresented: $navigation.playlistPresented)
-                    .frame(width: min(geometry.size.width, max(420, geometry.size.width * 0.7)))
-                    .frame(width: geometry.size.width, height: 56)
+                    .frame(width: min(geometry.size.width, max(420, geometry.size.width * 0.88)))
+                    .frame(width: geometry.size.width, height: 66)
             }
-            .frame(height: 56)
+            .frame(height: 66)
         }
         .padding(.vertical, 20)
         .padding(.horizontal, 24)
         .animation(.snappy(duration: 0.28), value: navigation.page)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            player.stop()
+            player.cancelDecodedSessions()
+        }
         .onAppear {
             player.onFilesAdded = { urls in model.addInputURLs(urls) }
             configurePage(navigation.page)
@@ -110,20 +118,29 @@ struct ContentView: View {
         VStack(spacing: 10) {
             ForEach(navigationTabs, id: \.self) { tab in sidebarButton(tab) }
             Spacer()
-            VStack(alignment: .leading, spacing: 4) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 4) {
                 Text(buildInformation)
                 Button {
                     navigation.creditTaps = min(5, navigation.creditTaps + 1)
                 } label: {
-                    Text("制作 @xiaoliya07" + (navigation.creditTaps >= 5 ? " 特别鸣谢 不归, 香菜, Codex, DeepSeek · 用到的项目: Dolby Reference Player, Caver, OpenJOC" : ""))
-                        .lineLimit(2)
+                    Text("制作 @xiaoliya07")
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }.buttonStyle(.plain)
+                if navigation.creditTaps >= 5 {
+                    Text("特别鸣谢\n不归、香菜、Codex、DeepSeek")
+                    Text("用到的项目\nDolby Reference Player\nCavernize\nOpenJOC")
+                }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .multilineTextAlignment(.leading)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
             }
-            .font(.footnote)
-            .foregroundStyle(.secondary)
+            .frame(height: navigation.creditTaps >= 5 ? 158 : 38)
+            .defaultScrollAnchor(.bottom)
         }
         .padding(12)
-        .navigationSplitViewColumnWidth(min: 150, ideal: 170, max: 220)
     }
 
     private func sidebarButton(_ tab: String) -> some View {

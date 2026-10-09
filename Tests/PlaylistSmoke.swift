@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import AVFoundation
 
 @main
 struct PlaylistSmoke {
@@ -38,6 +39,7 @@ struct PlaylistSmoke {
     static func run() async throws {
         let source = URL(fileURLWithPath: CommandLine.arguments[1])
         let duplicate = URL(fileURLWithPath: CommandLine.arguments[2])
+        try validateOutputControls()
         let player = PlaybackModel()
         for detent in PlaybackSliderValues.volumeDetents {
             try check(PlaybackSliderValues.snappedVolume(detent + 0.04) == detent, "Volume should snap just above \(detent)")
@@ -110,5 +112,83 @@ struct PlaylistSmoke {
         try check(player.files.isEmpty && player.metadata.isEmpty && player.artwork.isEmpty, "Stale metadata resurrected a removed row")
         try check(FileManager.default.fileExists(atPath: source.path), "Remove must keep source")
         player.stop()
+        player.cancelDecodedSessions()
+        try await validateContinuousPlayback()
+    }
+
+    @MainActor
+    static func validateOutputControls() throws {
+        let state = PlaybackPCM(names: ["L", "R"])
+        let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 128)!
+        buffer.frameLength = 128
+        func render() throws -> (Float, Float) {
+            try check(state.push(Array(repeating: 0.25, count: 256)), "Ring buffer rejected a PCM block")
+            state.render(128, UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList))
+            return (buffer.floatChannelData![0][0], buffer.floatChannelData![1][0])
+        }
+        var sample = try render()
+        try check(sample.0 == 0.25 && sample.1 == 0.25, "Stereo output changed")
+        state.lock.withLock { state.outputMuted = [0] }
+        sample = try render()
+        try check(sample.0 == 0 && sample.1 == 0.25, "Left output M did not silence PCM")
+        state.lock.withLock { state.outputMuted = []; state.outputSolo = [0] }
+        sample = try render()
+        try check(sample.0 == 0.25 && sample.1 == 0, "Left output S did not isolate PCM")
+        state.lock.withLock { state.outputMuted = [0]; state.outputSolo = [0] }
+        sample = try render()
+        try check(sample.0 == 0 && sample.1 == 0, "Output mute must override solo")
+        state.lock.withLock { state.outputMuted = []; state.outputSolo = [0, 1] }
+        for _ in 0..<1600 {
+            sample = try render()
+            try check(sample.0 == 0.25 && sample.1 == 0.25, "PCM ring wrap corrupted output")
+        }
+        state.lock.withLock { state.setChannels(muted: [1], solo: []) }
+        sample = try render()
+        try check(sample.0 == 0.25 && sample.1 == 0, "Speaker mute stopped affecting output")
+        print("PASS actual PCM stereo M/S, mute precedence, ring wrap and speaker controls")
+    }
+
+    @MainActor
+    static func validateContinuousPlayback() async throws {
+        let a = URL(fileURLWithPath: CommandLine.arguments[3])
+        let b = URL(fileURLWithPath: CommandLine.arguments[4])
+        for decoder in [RenderEngine.dolbyReferencePlayer, .cavernRenderer] {
+            let player = PlaybackModel()
+            player.decoder = decoder
+            player.volume = 0
+            player.addFiles([a, b])
+            defer { player.clearPlaylist() }
+            try await wait { !player.isImporting }
+            player.stop()
+            let start = Date()
+            player.select(a)
+            try await wait { player.elapsed > 0.15 || !player.playing }
+            try check(player.playing, "\(decoder.title) startup failed: \(player.status)")
+            let startup = Date().timeIntervalSince(start)
+            // Pause and jump within the decoded cache. No decoder restart or
+            // decoding from the beginning should be required.
+            player.pause()
+            let seekStart = Date()
+            player.seek(to: 2)
+            try await wait { !player.seeking }
+            let seekSeconds = Date().timeIntervalSince(seekStart)
+            try check(player.paused && abs(player.elapsed - 2) < 0.1, "Cached paused seek moved the playback clock")
+            try check(seekSeconds < 2, "Cached seek was slow: \(seekSeconds)s")
+            player.toggleOutput(0, soloMode: false)
+            try check(player.outputMuted == [0], "Model output mute disconnected")
+            player.toggleOutput(0, soloMode: false)
+            player.pause()
+            try await wait { player.file == b || !player.playing }
+            try check(player.file == b && player.playing, "End of song did not advance: \(player.status)")
+            let transition = Date()
+            try await wait { player.elapsed > 0.15 || !player.playing }
+            try check(player.playing, "Prepared next song failed: \(player.status)")
+            let nextSeconds = Date().timeIntervalSince(transition)
+            try check(nextSeconds < 2, "Next song was not prepared: \(nextSeconds)s")
+            try await wait { !player.playing }
+            try check(player.file == b && player.status == "播放结束", "Last song unexpectedly looped or failed")
+            print(String(format: "PASS %@ first PCM %.3fs, cached seek %.3fs, prepared next %.3fs, auto advance and queue end", decoder.title, startup, seekSeconds, nextSeconds))
+        }
     }
 }

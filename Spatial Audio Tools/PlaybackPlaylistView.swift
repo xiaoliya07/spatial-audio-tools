@@ -12,12 +12,9 @@ struct PlaybackPlaylistView: View {
                 Text("播放列表").font(.headline)
                 Text("\(player.files.count)").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button(action: player.chooseFile) { Image(systemName: "plus") }
-                    .help("添加音频文件或文件夹")
-                    .accessibilityLabel("添加到播放列表")
-                Button { isPresented = false } label: { Image(systemName: "sidebar.right") }
-                    .help("隐藏播放列表")
-                    .accessibilityLabel("隐藏播放列表")
+                Button("清除", action: player.clearPlaylist)
+                    .help("清除播放列表，保留源文件")
+                    .disabled(player.files.isEmpty)
             }
             .buttonStyle(.borderless)
             .padding(.horizontal, 16)
@@ -45,15 +42,6 @@ struct PlaybackPlaylistView: View {
                     }
                     .padding(8)
                 }
-                HStack {
-                    Text("点击曲目播放 · 拖入文件添加")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    Button("清空队列", action: player.clearPlaylist)
-                        .buttonStyle(.borderless).font(.caption)
-                        .help("仅移除队列条目，保留源文件")
-                }
-                .padding(12)
             }
             if player.isImporting {
                 HStack(spacing: 8) {

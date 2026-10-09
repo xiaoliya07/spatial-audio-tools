@@ -11,9 +11,6 @@ struct PlaybackView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 monitor
-                Text("当前系统设备立体声折叠监听 · M 静音 / S 独奏（可多选，静音优先）· 电平：折叠前的输入峰值 dBFS")
-                    .font(.footnote).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .center)
             }
         }
         .focusable()
@@ -192,15 +189,16 @@ struct PlaybackView: View {
 
     private func outputChannel(_ index: Int, _ name: String) -> some View {
         let peak = player.outputLevels[index]
-        let held = peak
+        let held = player.outputHeldPeaks[index]
+        let enabled = !player.outputMuted.contains(index) && (player.outputSolo.isEmpty || player.outputSolo.contains(index))
         let db = peak > 0 ? max(-60, 20 * log10(peak)) : -60
         let heldDB = held > 0 ? max(-60, 20 * log10(held)) : -60
         return VStack(spacing: 6) {
-            RoundedRectangle(cornerRadius: 3).fill(Color.red.opacity(0.2))
+            RoundedRectangle(cornerRadius: 3).fill(player.outputAlarms.contains(index) ? Color.red : Color.red.opacity(0.2))
                 .frame(width: 16, height: 10)
             ZStack(alignment: .bottom) {
-                meterColors.opacity(0.22)
-                meterColors.mask(alignment: .bottom) {
+                meterColors.opacity(enabled ? 0.22 : 0.06)
+                meterColors.opacity(enabled ? 1 : 0.18).mask(alignment: .bottom) {
                     Rectangle().frame(height: CGFloat(max(0, min(1, (db + 60) / 60))) * meterHeight)
                 }
                 Rectangle().fill(Color.secondary.opacity(0.85)).frame(height: 2)
@@ -215,9 +213,9 @@ struct PlaybackView: View {
 
     private func outputSelectionRow(soloMode: Bool) -> some View {
         HStack(spacing: 4) {
-            ForEach(0..<2, id: \.self) { _ in
-                channelButton(soloMode ? "S" : "M", active: false,
-                              color: soloMode ? .yellow : .red) {}
+            ForEach(0..<2, id: \.self) { index in
+                channelButton(soloMode ? "S" : "M", active: (soloMode ? player.outputSolo : player.outputMuted).contains(index),
+                              color: soloMode ? .yellow : .red) { player.toggleOutput(index, soloMode: soloMode) }
                     .frame(width: 34)
             }
         }

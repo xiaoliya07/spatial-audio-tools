@@ -32,6 +32,7 @@ struct PlaybackTransportView: View {
                     .disabled(!player.canPlayNext)
             }
 
+            artwork
             trackProgress
                 .frame(maxWidth: .infinity)
 
@@ -66,13 +67,14 @@ struct PlaybackTransportView: View {
             }
         }
         .padding(.horizontal, 18)
-        .padding(.vertical, 6)
+        .frame(height: 62)
+        .padding(.vertical, 2)
         .background(.regularMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12)))
     }
 
     private var trackProgress: some View {
-        VStack(spacing: 2) {
+        VStack(spacing: 0) {
             Group {
                 if progressHovered || scrubbing {
                     HStack {
@@ -83,7 +85,6 @@ struct PlaybackTransportView: View {
                     .font(.system(size: 12, weight: .medium).monospacedDigit())
                 } else {
                     HStack(spacing: 7) {
-                        artwork
                         VStack(alignment: .leading, spacing: 2) {
                             Text(player.file.map { player.title(for: $0) } ?? "未选择歌曲")
                                 .font(.system(size: 12, weight: .semibold))
@@ -102,8 +103,8 @@ struct PlaybackTransportView: View {
                     .help(player.status)
                 }
             }
-            .frame(height: 30)
-
+            .frame(height: 34)
+            Spacer(minLength: 8).frame(height: 8)
             PlaybackSeekTrack(value: Binding(
                 get: { scrubbing ? position : min(max(0, player.elapsed), max(1, player.duration)) },
                 set: { position = $0 }
@@ -122,6 +123,7 @@ struct PlaybackTransportView: View {
             .accessibilityLabel("播放进度")
             .accessibilityValue("\(time(player.elapsed))，共 \(time(player.duration))")
         }
+        .frame(height: 62)
         .contentShape(Rectangle())
         .onHover { progressHovered = $0 }
     }
@@ -137,7 +139,7 @@ struct PlaybackTransportView: View {
                 }
             }
         }
-        .frame(width: 30, height: 30)
+        .frame(width: 36, height: 36)
         .clipShape(RoundedRectangle(cornerRadius: 6))
         .accessibilityHidden(true)
     }
@@ -150,25 +152,11 @@ struct PlaybackTransportView: View {
 
     private var volumeControl: some View {
         VStack(spacing: 14) {
-            HStack {
-                Text("音量").font(.headline)
-                Spacer()
-                Text("\(volumePercent)%").monospacedDigit()
-            }
+            Text("\(volumePercent)%").monospacedDigit()
             Slider(value: Binding(get: { player.volume }, set: { player.volume = PlaybackSliderValues.snappedVolume($0) }),
-                   in: 0...4, step: 0.01)
+                   in: 0...4)
                 .accessibilityLabel("音量百分比")
                 .accessibilityValue("\(volumePercent)%")
-            GeometryReader { geometry in
-                ForEach(PlaybackSliderValues.volumeDetents, id: \.self) { detent in
-                    Button("\(Int(detent * 100))%") { player.volume = detent }
-                        .buttonStyle(.plain)
-                        .position(x: min(max(14, geometry.size.width * detent / 4), geometry.size.width - 20), y: 9)
-                }
-            }
-            .font(.caption.monospacedDigit())
-            .foregroundStyle(.secondary)
-            .frame(height: 18)
         }
         .padding(18)
         .frame(width: 270)

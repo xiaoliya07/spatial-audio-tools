@@ -19,12 +19,12 @@ final class DecoderAppDelegate: NSObject, NSApplicationDelegate {
         // Migrate the oversized frame restored by earlier split-column constraints
         // once, then continue respecting the user's own window size thereafter.
         DispatchQueue.main.async {
-            let key = "resizableWindowLayoutV2"
+            let key = "windowLayoutV141"
             guard !UserDefaults.standard.bool(forKey: key),
                   let window = NSApp.windows.first(where: { $0.canBecomeMain }) else { return }
             let screen = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame
-            let size = NSSize(width: min(1180, screen?.width ?? 1180),
-                              height: min(760, screen?.height ?? 760))
+            let size = NSSize(width: min(1392, screen?.width ?? 1392),
+                              height: min(820, screen?.height ?? 820))
             window.setContentSize(size)
             window.center()
             UserDefaults.standard.set(true, forKey: key)
@@ -47,7 +47,7 @@ struct Spatial_Audio_ToolsApp: App {
                 .environmentObject(model)
                 .environmentObject(windowState)
         }
-        .defaultSize(width: 1180, height: 760)
+        .defaultSize(width: 1392, height: 820)
         .windowResizability(.contentMinSize)
         .windowStyle(.hiddenTitleBar)
         .windowToolbarStyle(.unifiedCompact)
