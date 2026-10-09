@@ -6,7 +6,12 @@
 	objectVersion = 110;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		C0DEC0013079328A0059E55C /* eac3decoder.icon in Resources */ = {isa = PBXBuildFile; fileRef = C0DEC0023079328A0059E55C /* eac3decoder.icon */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXFileReference section */
+		C0DEC0023079328A0059E55C /* eac3decoder.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; path = Resources/eac3decoder.icon; sourceTree = "<group>"; };
 		62EBF32D3079328A0059E55C /* Spatial Audio Tools.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Spatial Audio Tools.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -31,6 +36,7 @@
 			isa = PBXGroup;
 			children = (
 				62EBF32F3079328A0059E55C /* Spatial Audio Tools */,
+				C0DEC0023079328A0059E55C /* eac3decoder.icon */,
 				62EBF32E3079328A0059E55C /* Products */,
 			);
 			sourceTree = "<group>";
@@ -103,6 +109,7 @@
 		62EBF32B3079328A0059E55C /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			files = (
+				C0DEC0013079328A0059E55C /* eac3decoder.icon in Resources */,
 			);
 		};
 /* End PBXResourcesBuildPhase section */
@@ -255,6 +262,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				ASSETCATALOG_COMPILER_APPICON_NAME = eac3decoder;
 				ARCHS = arm64;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
@@ -288,6 +296,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				ASSETCATALOG_COMPILER_APPICON_NAME = eac3decoder;
 				ARCHS = arm64;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
