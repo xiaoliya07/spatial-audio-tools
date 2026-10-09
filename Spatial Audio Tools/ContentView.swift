@@ -12,51 +12,52 @@ struct ContentView: View {
 
     var body: some View {
         NavigationSplitView { sidebarContent } detail: {
-            SplitColumnHost(content: detailContent)
-            .frame(minWidth: 800, minHeight: 740)
+            SplitColumnHost(content: detailContent, idealSize: CGSize(width: 760, height: 680))
+                .frame(minWidth: 480, minHeight: 540)
         }
             .inspector(isPresented: $navigation.playlistPresented) {
-                SplitColumnHost(content: PlaybackPlaylistView(player: player, isPresented: $navigation.playlistPresented))
-                    .inspectorColumnWidth(min: 300, ideal: 340, max: 480)
-            }
-            .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        navigation.playlistPresented.toggle()
-                    } label: {
-                        Image(systemName: "sidebar.right")
-                    }
-                    .help("显示或隐藏播放列表")
-                    .accessibilityLabel("显示或隐藏播放列表")
-                    .keyboardShortcut("l", modifiers: [.command, .option])
-                }
+                SplitColumnHost(content: PlaybackPlaylistView(player: player, isPresented: $navigation.playlistPresented),
+                                idealSize: CGSize(width: 260, height: 680))
+                    .inspectorColumnWidth(min: 230, ideal: 260, max: 380)
             }
     }
 
     private var detailContent: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(pageTitle)
-                .font(.largeTitle.weight(.semibold))
-                .contentTransition(.opacity)
+            HStack(alignment: .top) {
+                Text(navigation.layoutGuidePresented ? "扬声器布局" : pageTitle)
+                    .font(.largeTitle.weight(.semibold))
+                    .contentTransition(.opacity)
+                Spacer(minLength: 12)
+                Button { navigation.playlistPresented.toggle() } label: {
+                    Image(systemName: "sidebar.right").frame(width: 28, height: 28)
+                }
+                .buttonStyle(.plain)
+                .help("显示或隐藏播放列表")
+                .accessibilityLabel("显示或隐藏播放列表")
+                .keyboardShortcut("l", modifiers: [.command, .option])
+            }
             Group {
-                if navigation.page != "播放 Atmos" {
+                if navigation.layoutGuidePresented {
+                    SpeakerLayoutGuideView { navigation.layoutGuidePresented = false }
+                } else if navigation.page != "播放 Atmos" {
                     exportContent
                         .transition(.opacity.combined(with: .move(edge: .trailing)))
                 } else {
                     PlaybackView(player: player, exportCurrentFile: exportPlaybackFile,
-                                 showLibrary: false, showTransport: false)
+                                 showLayoutGuide: { navigation.layoutGuidePresented = true })
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             GeometryReader { geometry in
                 PlaybackTransportView(player: player, playlistPresented: $navigation.playlistPresented)
-                    .frame(width: geometry.size.width * 0.7)
+                    .frame(width: min(geometry.size.width, max(420, geometry.size.width * 0.7)))
                     .frame(width: geometry.size.width, height: 56)
             }
             .frame(height: 56)
         }
         .padding(.vertical, 20)
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 24)
         .animation(.snappy(duration: 0.28), value: navigation.page)
         .onAppear {
             player.onFilesAdded = { urls in model.addInputURLs(urls) }
@@ -77,6 +78,7 @@ struct ContentView: View {
     }
 
     private func configurePage(_ page: String) {
+        navigation.layoutGuidePresented = false
         if page == "渲染 Atmos" {
             model.setOutputMode(.speakerLayout)
         } else if page == "重构 ADM" || page == "渲染 ADM" {
@@ -401,7 +403,7 @@ struct ContentView: View {
     private var pageTitle: String {
         switch navigation.page {
         case "播放 Atmos": return "Atmos 多声道解码播放"
-        case "渲染 Atmos": return "将 Atmos 按照声道布局渲染并导出"
+        case "渲染 Atmos": return "将 Atmos 按照扬声器布局渲染"
         case "重构 ADM": return "将 Atmos 重构到 ADM BWF 主文档"
         case "渲染 ADM": return "将 ADM BWF 编码为 空间音频"
         default: return navigation.page
@@ -514,4 +516,5 @@ private final class WorkspaceNavigation: ObservableObject {
     @Published var page = "播放 Atmos"
     @Published var creditTaps = 0
     @Published var playlistPresented = true
+    @Published var layoutGuidePresented = false
 }

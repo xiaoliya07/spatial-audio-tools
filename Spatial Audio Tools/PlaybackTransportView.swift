@@ -104,10 +104,10 @@ struct PlaybackTransportView: View {
             }
             .frame(height: 30)
 
-            Slider(value: Binding(
+            PlaybackSeekTrack(value: Binding(
                 get: { scrubbing ? position : min(max(0, player.elapsed), max(1, player.duration)) },
                 set: { position = $0 }
-            ), in: 0...max(1, player.duration), onEditingChanged: { editing in
+            ), maximum: max(1, player.duration), onEditingChanged: { editing in
                 if editing {
                     position = player.elapsed
                     scrubbedFile = player.file
@@ -118,8 +118,6 @@ struct PlaybackTransportView: View {
                     scrubbedFile = nil
                 }
             })
-            .controlSize(.mini)
-            .tint(.primary)
             .disabled(player.duration <= 0)
             .accessibilityLabel("播放进度")
             .accessibilityValue("\(time(player.elapsed))，共 \(time(player.duration))")
@@ -157,19 +155,20 @@ struct PlaybackTransportView: View {
                 Spacer()
                 Text("\(volumePercent)%").monospacedDigit()
             }
-            Slider(value: $player.volume, in: 0...4, step: 0.01)
+            Slider(value: Binding(get: { player.volume }, set: { player.volume = PlaybackSliderValues.snappedVolume($0) }),
+                   in: 0...4, step: 0.01)
                 .accessibilityLabel("音量百分比")
                 .accessibilityValue("\(volumePercent)%")
             GeometryReader { geometry in
-                Text("0").position(x: 5, y: 7)
-                Text("100").position(x: geometry.size.width * 0.25, y: 7)
-                Text("400%").position(x: geometry.size.width - 18, y: 7)
+                ForEach(PlaybackSliderValues.volumeDetents, id: \.self) { detent in
+                    Button("\(Int(detent * 100))%") { player.volume = detent }
+                        .buttonStyle(.plain)
+                        .position(x: min(max(14, geometry.size.width * detent / 4), geometry.size.width - 20), y: 9)
+                }
             }
             .font(.caption.monospacedDigit())
             .foregroundStyle(.secondary)
-            .frame(height: 14)
-            Button("恢复 100%") { player.volume = 1 }
-                .disabled(player.volume == 1)
+            .frame(height: 18)
         }
         .padding(18)
         .frame(width: 270)

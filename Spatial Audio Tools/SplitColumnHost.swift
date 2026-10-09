@@ -5,6 +5,7 @@ import SwiftUI
 /// new intrinsic/minimum sizes back into AppKit's constraint update pass.
 struct SplitColumnHost<Content: View>: NSViewRepresentable {
     let content: Content
+    var idealSize = CGSize(width: 760, height: 680)
 
     func makeNSView(context: Context) -> NSHostingView<Content> {
         let host = NSHostingView(rootView: content)
@@ -17,6 +18,6 @@ struct SplitColumnHost<Content: View>: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSHostingView<Content>, context: Context) -> CGSize? {
-        CGSize(width: proposal.width ?? 800, height: proposal.height ?? 740)
+        CGSize(width: proposal.width ?? idealSize.width, height: proposal.height ?? idealSize.height)
     }
 }

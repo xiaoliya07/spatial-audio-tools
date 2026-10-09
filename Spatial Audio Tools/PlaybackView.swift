@@ -1,50 +1,19 @@
 import SwiftUI
 import Combine
-import UniformTypeIdentifiers
 
 struct PlaybackView: View {
     @ObservedObject var player: PlaybackModel
     var exportCurrentFile: (URL) -> Void = { _ in }
-    var showLibrary: Bool = true
-    var showTransport: Bool = true
+    var showLayoutGuide: () -> Void = {}
     @StateObject private var interaction = PlaybackInteraction()
     @FocusState private var playbackFocused: Bool
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            configurationBar
-            meterActions
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    if showLibrary { librarySection }
-                    if showTransport { VStack(spacing: 8) {
-                        Slider(value: Binding(get: { interaction.scrubbing ? interaction.position : player.elapsed }, set: { interaction.position = $0 }), in: 0...max(1, player.duration), onEditingChanged: { editing in
-                            if editing { interaction.position = player.elapsed; interaction.scrubbing = true }
-                            else { interaction.scrubbing = false; player.seek(to: interaction.position) }
-                        }).disabled(player.duration <= 0)
-                            .accessibilityLabel("播放进度")
-                        HStack {
-                            Text(time(player.elapsed)).monospacedDigit()
-                            Spacer()
-                            Button(player.playing ? (player.paused ? "继续" : "暂停") : "播放", systemImage: player.playing && !player.paused ? "pause.fill" : "play.fill") {
-                                if player.playing { player.pause() } else { player.play() }
-                            }.disabled(player.file == nil)
-                            Button("停止", systemImage: "stop.fill", action: player.stop).disabled(!player.playing)
-                            Spacer()
-                            Text(player.duration > 0 ? time(player.duration) : "--:--").monospacedDigit()
-                        }
-                        HStack(spacing: 8) {
-                            if player.isDecoding {
-                                ProgressView().controlSize(.small)
-                                Text("解码中 \(Int(player.decodeProgress * 100))%")
-                                    .monospacedDigit()
-                            }
-                            Text(player.status).lineLimit(2).textSelection(.enabled)
-                        }.font(.footnote).foregroundStyle(.secondary)
-                    } }
-                    monitor
-                    Text("当前系统设备立体声折叠监听 · M 静音 / S 独奏（可多选，静音优先）· 电平：折叠前的输入峰值 dBFS")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }.padding(4)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                monitor
+                Text("当前系统设备立体声折叠监听 · M 静音 / S 独奏（可多选，静音优先）· 电平：折叠前的输入峰值 dBFS")
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .center)
             }
         }
         .focusable()
@@ -62,108 +31,89 @@ struct PlaybackView: View {
 
     private var configurationBar: some View {
         HStack(spacing: 10) {
-            Picker("引擎", selection: $player.decoder) {
-                Text("Dolby Reference Player").tag(RenderEngine.dolbyReferencePlayer)
-                Text("Cavernize").tag(RenderEngine.cavernRenderer)
-            }
-            .pickerStyle(.menu)
-            .frame(width: 220, alignment: .leading)
-            .help("Dolby Reference Player / Cavernize")
-            .disabled(player.playing)
-            Picker("布局", selection: $player.layout) {
-                ForEach(RenderLayout.supported) { Text($0.name).tag($0) }
-            }
-            .frame(width: 180)
-            .disabled(player.playing)
-            Button { layoutHelpPresented.toggle() } label: {
-                Image(systemName: "questionmark.circle")
-                    .font(.body)
-                    .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .help("什么是声道布局？")
-            .accessibilityLabel("什么是声道布局？")
-            .popover(isPresented: $layoutHelpPresented) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("什么是声道布局？").font(.headline)
-                    Text("声道布局决定 Atmos 解码后的扬声器声道数量与位置。数字依次表示平面声道、低频声道和高度声道。")
-                    Text("例如 9.1.6 表示 9 个平面声道、1 个低频声道和 6 个高度声道；5.1 表示 5 个平面声道和 1 个低频声道。")
-                    Text("电平表按所选布局显示，当前系统设备使用立体声折叠监听。")
-                        .foregroundStyle(.secondary)
+            HStack(spacing: 6) {
+                Text("渲染引擎").fixedSize()
+                Picker("渲染引擎", selection: $player.decoder) {
+                    Text("Dolby Reference Player").tag(RenderEngine.dolbyReferencePlayer)
+                    Text("Cavernize").tag(RenderEngine.cavernRenderer)
                 }
-                .font(.callout)
-                .padding(18)
-                .frame(width: 320)
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(width: 165)
+                .help("Dolby Reference Player / Cavernize")
+                .disabled(player.playing)
             }
-            Spacer(minLength: 0)
-        }
-    }
-
-    private var meterActions: some View {
-        HStack(spacing: 10) {
-            Spacer()
+            .fixedSize(horizontal: true, vertical: false)
+            HStack(spacing: 5) {
+                Text("扬声器布局").fixedSize()
+                Picker("扬声器布局", selection: $player.layout) {
+                    ForEach(RenderLayout.supported) { Text($0.name).tag($0) }
+                }
+                .labelsHidden()
+                .frame(width: 68)
+                .disabled(player.playing)
+                layoutHelpButton
+            }
+            .fixedSize(horizontal: true, vertical: false)
             Button("去导出", systemImage: "square.and.arrow.up") {
                 if let file = player.file { exportCurrentFile(file) }
             }
             .disabled(player.file == nil)
+            Spacer(minLength: 8)
             Button("清除过载", action: player.clearAlarms)
             Button("清除峰值", action: player.clearPeaks)
         }
-        .padding(.horizontal, 4)
+        .font(.callout)
+        .controlSize(.small)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
-    private var librarySection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("歌曲列表").font(.headline)
-                Spacer()
-            }
-            if player.files.isEmpty {
-                Button(action: player.chooseFile) {
-                    Label("点击或拖入音频文件与文件夹", systemImage: "plus.circle")
-                        .frame(maxWidth: .infinity, minHeight: 100)
-                }.buttonStyle(.plain)
-            }
-            ScrollView {
-                LazyVStack(spacing: 4) {
-                    ForEach(player.files, id: \.self) { url in
-                        HStack {
-                            Button { player.select(url) } label: {
-                                HStack {
-                                    if let image = player.artwork[url] { Image(nsImage: image).resizable().scaledToFill() }
-                                    else { Image(systemName: "music.note") }
-                                    Text(url.lastPathComponent).lineLimit(1)
-                                    Spacer()
-                                }.padding(10)
-                            }.buttonStyle(.plain)
-                            Button { player.remove(url) } label: { Image(systemName: "trash").frame(width: 30, height: 30) }
-                                .buttonStyle(.plain).foregroundStyle(.secondary)
-                        }
-                        .background(player.file == url ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
-                    }
-                }
-            }.frame(maxHeight: 115)
+    private var layoutHelpButton: some View {
+        Button { layoutHelpPresented.toggle() } label: {
+            Image(systemName: "questionmark.circle")
+                .frame(width: 24, height: 28)
+                .contentShape(Rectangle())
         }
-        .padding(12)
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.secondary.opacity(0.5), style: StrokeStyle(lineWidth: 1.5, dash: [7, 5])))
-        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
-            for provider in providers {
-                _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                    if let url { Task { @MainActor in player.addFiles([url]) } }
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+        .help("什么是声道布局？")
+        .accessibilityLabel("什么是声道布局？")
+        .popover(isPresented: $layoutHelpPresented) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("什么是声道布局？").font(.headline)
+                Text("声道布局决定 Atmos 解码后的扬声器声道数量与位置。数字依次表示平面声道、低频声道和高度声道。")
+                Text("例如 9.1.6 表示 9 个平面声道、1 个低频声道和 6 个高度声道；5.1 表示 5 个平面声道和 1 个低频声道。")
+                Text("电平表按所选布局显示，当前系统设备使用立体声折叠监听。")
+                    .foregroundStyle(.secondary)
+                Button("查看各个扬声器布局长什么样？") {
+                    layoutHelpPresented = false
+                    showLayoutGuide()
                 }
+                .buttonStyle(.plain)
+                .foregroundStyle(.blue)
             }
-            return !providers.isEmpty
+            .font(.callout)
+            .padding(18)
+            .frame(width: 320)
         }
     }
-    private func time(_ seconds: Double) -> String {
-        let value = seconds.isFinite ? max(0, Int(seconds)) : 0
-        return String(format: "%02d:%02d", value / 60, value % 60)
-    }
+
+    private var surfaceWidth: CGFloat { max(740, CGFloat(player.names.count) * 38 + 176) }
+
     private var monitor: some View {
         GeometryReader { viewport in
-        ScrollView(.horizontal, showsIndicators: false) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                VStack(spacing: 14) {
+                    configurationBar.frame(width: surfaceWidth)
+                    meterSurface
+                }
+                .frame(minWidth: viewport.size.width, alignment: .center)
+            }
+        }
+        .frame(height: meterHeight + 230)
+    }
+
+    private var meterSurface: some View {
             HStack(alignment: .top, spacing: 4) {
                     VStack(spacing: 6) {
                         Text("dBFS").font(.caption2).frame(height: 10)
@@ -193,16 +143,13 @@ struct PlaybackView: View {
                         outputSelectionRow(soloMode: false)
                     }
                 }
+                .frame(width: surfaceWidth - 36, alignment: .center)
                 .padding(.vertical, 20)
                 .padding(.horizontal, 18)
                 // Keep the border on the content-sized surface so it reaches past the
                 // final output channel instead of ending at the scroll viewport.
                 .background(Color(nsColor: .controlBackgroundColor).opacity(0.82), in: RoundedRectangle(cornerRadius: 16))
                 .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.primary.opacity(0.22), lineWidth: 1))
-                .frame(minWidth: viewport.size.width, alignment: .center)
-        }
-        }
-        .frame(height: meterHeight + 150)
     }
     private func channel(_ index: Int, _ name: String) -> some View {
         let peak = player.levels.indices.contains(index) ? player.levels[index] : 0
@@ -299,8 +246,6 @@ struct PlaybackView: View {
 
 @MainActor
 private final class PlaybackInteraction: ObservableObject {
-    @Published var scrubbing = false
-    @Published var position = 0.0
     var dragEnabled: Bool?
     var visited: Set<Int> = []
 }

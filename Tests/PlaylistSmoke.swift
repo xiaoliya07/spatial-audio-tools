@@ -39,6 +39,12 @@ struct PlaylistSmoke {
         let source = URL(fileURLWithPath: CommandLine.arguments[1])
         let duplicate = URL(fileURLWithPath: CommandLine.arguments[2])
         let player = PlaybackModel()
+        for detent in PlaybackSliderValues.volumeDetents {
+            try check(PlaybackSliderValues.snappedVolume(detent + 0.04) == detent, "Volume should snap just above \(detent)")
+            try check(PlaybackSliderValues.snappedVolume(detent - 0.04) == detent, "Volume should snap just below \(detent)")
+        }
+        try check(PlaybackSliderValues.snappedVolume(1.5) == 1.5, "Volume must remain continuous between detents")
+        try check(PlaybackSliderValues.snappedVolume(.nan) == 1, "Invalid slider value must recover")
         try check(player.volume == 1, "Default volume must be 100%")
         player.volume = 4
         try check(player.volume == 4, "400% gain is unavailable")
