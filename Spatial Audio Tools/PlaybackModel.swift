@@ -63,6 +63,8 @@ private final class PlaybackPCM: @unchecked Sendable {
 final class PlaybackModel: ObservableObject {
     var onFilesAdded: (([URL]) -> Void)?
     @Published var artwork: [URL: NSImage] = [:]
+    @Published private(set) var metadata: [URL: PlaybackTrackMetadata] = [:]
+    @Published private(set) var isImporting = false
     @Published var seeking = false
     @Published var outputLevels: [Float] = [0, 0]
     @Published var volume = 1.0 {
@@ -91,6 +93,9 @@ final class PlaybackModel: ObservableObject {
     private var timer: Timer?
     private var generation = UUID()
     private var sampleRate = 48_000.0
+    private var importsInFlight = 0
+    private var metadataRequests: [URL: UUID] = [:]
+    private var playlistGeneration = UUID()
     var names: [String] { layout.channelOrder.components(separatedBy: ", ") }
 
     func chooseFile() {
@@ -103,7 +108,11 @@ final class PlaybackModel: ObservableObject {
     }
 
     func addFiles(_ urls: [URL]) {
+        let importGeneration = playlistGeneration
+        importsInFlight += 1
+        isImporting = true
         Task {
+            defer { importsInFlight -= 1; isImporting = importsInFlight > 0 }
             let candidates = await Task.detached {
                 var found: [URL] = []
                 let extensions: Set<String> = ["m4a", "mp4", "mov", "eac3", "ec3", "ac3", "wav", "flac", "aiff", "mp3"]
@@ -112,26 +121,54 @@ final class PlaybackModel: ObservableObject {
                         if let items = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) {
                             while let item = items.nextObject() as? URL { if extensions.contains(item.pathExtension.lowercased()) { found.append(item) } }
                         }
-                    } else { found.append(url) }
+                    } else if FileManager.default.fileExists(atPath: url.path), extensions.contains(url.pathExtension.lowercased()) {
+                        found.append(url)
+                    }
                 }
                 return found.sorted { $0.path < $1.path }
             }.value
-            let added = candidates.filter { !files.contains($0) }
+            guard playlistGeneration == importGeneration else { return }
+            var known = Set(files.map(\.standardizedFileURL))
+            let added = candidates.map(\.standardizedFileURL).filter { known.insert($0).inserted }
             files.append(contentsOf: added)
             onFilesAdded?(added)
             if !playing, let first = added.first { select(first) }
-            for url in added {
-                if let data = await ConversionModel.audioArtwork(for: url), let image = NSImage(data: data) {
-                    artwork[url] = image
+            let requests = added.map { url in
+                let id = UUID()
+                metadataRequests[url] = id
+                return (url, id)
+            }
+            await withTaskGroup(of: (URL, UUID, PlaybackTrackMetadata).self) { group in
+                var next = 0
+                for _ in 0..<min(4, requests.count) {
+                    let (url, id) = requests[next]; next += 1
+                    group.addTask { (url, id, await PlaybackMetadataReader.read(url)) }
+                }
+                while let (url, id, info) = await group.next() {
+                    if metadataRequests[url] == id, files.contains(url) {
+                        metadata[url] = info
+                        metadataRequests[url] = nil
+                        if let data = info.artworkData { artwork[url] = NSImage(data: data) }
+                        if file == url { duration = info.duration }
+                    }
+                    if next < requests.count {
+                        let (url, id) = requests[next]; next += 1
+                        group.addTask { (url, id, await PlaybackMetadataReader.read(url)) }
+                    }
                 }
             }
         }
     }
 
-    func select(_ url: URL) {
+    func select(_ url: URL, autoplay: Bool = true, initiallyPaused: Bool = false) {
         stop(); file = url; elapsed = 0; duration = 0; muted = []; solo = []
         let selectionID = generation
         status = "已导入：\(url.lastPathComponent)"
+        if let info = metadata[url] {
+            duration = info.duration
+            if autoplay { play(initiallyPaused: initiallyPaused) }
+            return
+        }
         Task {
             let seconds = await Task.detached {
                 let probe = Process(), pipe = Pipe()
@@ -147,25 +184,48 @@ final class PlaybackModel: ObservableObject {
             }.value
             guard file == url, generation == selectionID else { return }
             duration = seconds
-            play()
+            if autoplay { play(initiallyPaused: initiallyPaused) }
         }
     }
 
     func remove(_ url: URL) {
         let wasCurrent = file == url
+        let wasPlaying = playing
+        let wasPaused = paused
+        let removedIndex = files.firstIndex(of: url) ?? 0
         if wasCurrent { stop() }
         files.removeAll { $0 == url }
         artwork[url] = nil
+        metadata[url] = nil
+        metadataRequests[url] = nil
         if wasCurrent {
             file = nil
             duration = 0
             elapsed = 0
-            if let next = files.first {
-                select(next)
+            if !files.isEmpty {
+                let next = files[min(removedIndex, files.count - 1)]
+                select(next, autoplay: wasPlaying, initiallyPaused: wasPaused)
             } else {
                 status = "导入歌曲，选择声床布局后播放。"
             }
         }
+    }
+
+    func clearPlaylist() {
+        playlistGeneration = UUID()
+        stop()
+        files = []
+        metadata = [:]
+        artwork = [:]
+        metadataRequests = [:]
+        file = nil
+        duration = 0
+        elapsed = 0
+        status = "导入歌曲，选择声床布局后播放。"
+    }
+
+    func title(for url: URL) -> String {
+        metadata[url]?.title ?? url.deletingPathExtension().lastPathComponent
     }
 
     func clearPeaks() { heldPeaks = Array(repeating: 0, count: layout.channels) }

@@ -12,6 +12,24 @@ struct ContentView: View {
 
     var body: some View {
         NavigationSplitView { sidebarContent } detail: { detailContent }
+            .inspector(isPresented: $navigation.playlistPresented) {
+                PlaybackPlaylistView(player: player, isPresented: $navigation.playlistPresented)
+                    .inspectorColumnWidth(min: 300, ideal: 340, max: 480)
+            }
+            .toolbar {
+                if navigation.page == "播放 Atmos" {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button {
+                            navigation.playlistPresented.toggle()
+                        } label: {
+                            Image(systemName: "sidebar.right")
+                        }
+                        .help("显示或隐藏播放列表")
+                        .accessibilityLabel("显示或隐藏播放列表")
+                        .keyboardShortcut("l", modifiers: [.command, .option])
+                    }
+                }
+            }
     }
 
     private var detailContent: some View {
@@ -29,7 +47,7 @@ struct ContentView: View {
         .padding(.vertical, 20)
         .padding(.horizontal, 10)
         .animation(.snappy(duration: 0.28), value: navigation.page)
-        .frame(minWidth: 1120, minHeight: 740)
+        .frame(minWidth: 800, minHeight: 740)
         .onAppear {
             player.onFilesAdded = { urls in model.addInputURLs(urls) }
             configurePage(navigation.page)
@@ -69,15 +87,7 @@ struct ContentView: View {
 
     private var playbackWorkspace: some View {
         VStack(spacing: 14) {
-            HStack(alignment: .top, spacing: 16) {
-                PlaybackView(player: player, exportCurrentFile: exportPlaybackFile, showLibrary: false, showTransport: false)
-                    .transition(.opacity.combined(with: .move(edge: .leading)))
-                if navigation.playlistPresented {
-                    playbackLibrary
-                        .frame(width: 280)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
-                }
-            }
+            PlaybackView(player: player, exportCurrentFile: exportPlaybackFile, showLibrary: false, showTransport: false)
             miniTransport
         }
     }
@@ -386,48 +396,6 @@ struct ContentView: View {
         }
     }
 
-    private var playbackLibrary: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("播放列表").font(.title2.weight(.semibold))
-                Spacer()
-                Button("清除", role: .destructive) {
-                    for url in player.files { player.remove(url) }
-                }.buttonStyle(.plain)
-            }.padding(14)
-            Divider()
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(player.files, id: \.self) { url in
-                        Button { player.select(url) } label: {
-                            HStack(spacing: 10) {
-                                if let image = player.artwork[url] {
-                                    Image(nsImage: image).resizable().scaledToFill()
-                                } else {
-                                    Image(systemName: "music.note")
-                                        .frame(width: 36, height: 36)
-                                        .background(.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
-                                }
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(url.deletingPathExtension().lastPathComponent).lineLimit(1)
-                                    Text(url.pathExtension.uppercased()).font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(10)
-                        }
-                        .buttonStyle(.plain)
-                        .background(player.file == url ? Color.accentColor.opacity(0.14) : .clear)
-                        Divider()
-                    }
-                }
-            }
-        }
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.secondary.opacity(0.22)))
-    }
-
     private var miniTransport: some View {
         HStack(spacing: 14) {
             Button { player.seek(to: max(0, player.elapsed - 10)) } label: { Image(systemName: "backward.fill") }
@@ -445,7 +413,7 @@ struct ContentView: View {
             if let file = player.file {
                 if let image = player.artwork[file] { Image(nsImage: image).resizable().scaledToFill().frame(width: 34, height: 34).clipShape(RoundedRectangle(cornerRadius: 6)) }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(file.deletingPathExtension().lastPathComponent).lineLimit(1)
+                    Text(player.title(for: file)).lineLimit(1)
                     Text(player.status).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             } else { Text("未选择歌曲").foregroundStyle(.secondary) }

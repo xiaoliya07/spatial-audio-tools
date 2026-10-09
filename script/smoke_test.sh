@@ -21,6 +21,7 @@ FFMPEG="$TEST_BUNDLE/Contents/Resources/OpenJOC/ffmpeg"
 xcrun swiftc -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
   "$PROJECT_ROOT/Spatial Audio Tools/ConversionModel.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/PlaybackModel.swift" \
+  "$PROJECT_ROOT/Spatial Audio Tools/PlaybackTrackMetadata.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/OutputLog.swift" \
   "$PROJECT_ROOT/Tests/CoreSmoke.swift" -o "$TEST_BUNDLE/Contents/MacOS/Smoke"
 "$TEST_BUNDLE/Contents/MacOS/Smoke" "$TEST_DIR/真实 Atmos sample.m4a" "$TEST_DIR/outputs" "$TEST_DIR/rejected.wav"

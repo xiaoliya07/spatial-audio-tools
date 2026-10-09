@@ -10,6 +10,7 @@
 ./script/build_and_run.sh
 ./script/build_and_run.sh --verify
 ./script/smoke_test.sh "/path/to/Atmos.m4a"
+./script/playlist_test.sh
 python3 script/verify_runtime.py
 ```
 
@@ -17,7 +18,8 @@ python3 script/verify_runtime.py
 
 ## 移植范围
 
-- 播放 Atmos、渲染 Atmos、重构 ADM、渲染 ADM，保留原页逻辑。
+- 播放 Atmos、渲染 Atmos、重构 ADM、渲染 ADM，保留原处理逻辑。
+- 播放列表采用原生右侧 inspector，可展开、收起和调整宽度；支持点击添加或拖入文件/文件夹，显示嵌入的标题、歌手、封面和时长，右侧删除按钮仅移除队列条目。
 - Dolby Reference Player、Cavernize、OpenJOC，保留原引擎限制和选项。
 - 原扬声器布局，包括 5.1、7.1.4、9.1.6 和 OpenJOC 22.2。
 - 流式多声道 PCM 解码、真实输入声道电平、M/S 控制、系统设备立体声折叠监听。
@@ -28,7 +30,7 @@ python3 script/verify_runtime.py
 
 `EngineSources/` 保存原 CavernRenderer、Dolby helper、Cavern 源码及 OpenJOC 补丁说明。`script/rebuild_engines.sh` 可使用 .NET NativeAOT SDK 重建 CavernRenderer 和 clang 重建 helper，结果放在 `build/engines/`，不自动覆盖已验证运行资源。OpenJOC 和 Dolby 专有核心沿用原项目分发版本及其许可证。
 
-Xcode 适配仅包含显式 Combine 导入、应用入口命名、资源打包及与原项目一致的 Swift 6 / macOS 14 编译设置。Swift 6 的音频回调改为在 nonisolated 工厂中创建，避免 Core Audio 线程触发 MainActor 断言。应用沿用原项目的非沙盒进程模型，以访问用户文件和启动嵌入的解码引擎。
+Xcode 适配包含显式 Combine 导入、应用入口命名、资源打包及与原项目一致的 Swift 6 / macOS 14 编译设置。播放列表按用户要求使用原生侧栏和异步元数据缓存；清空/移除会使未完成读取失效，删除当前曲目时保留暂停状态。Swift 6 的音频回调改为在 nonisolated 工厂中创建，避免 Core Audio 线程触发 MainActor 断言。应用图标由 Resources/eac3decoder.icon 经 Xcode 原生编译，启动时显式加载编译后的 icns 作为 Dock 兼容图标，避免通用图标缓存。应用沿用原项目的非沙盒进程模型，以访问用户文件和启动嵌入的解码引擎。
 
 ## 验证与回滚
 

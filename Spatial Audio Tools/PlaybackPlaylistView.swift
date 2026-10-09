@@ -1,0 +1,142 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct PlaybackPlaylistView: View {
+    @ObservedObject var player: PlaybackModel
+    @Binding var isPresented: Bool
+    @State private var dropTargeted = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Text("播放列表").font(.headline)
+                Text("\(player.files.count)").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button(action: player.chooseFile) { Image(systemName: "plus") }
+                    .help("添加音频文件或文件夹")
+                    .accessibilityLabel("添加到播放列表")
+                Button { isPresented = false } label: { Image(systemName: "sidebar.right") }
+                    .help("隐藏播放列表")
+                    .accessibilityLabel("隐藏播放列表")
+            }
+            .buttonStyle(.borderless)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+
+            Divider()
+            if player.files.isEmpty {
+                Button(action: player.chooseFile) {
+                    VStack(spacing: 12) {
+                        Image(systemName: "music.note.list").font(.system(size: 30)).foregroundStyle(.secondary)
+                        Text("点击添加或拖入音频").font(.headline)
+                        Text("支持音频文件与文件夹").font(.caption).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("点击添加或拖入音频")
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(player.files, id: \.self) { url in
+                            PlaybackPlaylistRow(player: player, url: url)
+                        }
+                    }
+                    .padding(8)
+                }
+                HStack {
+                    Text("点击曲目播放 · 拖入文件添加")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("清空队列", action: player.clearPlaylist)
+                        .buttonStyle(.borderless).font(.caption)
+                        .help("仅移除队列条目，保留源文件")
+                }
+                .padding(12)
+            }
+            if player.isImporting {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在读取曲目信息…").font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(.bottom, 12)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay {
+            if dropTargeted {
+                Rectangle().fill(Color.accentColor.opacity(0.1))
+                    .overlay(Rectangle().strokeBorder(Color.accentColor, lineWidth: 2))
+                    .allowsHitTesting(false)
+            }
+        }
+        .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
+            guard !providers.isEmpty else { return false }
+            Task { @MainActor in
+                var urls: [URL] = []
+                for provider in providers {
+                    if let url = await droppedURL(from: provider) { urls.append(url) }
+                }
+                player.addFiles(urls)
+            }
+            return true
+        }
+    }
+
+    private func droppedURL(from provider: NSItemProvider) async -> URL? {
+        await withCheckedContinuation { continuation in
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                continuation.resume(returning: url)
+            }
+        }
+    }
+}
+
+private struct PlaybackPlaylistRow: View {
+    @ObservedObject var player: PlaybackModel
+    let url: URL
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button { player.select(url) } label: {
+                HStack(spacing: 10) {
+                    Group {
+                        if let image = player.artwork[url] {
+                            Image(nsImage: image).resizable().scaledToFill()
+                        } else {
+                            ZStack {
+                                Color.secondary.opacity(0.1)
+                                Image(systemName: "music.note").foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .frame(width: 44, height: 44)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .accessibilityLabel("专辑封面")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(player.title(for: url)).font(.body.weight(.medium)).lineLimit(1)
+                        let info = player.metadata[url]
+                        Text(info.map { $0.album.isEmpty ? $0.artist : "\($0.artist) · \($0.album)" } ?? "正在读取…")
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    Text(player.metadata[url]?.durationText ?? "--:--")
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(player.metadata[url].map { "\($0.title) · \($0.artist)\($0.album.isEmpty ? "" : " · \($0.album)")" } ?? url.lastPathComponent)
+            Button { player.remove(url) } label: {
+                Image(systemName: "trash").foregroundStyle(.secondary)
+                    .frame(width: 24, height: 36)
+            }
+            .buttonStyle(.borderless)
+            .help("从播放列表移除，保留源文件")
+            .accessibilityLabel("从播放列表移除 \(player.title(for: url))")
+        }
+        .padding(8)
+        .background(player.file == url ? Color.accentColor.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 8))
+    }
+}

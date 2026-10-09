@@ -9,6 +9,15 @@ import SwiftUI
 import AppKit
 
 final class DecoderAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // Use the compiled Icon Composer fallback when Launch Services supplies
+        // a cached generic icon (for example after launching an Xcode build).
+        if let url = Bundle.main.url(forResource: "eac3decoder", withExtension: "icns"),
+           let image = NSImage(contentsOf: url) {
+            NSApp.applicationIconImage = image
+        }
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
     }
