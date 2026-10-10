@@ -30,12 +30,12 @@ struct SpeakerLayoutGuideView: View {
                     })
                     .overlay(alignment: .topLeading) {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("4 × 4 网格 · 400 × 400 × 100").font(.headline)
-                            Text("拖动旋转视角，双指或滚轮缩放").font(.caption).foregroundStyle(.secondary)
+                            Text("4 × 4 × 2 空间网格").font(.headline)
+                            Text("长 400 · 宽 400 · 高 200，拖动旋转视角").font(.caption).foregroundStyle(.secondary)
                         }
                         .padding(14)
                     }
-                Text("X：左 −100 · 右 +100     Y：后 −100 · 前 +100     Z：底 0 · 顶 100")
+                Text("X：左 −100 · 右 +100     Y：后 −100 · 前 +100     Z：底 0 · 顶 200")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
                     .padding(10)
@@ -74,7 +74,9 @@ private struct SpeakerLayoutScene: View {
     var body: some View {
         Canvas { context, size in
             let center = CGPoint(x: size.width / 2, y: size.height / 2 + 24)
-            let scale = min(size.width, size.height) * 0.00225 * zoom
+            // Orthographic projection keeps all four vertical edges parallel and
+            // prevents the near side from becoming disproportionately large.
+            let scale = min(size.width, size.height) * 0.0018 * zoom
             let grid: [Double] = [-100, -33.333, 33.333, 100]
             let lineColor = Color.accentColor.opacity(0.55)
             var floor = Path()
@@ -83,29 +85,10 @@ private struct SpeakerLayoutScene: View {
             context.stroke(floor, with: .color(lineColor), lineWidth: 1)
             let corners = [Point3(-100, -100, 0), Point3(100, -100, 0), Point3(100, 100, 0), Point3(-100, 100, 0)]
             var box = Path()
-            for index in corners.indices { addLine(&box, project(corners[index], center, scale), project(Point3(corners[index].x, corners[index].y, 100), center, scale)) }
-            for index in corners.indices { addLine(&box, project(Point3(corners[index].x, corners[index].y, 100), center, scale), project(Point3(corners[(index + 1) % corners.count].x, corners[(index + 1) % corners.count].y, 100), center, scale)) }
+            for index in corners.indices { addLine(&box, project(corners[index], center, scale), project(Point3(corners[index].x, corners[index].y, 200), center, scale)) }
+            for index in corners.indices { addLine(&box, project(Point3(corners[index].x, corners[index].y, 200), center, scale), project(Point3(corners[(index + 1) % corners.count].x, corners[(index + 1) % corners.count].y, 200), center, scale)) }
             context.stroke(box, with: .color(lineColor), lineWidth: 1.4)
-            drawPerson(in: &context, center: center, scale: scale)
         }
-    }
-
-    private func drawPerson(in context: inout GraphicsContext, center: CGPoint, scale: CGFloat) {
-        let base = project(Point3(0, 0, 0), center, scale)
-        let shoulder = project(Point3(0, 0, 37), center, scale)
-        let head = project(Point3(0, 0, 72), center, scale)
-        let radius = max(8, scale * 15)
-        var torso = Path()
-        torso.move(to: CGPoint(x: shoulder.x - scale * 19, y: shoulder.y))
-        torso.addQuadCurve(to: CGPoint(x: base.x - scale * 12, y: base.y), control: CGPoint(x: base.x - scale * 23, y: base.y - scale * 18))
-        torso.addLine(to: CGPoint(x: base.x + scale * 12, y: base.y))
-        torso.addQuadCurve(to: CGPoint(x: shoulder.x + scale * 19, y: shoulder.y), control: CGPoint(x: base.x + scale * 23, y: base.y - scale * 18))
-        torso.closeSubpath()
-        context.fill(torso, with: .color(Color.cyan.opacity(0.58)))
-        context.stroke(torso, with: .color(Color.cyan.opacity(0.95)), lineWidth: 1.5)
-        let headPath = Path(ellipseIn: CGRect(x: head.x - radius, y: head.y - radius, width: radius * 2, height: radius * 2))
-        context.fill(headPath, with: .color(Color.cyan.opacity(0.7)))
-        context.stroke(headPath, with: .color(Color.cyan.opacity(0.95)), lineWidth: 1.5)
     }
 
     private func project(_ point: Point3, _ center: CGPoint, _ scale: CGFloat) -> CGPoint {
@@ -114,9 +97,7 @@ private struct SpeakerLayoutScene: View {
         let depth = point.x * sy + point.y * cy
         let cp = cos(pitch), sp = sin(pitch)
         let vertical = point.z * cp - depth * sp
-        let depthAdjusted = point.z * sp + depth * cp
-        let perspective = 1 / max(0.58, 1 + depthAdjusted / 700)
-        return CGPoint(x: center.x + x * scale * perspective, y: center.y - vertical * scale * perspective)
+        return CGPoint(x: center.x + x * scale, y: center.y - vertical * scale)
     }
 
     private func addLine(_ path: inout Path, _ a: CGPoint, _ b: CGPoint) {
