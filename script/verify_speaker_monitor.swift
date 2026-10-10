@@ -36,19 +36,21 @@ struct VerifySpeakerMonitor {
         precondition(root.childNode(withName: "LFE", recursively: true) == nil)
 
         view.updateSpeakers(full)
-        view.yaw = 125 * .pi / 180
-        view.pitch = 20 * .pi / 180
-        view.updateCamera()
-        precondition(SpeakerMonitorViewpoint.degrees(for: view.yaw) == 125)
-        precondition(view.pointOfView!.position.x < 0 && view.pointOfView!.position.z > 0,
-                     "125° must observe the room from the front-left")
         let pairs = [("L", "R"), ("Ls", "Rs"), ("Lrs", "Rrs"),
                      ("Lw", "Rw"), ("Ltf", "Rtf"), ("Ltr", "Rtr")]
-        for (left, right) in pairs {
-            let l = view.projectPoint(root.childNode(withName: left, recursively: false)!.position)
-            let r = view.projectPoint(root.childNode(withName: right, recursively: false)!.position)
-            precondition(l.x < r.x, "Reversed screen positions at 125°/20°: \(left), \(right)")
+        for (yaw, pitch) in [(0.0, 0.0), (0.0, 20 * .pi / 180),
+                             (SpeakerMonitorViewpoint.angleYaw, SpeakerMonitorViewpoint.anglePitch)] {
+            view.yaw = yaw
+            view.pitch = pitch
+            view.updateCamera()
+            precondition(view.pointOfView!.position.z > 0, "Front viewpoints must face the room front")
+            for (left, right) in pairs {
+                let l = view.projectPoint(root.childNode(withName: left, recursively: false)!.position)
+                let r = view.projectPoint(root.childNode(withName: right, recursively: false)!.position)
+                precondition(l.x < r.x, "Reversed front screen positions: \(left), \(right)")
+            }
         }
+        precondition(SpeakerMonitorViewpoint.degrees(for: SpeakerMonitorViewpoint.frontYaw) == 0)
         // The user explicitly places Ltm at +100 and Rtm at -100.
         let ltm = view.projectPoint(root.childNode(withName: "Ltm", recursively: false)!.position)
         let rtm = view.projectPoint(root.childNode(withName: "Rtm", recursively: false)!.position)
@@ -62,6 +64,31 @@ struct VerifySpeakerMonitor {
             view.updateCamera()
             precondition(Double(view.pointOfView!.simdPosition[axis]) * sign > 0)
         }
+
+        let start = SpeakerMonitorViewpoint.Orbit(yaw: SpeakerMonitorViewpoint.angleYaw,
+                                                  pitch: SpeakerMonitorViewpoint.anglePitch, zoom: 1)
+        let target = SpeakerMonitorViewpoint.Orbit(yaw: 0, pitch: 0, zoom: 1)
+        var previousYaw = start.yaw
+        var orbitRadius: Float?
+        for frame in 0...60 {
+            let orbit = SpeakerMonitorViewpoint.interpolate(from: start, to: target, progress: Double(frame) / 60)
+            precondition(orbit.yaw >= previousYaw - 1e-10 && orbit.yaw <= 1e-10)
+            previousYaw = orbit.yaw
+            view.yaw = orbit.yaw
+            view.pitch = orbit.pitch
+            view.zoom = orbit.zoom
+            view.updateCamera()
+            let radius = simd_length(view.pointOfView!.simdPosition - SIMD3(0, 1.25, 0))
+            if let orbitRadius { precondition(abs(radius - orbitRadius) < 0.0001, "Camera must follow a drag arc") }
+            else { orbitRadius = radius }
+            if frame == 30 {
+                precondition(orbit.yaw > start.yaw && orbit.yaw < target.yaw, "Midpoint must not jump to the target")
+            }
+        }
+        let acrossZero = SpeakerMonitorViewpoint.interpolate(
+            from: .init(yaw: 350 * .pi / 180, pitch: 0, zoom: 1),
+            to: .init(yaw: 10 * .pi / 180, pitch: 0, zoom: 1), progress: 0.5)
+        precondition(abs(acrossZero.yaw - 2 * .pi) < 0.0001, "Use the short arc across 0°, not a full revolution")
 
         var combinations = 0
         for ground in [1, 2, 3, 5, 7, 9] {
@@ -83,6 +110,6 @@ struct VerifySpeakerMonitor {
                 }
             }
         }
-        print("PASS: 15 coordinates, LFE absent, 125°/20° screen positions, camera presets, \(combinations) layouts and visibility")
+        print("PASS: 15 coordinates, 0° front L/R, presets, 61 animation frames on the orbit, short-arc wrap, \(combinations) layouts")
     }
 }

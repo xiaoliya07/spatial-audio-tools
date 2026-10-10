@@ -6,6 +6,8 @@ struct SpeakerLayoutGuideView: View {
     @State private var pitch = SpeakerMonitorViewpoint.anglePitch
     @State private var zoom = 1.0
     @State private var speakers = SpeakerMonitorLayout()
+    @State private var viewTransition: Task<Void, Never>?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -30,20 +32,20 @@ struct SpeakerLayoutGuideView: View {
             }
         }
         .padding(.vertical, 4)
+        .onDisappear { stopViewTransition() }
     }
 
     private var monitor: some View {
         VStack(spacing: 12) {
             SpeakerRoomSceneView(yaw: yaw, pitch: pitch, zoom: zoom, speakers: speakers, onRotate: { dx, dy in
-                yaw -= dx * 0.008
-                pitch = boundedPitch(pitch + dy * 0.006)
-            }, onZoom: { factor in zoom = boundedZoom(zoom * factor) })
+                rotate(dx: dx, dy: dy)
+            }, onZoom: { factor in setZoom(zoom * factor) }, onInteractionBegan: stopViewTransition)
                 .contentShape(Rectangle())
                 .focusable()
-                .onKeyPress(.leftArrow) { yaw += 0.1; return .handled }
-                .onKeyPress(.rightArrow) { yaw -= 0.1; return .handled }
-                .onKeyPress(.upArrow) { pitch = boundedPitch(pitch - 0.1); return .handled }
-                .onKeyPress(.downArrow) { pitch = boundedPitch(pitch + 0.1); return .handled }
+                .onKeyPress(.leftArrow) { rotate(dx: -12.5, dy: 0); return .handled }
+                .onKeyPress(.rightArrow) { rotate(dx: 12.5, dy: 0); return .handled }
+                .onKeyPress(.upArrow) { rotate(dx: 0, dy: -16.7); return .handled }
+                .onKeyPress(.downArrow) { rotate(dx: 0, dy: 16.7); return .handled }
 
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 12) {
@@ -78,11 +80,11 @@ struct SpeakerLayoutGuideView: View {
 
     private var zoomButtons: some View {
         HStack(spacing: 6) {
-            Button { zoom = boundedZoom(zoom / 1.15) } label: {
+            Button { setZoom(zoom / 1.15) } label: {
                 Image(systemName: "minus.magnifyingglass")
             }
             .accessibilityLabel("缩小模型")
-            Button { zoom = boundedZoom(zoom * 1.15) } label: {
+            Button { setZoom(zoom * 1.15) } label: {
                 Image(systemName: "plus.magnifyingglass")
             }
             .accessibilityLabel("放大模型")
@@ -108,10 +110,54 @@ struct SpeakerLayoutGuideView: View {
         min(.pi / 2 - 0.001, max(-.pi / 2 + 0.001, value))
     }
 
-    private func setView(yaw: Double, pitch: Double) {
-        self.yaw = yaw
-        self.pitch = pitch
-        zoom = 1
+    private func rotate(dx: Double, dy: Double) {
+        stopViewTransition()
+        yaw -= dx * 0.008
+        pitch = boundedPitch(pitch + dy * 0.006)
+    }
+
+    private func setZoom(_ value: Double) {
+        stopViewTransition()
+        zoom = boundedZoom(value)
+    }
+
+    private func stopViewTransition() {
+        viewTransition?.cancel()
+        viewTransition = nil
+    }
+
+    private func apply(_ orbit: SpeakerMonitorViewpoint.Orbit) {
+        yaw = orbit.yaw
+        pitch = orbit.pitch
+        zoom = orbit.zoom
+    }
+
+    private func setView(yaw targetYaw: Double, pitch targetPitch: Double) {
+        stopViewTransition()
+        let start = SpeakerMonitorViewpoint.Orbit(yaw: yaw, pitch: pitch, zoom: zoom)
+        let target = SpeakerMonitorViewpoint.Orbit(yaw: targetYaw, pitch: targetPitch, zoom: 1)
+        if reduceMotion {
+            apply(target)
+            return
+        }
+        let yawDelta = atan2(sin(targetYaw - yaw), cos(targetYaw - yaw))
+        let distance = hypot(yawDelta, targetPitch - pitch)
+        let duration = min(0.65, 0.32 + distance / .pi * 0.33)
+        // Updating orbit state each frame uses the same spherical path as manual dragging.
+        // A replacement transition starts from the most recently displayed frame.
+        viewTransition = Task { @MainActor in
+            let started = ProcessInfo.processInfo.systemUptime
+            while !Task.isCancelled {
+                let progress = min(1, (ProcessInfo.processInfo.systemUptime - started) / duration)
+                apply(SpeakerMonitorViewpoint.interpolate(from: start, to: target, progress: progress))
+                if progress >= 1 {
+                    viewTransition = nil
+                    return
+                }
+                do { try await Task.sleep(for: .milliseconds(16)) }
+                catch { return }
+            }
+        }
     }
 
 }

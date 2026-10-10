@@ -1,17 +1,32 @@
 import Foundation
 
-/// Monitor azimuth: rear 0°, left 90°, front 180°, right 270°.
-/// SceneKit's orbit begins at the front, so the conversion happens only at the camera.
+/// Monitor azimuth: front 0°, right 90°, rear 180°, left 270°.
 enum SpeakerMonitorViewpoint {
-    static let angleYaw = 125.0 * .pi / 180
+    static let angleYaw = -55.0 * .pi / 180
     static let anglePitch = 20.0 * .pi / 180
-    static let frontYaw = Double.pi
-    static let rearYaw = 0.0
-    static let leftYaw = Double.pi / 2
-    static let rightYaw = 3 * Double.pi / 2
+    static let frontYaw = 0.0
+    static let rearYaw = Double.pi
+    static let leftYaw = -Double.pi / 2
+    static let rightYaw = Double.pi / 2
+
+    struct Orbit {
+        var yaw: Double
+        var pitch: Double
+        var zoom: Double
+    }
 
     static func cameraYaw(for horizontalAngle: Double) -> Double {
-        horizontalAngle - .pi
+        horizontalAngle
+    }
+
+    /// Interpolate orbit angles, not camera positions, to stay on the drag orbit.
+    static func interpolate(from start: Orbit, to target: Orbit, progress: Double) -> Orbit {
+        let t = min(1, max(0, progress))
+        let eased = t * t * (3 - 2 * t)
+        let yawDelta = atan2(sin(target.yaw - start.yaw), cos(target.yaw - start.yaw))
+        return Orbit(yaw: start.yaw + yawDelta * eased,
+                     pitch: start.pitch + (target.pitch - start.pitch) * eased,
+                     zoom: start.zoom + (target.zoom - start.zoom) * eased)
     }
 
     static func degrees(for horizontalAngle: Double) -> Int {

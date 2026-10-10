@@ -11,6 +11,7 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
     let speakers: SpeakerMonitorLayout
     var onRotate: (Double, Double) -> Void
     var onZoom: (Double) -> Void
+    var onInteractionBegan: () -> Void
 
     func makeNSView(context: Context) -> SpeakerRoomSceneCanvas {
         SpeakerRoomSceneCanvas(frame: .zero)
@@ -22,6 +23,7 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
         view.zoom = zoom
         view.onRotate = onRotate
         view.onZoom = onZoom
+        view.onInteractionBegan = onInteractionBegan
         view.updateSpeakers(speakers)
         view.updateCamera()
     }
@@ -33,6 +35,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
     var zoom = 1.0
     var onRotate: ((Double, Double) -> Void)?
     var onZoom: ((Double) -> Void)?
+    var onInteractionBegan: (() -> Void)?
     private var dragPosition: NSPoint?
     private let cameraNode = SCNNode()
     private let roomHeight = SpeakerRoomGeometry.height
@@ -67,6 +70,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
     override var acceptsFirstResponder: Bool { true }
 
     override func mouseDown(with event: NSEvent) {
+        onInteractionBegan?()
         window?.makeFirstResponder(self)
         dragPosition = convert(event.locationInWindow, from: nil)
     }
@@ -81,11 +85,18 @@ final class SpeakerRoomSceneCanvas: SCNView {
 
     override func mouseUp(with event: NSEvent) { dragPosition = nil }
 
-    override func magnify(with event: NSEvent) { onZoom?(max(0.1, 1 + Double(event.magnification))) }
+    override func magnify(with event: NSEvent) {
+        onInteractionBegan?()
+        onZoom?(max(0.1, 1 + Double(event.magnification)))
+    }
 
-    override func scrollWheel(with event: NSEvent) { onZoom?(exp(Double(event.scrollingDeltaY) * 0.015)) }
+    override func scrollWheel(with event: NSEvent) {
+        onInteractionBegan?()
+        onZoom?(exp(Double(event.scrollingDeltaY) * 0.015))
+    }
 
     override func keyDown(with event: NSEvent) {
+        onInteractionBegan?()
         switch event.keyCode {
         case 123: onRotate?(-12.5, 0)
         case 124: onRotate?(12.5, 0)
