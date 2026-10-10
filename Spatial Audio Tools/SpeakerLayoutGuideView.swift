@@ -2,8 +2,8 @@ import SwiftUI
 
 struct SpeakerLayoutGuideView: View {
     var goBack: () -> Void
-    @State private var yaw = -0.62
-    @State private var pitch = 0.38
+    @State private var yaw = SpeakerMonitorViewpoint.angleYaw
+    @State private var pitch = SpeakerMonitorViewpoint.anglePitch
     @State private var zoom = 1.0
     @State private var speakers = SpeakerMonitorLayout()
 
@@ -15,7 +15,7 @@ struct SpeakerLayoutGuideView: View {
                 Text("3D 对象监视器").font(.title2.weight(.semibold))
                 Spacer()
                 Button("重置视角", systemImage: "arrow.counterclockwise") {
-                    setView(yaw: -0.62, pitch: 0.38)
+                    setView(yaw: SpeakerMonitorViewpoint.angleYaw, pitch: SpeakerMonitorViewpoint.anglePitch)
                 }
                 .buttonStyle(.bordered)
             }
@@ -69,11 +69,11 @@ struct SpeakerLayoutGuideView: View {
     }
 
     private var angleInformation: some View {
-        Text("角度：水平 \(Int(normalizedYaw * 180 / .pi))° · 仰角 \(Int(pitch * 180 / .pi))°")
+        Text("角度：水平 \(horizontalDegrees)° · 仰角 \(Int((pitch * 180 / .pi).rounded()))°")
             .font(.caption.monospacedDigit())
             .foregroundStyle(.secondary)
             .fixedSize()
-            .accessibilityLabel("当前视角，水平 \(Int(normalizedYaw * 180 / .pi)) 度，仰角 \(Int(pitch * 180 / .pi)) 度")
+            .accessibilityLabel("当前视角，水平 \(horizontalDegrees) 度，仰角 \(Int((pitch * 180 / .pi).rounded())) 度")
     }
 
     private var zoomButtons: some View {
@@ -91,16 +91,16 @@ struct SpeakerLayoutGuideView: View {
     }
 
     @ViewBuilder private var positionButtons: some View {
-        Button("角度") { setView(yaw: -0.62, pitch: 0.38) }
-        Button("正面") { setView(yaw: 0, pitch: 0) }
-        Button("后侧") { setView(yaw: .pi, pitch: 0) }
-        Button("左侧") { setView(yaw: -.pi / 2, pitch: 0) }
-        Button("右侧") { setView(yaw: .pi / 2, pitch: 0) }
-        Button("俯视") { setView(yaw: 0, pitch: .pi / 2 - 0.001) }
+        Button("角度") { setView(yaw: SpeakerMonitorViewpoint.angleYaw, pitch: SpeakerMonitorViewpoint.anglePitch) }
+        Button("正面") { setView(yaw: SpeakerMonitorViewpoint.frontYaw, pitch: 0) }
+        Button("后侧") { setView(yaw: SpeakerMonitorViewpoint.rearYaw, pitch: 0) }
+        Button("左侧") { setView(yaw: SpeakerMonitorViewpoint.leftYaw, pitch: 0) }
+        Button("右侧") { setView(yaw: SpeakerMonitorViewpoint.rightYaw, pitch: 0) }
+        Button("俯视") { setView(yaw: SpeakerMonitorViewpoint.frontYaw, pitch: .pi / 2 - 0.001) }
     }
 
-    private var normalizedYaw: Double {
-        atan2(sin(yaw), cos(yaw))
+    private var horizontalDegrees: Int {
+        SpeakerMonitorViewpoint.degrees(for: yaw)
     }
 
     private func boundedZoom(_ value: Double) -> Double { min(2.2, max(0.6, value)) }

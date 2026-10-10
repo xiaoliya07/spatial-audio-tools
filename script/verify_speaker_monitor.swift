@@ -1,7 +1,7 @@
 import AppKit
 import SceneKit
 
-// Compile this with SpeakerMonitorLayout, SpeakerRoomGeometry and SpeakerRoomSceneView.
+// Compile with SpeakerMonitorLayout, SpeakerMonitorViewpoint, SpeakerRoomGeometry and SpeakerRoomSceneView.
 // The acceptance table is the user's monitor coordinates, not SceneKit/grid coordinates.
 @main
 struct VerifySpeakerMonitor {
@@ -35,6 +35,34 @@ struct VerifySpeakerMonitor {
         }
         precondition(root.childNode(withName: "LFE", recursively: true) == nil)
 
+        view.updateSpeakers(full)
+        view.yaw = 125 * .pi / 180
+        view.pitch = 20 * .pi / 180
+        view.updateCamera()
+        precondition(SpeakerMonitorViewpoint.degrees(for: view.yaw) == 125)
+        precondition(view.pointOfView!.position.x < 0 && view.pointOfView!.position.z > 0,
+                     "125° must observe the room from the front-left")
+        let pairs = [("L", "R"), ("Ls", "Rs"), ("Lrs", "Rrs"),
+                     ("Lw", "Rw"), ("Ltf", "Rtf"), ("Ltr", "Rtr")]
+        for (left, right) in pairs {
+            let l = view.projectPoint(root.childNode(withName: left, recursively: false)!.position)
+            let r = view.projectPoint(root.childNode(withName: right, recursively: false)!.position)
+            precondition(l.x < r.x, "Reversed screen positions at 125°/20°: \(left), \(right)")
+        }
+        // The user explicitly places Ltm at +100 and Rtm at -100.
+        let ltm = view.projectPoint(root.childNode(withName: "Ltm", recursively: false)!.position)
+        let rtm = view.projectPoint(root.childNode(withName: "Rtm", recursively: false)!.position)
+        precondition(rtm.x < ltm.x, "Keep the user's Ltm/Rtm coordinate table")
+        for (yaw, axis, sign) in [(SpeakerMonitorViewpoint.frontYaw, 2, 1.0),
+                                 (SpeakerMonitorViewpoint.rearYaw, 2, -1.0),
+                                 (SpeakerMonitorViewpoint.leftYaw, 0, -1.0),
+                                 (SpeakerMonitorViewpoint.rightYaw, 0, 1.0)] {
+            view.yaw = yaw
+            view.pitch = 0
+            view.updateCamera()
+            precondition(Double(view.pointOfView!.simdPosition[axis]) * sign > 0)
+        }
+
         var combinations = 0
         for ground in [1, 2, 3, 5, 7, 9] {
             for lfe in [0, 1] {
@@ -55,6 +83,6 @@ struct VerifySpeakerMonitor {
                 }
             }
         }
-        print("PASS: all 15 source and scene coordinates, LFE absent, \(combinations) layouts and group visibility")
+        print("PASS: 15 coordinates, LFE absent, 125°/20° screen positions, camera presets, \(combinations) layouts and visibility")
     }
 }

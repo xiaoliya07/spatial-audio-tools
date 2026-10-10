@@ -28,8 +28,8 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
 }
 
 final class SpeakerRoomSceneCanvas: SCNView {
-    var yaw = -0.62
-    var pitch = 0.38
+    var yaw = SpeakerMonitorViewpoint.angleYaw
+    var pitch = SpeakerMonitorViewpoint.anglePitch
     var zoom = 1.0
     var onRotate: ((Double, Double) -> Void)?
     var onZoom: ((Double) -> Void)?
@@ -108,11 +108,12 @@ final class SpeakerRoomSceneCanvas: SCNView {
         let radius = sqrt(2 * 2 + 2 * 2 + roomHeight * roomHeight / 4)
         let distance = max(radius * 1.15, radius / sin(min(verticalHalfAngle, horizontalHalfAngle)) * 1.08 / zoom)
         let target = SCNVector3(0, roomHeight / 2, 0)
+        let cameraYaw = SpeakerMonitorViewpoint.cameraYaw(for: yaw)
         SCNTransaction.begin()
         SCNTransaction.disableActions = true
-        cameraNode.position = SCNVector3(distance * sin(yaw) * cos(pitch),
+        cameraNode.position = SCNVector3(distance * sin(cameraYaw) * cos(pitch),
                                        roomHeight / 2 + distance * sin(pitch),
-                                       distance * cos(yaw) * cos(pitch))
+                                       distance * cos(cameraYaw) * cos(pitch))
         cameraNode.look(at: target, up: SCNVector3(0, 1, 0), localFront: SCNVector3(0, 0, -1))
         SCNTransaction.commit()
         needsDisplay = true
