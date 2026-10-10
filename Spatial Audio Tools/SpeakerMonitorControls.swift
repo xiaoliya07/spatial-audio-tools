@@ -6,12 +6,6 @@ struct SpeakerMonitorControls: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                HStack(alignment: .top, spacing: 8) {
-                    countPicker("地面扬声器", selection: $layout.groundCount, values: SpeakerMonitorLayout.groundOptions)
-                    countPicker("低频增强", selection: $layout.lfeCount, values: [0, 1])
-                    countPicker("顶部扬声器", selection: $layout.topCount, values: [0, 2, 4, 6])
-                }
-
                 VStack(spacing: 8) {
                     HStack(spacing: 8) {
                         ForEach(SpeakerMonitorLayout.presets.prefix(2)) { preset in
@@ -72,30 +66,6 @@ struct SpeakerMonitorControls: View {
                 .frame(maxWidth: .infinity)
             }
         }
-    }
-
-    private func countPicker(_ title: String, selection: Binding<Int>, values: [Int]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-            // Selecting a number restores its standard speaker arrangement.
-            Menu {
-                ForEach(values, id: \.self) { value in
-                    Button("\(value)") { selection.wrappedValue = value }
-                }
-            } label: {
-                Text("\(selection.wrappedValue)")
-                    .monospacedDigit()
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .menuStyle(.borderedButton)
-            .accessibilityLabel(title)
-            .accessibilityValue("\(selection.wrappedValue)")
-        }
-        .frame(maxWidth: .infinity)
     }
 
     private func visibilityBinding(for group: SpeakerMonitorLayout.Group) -> Binding<Bool> {
