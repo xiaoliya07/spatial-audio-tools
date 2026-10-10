@@ -61,6 +61,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         rendersContinuously = false
         allowsCameraControl = false
         buildRoom(in: scene)
+        buildForwardArrow(in: scene)
         buildSpeakers(in: scene)
         setAccessibilityLabel("3D 对象监视器，可拖动旋转和缩放")
     }
@@ -158,6 +159,30 @@ final class SpeakerRoomSceneCanvas: SCNView {
             addEdge(from: SIMD3(Float(point.x), 0, Float(point.y)),
                     to: SIMD3(Float(point.x), Float(roomHeight), Float(point.y)), material: edgeMaterial, in: scene)
         }
+    }
+
+    private func buildForwardArrow(in scene: SCNScene) {
+        // Anchor the tail at monitor (0, 0, 0). +Y toward C is +Z in SceneKit.
+        let vertices = [
+            SCNVector3(-0.045, 0, 0), SCNVector3(0.045, 0, 0),
+            SCNVector3(0.045, 0, 0.55), SCNVector3(0.18, 0, 0.55),
+            SCNVector3(0, 0, 0.90), SCNVector3(-0.18, 0, 0.55),
+            SCNVector3(-0.045, 0, 0.55)
+        ]
+        let geometry = SCNGeometry(sources: [SCNGeometrySource(vertices: vertices)],
+                                   elements: [SCNGeometryElement(indices: [Int32(0), 1, 2, 0, 2, 6, 5, 3, 4],
+                                                                 primitiveType: .triangles)])
+        let material = SCNMaterial()
+        material.lightingModel = .constant
+        material.diffuse.contents = NSColor(calibratedRed: 0.75, green: 0.88, blue: 1, alpha: 1)
+        material.isDoubleSided = true
+        material.readsFromDepthBuffer = false
+        material.writesToDepthBuffer = false
+        geometry.materials = [material]
+        let arrow = SCNNode(geometry: geometry)
+        arrow.name = "frontDirectionArrow"
+        arrow.renderingOrder = 50
+        scene.rootNode.addChildNode(arrow)
     }
 
     func updateSpeakers(_ layout: SpeakerMonitorLayout) {
