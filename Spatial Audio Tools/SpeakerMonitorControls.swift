@@ -12,8 +12,14 @@ struct SpeakerMonitorControls: View {
                     }
                 }
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
-                    ForEach(SpeakerMonitorLayout.presets.dropFirst(2)) { preset in
-                        presetButton(preset)
+                    ForEach([0, 2, 4, 6], id: \.self) { top in
+                        ForEach([5, 7, 9], id: \.self) { ground in
+                            if ground == 5 && top == 6 {
+                                Color.clear.frame(height: 24).accessibilityHidden(true)
+                            } else {
+                                presetButton(.init(ground: ground, lfe: 1, top: top))
+                            }
+                        }
                     }
                 }
             }
@@ -39,5 +45,4 @@ struct SpeakerMonitorControls: View {
         .accessibilityLabel(preset.title)
         .accessibilityValue(layout.matches(preset) ? "已选择" : "未选择")
     }
-
 }
