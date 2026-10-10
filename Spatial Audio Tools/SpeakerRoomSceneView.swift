@@ -31,7 +31,9 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
 
 final class SpeakerRoomSceneCanvas: SCNView {
     var yaw = SpeakerMonitorViewpoint.angleYaw
-    var pitch = SpeakerMonitorViewpoint.anglePitch
+    var pitch = SpeakerMonitorViewpoint.anglePitch {
+        didSet { pitch = SpeakerMonitorViewpoint.boundedPitch(pitch) }
+    }
     var zoom = 1.0
     var onRotate: ((Double, Double) -> Void)?
     var onZoom: ((Double) -> Void)?
@@ -186,17 +188,22 @@ final class SpeakerRoomSceneCanvas: SCNView {
             wall.eulerAngles.y = CGFloat(angle)
             scene.rootNode.addChildNode(wall)
         }
-        // The old room had no ceiling at all. A translucent, double-sided top plane
-        // retains its blue tint above and below without covering the interior grid.
+        // The underside matches the solid interior walls at eye level. The exterior
+        // stays translucent so the floor remains visible from the overhead view.
+        // Opposite cull modes select one side each, avoiding overlapping coplanar fills.
         let ceilingMaterial = roomMaterial(columns: 4, height: 4, showGrid: false)
-        ceilingMaterial.transparency = 0.20
-        ceilingMaterial.isDoubleSided = true
-        ceilingMaterial.writesToDepthBuffer = false
+        ceilingMaterial.cullMode = .front
         let ceiling = plane(width: 4, height: 4, material: ceilingMaterial)
         ceiling.name = "roomCeiling"
         ceiling.position.y = CGFloat(roomHeight)
         ceiling.eulerAngles.x = -.pi / 2
-        ceiling.renderingOrder = 10
+        let exteriorMaterial = roomMaterial(columns: 4, height: 4, showGrid: false)
+        exteriorMaterial.transparency = 0.20
+        exteriorMaterial.writesToDepthBuffer = false
+        let exterior = plane(width: 4, height: 4, material: exteriorMaterial)
+        exterior.name = "roomCeilingExterior"
+        exterior.renderingOrder = 10
+        ceiling.addChildNode(exterior)
         scene.rootNode.addChildNode(ceiling)
         let edgeMaterial = SCNMaterial()
         edgeMaterial.lightingModel = .constant

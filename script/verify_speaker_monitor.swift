@@ -45,6 +45,33 @@ struct VerifySpeakerMonitor {
             }
             return count
         }
+        func pixelColor(at worldPoint: SCNVector3, in image: NSImage) -> SIMD3<Double> {
+            let point = view.projectPoint(worldPoint)
+            let bitmap = NSBitmapImageRep(data: image.tiffRepresentation!)!
+            let x = Int(point.x / view.bounds.width * CGFloat(bitmap.pixelsWide))
+            let y = Int((1 - point.y / view.bounds.height) * CGFloat(bitmap.pixelsHigh))
+            precondition(x >= 0 && x < bitmap.pixelsWide && y >= 0 && y < bitmap.pixelsHigh)
+            let color = bitmap.colorAt(x: x, y: y)!.usingColorSpace(.deviceRGB)!
+            return SIMD3(Double(color.redComponent), Double(color.greenComponent), Double(color.blueComponent))
+        }
+        for input in [-100.0, -0.001, 0, 0.3, Double.pi / 2, 100] {
+            let bounded = SpeakerMonitorViewpoint.boundedPitch(input)
+            precondition(bounded >= 0 && bounded <= SpeakerMonitorViewpoint.maximumPitch)
+            view.pitch = input
+            precondition(view.pitch == bounded, "Scene camera must reject negative or excessive elevation")
+            view.updateCamera()
+            precondition(Double(view.pointOfView!.position.y) >= SpeakerRoomGeometry.height / 2 - 0.0001)
+        }
+        for frame in 0...60 {
+            let progress = Double(frame) / 60
+            for (startPitch, targetPitch) in [(-0.5, 0.5), (0.5, -0.5), (0.5, Double.pi)] {
+                let orbit = SpeakerMonitorViewpoint.interpolate(
+                    from: .init(yaw: 0, pitch: startPitch, zoom: 1),
+                    to: .init(yaw: 0, pitch: targetPitch, zoom: 1), progress: progress)
+                precondition(orbit.pitch >= 0 && orbit.pitch <= SpeakerMonitorViewpoint.maximumPitch,
+                             "Animated transitions must stay above eye level")
+            }
+        }
         precondition(Set(full.configuredSpeakers.map(\.name)) == Set(expected.keys))
         for speaker in full.configuredSpeakers {
             precondition(speaker.position == expected[speaker.name]!, "Incorrect source coordinates: \(speaker.name)")
@@ -178,14 +205,25 @@ struct VerifySpeakerMonitor {
 
         let ceiling = root.childNode(withName: "roomCeiling", recursively: false)!
         precondition(abs(Double(ceiling.position.y) - SpeakerRoomGeometry.height) < 0.0001)
-        precondition(ceiling.geometry!.firstMaterial!.isDoubleSided)
+        // At eye level the visible underside must match the walls, rather than just
+        // exist as an almost invisible translucent plane. Sample actual rendered pixels.
+        view.setFrameSize(NSSize(width: 480, height: 400))
+        for yaw in stride(from: 0.0, to: 2 * Double.pi, by: Double.pi / 2) {
+            view.yaw = yaw
+            view.pitch = 0
+            view.updateCamera()
+            let frame = view.snapshot()
+            let roofColor = pixelColor(at: SCNVector3(0, SpeakerRoomGeometry.height, 0), in: frame)
+            let wallColor = pixelColor(at: SCNVector3(-2 * sin(yaw), SpeakerRoomGeometry.height / 2, -2 * cos(yaw)), in: frame)
+            precondition(simd_length(roofColor - wallColor) < 0.025,
+                         "Eye-level ceiling must have the same blue-gray fill as walls: \(roofColor), \(wallColor)")
+        }
         // Render the ceiling alone. Nonempty full-room snapshots cannot prove that
         // the top has color; this detects missing geometry and back-face culling.
         let visibility = root.childNodes.map { ($0, $0.isHidden) }
         for node in root.childNodes where node !== view.pointOfView && node !== ceiling { node.isHidden = true }
-        view.setFrameSize(NSSize(width: 480, height: 400))
         var ceilingFrames = 0
-        for pitch in [-Double.pi / 2 + 0.01, -0.8, -0.35, 0.35, 0.8, Double.pi / 2 - 0.01] {
+        for pitch in [0.0, 0.035, 0.35, 0.8, 1.2, SpeakerMonitorViewpoint.maximumPitch] {
             for yaw in stride(from: 0.0, to: 2 * Double.pi, by: Double.pi / 2) {
                 view.yaw = yaw
                 view.pitch = pitch
@@ -199,8 +237,8 @@ struct VerifySpeakerMonitor {
         for (name, yaw, pitch) in [("angle", SpeakerMonitorViewpoint.angleYaw, SpeakerMonitorViewpoint.anglePitch),
                                    ("front", SpeakerMonitorViewpoint.frontYaw, 0.0),
                                    ("rear", SpeakerMonitorViewpoint.rearYaw, 0.0),
-                                   ("overhead", SpeakerMonitorViewpoint.overheadYaw, Double.pi / 2 - 0.001),
-                                   ("below", 0.0, -0.8)] {
+                                   ("overhead", SpeakerMonitorViewpoint.overheadYaw, SpeakerMonitorViewpoint.maximumPitch),
+                                   ("left", SpeakerMonitorViewpoint.leftYaw, 0.0)] {
             view.yaw = yaw
             view.pitch = pitch
             view.updateCamera()
@@ -227,6 +265,6 @@ struct VerifySpeakerMonitor {
                 }
             }
         }
-        print("PASS: 15 coordinates, arrow/C handedness, front/rear camera sides and 0° L/R, orbit animation, 6 resize frames, \(ceilingFrames) isolated ceiling renders, \(combinations) layouts")
+        print("PASS: nonnegative elevation for camera and animation, 15 coordinates, arrow/C handedness, front/rear sides and 0° L/R, orbit animation, 6 resize frames, 4 eye-level ceiling/wall color matches, \(ceilingFrames) isolated ceiling renders, \(combinations) layouts")
     }
 }

@@ -98,7 +98,7 @@ struct SpeakerLayoutGuideView: View {
         Button("后侧") { setView(yaw: SpeakerMonitorViewpoint.rearYaw, pitch: 0) }
         Button("左侧") { setView(yaw: SpeakerMonitorViewpoint.leftYaw, pitch: 0) }
         Button("右侧") { setView(yaw: SpeakerMonitorViewpoint.rightYaw, pitch: 0) }
-        Button("俯视") { setView(yaw: SpeakerMonitorViewpoint.overheadYaw, pitch: .pi / 2 - 0.001) }
+        Button("俯视") { setView(yaw: SpeakerMonitorViewpoint.overheadYaw, pitch: SpeakerMonitorViewpoint.maximumPitch) }
     }
 
     private var horizontalDegrees: Int {
@@ -106,14 +106,11 @@ struct SpeakerLayoutGuideView: View {
     }
 
     private func boundedZoom(_ value: Double) -> Double { min(2.2, max(0.6, value)) }
-    private func boundedPitch(_ value: Double) -> Double {
-        min(.pi / 2 - 0.001, max(-.pi / 2 + 0.001, value))
-    }
 
     private func rotate(dx: Double, dy: Double) {
         stopViewTransition()
         yaw -= dx * 0.008
-        pitch = boundedPitch(pitch + dy * 0.006)
+        pitch = SpeakerMonitorViewpoint.boundedPitch(pitch + dy * 0.006)
     }
 
     private func setZoom(_ value: Double) {
@@ -128,20 +125,20 @@ struct SpeakerLayoutGuideView: View {
 
     private func apply(_ orbit: SpeakerMonitorViewpoint.Orbit) {
         yaw = orbit.yaw
-        pitch = orbit.pitch
+        pitch = SpeakerMonitorViewpoint.boundedPitch(orbit.pitch)
         zoom = orbit.zoom
     }
 
     private func setView(yaw targetYaw: Double, pitch targetPitch: Double) {
         stopViewTransition()
         let start = SpeakerMonitorViewpoint.Orbit(yaw: yaw, pitch: pitch, zoom: zoom)
-        let target = SpeakerMonitorViewpoint.Orbit(yaw: targetYaw, pitch: targetPitch, zoom: 1)
+        let target = SpeakerMonitorViewpoint.Orbit(yaw: targetYaw, pitch: SpeakerMonitorViewpoint.boundedPitch(targetPitch), zoom: 1)
         if reduceMotion {
             apply(target)
             return
         }
         let yawDelta = atan2(sin(targetYaw - yaw), cos(targetYaw - yaw))
-        let distance = hypot(yawDelta, targetPitch - pitch)
+        let distance = hypot(yawDelta, target.pitch - pitch)
         let duration = min(0.65, 0.32 + distance / .pi * 0.33)
         // Updating orbit state each frame uses the same spherical path as manual dragging.
         // A replacement transition starts from the most recently displayed frame.
