@@ -34,13 +34,27 @@ struct PlaybackPlaylistView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("点击添加或拖入音频")
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 2) {
-                        ForEach(player.files, id: \.self) { url in
-                            PlaybackPlaylistRow(player: player, url: url)
+                GeometryReader { geometry in
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            LazyVStack(spacing: 2) {
+                                ForEach(player.files, id: \.self) { url in
+                                    PlaybackPlaylistRow(player: player, url: url)
+                                }
+                            }
+                            .padding(8)
+
+                            Button(action: player.chooseFile) {
+                                Color.clear
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .frame(minHeight: 44, maxHeight: .infinity)
+                            .accessibilityLabel("添加音频文件")
                         }
+                        .frame(minHeight: geometry.size.height, alignment: .top)
                     }
-                    .padding(8)
                 }
             }
             if player.isImporting {

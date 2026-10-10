@@ -1,5 +1,17 @@
 import SwiftUI
 
+private struct PlaybackTransportGlass: ViewModifier {
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content.glassEffect(.regular.interactive(), in: Capsule())
+        } else {
+            content.background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12)))
+        }
+    }
+}
+
 /// Shared transport for the real decoder; dragging seeks once on release.
 struct PlaybackTransportView: View {
     static let height: CGFloat = 54
@@ -70,8 +82,7 @@ struct PlaybackTransportView: View {
         .padding(.horizontal, 18)
         .frame(height: Self.height - 4)
         .padding(.vertical, 2)
-        .background(.regularMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12)))
+        .modifier(PlaybackTransportGlass())
     }
 
     private var trackProgress: some View {
