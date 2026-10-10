@@ -5,25 +5,17 @@ struct SpeakerMonitorControls: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                VStack(spacing: 8) {
-                    HStack(spacing: 8) {
-                        ForEach(SpeakerMonitorLayout.presets.prefix(2)) { preset in
-                            presetButton(preset)
-                        }
-                    }
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
-                        ForEach(SpeakerMonitorLayout.presets.dropFirst(2)) { preset in
-                            presetButton(preset)
-                        }
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    ForEach(SpeakerMonitorLayout.presets.prefix(2)) { preset in
+                        presetButton(preset)
                     }
                 }
-
-                Divider()
-                groupRow([.front, .center])
-                groupRow([.surround, .rear, .wide])
-                groupRow([.lfe])
-                groupRow([.topFront, .topMiddle, .topRear])
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                    ForEach(SpeakerMonitorLayout.presets.dropFirst(2)) { preset in
+                        presetButton(preset)
+                    }
+                }
             }
             .padding(.trailing, 2)
         }
@@ -48,27 +40,4 @@ struct SpeakerMonitorControls: View {
         .accessibilityValue(layout.matches(preset) ? "已选择" : "未选择")
     }
 
-    private func groupRow(_ groups: [SpeakerMonitorLayout.Group]) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            ForEach(groups, id: \.self) { group in
-                VStack(spacing: 6) {
-                    Text(group.rawValue).font(.caption)
-                        .lineLimit(1)
-                    Toggle(group.rawValue, isOn: visibilityBinding(for: group))
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-                        .disabled(!layout.canToggle(group))
-                        .accessibilityLabel(group.rawValue)
-                        .help(group == .center ? (layout.isEnabled(.center) ? "该布局固定开启中置声道" : "立体声不启用中置声道") : group.rawValue)
-                }
-                .opacity(group == .center && layout.isEnabled(.center) ? 0.6 : 1)
-                .frame(maxWidth: .infinity)
-            }
-        }
-    }
-
-    private func visibilityBinding(for group: SpeakerMonitorLayout.Group) -> Binding<Bool> {
-        Binding(get: { layout.isEnabled(group) }, set: { layout.setEnabled($0, for: group) })
-    }
 }
