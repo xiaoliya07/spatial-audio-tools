@@ -30,12 +30,12 @@ struct SpeakerLayoutGuideView: View {
                     })
                     .overlay(alignment: .topLeading) {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("4 × 4 × 2 空间网格").font(.headline)
-                            Text("长 400 · 宽 400 · 高 200，拖动旋转视角").font(.caption).foregroundStyle(.secondary)
+                            Text("4 × 4 × 3 空间网格").font(.headline)
+                            Text("长 4 · 宽 4 · 高 3，拖动旋转视角").font(.caption).foregroundStyle(.secondary)
                         }
                         .padding(14)
                     }
-                Text("X：左 −100 · 右 +100     Y：后 −100 · 前 +100     Z：底 0 · 顶 200")
+                Text("X：左 −100 · 右 +100     Y：后 −100 · 前 +100     Z：底 0 · 顶 100")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
                     .padding(10)
@@ -76,7 +76,7 @@ private struct SpeakerLayoutScene: View {
             let center = CGPoint(x: size.width / 2, y: size.height / 2 + 24)
             // Orthographic projection keeps all four vertical edges parallel and
             // prevents the near side from becoming disproportionately large.
-            let scale = min(size.width, size.height) * 0.0018 * zoom
+            let scale = min(size.width, size.height) * 0.0022 * zoom
             let grid: [Double] = [-100, -33.333, 33.333, 100]
             let lineColor = Color.accentColor.opacity(0.55)
             var floor = Path()
@@ -85,8 +85,19 @@ private struct SpeakerLayoutScene: View {
             context.stroke(floor, with: .color(lineColor), lineWidth: 1)
             let corners = [Point3(-100, -100, 0), Point3(100, -100, 0), Point3(100, 100, 0), Point3(-100, 100, 0)]
             var box = Path()
-            for index in corners.indices { addLine(&box, project(corners[index], center, scale), project(Point3(corners[index].x, corners[index].y, 200), center, scale)) }
-            for index in corners.indices { addLine(&box, project(Point3(corners[index].x, corners[index].y, 200), center, scale), project(Point3(corners[(index + 1) % corners.count].x, corners[(index + 1) % corners.count].y, 200), center, scale)) }
+            for height in [0.0, 33.333, 66.667, 100.0] {
+                for index in corners.indices {
+                    let current = corners[index]
+                    let next = corners[(index + 1) % corners.count]
+                    addLine(&box,
+                            project(Point3(current.x, current.y, height), center, scale),
+                            project(Point3(next.x, next.y, height), center, scale))
+                }
+            }
+            for index in corners.indices {
+                addLine(&box, project(corners[index], center, scale),
+                        project(Point3(corners[index].x, corners[index].y, 100), center, scale))
+            }
             context.stroke(box, with: .color(lineColor), lineWidth: 1.4)
         }
     }
