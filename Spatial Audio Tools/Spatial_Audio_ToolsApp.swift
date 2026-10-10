@@ -8,6 +8,11 @@
 import SwiftUI
 import AppKit
 
+private enum MainWindowLayout {
+    // The reference window is 2664 × 1772 pixels on a 2× Retina display.
+    static let size = NSSize(width: 1332, height: 886)
+}
+
 final class DecoderAppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         PlaybackEngineWarmup.start()
@@ -17,18 +22,16 @@ final class DecoderAppDelegate: NSObject, NSApplicationDelegate {
            let image = NSImage(contentsOf: url) {
             NSApp.applicationIconImage = image
         }
-        // Migrate the oversized frame restored by earlier split-column constraints
-        // once, then continue respecting the user's own window size thereafter.
+        // Apply the requested launch frame every time, including after macOS
+        // restores a previously resized window. Resizing remains available afterward.
         DispatchQueue.main.async {
-            let key = "windowLayoutV141"
-            guard !UserDefaults.standard.bool(forKey: key),
-                  let window = NSApp.windows.first(where: { $0.canBecomeMain }) else { return }
-            let screen = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame
-            let size = NSSize(width: min(1392, screen?.width ?? 1392),
-                              height: min(820, screen?.height ?? 820))
-            window.setContentSize(size)
-            window.center()
-            UserDefaults.standard.set(true, forKey: key)
+            guard let window = NSApp.windows.first(where: { $0.canBecomeMain }) else { return }
+            let screen = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? window.frame
+            let size = NSSize(width: min(MainWindowLayout.size.width, screen.width),
+                              height: min(MainWindowLayout.size.height, screen.height))
+            let origin = NSPoint(x: screen.midX - size.width / 2,
+                                 y: screen.midY - size.height / 2)
+            window.setFrame(NSRect(origin: origin, size: size), display: true)
         }
     }
 
@@ -48,7 +51,7 @@ struct Spatial_Audio_ToolsApp: App {
                 .environmentObject(model)
                 .environmentObject(windowState)
         }
-        .defaultSize(width: 1392, height: 820)
+        .defaultSize(width: MainWindowLayout.size.width, height: MainWindowLayout.size.height)
         .windowResizability(.contentMinSize)
         .windowStyle(.hiddenTitleBar)
         .windowToolbarStyle(.unifiedCompact)
