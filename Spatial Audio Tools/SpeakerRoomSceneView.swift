@@ -30,6 +30,7 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
 }
 
 final class SpeakerRoomSceneCanvas: SCNView {
+    static let surfaceColor = NSColor(calibratedRed: 0.09, green: 0.12, blue: 0.16, alpha: 1)
     var yaw = SpeakerMonitorViewpoint.angleYaw
     var pitch = SpeakerMonitorViewpoint.anglePitch {
         didSet { pitch = SpeakerMonitorViewpoint.boundedPitch(pitch) }
@@ -55,7 +56,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
     override init(frame: NSRect, options: [String: Any]? = nil) {
         super.init(frame: frame, options: options)
         let scene = SCNScene()
-        let background = NSColor(calibratedRed: 0.09, green: 0.12, blue: 0.16, alpha: 1)
+        let background = Self.surfaceColor
         scene.background.contents = background
         backgroundColor = background
         layer?.backgroundColor = background.cgColor

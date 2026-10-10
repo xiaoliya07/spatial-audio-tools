@@ -245,73 +245,139 @@ struct VerifySpeakerMonitor {
             saveSnapshot(name)
         }
 
-        var combinations = 0
-        let groundPresets: [Int: Set<SpeakerMonitorLayout.Group>] = [
+        typealias Group = SpeakerMonitorLayout.Group
+        let groundPresets: [Int: Set<Group>] = [
             1: [.center], 2: [.front], 3: [.front, .center],
-            5: [.front, .center, .surround], 7: [.front, .center, .surround, .rear],
+            5: [.front, .center, .rear], 7: [.front, .center, .surround, .rear],
             9: [.front, .center, .surround, .rear, .wide]
         ]
-        let topPresets: [Int: Set<SpeakerMonitorLayout.Group>] = [
+        let groundNames: [Int: Set<String>] = [
+            1: ["C"], 2: ["L", "R"], 3: ["L", "R", "C"],
+            5: ["L", "R", "C", "Lrs", "Rrs"],
+            7: ["L", "R", "C", "Ls", "Rs", "Lrs", "Rrs"],
+            9: ["L", "R", "C", "Ls", "Rs", "Lrs", "Rrs", "Lw", "Rw"]
+        ]
+        let topPresets: [Int: Set<Group>] = [
             0: [], 2: [.topMiddle], 4: [.topFront, .topRear], 6: [.topFront, .topMiddle, .topRear]
         ]
+        let topNames: [Int: Set<String>] = [
+            0: [], 2: ["Ltm", "Rtm"], 4: ["Ltf", "Rtf", "Ltr", "Rtr"],
+            6: ["Ltf", "Rtf", "Ltm", "Rtm", "Ltr", "Rtr"]
+        ]
+        let speakerNames = Set(expected.keys)
         func shownNames() -> Set<String> {
             Set(root.childNodes.compactMap { node in
-                expected[node.name ?? ""] != nil && !node.isHidden ? node.name : nil
+                speakerNames.contains(node.name ?? "") && !node.isHidden ? node.name : nil
             })
         }
+        func verifyState(_ layout: SpeakerMonitorLayout) {
+            precondition([1, 2, 3, 5, 7, 9].contains(layout.groundCount), "Ground edits must not produce 0/4/6/8 channels")
+            precondition([0, 2, 4, 6].contains(layout.topCount))
+            precondition(layout.isEnabled(.center) == (layout.groundCount != 2), "Center must be on for mono/multichannel, off for stereo")
+            precondition(!layout.canToggle(.center), "Center must always be locked")
+            view.updateSpeakers(layout)
+            let names = shownNames()
+            precondition(names == Set(layout.visibleSpeakers.map(\.name)), "Scene must follow the active configuration")
+            precondition(names.count == layout.groundCount + layout.topCount, "Displayed counts must match actual scene nodes")
+            precondition(names.contains("C") == (layout.groundCount != 2))
+            if layout.groundCount == 1 {
+                precondition(names.subtracting(topNames[6]!) == ["C"], "Mono ground output must contain only Center")
+            }
+            precondition(!names.contains("LFE"))
+        }
+
+        precondition(SpeakerMonitorLayout.groundOptions == [1, 2, 3, 5, 7, 9])
+        precondition(root.childNode(withName: "Mono", recursively: false) == nil, "Use C for mono, not a separate speaker")
+        let shortcutTitles = ["单声道 (1.0)", "立体声 (2.0)", "5.1", "5.1.2", "5.1.4",
+                              "7.1", "7.1.2", "7.1.4", "7.1.6", "9.1", "9.1.2", "9.1.4", "9.1.6"]
+        let shortcutCounts = [(1, 0, 0), (2, 0, 0), (5, 1, 0), (5, 1, 2), (5, 1, 4),
+                              (7, 1, 0), (7, 1, 2), (7, 1, 4), (7, 1, 6),
+                              (9, 1, 0), (9, 1, 2), (9, 1, 4), (9, 1, 6)]
+        precondition(SpeakerMonitorLayout.presets.map(\.title) == shortcutTitles, "All requested shortcuts must be present, in order")
+        for (preset, counts) in zip(SpeakerMonitorLayout.presets, shortcutCounts) {
+            var layout = SpeakerMonitorLayout()
+            layout.select(preset)
+            precondition(layout.groundCount == counts.0 && layout.lfeCount == counts.1 && layout.topCount == counts.2)
+            verifyState(layout)
+            precondition(shownNames() == groundNames[counts.0]!.union(topNames[counts.2]!), "Wrong scene for shortcut \(preset.title)")
+            precondition(SpeakerMonitorLayout.presets.filter { layout.matches($0) }.map(\.id) == [preset.id], "Only the selected canonical shortcut should be highlighted")
+            saveSnapshot("preset-" + preset.id)
+        }
+
+        var combinations = 0
+        var switchEdits = 0
         for ground in [1, 2, 3, 5, 7, 9] {
             for lfe in [0, 1] {
                 for top in [0, 2, 4, 6] {
-                    var layout = SpeakerMonitorLayout(groundCount: ground, lfeCount: lfe, topCount: top)
+                    let original = SpeakerMonitorLayout(groundCount: ground, lfeCount: lfe, topCount: top)
                     var expectedGroups = groundPresets[ground]!.union(topPresets[top]!)
                     if lfe == 1 { expectedGroups.insert(.lfe) }
-                    precondition(Set(SpeakerMonitorLayout.Group.allCases.filter { layout.isEnabled($0) }) == expectedGroups,
-                                 "Count presets must select exactly their corresponding switches")
-                    view.updateSpeakers(layout)
-                    let originalNames = Set(full.configuredSpeakers.filter { expectedGroups.contains($0.group) }.map(\.name))
-                    precondition(shownNames() == originalNames && originalNames.count == ground + top,
-                                 "Wrong visible speakers for \(ground).\(lfe).\(top)")
-                    for group in SpeakerMonitorLayout.Group.allCases {
-                        let pairNames = Set(full.configuredSpeakers.filter { $0.group == group }.map(\.name))
-                        let originallyEnabled = expectedGroups.contains(group)
-                        layout.setEnabled(false, for: group)
-                        view.updateSpeakers(layout)
-                        precondition(shownNames() == originalNames.subtracting(pairNames), "Switch hides the wrong group: \(group)")
-                        precondition(layout.groundCount == ground - (originallyEnabled && SpeakerMonitorLayout.Group.groundGroups.contains(group) ? group.speakerCount : 0))
-                        precondition(layout.topCount == top - (originallyEnabled && SpeakerMonitorLayout.Group.topGroups.contains(group) ? 2 : 0))
-                        precondition(layout.lfeCount == (group == .lfe ? 0 : lfe))
-                        layout.setEnabled(true, for: group)
-                        view.updateSpeakers(layout)
-                        precondition(shownNames() == originalNames.union(pairNames), "An off switch must be able to add its speakers: \(group)")
-                        precondition(layout.groundCount == ground + (!originallyEnabled && SpeakerMonitorLayout.Group.groundGroups.contains(group) ? group.speakerCount : 0))
-                        precondition(layout.topCount == top + (!originallyEnabled && SpeakerMonitorLayout.Group.topGroups.contains(group) ? 2 : 0))
-                        precondition(layout.lfeCount == (group == .lfe ? 1 : lfe))
-                        layout.setEnabled(originallyEnabled, for: group)
+                    precondition(Set(Group.allCases.filter { original.isEnabled($0) }) == expectedGroups,
+                                 "Count menus must select the corresponding switches")
+                    verifyState(original)
+                    let originalNames = groundNames[ground]!.union(topNames[top]!)
+                    precondition(shownNames() == originalNames, "Wrong scene for count menus \(ground).\(lfe).\(top)")
+                    for group in Group.allCases {
+                        for enabled in [false, true] {
+                            var edited = original
+                            edited.setEnabled(enabled, for: group)
+                            if !original.canToggle(group) || enabled == original.isEnabled(group) {
+                                precondition(edited == original, "Locked and unchanged switches must preserve the layout")
+                            } else {
+                                precondition(edited.isEnabled(group) == enabled, "An unlocked switch must apply the requested state")
+                            }
+                            if !Group.groundGroups.contains(group) {
+                                precondition(edited.groundCount == ground, "LFE/top changes must preserve ground speakers")
+                            }
+                            if !Group.topGroups.contains(group) {
+                                precondition(edited.topCount == top, "Ground/LFE changes must preserve top speakers")
+                            }
+                            if group != .lfe { precondition(edited.lfeCount == lfe) }
+                            verifyState(edited)
+                            switchEdits += 1
+                        }
                     }
-                    // Selecting the same numbers again restores their standard arrangement
-                    // even after manual choices produce the same count with different pairs.
-                    for group in SpeakerMonitorLayout.Group.allCases { layout.setEnabled(false, for: group) }
-                    precondition(layout.groundCount == 0 && layout.lfeCount == 0 && layout.topCount == 0)
-                    layout.groundCount = ground
-                    layout.lfeCount = lfe
-                    layout.topCount = top
-                    view.updateSpeakers(layout)
-                    precondition(shownNames() == originalNames)
+                    // Count selections must restore the canonical positions after manual edits.
+                    var restored = original
+                    for group in Group.allCases { restored.setEnabled(false, for: group) }
+                    verifyState(restored)
+                    restored.groundCount = ground
+                    restored.lfeCount = lfe
+                    restored.topCount = top
+                    precondition(restored == original)
                     combinations += 1
                 }
             }
         }
-        var custom = SpeakerMonitorLayout(groundCount: 0, lfeCount: 0, topCount: 0)
-        custom.setEnabled(true, for: .front)
+
+        var custom = SpeakerMonitorLayout(groundCount: 1, lfeCount: 0, topCount: 0)
         custom.setEnabled(true, for: .wide)
+        custom.setEnabled(true, for: .front)
         custom.setEnabled(true, for: .topFront)
         custom.setEnabled(true, for: .topMiddle)
-        view.updateSpeakers(custom)
-        precondition(custom.groundCount == 4 && custom.topCount == 4)
-        precondition(shownNames() == Set(["L", "R", "Lw", "Rw", "Ltf", "Rtf", "Ltm", "Rtm"]))
+        verifyState(custom)
+        precondition(custom.groundCount == 5 && custom.topCount == 4)
+        precondition(shownNames() == Set(["L", "R", "C", "Lw", "Rw", "Ltf", "Rtf", "Ltm", "Rtm"]))
+        precondition(!SpeakerMonitorLayout.presets.contains { custom.matches($0) }, "Custom positions must not highlight a shortcut with different speakers")
         custom.topCount = 4
-        precondition(custom.isEnabled(.topFront) && custom.isEnabled(.topRear) && !custom.isEnabled(.topMiddle))
-        precondition(custom.groundCount == 4, "Top presets must preserve custom ground selections")
-        print("PASS: nonnegative elevation, 15 coordinates, front/rear and orbit animation, 6 resize frames, ceiling colors, \(ceilingFrames) ceiling renders, \(combinations) bidirectional count/switch layouts including LFE and custom counts")
+        verifyState(custom)
+        precondition(shownNames() == Set(["L", "R", "C", "Lw", "Rw", "Ltf", "Rtf", "Ltr", "Rtr"]))
+        custom.setEnabled(false, for: .front)
+        verifyState(custom)
+        precondition(custom.groundCount == 3 && shownNames().contains("C") && !shownNames().contains("L"))
+        custom.setEnabled(false, for: .wide)
+        verifyState(custom)
+        precondition(custom.groundCount == 1 && shownNames() == Set(["C", "Ltf", "Rtf", "Ltr", "Rtr"]),
+                     "Turning off the last ground pair must leave Center only")
+        let preserved = custom
+        for invalid in [-1, 0, 4, 6, 8, 10] {
+            custom.groundCount = invalid
+            precondition(custom == preserved, "Ground menu must reject illegal counts")
+        }
+        for invalid in [-1, 1, 3, 5, 8] {
+            custom.topCount = invalid
+            precondition(custom == preserved, "Top menu must reject illegal counts")
+        }
+        print("PASS: 13 layout shortcuts, \(combinations) count combinations, \(switchEdits) switch edits, 5.x rear-pair mapping, locked Center, legal ground counts, mono Center-only scene; coordinates, camera animation, 6 resize frames and \(ceilingFrames) ceiling renders")
     }
 }

@@ -27,7 +27,7 @@ struct SpeakerLayoutGuideView: View {
                     monitor
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     SpeakerMonitorControls(layout: $speakers)
-                        .frame(width: min(280, geometry.size.width * 0.48))
+                        .frame(width: min(340, max(220, geometry.size.width * 0.42)))
                 }
             }
         }
@@ -36,7 +36,7 @@ struct SpeakerLayoutGuideView: View {
     }
 
     private var monitor: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 0) {
             SpeakerRoomSceneView(yaw: yaw, pitch: pitch, zoom: zoom, speakers: speakers, onRotate: { dx, dy in
                 rotate(dx: dx, dy: dy)
             }, onZoom: { factor in setZoom(zoom * factor) }, onInteractionBegan: stopViewTransition)
@@ -46,10 +46,19 @@ struct SpeakerLayoutGuideView: View {
                 .onKeyPress(.rightArrow) { rotate(dx: 12.5, dy: 0); return .handled }
                 .onKeyPress(.upArrow) { rotate(dx: 0, dy: -16.7); return .handled }
                 .onKeyPress(.downArrow) { rotate(dx: 0, dy: 16.7); return .handled }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
+            monitorFooter
+        }
+        .background(Color(nsColor: SpeakerRoomSceneCanvas.surfaceColor))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private var monitorFooter: some View {
+        VStack(spacing: 10) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 12) {
-                    angleInformation
+                    angleInformation.fixedSize()
                     Spacer(minLength: 0)
                     zoomButtons
                 }
@@ -68,18 +77,22 @@ struct SpeakerLayoutGuideView: View {
             .controlSize(.small)
             .buttonStyle(.bordered)
         }
+        .padding(12)
     }
 
     private var angleInformation: some View {
         Text("角度：水平 \(horizontalDegrees)° · 仰角 \(Int((pitch * 180 / .pi).rounded()))°")
             .font(.caption.monospacedDigit())
-            .foregroundStyle(.secondary)
-            .fixedSize()
+            .foregroundStyle(.white.opacity(0.75))
+            .fixedSize(horizontal: false, vertical: true)
             .accessibilityLabel("当前视角，水平 \(horizontalDegrees) 度，仰角 \(Int((pitch * 180 / .pi).rounded())) 度")
     }
 
     private var zoomButtons: some View {
         HStack(spacing: 6) {
+            Text("缩放 \(Int((zoom * 100).rounded()))%")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.white.opacity(0.75))
             Button { setZoom(zoom / 1.15) } label: {
                 Image(systemName: "minus.magnifyingglass")
             }
