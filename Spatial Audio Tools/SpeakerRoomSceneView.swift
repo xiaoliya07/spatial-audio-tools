@@ -166,24 +166,34 @@ final class SpeakerRoomSceneCanvas: SCNView {
             let node = SCNNode()
             node.name = speaker.name
             let p = speaker.position
-            node.position = SCNVector3(p.x, p.z, p.y)
+            // One conversion from monitor coordinates. Grid subdivisions do not enter this mapping.
+            // SceneKit uses Y for height, while the monitor uses Z for height.
+            node.position = SCNVector3(p.x / 100 * 2, p.z / 100 * roomHeight, p.y / 100 * 2)
 
-            let sphere = SCNSphere(radius: speaker.group == .lfe ? 0.11 : 0.075)
+            let sphere = SCNSphere(radius: 0.075)
             sphere.segmentCount = 16
             let material = SCNMaterial()
             material.lightingModel = .constant
             material.diffuse.contents = NSColor(calibratedRed: 0.55, green: 0.80, blue: 1, alpha: 1)
+            // Boundary markers must stay visible at their exact positions on walls and floor.
+            material.readsFromDepthBuffer = false
+            material.writesToDepthBuffer = false
             sphere.materials = [material]
-            node.addChildNode(SCNNode(geometry: sphere))
+            let markerNode = SCNNode(geometry: sphere)
+            markerNode.renderingOrder = 100
+            node.addChildNode(markerNode)
 
             let label = SCNPlane(width: 0.48, height: 0.24)
             let labelMaterial = SCNMaterial()
             labelMaterial.lightingModel = .constant
             labelMaterial.diffuse.contents = speakerLabel(speaker.name)
             labelMaterial.isDoubleSided = true
+            labelMaterial.readsFromDepthBuffer = false
+            labelMaterial.writesToDepthBuffer = false
             label.materials = [labelMaterial]
             let labelNode = SCNNode(geometry: label)
             labelNode.position.y = 0.20
+            labelNode.renderingOrder = 101
             labelNode.constraints = [SCNBillboardConstraint()]
             node.addChildNode(labelNode)
             scene.rootNode.addChildNode(node)

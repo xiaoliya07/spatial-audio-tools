@@ -8,7 +8,6 @@ struct SpeakerMonitorLayout: Equatable {
         case surround = "环绕"
         case rear = "后环绕"
         case wide = "宽扬声器"
-        case lfe = "低频增强"
         case top = "顶部扬声器"
 
         static let groundGroups: [Group] = [.front, .center, .surround, .rear, .wide]
@@ -17,7 +16,8 @@ struct SpeakerMonitorLayout: Equatable {
     struct Speaker {
         let name: String
         let group: Group
-        let position: SpeakerRoomGeometry.Point
+        /// X/Y span -100...100; Z spans floor 0...ceiling 100, independently of grid cells.
+        let position: SIMD3<Double>
     }
 
     var groundCount = 9
@@ -32,38 +32,34 @@ struct SpeakerMonitorLayout: Equatable {
     var configuredSpeakers: [Speaker] {
         var result: [Speaker] = []
         if groundCount >= 2 {
-            result += pair("L", "R", group: .front, y: 2.0, height: 0.55)
+            result += pair("L", "R", group: .front, x: -100, y: 100, z: 0)
         }
         if groundCount == 1 || groundCount >= 3 {
-            result.append(Speaker(name: "C", group: .center, position: .init(x: 0, y: 1.8, z: 0.55)))
+            result.append(Speaker(name: "C", group: .center, position: .init(0, 100, 0)))
         }
         if groundCount >= 5 {
-            result += pair("Ls", "Rs", group: .surround, y: 0, height: 0.55)
+            result += pair("Ls", "Rs", group: .surround, x: -100, y: 0, z: 0)
         }
         if groundCount >= 7 {
-            result += pair("Lrs", "Rrs", group: .rear, y: -2.0, height: 0.55)
+            result += pair("Lrs", "Rrs", group: .rear, x: -100, y: -100, z: 0)
         }
         if groundCount >= 9 {
-            result += pair("Lw", "Rw", group: .wide, y: 1.36, height: 0.55)
-        }
-        if lfeCount == 1 {
-            result.append(Speaker(name: "LFE", group: .lfe, position: .init(x: -0.55, y: 1.65, z: 0.16)))
+            result += pair("Lw", "Rw", group: .wide, x: -100, y: 68, z: 0)
         }
         if topCount >= 4 {
-            result += pair("Ltf", "Rtf", group: .top, y: 2.0, height: 2.3)
-            result += pair("Ltr", "Rtr", group: .top, y: -2.0, height: 2.3)
+            result += pair("Ltf", "Rtf", group: .top, x: -100, y: 100, z: 100)
+            result += pair("Ltr", "Rtr", group: .top, x: -100, y: -100, z: 100)
         }
         if topCount == 2 || topCount == 6 {
-            result += pair("Ltm", "Rtm", group: .top, y: 0, height: 2.3)
+            result.append(Speaker(name: "Ltm", group: .top, position: .init(100, 0, 100)))
+            result.append(Speaker(name: "Rtm", group: .top, position: .init(-100, 0, 100)))
         }
         return result
     }
 
-    /// Input coordinates use the requested -100...+100 range and are normalized for SceneKit.
     private func pair(_ left: String, _ right: String, group: Group,
-                      y: Double, height: Double) -> [Speaker] {
-        let normalizedY = y / 100 * 2
-        return [Speaker(name: left, group: group, position: .init(x: -2, y: normalizedY, z: height)),
-                Speaker(name: right, group: group, position: .init(x: 2, y: normalizedY, z: height))]
+                      x: Double, y: Double, z: Double) -> [Speaker] {
+        return [Speaker(name: left, group: group, position: .init(x, y, z)),
+                Speaker(name: right, group: group, position: .init(-x, y, z))]
     }
 }
