@@ -12,7 +12,7 @@ struct SpeakerMonitorControls: View {
             }
 
             VStack(spacing: 10) {
-                ForEach(SpeakerMonitorLayout.Group.groundGroups, id: \.self) { group in
+                ForEach(SpeakerMonitorLayout.Group.allCases, id: \.self) { group in
                     Toggle(group.rawValue, isOn: visibilityBinding(for: group))
                         .toggleStyle(.switch)
                         .controlSize(.small)

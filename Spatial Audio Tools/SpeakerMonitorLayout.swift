@@ -3,12 +3,14 @@ import Foundation
 /// Preview-only speaker configuration. Playback and export keep their own layouts.
 struct SpeakerMonitorLayout: Equatable {
     enum Group: String, CaseIterable {
-        case front = "前方"
+        case front = "前置"
         case center = "中心"
         case surround = "环绕"
         case rear = "后环绕"
         case wide = "宽扬声器"
-        case top = "顶部扬声器"
+        case topFront = "顶部前置"
+        case topMiddle = "顶部中央"
+        case topRear = "顶部后置"
 
         static let groundGroups: [Group] = [.front, .center, .surround, .rear, .wide]
     }
@@ -47,12 +49,12 @@ struct SpeakerMonitorLayout: Equatable {
             result += pair("Lw", "Rw", group: .wide, x: -100, y: 68, z: 0)
         }
         if topCount >= 4 {
-            result += pair("Ltf", "Rtf", group: .top, x: -100, y: 100, z: 100)
-            result += pair("Ltr", "Rtr", group: .top, x: -100, y: -100, z: 100)
+            result += pair("Ltf", "Rtf", group: .topFront, x: -100, y: 100, z: 100)
+            result += pair("Ltr", "Rtr", group: .topRear, x: -100, y: -100, z: 100)
         }
         if topCount == 2 || topCount == 6 {
-            result.append(Speaker(name: "Ltm", group: .top, position: .init(100, 0, 100)))
-            result.append(Speaker(name: "Rtm", group: .top, position: .init(-100, 0, 100)))
+            result.append(Speaker(name: "Ltm", group: .topMiddle, position: .init(100, 0, 100)))
+            result.append(Speaker(name: "Rtm", group: .topMiddle, position: .init(-100, 0, 100)))
         }
         return result
     }

@@ -261,6 +261,25 @@ struct VerifySpeakerMonitor {
                         }
                     }
                     precondition(root.childNodes.filter { expected[$0.name ?? ""] != nil && !$0.isHidden }.count == top)
+                    // Each new top switch hides only its named pair; toggling it back
+                    // restores that pair without disturbing the other speaker groups.
+                    for (group, names) in [(SpeakerMonitorLayout.Group.topFront, Set(["Ltf", "Rtf"])),
+                                           (.topMiddle, Set(["Ltm", "Rtm"])),
+                                           (.topRear, Set(["Ltr", "Rtr"]))] {
+                        layout.hiddenGroups = [group]
+                        view.updateSpeakers(layout)
+                        let configured = Set(layout.configuredSpeakers.map(\.name))
+                        let visible = Set(root.childNodes.compactMap { node in
+                            configured.contains(node.name ?? "") && !node.isHidden ? node.name : nil
+                        })
+                        precondition(visible == configured.subtracting(names), "Top switch hides the wrong pair: \(group)")
+                        layout.hiddenGroups.remove(group)
+                        view.updateSpeakers(layout)
+                        let restored = Set(root.childNodes.compactMap { node in
+                            configured.contains(node.name ?? "") && !node.isHidden ? node.name : nil
+                        })
+                        precondition(restored == configured, "Top switch failed to restore its pair: \(group)")
+                    }
                     combinations += 1
                 }
             }
