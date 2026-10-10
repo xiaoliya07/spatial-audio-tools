@@ -26,7 +26,7 @@ struct VerifySpeakerMonitor {
             let p = node.position
             // Read back the actual node in display units: horizontal extents are ±100,
             // and the ceiling is 100. This catches double conversion and axis swaps.
-            let actual = SIMD3(Double(p.x) * 50, Double(p.z) * 50, Double(p.y) * 40)
+            let actual = SIMD3(Double(p.x) * 50, -Double(p.z) * 50, Double(p.y) * 40)
             let target = expected[speaker.name]!
             for axis in 0..<3 {
                 precondition(abs(actual[axis] - target[axis]) < 0.0001,
@@ -34,6 +34,35 @@ struct VerifySpeakerMonitor {
             }
         }
         precondition(root.childNode(withName: "LFE", recursively: true) == nil)
+
+        let arrow = root.childNode(withName: "frontDirectionArrow", recursively: false)!
+        precondition(arrow.position.x == 0 && arrow.position.y == 0 && arrow.position.z == 0)
+        let source = arrow.geometry!.sources(for: .vertex)[0]
+        func arrowVertex(_ index: Int) -> SIMD3<Float> {
+            source.data.withUnsafeBytes { bytes in
+                let offset = source.dataOffset + index * source.dataStride
+                func component(_ axis: Int) -> Float {
+                    let offset = offset + axis * source.bytesPerComponent
+                    if source.bytesPerComponent == 4 { return bytes.loadUnaligned(fromByteOffset: offset, as: Float.self) }
+                    return Float(bytes.loadUnaligned(fromByteOffset: offset, as: Double.self))
+                }
+                return SIMD3(component(0), component(1), component(2))
+            }
+        }
+        let arrowTail = (arrowVertex(0) + arrowVertex(1)) / 2
+        let arrowTip = arrowVertex(4)
+        let direction = simd_normalize(arrowTip - arrowTail)
+        let centerDirection = simd_normalize(root.childNode(withName: "C", recursively: false)!.simdPosition)
+        precondition(simd_dot(direction, centerDirection) > 0.999, "Arrow must point toward C")
+        let sceneRight = SIMD3<Float>(1, 0, 0)
+        precondition(simd_dot(simd_cross(sceneRight, direction), SIMD3(0, 1, 0)) > 0,
+                     "Right/forward/up must preserve handedness, not mirror the room")
+        view.yaw = 0
+        view.pitch = .pi / 2 - 0.001
+        view.updateCamera()
+        let tipOnScreen = view.projectPoint(SCNVector3(arrowTip.x, arrowTip.y, arrowTip.z))
+        let tailOnScreen = view.projectPoint(SCNVector3(arrowTail.x, arrowTail.y, arrowTail.z))
+        precondition(tipOnScreen.y > tailOnScreen.y, "Forward arrow must point up in the overhead view")
 
         view.updateSpeakers(full)
         let pairs = [("L", "R"), ("Ls", "Rs"), ("Lrs", "Rrs"),
@@ -90,6 +119,36 @@ struct VerifySpeakerMonitor {
             to: .init(yaw: 10 * .pi / 180, pitch: 0, zoom: 1), progress: 0.5)
         precondition(abs(acrossZero.yaw - 2 * .pi) < 0.0001, "Use the short arc across 0°, not a full revolution")
 
+        view.yaw = SpeakerMonitorViewpoint.angleYaw
+        view.pitch = SpeakerMonitorViewpoint.anglePitch
+        let originalNodes = root.childNodes.map(ObjectIdentifier.init)
+        view.viewWillStartLiveResize()
+        precondition(view.rendersContinuously, "Live resizing needs a continuous presentation loop")
+        for size in [NSSize(width: 480, height: 400), NSSize(width: 440, height: 360),
+                     NSSize(width: 380, height: 330), NSSize(width: 320, height: 280),
+                     NSSize(width: 480, height: 420), NSSize(width: 800, height: 300)] {
+            view.setFrameSize(size)
+            let image = view.snapshot()
+            let pixels = NSBitmapImageRep(data: image.tiffRepresentation!)!
+            let background = pixels.colorAt(x: 0, y: 0)!.usingColorSpace(.deviceRGB)!
+            var foregroundSamples = 0
+            for row in 0..<24 {
+                for column in 0..<32 {
+                    let x = Int((Double(column) + 0.5) / 32 * Double(pixels.pixelsWide))
+                    let y = Int((Double(row) + 0.5) / 24 * Double(pixels.pixelsHigh))
+                    let color = pixels.colorAt(x: x, y: y)!.usingColorSpace(.deviceRGB)!
+                    let difference = abs(color.redComponent - background.redComponent)
+                        + abs(color.greenComponent - background.greenComponent)
+                        + abs(color.blueComponent - background.blueComponent)
+                    if difference > 0.06 { foregroundSamples += 1 }
+                }
+            }
+            precondition(foregroundSamples > 20, "Empty rendered frame during resize at \(size)")
+            precondition(root.childNodes.map(ObjectIdentifier.init) == originalNodes, "Resize must retain the scene")
+        }
+        view.viewDidEndLiveResize()
+        precondition(!view.rendersContinuously, "Return to idle rendering after resize")
+
         var combinations = 0
         for ground in [1, 2, 3, 5, 7, 9] {
             for lfe in [0, 1] {
@@ -110,6 +169,6 @@ struct VerifySpeakerMonitor {
                 }
             }
         }
-        print("PASS: 15 coordinates, 0° front L/R, presets, 61 animation frames on the orbit, short-arc wrap, \(combinations) layouts")
+        print("PASS: 15 coordinates, arrow/C alignment and handedness, 0° L/R, orbit animation, 6 rendered resize frames, \(combinations) layouts")
     }
 }

@@ -41,6 +41,14 @@ final class SpeakerRoomSceneCanvas: SCNView {
     private let roomHeight = SpeakerRoomGeometry.height
     private var speakerNodes: [String: SCNNode] = [:]
     private var displayedSpeakers: SpeakerMonitorLayout?
+    private var lastCameraInput: CameraInput?
+
+    private struct CameraInput: Equatable {
+        let size: CGSize
+        let yaw: Double
+        let pitch: Double
+        let zoom: Double
+    }
 
     override init(frame: NSRect, options: [String: Any]? = nil) {
         super.init(frame: frame, options: options)
@@ -48,10 +56,12 @@ final class SpeakerRoomSceneCanvas: SCNView {
         let background = NSColor(calibratedRed: 0.09, green: 0.12, blue: 0.16, alpha: 1)
         scene.background.contents = background
         backgroundColor = background
+        layer?.backgroundColor = background.cgColor
         self.scene = scene
         cameraNode.camera = SCNCamera()
         cameraNode.camera?.usesOrthographicProjection = false
         cameraNode.camera?.fieldOfView = 35
+        cameraNode.camera?.projectionDirection = .vertical
         cameraNode.camera?.zNear = 0.01
         cameraNode.camera?.zFar = 200
         scene.rootNode.addChildNode(cameraNode)
@@ -67,6 +77,8 @@ final class SpeakerRoomSceneCanvas: SCNView {
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:options:)") }
+
+    override var isOpaque: Bool { true }
 
     override var acceptsFirstResponder: Bool { true }
 
@@ -112,8 +124,29 @@ final class SpeakerRoomSceneCanvas: SCNView {
         updateCamera()
     }
 
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        updateCamera()
+    }
+
+    override func viewWillStartLiveResize() {
+        super.viewWillStartLiveResize()
+        // Keep presenting complete Metal frames while the drawable size changes.
+        rendersContinuously = true
+    }
+
+    override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        updateCamera()
+        rendersContinuously = false
+        needsDisplay = true
+    }
+
     func updateCamera() {
         guard bounds.width > 0, bounds.height > 0 else { return }
+        let input = CameraInput(size: bounds.size, yaw: yaw, pitch: pitch, zoom: zoom)
+        guard input != lastCameraInput else { return }
+        lastCameraInput = input
         let aspect = Double(bounds.width / bounds.height)
         let verticalHalfAngle = 35.0 * .pi / 360
         let horizontalHalfAngle = atan(tan(verticalHalfAngle) * aspect)
@@ -128,6 +161,8 @@ final class SpeakerRoomSceneCanvas: SCNView {
                                        distance * cos(cameraYaw) * cos(pitch))
         cameraNode.look(at: target, up: SCNVector3(0, 1, 0), localFront: SCNVector3(0, 0, -1))
         SCNTransaction.commit()
+        // Commit the fitted camera before presenting a frame at the new size.
+        SCNTransaction.flush()
         needsDisplay = true
     }
 
@@ -162,12 +197,12 @@ final class SpeakerRoomSceneCanvas: SCNView {
     }
 
     private func buildForwardArrow(in scene: SCNScene) {
-        // Anchor the tail at monitor (0, 0, 0). +Y toward C is +Z in SceneKit.
+        // Anchor the tail at monitor (0, 0, 0). +Y toward C is -Z in SceneKit.
         let vertices = [
             SCNVector3(-0.045, 0, 0), SCNVector3(0.045, 0, 0),
-            SCNVector3(0.045, 0, 0.55), SCNVector3(0.18, 0, 0.55),
-            SCNVector3(0, 0, 0.90), SCNVector3(-0.18, 0, 0.55),
-            SCNVector3(-0.045, 0, 0.55)
+            SCNVector3(0.045, 0, -0.55), SCNVector3(0.18, 0, -0.55),
+            SCNVector3(0, 0, -0.90), SCNVector3(-0.18, 0, -0.55),
+            SCNVector3(-0.045, 0, -0.55)
         ]
         let geometry = SCNGeometry(sources: [SCNGeometrySource(vertices: vertices)],
                                    elements: [SCNGeometryElement(indices: [Int32(0), 1, 2, 0, 2, 6, 5, 3, 4],
@@ -204,8 +239,8 @@ final class SpeakerRoomSceneCanvas: SCNView {
             node.name = speaker.name
             let p = speaker.position
             // One conversion from monitor coordinates. Grid subdivisions do not enter this mapping.
-            // SceneKit uses Y for height, while the monitor uses Z for height.
-            node.position = SCNVector3(p.x / 100 * 2, p.z / 100 * roomHeight, p.y / 100 * 2)
+            // Rotate Z-up to Y-up: (X, Y, Z) -> (X, Z, -Y), preserving handedness.
+            node.position = SCNVector3(p.x / 100 * 2, p.z / 100 * roomHeight, -p.y / 100 * 2)
 
             let sphere = SCNSphere(radius: 0.075)
             sphere.segmentCount = 16
