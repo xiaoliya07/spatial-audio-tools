@@ -34,11 +34,19 @@ final class SpeakerRoomSceneCanvas: SCNView {
     private var dragPosition: NSPoint?
     private let cameraNode = SCNNode()
     private let roomHeight = SpeakerRoomGeometry.height
+    private var wallMaterial: SCNMaterial?
+    private var floorMaterial: SCNMaterial?
+    private var frameMaterial: SCNMaterial?
+
+    private var darkAppearance: Bool {
+        effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
 
     override init(frame: NSRect, options: [String: Any]? = nil) {
         super.init(frame: frame, options: options)
         let scene = SCNScene()
-        scene.background.contents = NSColor(calibratedRed: 0.09, green: 0.12, blue: 0.16, alpha: 1)
+        scene.background.contents = NSColor.clear
+        backgroundColor = .clear
         self.scene = scene
         cameraNode.camera = SCNCamera()
         cameraNode.camera?.usesOrthographicProjection = false
@@ -56,6 +64,14 @@ final class SpeakerRoomSceneCanvas: SCNView {
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:options:)") }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        wallMaterial?.diffuse.contents = roomMaterial(columns: 4, height: roomHeight, showGrid: false).diffuse.contents
+        floorMaterial?.diffuse.contents = roomMaterial(columns: 4, height: 4, showGrid: true).diffuse.contents
+        frameMaterial?.diffuse.contents = NSColor(white: darkAppearance ? 0.60 : 0.40, alpha: 1)
+        needsDisplay = true
+    }
 
     override var acceptsFirstResponder: Bool { true }
 
@@ -114,6 +130,8 @@ final class SpeakerRoomSceneCanvas: SCNView {
     private func buildRoom(in scene: SCNScene) {
         let wallMaterial = roomMaterial(columns: 4, height: roomHeight, showGrid: false)
         let floorMaterial = roomMaterial(columns: 4, height: 4, showGrid: true)
+        self.wallMaterial = wallMaterial
+        self.floorMaterial = floorMaterial
         let floor = plane(width: 4, height: 4, material: floorMaterial)
         floor.eulerAngles.x = .pi / 2 // Outward normal points down; render its interior.
         scene.rootNode.addChildNode(floor)
@@ -126,7 +144,8 @@ final class SpeakerRoomSceneCanvas: SCNView {
         }
         let edgeMaterial = SCNMaterial()
         edgeMaterial.lightingModel = .constant
-        edgeMaterial.diffuse.contents = NSColor(calibratedRed: 0.32, green: 0.43, blue: 0.55, alpha: 1)
+        edgeMaterial.diffuse.contents = NSColor(white: darkAppearance ? 0.60 : 0.40, alpha: 1)
+        frameMaterial = edgeMaterial
         for height in [0.0, roomHeight] {
             for index in SpeakerRoomGeometry.corners.indices {
                 let a = SpeakerRoomGeometry.corners[index]
@@ -151,9 +170,9 @@ final class SpeakerRoomSceneCanvas: SCNView {
         let size = NSSize(width: Double(columns) * 64, height: height * 64)
         let image = NSImage(size: size)
         image.lockFocus()
-        NSColor(calibratedRed: 0.14, green: 0.21, blue: 0.29, alpha: 1).setFill()
+        NSColor(white: darkAppearance ? 0.24 : 0.84, alpha: 1).setFill()
         NSRect(origin: .zero, size: size).fill()
-        NSColor(calibratedRed: 0.29, green: 0.39, blue: 0.49, alpha: 1).setStroke()
+        NSColor(white: darkAppearance ? 0.43 : 0.62, alpha: 1).setStroke()
         let grid = NSBezierPath()
         grid.lineWidth = 0.7
         for column in 0...columns {

@@ -12,7 +12,7 @@ struct SpeakerLayoutGuideView: View {
             HStack {
                 Button("返回", systemImage: "chevron.left", action: goBack)
                 Spacer()
-                Text("扬声器布局参考").font(.title2.weight(.semibold))
+                Text("3D 对象监视器").font(.title2.weight(.semibold))
                 Spacer()
                 Button("重置视角", systemImage: "arrow.counterclockwise", action: resetView)
                     .buttonStyle(.bordered)
