@@ -115,7 +115,7 @@ struct ContentView: View {
     private var navigationTabs: [String] { ["播放 Atmos", "渲染 Atmos", "重构 ADM", "渲染 ADM"] }
 
     private var sidebarContent: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 6) {
             ForEach(navigationTabs, id: \.self) { tab in sidebarButton(tab) }
             Spacer()
             ScrollView {
@@ -140,19 +140,34 @@ struct ContentView: View {
             .frame(height: navigation.creditTaps >= 5 ? 158 : 38)
             .defaultScrollAnchor(.bottom)
         }
-        .padding(12)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 12)
     }
 
     private func sidebarButton(_ tab: String) -> some View {
         Button {
             withAnimation(.easeInOut(duration: 0.22)) { navigation.page = tab }
         } label: {
-            Label(tab, systemImage: navigationIcon(for: tab))
-                .font(.headline)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .padding(.horizontal, 12)
-                .contentShape(Rectangle())
-        }.navigationGlass(selected: navigation.page == tab)
+            Label {
+                Text(tab)
+                    .font(.system(size: 14, weight: navigation.page == tab ? .semibold : .regular))
+            } icon: {
+                Image(systemName: navigationIcon(for: tab))
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(navigation.page == tab ? Color.accentColor : Color.secondary)
+                    .frame(width: 20)
+            }
+            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+            .padding(.horizontal, 9)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background {
+            if navigation.page == tab {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Color.primary.opacity(0.11))
+            }
+        }
     }
 
     private func handleOutputLocation(_ location: OutputLocation) {
@@ -491,18 +506,6 @@ struct ContentView: View {
 }
 
 private extension View {
-    @ViewBuilder
-    func navigationGlass(selected: Bool) -> some View {
-        if #available(macOS 26.0, *) {
-            self.buttonStyle(.plain)
-                .glassEffect(.regular.tint(selected ? Color.accentColor.opacity(0.3) : .clear).interactive(),
-                             in: RoundedRectangle(cornerRadius: 12))
-        } else {
-            self.buttonStyle(.plain).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(selected ? Color.accentColor : .clear))
-        }
-    }
-
     @ViewBuilder
     func liquidGlassSurface(cornerRadius: CGFloat) -> some View {
         if #available(macOS 26.0, *) {

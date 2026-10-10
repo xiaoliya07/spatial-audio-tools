@@ -45,9 +45,15 @@ struct PlaybackTransportView: View {
                     .disabled(!player.canPlayNext)
             }
 
-            artwork
-            trackProgress
-                .frame(maxWidth: .infinity)
+            HStack(spacing: 14) {
+                artwork
+                trackProgress
+                    .frame(maxWidth: .infinity)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .bottom) { seekTrack.offset(y: 8) }
+            .contentShape(Rectangle())
+            .onHover { progressHovered = $0 }
 
             HStack(spacing: 8) {
                 Button {
@@ -99,11 +105,11 @@ struct PlaybackTransportView: View {
                     HStack(spacing: 7) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(player.file.map { player.title(for: $0) } ?? "未选择歌曲")
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(.system(size: 14, weight: .semibold))
                                 .lineLimit(1)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             Text(trackSubtitle)
-                                .font(.system(size: 10))
+                                .font(.system(size: 12))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -121,8 +127,10 @@ struct PlaybackTransportView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: Self.height - 4)
-        .overlay(alignment: .bottom) {
-            PlaybackSeekTrack(value: Binding(
+    }
+
+    private var seekTrack: some View {
+        PlaybackSeekTrack(value: Binding(
                 get: { scrubbing ? position : min(max(0, player.elapsed), max(1, player.duration)) },
                 set: { position = $0 }
             ), maximum: max(1, player.duration), onEditingChanged: { editing in
@@ -139,10 +147,6 @@ struct PlaybackTransportView: View {
             .disabled(player.duration <= 0)
             .accessibilityLabel("播放进度")
             .accessibilityValue("\(time(player.elapsed))，共 \(time(player.duration))")
-            .offset(y: 8)
-        }
-        .contentShape(Rectangle())
-        .onHover { progressHovered = $0 }
     }
 
     private var artwork: some View {
