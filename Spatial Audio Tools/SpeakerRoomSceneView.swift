@@ -8,6 +8,7 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
     let yaw: Double
     let pitch: Double
     let zoom: Double
+    let speakers: SpeakerMonitorLayout
     var onRotate: (Double, Double) -> Void
     var onZoom: (Double) -> Void
 
@@ -21,6 +22,7 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
         view.zoom = zoom
         view.onRotate = onRotate
         view.onZoom = onZoom
+        view.updateSpeakers(speakers)
         view.updateCamera()
     }
 }
@@ -34,19 +36,15 @@ final class SpeakerRoomSceneCanvas: SCNView {
     private var dragPosition: NSPoint?
     private let cameraNode = SCNNode()
     private let roomHeight = SpeakerRoomGeometry.height
-    private var wallMaterial: SCNMaterial?
-    private var floorMaterial: SCNMaterial?
-    private var frameMaterial: SCNMaterial?
-
-    private var darkAppearance: Bool {
-        effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-    }
+    private var speakerNodes: [String: SCNNode] = [:]
+    private var displayedSpeakers: SpeakerMonitorLayout?
 
     override init(frame: NSRect, options: [String: Any]? = nil) {
         super.init(frame: frame, options: options)
         let scene = SCNScene()
-        scene.background.contents = NSColor.clear
-        backgroundColor = .clear
+        let background = NSColor(calibratedRed: 0.09, green: 0.12, blue: 0.16, alpha: 1)
+        scene.background.contents = background
+        backgroundColor = background
         self.scene = scene
         cameraNode.camera = SCNCamera()
         cameraNode.camera?.usesOrthographicProjection = false
@@ -60,18 +58,11 @@ final class SpeakerRoomSceneCanvas: SCNView {
         rendersContinuously = false
         allowsCameraControl = false
         buildRoom(in: scene)
-        setAccessibilityLabel("四乘四乘二点五空间模型，真实透视，仅地面显示十六格网格，墙面无网格线")
+        buildSpeakers(in: scene)
+        setAccessibilityLabel("3D 对象监视器，可拖动旋转和缩放")
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:options:)") }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        wallMaterial?.diffuse.contents = roomMaterial(columns: 4, height: roomHeight, showGrid: false).diffuse.contents
-        floorMaterial?.diffuse.contents = roomMaterial(columns: 4, height: 4, showGrid: true).diffuse.contents
-        frameMaterial?.diffuse.contents = NSColor(white: darkAppearance ? 0.60 : 0.40, alpha: 1)
-        needsDisplay = true
-    }
 
     override var acceptsFirstResponder: Bool { true }
 
@@ -130,8 +121,6 @@ final class SpeakerRoomSceneCanvas: SCNView {
     private func buildRoom(in scene: SCNScene) {
         let wallMaterial = roomMaterial(columns: 4, height: roomHeight, showGrid: false)
         let floorMaterial = roomMaterial(columns: 4, height: 4, showGrid: true)
-        self.wallMaterial = wallMaterial
-        self.floorMaterial = floorMaterial
         let floor = plane(width: 4, height: 4, material: floorMaterial)
         floor.eulerAngles.x = .pi / 2 // Outward normal points down; render its interior.
         scene.rootNode.addChildNode(floor)
@@ -144,8 +133,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         }
         let edgeMaterial = SCNMaterial()
         edgeMaterial.lightingModel = .constant
-        edgeMaterial.diffuse.contents = NSColor(white: darkAppearance ? 0.60 : 0.40, alpha: 1)
-        frameMaterial = edgeMaterial
+        edgeMaterial.diffuse.contents = NSColor(calibratedRed: 0.32, green: 0.43, blue: 0.55, alpha: 1)
         for height in [0.0, roomHeight] {
             for index in SpeakerRoomGeometry.corners.indices {
                 let a = SpeakerRoomGeometry.corners[index]
@@ -160,6 +148,65 @@ final class SpeakerRoomSceneCanvas: SCNView {
         }
     }
 
+    func updateSpeakers(_ layout: SpeakerMonitorLayout) {
+        guard displayedSpeakers != layout else { return }
+        displayedSpeakers = layout
+        let names = Set(layout.visibleSpeakers.map(\.name))
+        SCNTransaction.begin()
+        SCNTransaction.disableActions = true
+        for (name, node) in speakerNodes { node.isHidden = !names.contains(name) }
+        SCNTransaction.commit()
+        setAccessibilityValue("\(layout.groundCount).\(layout.lfeCount).\(layout.topCount)，显示 \(names.count) 个扬声器")
+        needsDisplay = true
+    }
+
+    private func buildSpeakers(in scene: SCNScene) {
+        // Build once. Orbit changes never recreate meshes or label textures.
+        for speaker in SpeakerMonitorLayout().configuredSpeakers {
+            let node = SCNNode()
+            node.name = speaker.name
+            let p = speaker.position
+            node.position = SCNVector3(p.x, p.z, p.y)
+
+            let sphere = SCNSphere(radius: speaker.group == .lfe ? 0.11 : 0.075)
+            sphere.segmentCount = 16
+            let material = SCNMaterial()
+            material.lightingModel = .constant
+            material.diffuse.contents = NSColor(calibratedRed: 0.55, green: 0.80, blue: 1, alpha: 1)
+            sphere.materials = [material]
+            node.addChildNode(SCNNode(geometry: sphere))
+
+            let label = SCNPlane(width: 0.48, height: 0.24)
+            let labelMaterial = SCNMaterial()
+            labelMaterial.lightingModel = .constant
+            labelMaterial.diffuse.contents = speakerLabel(speaker.name)
+            labelMaterial.isDoubleSided = true
+            label.materials = [labelMaterial]
+            let labelNode = SCNNode(geometry: label)
+            labelNode.position.y = 0.20
+            labelNode.constraints = [SCNBillboardConstraint()]
+            node.addChildNode(labelNode)
+            scene.rootNode.addChildNode(node)
+            speakerNodes[speaker.name] = node
+        }
+    }
+
+    private func speakerLabel(_ name: String) -> NSImage {
+        let size = NSSize(width: 96, height: 48)
+        let image = NSImage(size: size)
+        image.lockFocus()
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 26, weight: .semibold),
+            .foregroundColor: NSColor.white
+        ]
+        let text = name as NSString
+        let textSize = text.size(withAttributes: attributes)
+        text.draw(at: NSPoint(x: (size.width - textSize.width) / 2,
+                              y: (size.height - textSize.height) / 2), withAttributes: attributes)
+        image.unlockFocus()
+        return image
+    }
+
     private func plane(width: Double, height: Double, material: SCNMaterial) -> SCNNode {
         let plane = SCNPlane(width: width, height: height)
         plane.materials = [material]
@@ -170,9 +217,9 @@ final class SpeakerRoomSceneCanvas: SCNView {
         let size = NSSize(width: Double(columns) * 64, height: height * 64)
         let image = NSImage(size: size)
         image.lockFocus()
-        NSColor(white: darkAppearance ? 0.24 : 0.84, alpha: 1).setFill()
+        NSColor(calibratedRed: 0.14, green: 0.21, blue: 0.29, alpha: 1).setFill()
         NSRect(origin: .zero, size: size).fill()
-        NSColor(white: darkAppearance ? 0.43 : 0.62, alpha: 1).setStroke()
+        NSColor(calibratedRed: 0.29, green: 0.39, blue: 0.49, alpha: 1).setStroke()
         let grid = NSBezierPath()
         grid.lineWidth = 0.7
         for column in 0...columns {
