@@ -6,6 +6,8 @@ struct SpeakerLayoutGuideView: View {
     @State private var pitch = 0.38
     @State private var zoom = 1.0
     @State private var lastDrag: CGSize = .zero
+    @GestureState private var magnification = 1.0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -14,35 +16,48 @@ struct SpeakerLayoutGuideView: View {
                 Spacer()
                 Text("扬声器布局参考").font(.title2.weight(.semibold))
                 Spacer()
-                Button("重置视角", systemImage: "arrow.counterclockwise") { resetView() }
+                Button("重置视角", systemImage: "arrow.counterclockwise", action: resetView)
                     .buttonStyle(.bordered)
             }
             .padding(.horizontal, 4)
 
-            ZStack(alignment: .bottom) {
-                SpeakerLayoutScene(yaw: yaw, pitch: pitch, zoom: zoom)
-                    .background(Color(nsColor: .windowBackgroundColor))
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay { RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.14)) }
-                    .gesture(dragGesture)
-                    .gesture(MagnifyGesture().onChanged { value in
-                        zoom = min(1.6, max(0.7, value.magnification * zoom))
-                    })
-                    .overlay(alignment: .topLeading) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("4 × 4 × 3 空间网格").font(.headline)
-                            Text("长 4 · 宽 4 · 高 3，拖动旋转视角").font(.caption).foregroundStyle(.secondary)
-                        }
-                        .padding(14)
+            VStack(spacing: 10) {
+                HStack {
+                    Text("4 × 4 × 3 空间网格").font(.headline)
+                    Spacer()
+                    Button { zoom = boundedZoom(zoom / 1.15) } label: {
+                        Image(systemName: "minus.magnifyingglass")
                     }
-                Text("X：左 −100 · 右 +100     Y：后 −100 · 前 +100     Z：底 0 · 顶 100")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .padding(10)
-                    .background(.regularMaterial, in: Capsule())
-                    .padding(14)
+                    .accessibilityLabel("缩小模型")
+                    Button { zoom = boundedZoom(zoom * 1.15) } label: {
+                        Image(systemName: "plus.magnifyingglass")
+                    }
+                    .accessibilityLabel("放大模型")
+                }
+                Text("每格边长一致 · 拖动旋转 · 双指缩放")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                SpeakerLayoutScene(yaw: yaw, pitch: pitch, zoom: boundedZoom(zoom * magnification))
+                    .contentShape(Rectangle())
+                    .gesture(dragGesture)
+                    .simultaneousGesture(MagnifyGesture()
+                        .updating($magnification) { value, state, _ in state = value.magnification }
+                        .onEnded { zoom = boundedZoom(zoom * $0.magnification) })
+                    .focusable()
+                    .onKeyPress(.leftArrow) { yaw -= 0.1; return .handled }
+                    .onKeyPress(.rightArrow) { yaw += 0.1; return .handled }
+                    .onKeyPress(.upArrow) { pitch = boundedPitch(pitch + 0.1); return .handled }
+                    .onKeyPress(.downArrow) { pitch = boundedPitch(pitch - 0.1); return .handled }
+
+                Text("X：左 −100 · 右 +100   Y：后 −100 · 前 +100   Z：底 0 · 顶 100")
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
             }
-            .frame(minHeight: 420)
+            .padding(14)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+            .overlay { RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.14)) }
         }
         .padding(.vertical, 4)
     }
@@ -53,15 +68,21 @@ struct SpeakerLayoutGuideView: View {
                 let delta = CGSize(width: value.translation.width - lastDrag.width,
                                    height: value.translation.height - lastDrag.height)
                 yaw += delta.width * 0.008
-                pitch = min(1.15, max(-0.15, pitch + delta.height * 0.006))
+                pitch = boundedPitch(pitch + delta.height * 0.006)
                 lastDrag = value.translation
             }
             .onEnded { _ in lastDrag = .zero }
     }
 
+    private func boundedZoom(_ value: Double) -> Double { min(2.2, max(0.6, value)) }
+    private func boundedPitch(_ value: Double) -> Double { min(.pi / 2, max(-.pi / 2, value)) }
+
     private func resetView() {
-        withAnimation(.easeInOut(duration: 0.25)) {
-            yaw = -0.62; pitch = 0.38; zoom = 1
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
+            yaw = -0.62
+            pitch = 0.38
+            zoom = 1
+            lastDrag = .zero
         }
     }
 }
@@ -73,50 +94,42 @@ private struct SpeakerLayoutScene: View {
 
     var body: some View {
         Canvas { context, size in
-            let center = CGPoint(x: size.width / 2, y: size.height / 2 + 24)
-            // Orthographic projection keeps all four vertical edges parallel and
-            // prevents the near side from becoming disproportionately large.
-            let scale = min(size.width, size.height) * 0.0022 * zoom
-            let grid: [Double] = [-100, -33.333, 33.333, 100]
-            let lineColor = Color.accentColor.opacity(0.55)
-            var floor = Path()
-            for x in grid { addLine(&floor, project(Point3(x, -100, 0), center, scale), project(Point3(x, 100, 0), center, scale)) }
-            for y in grid { addLine(&floor, project(Point3(-100, y, 0), center, scale), project(Point3(100, y, 0), center, scale)) }
-            context.stroke(floor, with: .color(lineColor), lineWidth: 1)
-            let corners = [Point3(-100, -100, 0), Point3(100, -100, 0), Point3(100, 100, 0), Point3(-100, 100, 0)]
-            var box = Path()
-            for height in [0.0, 33.333, 66.667, 100.0] {
-                for index in corners.indices {
-                    let current = corners[index]
-                    let next = corners[(index + 1) % corners.count]
-                    addLine(&box,
-                            project(Point3(current.x, current.y, height), center, scale),
-                            project(Point3(next.x, next.y, height), center, scale))
+            let center = CGPoint(x: size.width / 2, y: size.height / 2)
+            // A bounding sphere fits every orientation without changing scale
+            // during rotation. The room occupies most of the available canvas.
+            let diameter = sqrt(4 * 4 + 4 * 4 + 3 * 3.0)
+            let scale = max(1, min((size.width - 24) / diameter,
+                                   (size.height - 24) / diameter)) * zoom
+            let surfaces = SpeakerRoomGeometry.surfaces.sorted { a, b in
+                a.map { rotated($0).z }.reduce(0, +) < b.map { rotated($0).z }.reduce(0, +)
+            }
+            for vertices in surfaces {
+                var surface = Path()
+                for (index, point) in vertices.enumerated() {
+                    if index == 0 { surface.move(to: project(point, center, scale)) }
+                    else { surface.addLine(to: project(point, center, scale)) }
                 }
+                surface.closeSubpath()
+                context.fill(surface, with: .color(Color.blue.opacity(0.045)))
             }
-            for index in corners.indices {
-                addLine(&box, project(corners[index], center, scale),
-                        project(Point3(corners[index].x, corners[index].y, 100), center, scale))
+            var grid = Path()
+            for segment in SpeakerRoomGeometry.segments {
+                grid.move(to: project(segment.start, center, scale))
+                grid.addLine(to: project(segment.end, center, scale))
             }
-            context.stroke(box, with: .color(lineColor), lineWidth: 1.4)
+            context.stroke(grid, with: .color(Color.blue.opacity(0.55)), lineWidth: 1.25)
         }
+        .clipped()
+        .accessibilityLabel("可旋转的四乘四乘三空间网格，底面十六格，每面墙十二格，无人物模型")
+        .accessibilityHint("使用方向键旋转，或使用放大和缩小按钮调整尺寸")
     }
 
-    private func project(_ point: Point3, _ center: CGPoint, _ scale: CGFloat) -> CGPoint {
-        let cy = cos(yaw), sy = sin(yaw)
-        let x = point.x * cy - point.y * sy
-        let depth = point.x * sy + point.y * cy
-        let cp = cos(pitch), sp = sin(pitch)
-        let vertical = point.z * cp - depth * sp
-        return CGPoint(x: center.x + x * scale, y: center.y - vertical * scale)
+    private func rotated(_ point: SpeakerRoomGeometry.Point) -> SpeakerRoomGeometry.Point {
+        SpeakerRoomGeometry.project(point, yaw: yaw, pitch: pitch)
     }
 
-    private func addLine(_ path: inout Path, _ a: CGPoint, _ b: CGPoint) {
-        path.move(to: a); path.addLine(to: b)
-    }
-
-    private struct Point3 {
-        let x: Double; let y: Double; let z: Double
-        init(_ x: Double, _ y: Double, _ z: Double) { self.x = x; self.y = y; self.z = z }
+    private func project(_ point: SpeakerRoomGeometry.Point, _ center: CGPoint, _ scale: CGFloat) -> CGPoint {
+        let projected = rotated(point)
+        return CGPoint(x: center.x + projected.x * scale, y: center.y - projected.y * scale)
     }
 }
