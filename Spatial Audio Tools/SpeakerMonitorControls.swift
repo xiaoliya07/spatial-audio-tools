@@ -29,22 +29,25 @@ struct SpeakerMonitorControls: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
-            Picker(title, selection: selection) {
+            // Keep the original preset choices. A menu label can also show custom
+            // counts (0/4/6/8) produced by switches, without an invalid Picker tag.
+            Menu {
                 ForEach(values, id: \.self) { value in
-                    Text("\(value)").tag(value)
+                    Button("\(value)") { selection.wrappedValue = value }
                 }
+            } label: {
+                Text("\(selection.wrappedValue)")
+                    .monospacedDigit()
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .labelsHidden()
-            .pickerStyle(.menu)
+            .menuStyle(.borderedButton)
             .accessibilityLabel(title)
+            .accessibilityValue("\(selection.wrappedValue)")
         }
         .frame(maxWidth: .infinity)
     }
 
     private func visibilityBinding(for group: SpeakerMonitorLayout.Group) -> Binding<Bool> {
-        Binding(get: { !layout.hiddenGroups.contains(group) }, set: { visible in
-            if visible { layout.hiddenGroups.remove(group) }
-            else { layout.hiddenGroups.insert(group) }
-        })
+        Binding(get: { layout.isEnabled(group) }, set: { layout.setEnabled($0, for: group) })
     }
 }

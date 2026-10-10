@@ -8,11 +8,17 @@ struct SpeakerMonitorLayout: Equatable {
         case surround = "环绕"
         case rear = "后环绕"
         case wide = "宽扬声器"
+        case lfe = "低频增强"
         case topFront = "顶部前置"
         case topMiddle = "顶部中央"
         case topRear = "顶部后置"
 
         static let groundGroups: [Group] = [.front, .center, .surround, .rear, .wide]
+        static let topGroups: [Group] = [.topFront, .topMiddle, .topRear]
+
+        var speakerCount: Int {
+            self == .center || self == .lfe ? 1 : 2
+        }
     }
 
     struct Speaker {
@@ -22,37 +28,84 @@ struct SpeakerMonitorLayout: Equatable {
         let position: SIMD3<Double>
     }
 
-    var groundCount = 9
-    var lfeCount = 1
-    var topCount = 6
-    var hiddenGroups: Set<Group> = []
+    // The switches, displayed counts and scene all read this one selection.
+    private var enabledGroups = Set(Group.allCases)
+
+    init(groundCount: Int = 9, lfeCount: Int = 1, topCount: Int = 6) {
+        self.groundCount = groundCount
+        self.lfeCount = lfeCount
+        self.topCount = topCount
+    }
+
+    var groundCount: Int {
+        get { count(in: Group.groundGroups) }
+        set {
+            var groups: Set<Group> = []
+            if newValue >= 2 { groups.insert(.front) }
+            if newValue == 1 || newValue >= 3 { groups.insert(.center) }
+            if newValue >= 5 { groups.insert(.surround) }
+            if newValue >= 7 { groups.insert(.rear) }
+            if newValue >= 9 { groups.insert(.wide) }
+            enabledGroups.subtract(Group.groundGroups)
+            enabledGroups.formUnion(groups)
+        }
+    }
+
+    var lfeCount: Int {
+        get { isEnabled(.lfe) ? 1 : 0 }
+        set { setEnabled(newValue == 1, for: .lfe) }
+    }
+
+    var topCount: Int {
+        get { count(in: Group.topGroups) }
+        set {
+            var groups: Set<Group> = []
+            if newValue >= 4 { groups.formUnion([.topFront, .topRear]) }
+            if newValue == 2 || newValue == 6 { groups.insert(.topMiddle) }
+            enabledGroups.subtract(Group.topGroups)
+            enabledGroups.formUnion(groups)
+        }
+    }
+
+    func isEnabled(_ group: Group) -> Bool { enabledGroups.contains(group) }
+
+    mutating func setEnabled(_ enabled: Bool, for group: Group) {
+        if enabled { enabledGroups.insert(group) }
+        else { enabledGroups.remove(group) }
+    }
+
+    private func count(in groups: [Group]) -> Int {
+        groups.filter { isEnabled($0) }.reduce(0) { $0 + $1.speakerCount }
+    }
 
     var visibleSpeakers: [Speaker] {
-        configuredSpeakers.filter { !hiddenGroups.contains($0.group) }
+        configuredSpeakers
     }
 
     var configuredSpeakers: [Speaker] {
         var result: [Speaker] = []
-        if groundCount >= 2 {
+        if isEnabled(.front) {
             result += pair("L", "R", group: .front, x: -100, y: 100, z: 0)
         }
-        if groundCount == 1 || groundCount >= 3 {
+        if isEnabled(.center) {
             result.append(Speaker(name: "C", group: .center, position: .init(0, 100, 0)))
         }
-        if groundCount >= 5 {
+        if isEnabled(.surround) {
             result += pair("Ls", "Rs", group: .surround, x: -100, y: 0, z: 0)
         }
-        if groundCount >= 7 {
+        if isEnabled(.rear) {
             result += pair("Lrs", "Rrs", group: .rear, x: -100, y: -100, z: 0)
         }
-        if groundCount >= 9 {
+        if isEnabled(.wide) {
             result += pair("Lw", "Rw", group: .wide, x: -100, y: 68, z: 0)
         }
-        if topCount >= 4 {
+        if isEnabled(.topFront) {
             result += pair("Ltf", "Rtf", group: .topFront, x: -100, y: 100, z: 100)
+        }
+        if isEnabled(.topRear) {
             result += pair("Ltr", "Rtr", group: .topRear, x: -100, y: -100, z: 100)
         }
-        if topCount == 2 || topCount == 6 {
+        if isEnabled(.topMiddle) {
             result.append(Speaker(name: "Ltm", group: .topMiddle, position: .init(100, 0, 100)))
             result.append(Speaker(name: "Rtm", group: .topMiddle, position: .init(-100, 0, 100)))
         }

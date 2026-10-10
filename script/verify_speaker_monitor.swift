@@ -246,44 +246,72 @@ struct VerifySpeakerMonitor {
         }
 
         var combinations = 0
+        let groundPresets: [Int: Set<SpeakerMonitorLayout.Group>] = [
+            1: [.center], 2: [.front], 3: [.front, .center],
+            5: [.front, .center, .surround], 7: [.front, .center, .surround, .rear],
+            9: [.front, .center, .surround, .rear, .wide]
+        ]
+        let topPresets: [Int: Set<SpeakerMonitorLayout.Group>] = [
+            0: [], 2: [.topMiddle], 4: [.topFront, .topRear], 6: [.topFront, .topMiddle, .topRear]
+        ]
+        func shownNames() -> Set<String> {
+            Set(root.childNodes.compactMap { node in
+                expected[node.name ?? ""] != nil && !node.isHidden ? node.name : nil
+            })
+        }
         for ground in [1, 2, 3, 5, 7, 9] {
             for lfe in [0, 1] {
                 for top in [0, 2, 4, 6] {
                     var layout = SpeakerMonitorLayout(groundCount: ground, lfeCount: lfe, topCount: top)
+                    var expectedGroups = groundPresets[ground]!.union(topPresets[top]!)
+                    if lfe == 1 { expectedGroups.insert(.lfe) }
+                    precondition(Set(SpeakerMonitorLayout.Group.allCases.filter { layout.isEnabled($0) }) == expectedGroups,
+                                 "Count presets must select exactly their corresponding switches")
                     view.updateSpeakers(layout)
-                    let shown = root.childNodes.filter { expected[$0.name ?? ""] != nil && !$0.isHidden }
-                    precondition(shown.count == ground + top, "Wrong visible count for \(ground).\(lfe).\(top)")
-                    for group in SpeakerMonitorLayout.Group.groundGroups {
-                        layout.hiddenGroups.insert(group)
+                    let originalNames = Set(full.configuredSpeakers.filter { expectedGroups.contains($0.group) }.map(\.name))
+                    precondition(shownNames() == originalNames && originalNames.count == ground + top,
+                                 "Wrong visible speakers for \(ground).\(lfe).\(top)")
+                    for group in SpeakerMonitorLayout.Group.allCases {
+                        let pairNames = Set(full.configuredSpeakers.filter { $0.group == group }.map(\.name))
+                        let originallyEnabled = expectedGroups.contains(group)
+                        layout.setEnabled(false, for: group)
                         view.updateSpeakers(layout)
-                        for speaker in layout.configuredSpeakers where speaker.group == group {
-                            precondition(root.childNode(withName: speaker.name, recursively: false)!.isHidden)
-                        }
+                        precondition(shownNames() == originalNames.subtracting(pairNames), "Switch hides the wrong group: \(group)")
+                        precondition(layout.groundCount == ground - (originallyEnabled && SpeakerMonitorLayout.Group.groundGroups.contains(group) ? group.speakerCount : 0))
+                        precondition(layout.topCount == top - (originallyEnabled && SpeakerMonitorLayout.Group.topGroups.contains(group) ? 2 : 0))
+                        precondition(layout.lfeCount == (group == .lfe ? 0 : lfe))
+                        layout.setEnabled(true, for: group)
+                        view.updateSpeakers(layout)
+                        precondition(shownNames() == originalNames.union(pairNames), "An off switch must be able to add its speakers: \(group)")
+                        precondition(layout.groundCount == ground + (!originallyEnabled && SpeakerMonitorLayout.Group.groundGroups.contains(group) ? group.speakerCount : 0))
+                        precondition(layout.topCount == top + (!originallyEnabled && SpeakerMonitorLayout.Group.topGroups.contains(group) ? 2 : 0))
+                        precondition(layout.lfeCount == (group == .lfe ? 1 : lfe))
+                        layout.setEnabled(originallyEnabled, for: group)
                     }
-                    precondition(root.childNodes.filter { expected[$0.name ?? ""] != nil && !$0.isHidden }.count == top)
-                    // Each new top switch hides only its named pair; toggling it back
-                    // restores that pair without disturbing the other speaker groups.
-                    for (group, names) in [(SpeakerMonitorLayout.Group.topFront, Set(["Ltf", "Rtf"])),
-                                           (.topMiddle, Set(["Ltm", "Rtm"])),
-                                           (.topRear, Set(["Ltr", "Rtr"]))] {
-                        layout.hiddenGroups = [group]
-                        view.updateSpeakers(layout)
-                        let configured = Set(layout.configuredSpeakers.map(\.name))
-                        let visible = Set(root.childNodes.compactMap { node in
-                            configured.contains(node.name ?? "") && !node.isHidden ? node.name : nil
-                        })
-                        precondition(visible == configured.subtracting(names), "Top switch hides the wrong pair: \(group)")
-                        layout.hiddenGroups.remove(group)
-                        view.updateSpeakers(layout)
-                        let restored = Set(root.childNodes.compactMap { node in
-                            configured.contains(node.name ?? "") && !node.isHidden ? node.name : nil
-                        })
-                        precondition(restored == configured, "Top switch failed to restore its pair: \(group)")
-                    }
+                    // Selecting the same numbers again restores their standard arrangement
+                    // even after manual choices produce the same count with different pairs.
+                    for group in SpeakerMonitorLayout.Group.allCases { layout.setEnabled(false, for: group) }
+                    precondition(layout.groundCount == 0 && layout.lfeCount == 0 && layout.topCount == 0)
+                    layout.groundCount = ground
+                    layout.lfeCount = lfe
+                    layout.topCount = top
+                    view.updateSpeakers(layout)
+                    precondition(shownNames() == originalNames)
                     combinations += 1
                 }
             }
         }
-        print("PASS: nonnegative elevation for camera and animation, 15 coordinates, arrow/C handedness, front/rear sides and 0° L/R, orbit animation, 6 resize frames, 4 eye-level ceiling/wall color matches, \(ceilingFrames) isolated ceiling renders, \(combinations) layouts")
+        var custom = SpeakerMonitorLayout(groundCount: 0, lfeCount: 0, topCount: 0)
+        custom.setEnabled(true, for: .front)
+        custom.setEnabled(true, for: .wide)
+        custom.setEnabled(true, for: .topFront)
+        custom.setEnabled(true, for: .topMiddle)
+        view.updateSpeakers(custom)
+        precondition(custom.groundCount == 4 && custom.topCount == 4)
+        precondition(shownNames() == Set(["L", "R", "Lw", "Rw", "Ltf", "Rtf", "Ltm", "Rtm"]))
+        custom.topCount = 4
+        precondition(custom.isEnabled(.topFront) && custom.isEnabled(.topRear) && !custom.isEnabled(.topMiddle))
+        precondition(custom.groundCount == 4, "Top presets must preserve custom ground selections")
+        print("PASS: nonnegative elevation, 15 coordinates, front/rear and orbit animation, 6 resize frames, ceiling colors, \(ceilingFrames) ceiling renders, \(combinations) bidirectional count/switch layouts including LFE and custom counts")
     }
 }
