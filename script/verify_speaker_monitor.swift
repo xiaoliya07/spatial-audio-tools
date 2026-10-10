@@ -19,6 +19,32 @@ struct VerifySpeakerMonitor {
         let view = SpeakerRoomSceneCanvas(frame: NSRect(x: 0, y: 0, width: 480, height: 400))
         let root = view.scene!.rootNode
         let full = SpeakerMonitorLayout()
+        let snapshotDirectory = CommandLine.arguments.dropFirst().first.map { URL(fileURLWithPath: $0, isDirectory: true) }
+        if let snapshotDirectory {
+            try! FileManager.default.createDirectory(at: snapshotDirectory, withIntermediateDirectories: true)
+        }
+        func saveSnapshot(_ name: String) {
+            guard let snapshotDirectory else { return }
+            let bitmap = NSBitmapImageRep(data: view.snapshot().tiffRepresentation!)!
+            try! bitmap.representation(using: .png, properties: [:])!.write(to: snapshotDirectory.appendingPathComponent(name + ".png"))
+        }
+        func foregroundSamples(_ image: NSImage, threshold: CGFloat = 0.06) -> Int {
+            let pixels = NSBitmapImageRep(data: image.tiffRepresentation!)!
+            let background = pixels.colorAt(x: 0, y: 0)!.usingColorSpace(.deviceRGB)!
+            var count = 0
+            for row in 0..<24 {
+                for column in 0..<32 {
+                    let x = Int((Double(column) + 0.5) / 32 * Double(pixels.pixelsWide))
+                    let y = Int((Double(row) + 0.5) / 24 * Double(pixels.pixelsHigh))
+                    let color = pixels.colorAt(x: x, y: y)!.usingColorSpace(.deviceRGB)!
+                    let difference = abs(color.redComponent - background.redComponent)
+                        + abs(color.greenComponent - background.greenComponent)
+                        + abs(color.blueComponent - background.blueComponent)
+                    if difference > threshold { count += 1 }
+                }
+            }
+            return count
+        }
         precondition(Set(full.configuredSpeakers.map(\.name)) == Set(expected.keys))
         for speaker in full.configuredSpeakers {
             precondition(speaker.position == expected[speaker.name]!, "Incorrect source coordinates: \(speaker.name)")
@@ -57,7 +83,7 @@ struct VerifySpeakerMonitor {
         let sceneRight = SIMD3<Float>(1, 0, 0)
         precondition(simd_dot(simd_cross(sceneRight, direction), SIMD3(0, 1, 0)) > 0,
                      "Right/forward/up must preserve handedness, not mirror the room")
-        view.yaw = 0
+        view.yaw = SpeakerMonitorViewpoint.overheadYaw
         view.pitch = .pi / 2 - 0.001
         view.updateCamera()
         let tipOnScreen = view.projectPoint(SCNVector3(arrowTip.x, arrowTip.y, arrowTip.z))
@@ -72,26 +98,42 @@ struct VerifySpeakerMonitor {
             view.yaw = yaw
             view.pitch = pitch
             view.updateCamera()
-            precondition(view.pointOfView!.position.z > 0, "Front viewpoints must face the room front")
+            precondition(view.pointOfView!.position.z > 0, "0° must stay on the listener/rear side")
             for (left, right) in pairs {
                 let l = view.projectPoint(root.childNode(withName: left, recursively: false)!.position)
                 let r = view.projectPoint(root.childNode(withName: right, recursively: false)!.position)
-                precondition(l.x < r.x, "Reversed front screen positions: \(left), \(right)")
+                precondition(l.x < r.x, "Reversed 0°/oblique screen positions: \(left), \(right)")
             }
         }
-        precondition(SpeakerMonitorViewpoint.degrees(for: SpeakerMonitorViewpoint.frontYaw) == 0)
-        // The user explicitly places Ltm at +100 and Rtm at -100.
+        precondition(SpeakerMonitorViewpoint.degrees(for: SpeakerMonitorViewpoint.frontYaw) == 180)
+        precondition(SpeakerMonitorViewpoint.degrees(for: SpeakerMonitorViewpoint.rearYaw) == 0)
+        // Keep the user's intentionally reversed Ltm/Rtm pair in the 0° projection.
+        view.yaw = 0
+        view.pitch = 0
+        view.updateCamera()
         let ltm = view.projectPoint(root.childNode(withName: "Ltm", recursively: false)!.position)
         let rtm = view.projectPoint(root.childNode(withName: "Rtm", recursively: false)!.position)
         precondition(rtm.x < ltm.x, "Keep the user's Ltm/Rtm coordinate table")
-        for (yaw, axis, sign) in [(SpeakerMonitorViewpoint.frontYaw, 2, 1.0),
-                                 (SpeakerMonitorViewpoint.rearYaw, 2, -1.0),
+        for (yaw, axis, sign) in [(SpeakerMonitorViewpoint.frontYaw, 2, -1.0),
+                                 (SpeakerMonitorViewpoint.rearYaw, 2, 1.0),
                                  (SpeakerMonitorViewpoint.leftYaw, 0, -1.0),
                                  (SpeakerMonitorViewpoint.rightYaw, 0, 1.0)] {
             view.yaw = yaw
             view.pitch = 0
             view.updateCamera()
-            precondition(Double(view.pointOfView!.simdPosition[axis]) * sign > 0)
+            precondition(Double(view.pointOfView!.simdPosition[axis]) * sign > 0, "Incorrect camera side for yaw \(yaw)")
+            if axis == 2 {
+                // The front camera must stand on the Center speaker side of the room;
+                // the rear camera must stand on the opposite side.
+                let center = root.childNode(withName: "C", recursively: false)!.simdPosition
+                let alignment = simd_dot(view.pointOfView!.simdPosition, center)
+                precondition(alignment * Float(-sign) > 0, "Front/rear must agree with Center")
+                for (left, right) in pairs {
+                    let l = view.projectPoint(root.childNode(withName: left, recursively: false)!.position)
+                    let r = view.projectPoint(root.childNode(withName: right, recursively: false)!.position)
+                    precondition((r.x - l.x) * CGFloat(sign) > 0, "Camera must reverse screen order when viewed from the opposite side")
+                }
+            }
         }
 
         let start = SpeakerMonitorViewpoint.Orbit(yaw: SpeakerMonitorViewpoint.angleYaw,
@@ -128,26 +170,42 @@ struct VerifySpeakerMonitor {
                      NSSize(width: 380, height: 330), NSSize(width: 320, height: 280),
                      NSSize(width: 480, height: 420), NSSize(width: 800, height: 300)] {
             view.setFrameSize(size)
-            let image = view.snapshot()
-            let pixels = NSBitmapImageRep(data: image.tiffRepresentation!)!
-            let background = pixels.colorAt(x: 0, y: 0)!.usingColorSpace(.deviceRGB)!
-            var foregroundSamples = 0
-            for row in 0..<24 {
-                for column in 0..<32 {
-                    let x = Int((Double(column) + 0.5) / 32 * Double(pixels.pixelsWide))
-                    let y = Int((Double(row) + 0.5) / 24 * Double(pixels.pixelsHigh))
-                    let color = pixels.colorAt(x: x, y: y)!.usingColorSpace(.deviceRGB)!
-                    let difference = abs(color.redComponent - background.redComponent)
-                        + abs(color.greenComponent - background.greenComponent)
-                        + abs(color.blueComponent - background.blueComponent)
-                    if difference > 0.06 { foregroundSamples += 1 }
-                }
-            }
-            precondition(foregroundSamples > 20, "Empty rendered frame during resize at \(size)")
+            precondition(foregroundSamples(view.snapshot()) > 20, "Empty rendered frame during resize at \(size)")
             precondition(root.childNodes.map(ObjectIdentifier.init) == originalNodes, "Resize must retain the scene")
         }
         view.viewDidEndLiveResize()
         precondition(!view.rendersContinuously, "Return to idle rendering after resize")
+
+        let ceiling = root.childNode(withName: "roomCeiling", recursively: false)!
+        precondition(abs(Double(ceiling.position.y) - SpeakerRoomGeometry.height) < 0.0001)
+        precondition(ceiling.geometry!.firstMaterial!.isDoubleSided)
+        // Render the ceiling alone. Nonempty full-room snapshots cannot prove that
+        // the top has color; this detects missing geometry and back-face culling.
+        let visibility = root.childNodes.map { ($0, $0.isHidden) }
+        for node in root.childNodes where node !== view.pointOfView && node !== ceiling { node.isHidden = true }
+        view.setFrameSize(NSSize(width: 480, height: 400))
+        var ceilingFrames = 0
+        for pitch in [-Double.pi / 2 + 0.01, -0.8, -0.35, 0.35, 0.8, Double.pi / 2 - 0.01] {
+            for yaw in stride(from: 0.0, to: 2 * Double.pi, by: Double.pi / 2) {
+                view.yaw = yaw
+                view.pitch = pitch
+                view.updateCamera()
+                precondition(foregroundSamples(view.snapshot(), threshold: 0.03) > 15,
+                             "Ceiling lost its color at yaw \(yaw), pitch \(pitch)")
+                ceilingFrames += 1
+            }
+        }
+        for (node, hidden) in visibility { node.isHidden = hidden }
+        for (name, yaw, pitch) in [("angle", SpeakerMonitorViewpoint.angleYaw, SpeakerMonitorViewpoint.anglePitch),
+                                   ("front", SpeakerMonitorViewpoint.frontYaw, 0.0),
+                                   ("rear", SpeakerMonitorViewpoint.rearYaw, 0.0),
+                                   ("overhead", SpeakerMonitorViewpoint.overheadYaw, Double.pi / 2 - 0.001),
+                                   ("below", 0.0, -0.8)] {
+            view.yaw = yaw
+            view.pitch = pitch
+            view.updateCamera()
+            saveSnapshot(name)
+        }
 
         var combinations = 0
         for ground in [1, 2, 3, 5, 7, 9] {
@@ -169,6 +227,6 @@ struct VerifySpeakerMonitor {
                 }
             }
         }
-        print("PASS: 15 coordinates, arrow/C alignment and handedness, 0° L/R, orbit animation, 6 rendered resize frames, \(combinations) layouts")
+        print("PASS: 15 coordinates, arrow/C handedness, front/rear camera sides and 0° L/R, orbit animation, 6 resize frames, \(ceilingFrames) isolated ceiling renders, \(combinations) layouts")
     }
 }

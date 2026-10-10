@@ -168,17 +168,36 @@ final class SpeakerRoomSceneCanvas: SCNView {
 
     private func buildRoom(in scene: SCNScene) {
         let wallMaterial = roomMaterial(columns: 4, height: roomHeight, showGrid: false)
+        // Cull the near exterior wall to keep the interior and its floor grid visible.
+        wallMaterial.cullMode = .front
         let floorMaterial = roomMaterial(columns: 4, height: 4, showGrid: true)
+        floorMaterial.isDoubleSided = true
         let floor = plane(width: 4, height: 4, material: floorMaterial)
-        floor.eulerAngles.x = .pi / 2 // Outward normal points down; render its interior.
+        floor.name = "roomFloor"
+        floor.eulerAngles.x = .pi / 2
         scene.rootNode.addChildNode(floor)
-        for (x, z, angle) in [(0.0, 2.0, 0.0), (2.0, 0.0, Double.pi / 2),
-                               (0.0, -2.0, Double.pi), (-2.0, 0.0, -Double.pi / 2)] {
+        for (name, x, z, angle) in [("roomRearWall", 0.0, 2.0, 0.0),
+                                   ("roomRightWall", 2.0, 0.0, Double.pi / 2),
+                                   ("roomFrontWall", 0.0, -2.0, Double.pi),
+                                   ("roomLeftWall", -2.0, 0.0, -Double.pi / 2)] {
             let wall = plane(width: 4, height: roomHeight, material: wallMaterial)
+            wall.name = name
             wall.position = SCNVector3(x, roomHeight / 2, z)
             wall.eulerAngles.y = CGFloat(angle)
             scene.rootNode.addChildNode(wall)
         }
+        // The old room had no ceiling at all. A translucent, double-sided top plane
+        // retains its blue tint above and below without covering the interior grid.
+        let ceilingMaterial = roomMaterial(columns: 4, height: 4, showGrid: false)
+        ceilingMaterial.transparency = 0.20
+        ceilingMaterial.isDoubleSided = true
+        ceilingMaterial.writesToDepthBuffer = false
+        let ceiling = plane(width: 4, height: 4, material: ceilingMaterial)
+        ceiling.name = "roomCeiling"
+        ceiling.position.y = CGFloat(roomHeight)
+        ceiling.eulerAngles.x = -.pi / 2
+        ceiling.renderingOrder = 10
+        scene.rootNode.addChildNode(ceiling)
         let edgeMaterial = SCNMaterial()
         edgeMaterial.lightingModel = .constant
         edgeMaterial.diffuse.contents = NSColor(calibratedRed: 0.32, green: 0.43, blue: 0.55, alpha: 1)
@@ -320,8 +339,6 @@ final class SpeakerRoomSceneCanvas: SCNView {
         material.lightingModel = .constant
         material.diffuse.contents = image
         material.diffuse.mipFilter = .linear
-        // Remove the wall facing the viewer, retaining the far interior walls.
-        material.cullMode = .front
         return material
     }
 

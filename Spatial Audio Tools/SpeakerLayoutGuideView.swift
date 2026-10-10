@@ -98,7 +98,7 @@ struct SpeakerLayoutGuideView: View {
         Button("后侧") { setView(yaw: SpeakerMonitorViewpoint.rearYaw, pitch: 0) }
         Button("左侧") { setView(yaw: SpeakerMonitorViewpoint.leftYaw, pitch: 0) }
         Button("右侧") { setView(yaw: SpeakerMonitorViewpoint.rightYaw, pitch: 0) }
-        Button("俯视") { setView(yaw: SpeakerMonitorViewpoint.frontYaw, pitch: .pi / 2 - 0.001) }
+        Button("俯视") { setView(yaw: SpeakerMonitorViewpoint.overheadYaw, pitch: .pi / 2 - 0.001) }
     }
 
     private var horizontalDegrees: Int {

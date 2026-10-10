@@ -1,13 +1,17 @@
 import Foundation
 
-/// Monitor azimuth: front 0°, right 90°, rear 180°, left 270°.
+/// The monitor uses SceneKit -Z as the room's front direction.
 enum SpeakerMonitorViewpoint {
     static let angleYaw = -55.0 * .pi / 180
     static let anglePitch = 20.0 * .pi / 180
-    static let frontYaw = 0.0
-    static let rearYaw = Double.pi
+    // Camera yaw 0 looks from +Z toward the room. The room front is -Z,
+    // therefore the front preset is π and the rear preset is 0.
+    static let frontYaw = Double.pi
+    static let rearYaw = 0.0
     static let leftYaw = -Double.pi / 2
     static let rightYaw = Double.pi / 2
+    // Keep forward at the top of the overhead view, matching the floor arrow.
+    static let overheadYaw = 0.0
 
     struct Orbit {
         var yaw: Double
