@@ -10,6 +10,7 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
     let pitch: Double
     let zoom: Double
     let speakers: SpeakerMonitorLayout
+    let highlightedSpeaker: String?
     var onRotate: (Double, Double) -> Void
     var onZoom: (Double) -> Void
     var onInteractionBegan: () -> Void
@@ -26,6 +27,7 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
         view.yaw = yaw
         view.pitch = pitch
         view.zoom = zoom
+        view.highlightedSpeaker = highlightedSpeaker
         view.onRotate = onRotate
         view.onZoom = onZoom
         view.onInteractionBegan = onInteractionBegan
@@ -177,10 +179,9 @@ final class SpeakerRoomSceneCanvas: SCNView {
     var onZoom: ((Double) -> Void)?
     var onInteractionBegan: (() -> Void)?
     private var dragPosition: NSPoint?
-    private var pressedSpeaker: String?
-    private var hoveredSpeaker: String?
-    private var selectedSpeaker: String?
-    private var trackingArea: NSTrackingArea?
+    var highlightedSpeaker: String? = nil {
+        didSet { updateSpeakerHighlight() }
+    }
     private let cameraNode = SCNNode()
     private let roomHeight = SpeakerRoomGeometry.height
     private var speakerNodes: [String: SCNNode] = [:]
@@ -230,9 +231,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
     override func mouseDown(with event: NSEvent) {
         onInteractionBegan?()
         window?.makeFirstResponder(self)
-        let point = convert(event.locationInWindow, from: nil)
-        dragPosition = point
-        pressedSpeaker = speakerName(at: point)
+        dragPosition = convert(event.locationInWindow, from: nil)
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -243,42 +242,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         dragPosition = point
     }
 
-    override func mouseUp(with event: NSEvent) {
-        let point = convert(event.locationInWindow, from: nil)
-        if let pressedSpeaker, pressedSpeaker == speakerName(at: point),
-           let dragPosition, hypot(point.x - dragPosition.x, point.y - dragPosition.y) < 4 {
-            selectedSpeaker = pressedSpeaker
-            updateSpeakerHighlight()
-        } else if speakerName(at: point) == nil {
-            selectedSpeaker = nil
-            updateSpeakerHighlight()
-        }
-        dragPosition = nil
-        pressedSpeaker = nil
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let trackingArea { removeTrackingArea(trackingArea) }
-        let area = NSTrackingArea(rect: bounds,
-                                  options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
-                                  owner: self)
-        addTrackingArea(area)
-        trackingArea = area
-    }
-
-    override func mouseMoved(with event: NSEvent) {
-        let name = speakerName(at: convert(event.locationInWindow, from: nil))
-        if name != hoveredSpeaker {
-            hoveredSpeaker = name
-            updateSpeakerHighlight()
-        }
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        hoveredSpeaker = nil
-        updateSpeakerHighlight()
-    }
+    override func mouseUp(with event: NSEvent) { dragPosition = nil }
 
     override func magnify(with event: NSEvent) {
         onInteractionBegan?()
@@ -499,19 +463,8 @@ final class SpeakerRoomSceneCanvas: SCNView {
         }
     }
 
-    private func speakerName(at point: NSPoint) -> String? {
-        for result in hitTest(point, options: [.boundingBoxOnly: false]) {
-            var node: SCNNode? = result.node
-            while let current = node {
-                if let name = current.name, speakerNodes[name] != nil { return name }
-                node = current.parent
-            }
-        }
-        return nil
-    }
-
     private func updateSpeakerHighlight() {
-        let active = hoveredSpeaker ?? selectedSpeaker
+        let active = highlightedSpeaker
         SCNTransaction.begin()
         SCNTransaction.disableActions = true
         for (name, node) in speakerNodes {

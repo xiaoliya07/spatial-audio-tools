@@ -2,6 +2,8 @@ import SwiftUI
 
 struct SpeakerLayoutDescriptionView: View {
     let layout: SpeakerMonitorLayout
+    @Binding var highlightedSpeaker: String?
+    @State private var selectedSpeaker: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -15,18 +17,33 @@ struct SpeakerLayoutDescriptionView: View {
                         Text("\(speaker.number)")
                             .font(.system(size: 13, weight: .regular))
                             .frame(width: 24, alignment: .trailing)
-                        Text(speaker.abbreviation)
-                            .font(.system(size: 13, weight: .medium))
-                            .frame(width: 42, alignment: .leading)
-                        Text(speaker.englishName)
-                            .font(.system(size: 12, weight: .regular))
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(speaker.abbreviation)
+                                .font(.system(size: 13, weight: .medium))
+                            Text(speaker.englishName)
+                                .font(.system(size: 12, weight: .regular))
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         Text(speaker.chineseName)
                             .font(.system(size: 12, weight: .regular))
                             .frame(width: 78, alignment: .leading)
                     }
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, startsTopSection ? 4 : 0)
+                    .padding(.horizontal, 6)
+                    .background(highlightedSpeaker == speaker.abbreviation
+                                ? Color.accentColor.opacity(0.14)
+                                : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .contentShape(Rectangle())
+                    .onHover { isHovering in
+                        highlightedSpeaker = isHovering ? speaker.abbreviation : selectedSpeaker
+                    }
+                    .onTapGesture {
+                        selectedSpeaker = speaker.abbreviation
+                        highlightedSpeaker = speaker.abbreviation
+                    }
                     .accessibilityElement(children: .combine)
                 }
             }

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SpeakerMonitorControls: View {
     @Binding var layout: SpeakerMonitorLayout
+    @Binding var highlightedSpeaker: String?
 
     var body: some View {
         ScrollView {
@@ -24,7 +25,7 @@ struct SpeakerMonitorControls: View {
                 }
 
                 Divider().padding(.vertical, 8)
-                SpeakerLayoutDescriptionView(layout: layout)
+                SpeakerLayoutDescriptionView(layout: layout, highlightedSpeaker: $highlightedSpeaker)
             }
             .padding(.trailing, 2)
         }
@@ -32,7 +33,10 @@ struct SpeakerMonitorControls: View {
     }
 
     private func presetButton(_ preset: SpeakerMonitorLayout.Preset) -> some View {
-        Button { layout.select(preset) } label: {
+        Button {
+            layout.select(preset)
+            highlightedSpeaker = nil
+        } label: {
             HStack(spacing: 4) {
                 if layout.matches(preset) { Image(systemName: "checkmark") }
                 Text(preset.title)

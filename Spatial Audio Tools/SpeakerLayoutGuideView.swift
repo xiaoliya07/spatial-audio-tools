@@ -10,6 +10,7 @@ struct SpeakerLayoutGuideView: View {
     @State private var pitch = SpeakerMonitorViewpoint.anglePitch
     @State private var zoom = 1.0
     @State private var speakers = SpeakerMonitorLayout()
+    @State private var highlightedSpeaker: String?
     @State private var viewTransition: Task<Void, Never>?
     @State private var customOrbit = SpeakerMonitorViewpoint.Orbit(yaw: SpeakerMonitorViewpoint.angleYaw,
                                                                     pitch: SpeakerMonitorViewpoint.anglePitch,
@@ -30,7 +31,7 @@ struct SpeakerLayoutGuideView: View {
                 HStack(alignment: .top, spacing: 16) {
                     monitor
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    SpeakerMonitorControls(layout: $speakers)
+                    SpeakerMonitorControls(layout: $speakers, highlightedSpeaker: $highlightedSpeaker)
                         .frame(width: min(340, max(220, geometry.size.width * 0.42)))
                 }
             }
@@ -42,7 +43,8 @@ struct SpeakerLayoutGuideView: View {
     private var monitor: some View {
         VStack(spacing: 0) {
             ZStack(alignment: .top) {
-                SpeakerRoomSceneView(yaw: yaw, pitch: pitch, zoom: zoom, speakers: speakers, onRotate: { dx, dy in
+                SpeakerRoomSceneView(yaw: yaw, pitch: pitch, zoom: zoom, speakers: speakers,
+                                     highlightedSpeaker: highlightedSpeaker, onRotate: { dx, dy in
                     rotate(dx: dx, dy: dy)
                 }, onZoom: { factor in setZoom(zoom * factor) }, onInteractionBegan: stopViewTransition)
                     .contentShape(Rectangle())
