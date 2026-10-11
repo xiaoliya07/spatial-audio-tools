@@ -217,6 +217,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         rendersContinuously = false
         allowsCameraControl = false
         buildRoom(in: scene)
+        buildHead(in: scene)
         buildForwardArrow(in: scene)
         buildSpeakers(in: scene)
         setAccessibilityLabel("3D 对象监视器，可拖动旋转和缩放")
@@ -402,6 +403,31 @@ final class SpeakerRoomSceneCanvas: SCNView {
         arrow.name = "frontDirectionArrow"
         arrow.renderingOrder = 50
         scene.rootNode.addChildNode(arrow)
+    }
+
+    private func buildHead(in scene: SCNScene) {
+        guard let url = Bundle.main.url(forResource: "FBHead", withExtension: "obj"),
+              let imported = try? SCNScene(url: url, options: [.checkConsistency: true]) else {
+            return
+        }
+
+        let head = SCNNode()
+        head.name = "FBHead"
+        head.position = SCNVector3(0, 0, 0)
+        head.scale = SCNVector3(0.35, 0.35, 0.35)
+        let material = SCNMaterial()
+        material.lightingModel = .physicallyBased
+        material.roughness.contents = 0.78
+        configureAppearance(material,
+                            light: NSColor(calibratedWhite: 0.34, alpha: 1),
+                            dark: NSColor(calibratedWhite: 0.68, alpha: 1))
+        imported.rootNode.enumerateChildNodes { node, _ in
+            if let geometry = node.geometry {
+                geometry.materials = [material]
+            }
+            head.addChildNode(node)
+        }
+        scene.rootNode.addChildNode(head)
     }
 
     func updateSpeakers(_ layout: SpeakerMonitorLayout) {
