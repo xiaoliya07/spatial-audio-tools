@@ -1,6 +1,7 @@
 import Foundation
 
 struct ADMObjectPosition: Identifiable, Equatable, Sendable {
+    static let lfeID = "ADMMonitor.LFE"
     let id: String
     let name: String
     /// ADM coordinates: X right, Y front, Z up. No speaker-grid scaling.

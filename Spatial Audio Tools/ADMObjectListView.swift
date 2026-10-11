@@ -25,18 +25,22 @@ struct ADMObjectListView: View {
             Text("对象").font(.caption.weight(.medium)).foregroundStyle(.secondary)
             ScrollView {
                 LazyVStack(spacing: 3) {
-                    ForEach(state.positions) { object in
+                    ForEach(state.controlRows) { object in
                         HStack(spacing: 6) {
-                            RoundedRectangle(cornerRadius: 2)
-                                .fill(Color(nsColor: ADMObjectColors.color(object.ordinal, dark: colorScheme == .dark)))
-                                .frame(width: 4, height: 24)
-                            Text("\(object.ordinal)").font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary).frame(width: 20, alignment: .trailing)
+                            if object.id != ADMObjectPosition.lfeID {
+                                RoundedRectangle(cornerRadius: 2)
+                                    .fill(Color(nsColor: ADMObjectColors.color(object.ordinal, dark: colorScheme == .dark)))
+                                    .frame(width: 4, height: 24)
+                                Text("\(object.ordinal)").font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary).frame(width: 20, alignment: .trailing)
+                            }
                             objectMeter(state.displayLevels[object.id] ?? 0)
                             Text(displayName(object.name)).font(.system(size: 11)).lineLimit(1)
                                 .frame(maxWidth: .infinity, alignment: .leading).help(object.name)
-                            ADMObjectXYView(object: object, color: Color(nsColor:
-                                ADMObjectColors.color(object.ordinal, dark: colorScheme == .dark)))
+                            if object.id != ADMObjectPosition.lfeID {
+                                ADMObjectXYView(object: object, color: Color(nsColor:
+                                    ADMObjectColors.color(object.ordinal, dark: colorScheme == .dark)))
+                            }
                             control(object, solo: false)
                             control(object, solo: true)
                         }
@@ -49,7 +53,7 @@ struct ADMObjectListView: View {
             .coordinateSpace(name: "objectControls")
             .onPreferenceChange(ObjectControlFrames.self) { frames = $0 }
             .overlay {
-                if state.positions.isEmpty {
+                if state.controlRows.isEmpty {
                     Text("解码后显示对象").font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -102,7 +106,7 @@ struct ADMObjectListView: View {
                 }
                 guard let dragValue else { return }
                 let y0 = min(value.startLocation.y, value.location.y), y1 = max(value.startLocation.y, value.location.y)
-                for item in state.positions {
+                for item in state.controlRows {
                     guard let frame = frames[ObjectControlKey(id: item.id, solo: dragSolo)],
                           frame.maxY >= y0, frame.minY <= y1,
                           !visited.contains(item.id) else { continue }

@@ -66,17 +66,16 @@ struct PlaybackView: View {
             .fixedSize(horizontal: true, vertical: false)
             HStack(spacing: 6) {
                 Text("音频输出").fixedSize()
-                Picker("音频输出", selection: $player.audioOutput) {
-                    ForEach(PlaybackAudioOutput.allCases) { Text($0.rawValue).tag($0) }
+                Button {
+                    player.audioOutput = player.audioOutput == .speakerLayout ? .admBWF : .speakerLayout
+                } label: {
+                    Text(player.audioOutput.rawValue).frame(width: 130)
                 }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .frame(width: 130)
+                .accessibilityLabel("音频输出")
+                .accessibilityValue(player.audioOutput.rawValue)
                 .help("跟随 ADM BWF 或跟随扬声器布局")
             }
             Spacer(minLength: 8)
-            Button("清除过载", action: player.clearAlarms)
-            Button("清除峰值", action: player.clearPeaks)
         }
         .font(.callout)
         .controlSize(.small)
@@ -125,9 +124,15 @@ struct PlaybackView: View {
         PlaybackSection(title: "电平表", expanded: $meterExpanded) {
             GeometryReader { viewport in
                 VStack(spacing: 8) {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        configurationBar.frame(minWidth: max(810, viewport.size.width))
+                    HStack(spacing: 10) {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            configurationBar
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        Button("清除峰值", action: player.clearPeaks)
+                            .controlSize(.small).fixedSize()
                     }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
                     .frame(height: 28)
                     ScrollView(.horizontal, showsIndicators: false) {
                         meterSurface(width: max(surfaceWidth, viewport.size.width))

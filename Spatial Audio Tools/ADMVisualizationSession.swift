@@ -4,6 +4,8 @@ import Combine
 @MainActor
 final class ADMMonitorState: ObservableObject {
     @Published var positions: [ADMObjectPosition] = []
+    @Published var lfe: ADMObjectPosition?
+    var controlRows: [ADMObjectPosition] { positions + (lfe.map { [$0] } ?? []) }
     @Published var status = "添加音频后显示 ADM 对象运动"
     @Published var frameProvider: (() -> [ADMObjectPosition])?
     @Published var isPlaying = false
@@ -30,11 +32,11 @@ final class ADMMonitorState: ObservableObject {
         }
     }
 
-    func updateLevels(_ positions: [ADMObjectPosition]) {
+    func updateLevels(_ positions: [ADMObjectPosition], lfe: ADMObjectPosition? = nil) {
         let now = Date.timeIntervalSinceReferenceDate
         let dt = min(0.1, max(0.001, now - lastLevelUpdate)); lastLevelUpdate = now
         var next: [String: Float] = [:]
-        for object in positions {
+        for object in positions + (lfe.map { [$0] } ?? []) {
             let target: Float = muted.contains(object.id) || (!solo.isEmpty && !solo.contains(object.id)) ? 0 : object.level
             let previous = displayLevels[object.id] ?? 0
             let blend = Float(1 - exp(-dt / (target > previous ? 0.045 : 0.12)))
@@ -45,7 +47,7 @@ final class ADMMonitorState: ObservableObject {
     }
 
     func clear() {
-        positions = []; displayLevels = [:]; muted = []; solo = []
+        positions = []; lfe = nil; displayLevels = [:]; muted = []; solo = []
     }
 }
 
@@ -62,6 +64,7 @@ final class ADMVisualizationSession: @unchecked Sendable {
     static let priorityDuration = 15.0
     struct Snapshot {
         let positions: [ADMObjectPosition]
+        let lfe: ADMObjectPosition?
         let availableUntil: Double
         let processedUntil: Double
         let finished: Bool
@@ -102,7 +105,11 @@ final class ADMVisualizationSession: @unchecked Sendable {
                 point.level = peaks.indices.contains(index) ? peaks[index] : 0
                 return point
             } : []
+            let lfe: ADMObjectPosition? = ready && audio.snapshot.hasLFE ?
+                ADMObjectPosition(id: ADMObjectPosition.lfeID, name: "LFE", x: 0, y: 0, z: 0,
+                                  level: audio.peaks(at: time, includingLFE: true).last ?? 0) : nil
             return Snapshot(positions: positions,
+                            lfe: lfe,
                             availableUntil: availableUntil, processedUntil: max(processedUntil, availableUntil), finished: finished, error: failure, objectCount: tracks.count)
         }
     }

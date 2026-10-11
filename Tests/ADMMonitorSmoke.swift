@@ -278,15 +278,18 @@ import simd
             let audio = session.audio.snapshot
             try require(audio.channels == 16 && audio.hasLFE && abs(Double(audio.frames) / audio.rate - snapshot.availableUntil) < 0.03,
                         "\(renderer): real object PCM plus LFE must cover the admitted ADM programme")
-            let observed = session.audioPeaks(at: 1.0)
-            try require(observed.count == 15 && observed.contains { $0 > 0.0001 },
+            let objectPeaks = session.audioPeaks(at: 1.0)
+            try require(objectPeaks.count == 15 && objectPeaks.contains { $0 > 0.0001 },
                         "\(renderer): object levels must contain actual decoded signal")
+            let observed = session.audio.peaks(at: 1.0, includingLFE: true)
+            try require(observed.count == 16 && session.snapshot(at: 1.0).lfe?.level == observed.last,
+                        "\(renderer): LFE must expose its own decoded PCM peak separately from visible objects")
             let audioReader = try FileHandle(forReadingFrom: session.audio.url)
             let first = Int64(1.0 * audio.rate) / Int64(audio.rate / 50) * Int64(audio.rate / 50)
             try audioReader.seek(toOffset: UInt64(first * Int64(audio.channels) * 4))
             let audioData = try audioReader.read(upToCount: Int(audio.rate / 50) * audio.channels * 4)!
             try audioReader.close()
-            var measured = Array(repeating: Float(0), count: 15)
+            var measured = Array(repeating: Float(0), count: audio.channels)
             audioData.withUnsafeBytes { raw in
                 for frame in 0..<(audioData.count / (audio.channels * 4)) {
                     for channel in measured.indices {
@@ -383,6 +386,10 @@ import simd
                     player.startupTimings["engineReady"]! >= player.startupTimings["firstPCM"]!,
                     "Core Audio must start after both PCM and ADM are ready")
         try require(player.objectPositions.count == 15, "Monitor must display parsed objects during PCM playback")
+        try require(player.objectMonitor.controlRows.count == 16 &&
+                    player.objectMonitor.controlRows.last?.id == ADMObjectPosition.lfeID &&
+                    !player.objectPositions.contains { $0.id == ADMObjectPosition.lfeID },
+                    "LFE must be a control row without becoming a monitored sphere")
         player.pause()
         try await Task.sleep(for: .milliseconds(100))
         let frozen = player.objectPositions, frozenTime = player.elapsed
@@ -393,6 +400,14 @@ import simd
         try await Task.sleep(for: .milliseconds(300))
         try require(abs(player.elapsed - 1.5) < 0.1 && player.paused && !player.objectPositions.isEmpty,
                     "Paused seek must select matching ADM time")
+        player.audioOutput = .speakerLayout
+        player.objectMonitor.setObject(ADMObjectPosition.lfeID, soloMode: true, enabled: true)
+        try require(player.audioOutput == .admBWF && player.objectMonitor.solo == [ADMObjectPosition.lfeID],
+                    "LFE solo must select ADM output using the same controls as objects")
+        player.objectMonitor.setObject(ADMObjectPosition.lfeID, soloMode: false, enabled: true)
+        try require(player.objectMonitor.solo.isEmpty && player.objectMonitor.muted == [ADMObjectPosition.lfeID],
+                    "LFE M/S must be mutually exclusive")
+        player.objectMonitor.setObject(ADMObjectPosition.lfeID, soloMode: false, enabled: false)
         player.audioOutput = .speakerLayout
         let ids = Set(player.objectPositions.map(\.id))
         for id in ids { player.objectMonitor.setObject(id, soloMode: false, enabled: true) }
@@ -622,6 +637,24 @@ import simd
         try require(abs(mixBuffer.floatChannelData![0][32_767]) < 0.001 && abs(mixBuffer.floatChannelData![1][32_767]) < 0.001,
                     "Object mute must actually silence both device channels")
         print("PASS real ADM PCM object mixer: position panning, solo, mute and smooth ramps")
+        let lfeMix = PlaybackPCM(names: ["Object", "Object", "LFE"])
+        let lfeSamples = (0..<32_768).flatMap { _ in [Float(0.2), Float(0.3), Float(0.4)] }
+        func renderLFE(solo: Set<String>, muted: Set<String>) throws -> (Float, Float) {
+            lfeMix.lock.withLock { lfeMix.setObjects(mixPositions, muted: muted, solo: solo, rate: 48_000) }
+            try require(lfeMix.push(lfeSamples), "LFE PCM fixture")
+            lfeMix.render(32_768, UnsafeMutableAudioBufferListPointer(mixBuffer.mutableAudioBufferList))
+            return (mixBuffer.floatChannelData![0][32_767], mixBuffer.floatChannelData![1][32_767])
+        }
+        let lfeSolo = try renderLFE(solo: [ADMObjectPosition.lfeID], muted: [])
+        try require(abs(lfeSolo.0 - 0.2) < 0.001 && abs(lfeSolo.1 - 0.2) < 0.001,
+                    "LFE solo must silence objects and send only real LFE samples to both outputs")
+        let lfeMute = try renderLFE(solo: [], muted: [ADMObjectPosition.lfeID])
+        try require(abs(lfeMute.0 - 0.2) < 0.001 && abs(lfeMute.1 - 0.3) < 0.001,
+                    "LFE mute must remove LFE while preserving object samples")
+        let objectSolo = try renderLFE(solo: ["left"], muted: [])
+        try require(abs(objectSolo.0 - 0.2) < 0.001 && abs(objectSolo.1) < 0.001,
+                    "Object solo must also silence LFE")
+        print("PASS LFE PCM controls: isolated stereo LFE, mute and object solo exclusion")
         print("PASS consumed-sample clock: buffering and underflow freeze visualization time")
     }
 }

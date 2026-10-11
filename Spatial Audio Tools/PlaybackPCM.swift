@@ -12,6 +12,7 @@ final class PlaybackPCM: @unchecked Sendable {
     private var queued = 0
     private let baseLeft: [Float]
     private let baseRight: [Float]
+    private let lfeIndex: Int?
     private var leftWeights: [Float]
     private var rightWeights: [Float]
     var peaks: [Float]
@@ -35,6 +36,7 @@ final class PlaybackPCM: @unchecked Sendable {
 
     init(names: [String]) {
         channels = names.count
+        lfeIndex = names.firstIndex(of: "LFE")
         capacity = names.count * 96_000
         samples = Array(repeating: 0, count: capacity)
         peaks = Array(repeating: 0, count: names.count)
@@ -59,6 +61,11 @@ final class PlaybackPCM: @unchecked Sendable {
             let pan = Float(min(1, max(0, (object.x + 1) / 2)))
             leftWeights[index] = enabled ? sqrt(1 - pan) * gain : 0
             rightWeights[index] = enabled ? sqrt(pan) * gain : 0
+        }
+        if let index = lfeIndex {
+            let enabled = !muted.contains(ADMObjectPosition.lfeID) && (solo.isEmpty || solo.contains(ADMObjectPosition.lfeID))
+            leftWeights[index] = enabled ? baseLeft[index] : 0
+            rightWeights[index] = enabled ? baseRight[index] : 0
         }
     }
 

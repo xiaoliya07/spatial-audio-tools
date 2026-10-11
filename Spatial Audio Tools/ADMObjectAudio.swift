@@ -53,7 +53,7 @@ final class ADMObjectAudio: @unchecked Sendable {
                 writer = try FileHandle(forWritingTo: url)
                 rate = Double(header[0]); channels = count; hasLFE = header[3] == 1
                 windowFrames = max(1, header[0] / 50)
-                pendingPeaks = Array(repeating: 0, count: header[1])
+                pendingPeaks = Array(repeating: 0, count: count)
             }
             guard channels == count, rate == Double(header[0]), hasLFE == (header[3] == 1) else {
                 throw CocoaError(.fileReadCorruptFile)
@@ -69,7 +69,7 @@ final class ADMObjectAudio: @unchecked Sendable {
                     pendingFrames += 1
                     if pendingFrames == windowFrames {
                         windows.append(pendingPeaks)
-                        pendingPeaks = Array(repeating: 0, count: header[1]); pendingFrames = 0
+                        pendingPeaks = Array(repeating: 0, count: count); pendingFrames = 0
                     }
                 }
             }
@@ -77,12 +77,12 @@ final class ADMObjectAudio: @unchecked Sendable {
         }
     }
 
-    func peaks(at seconds: Double) -> [Float] {
+    func peaks(at seconds: Double, includingLFE: Bool = false) -> [Float] {
         lock.withLock {
             guard rate > 0, seconds >= 0 else { return [] }
             let index = Int(seconds * rate) / windowFrames
-            if windows.indices.contains(index) { return windows[index] }
-            return index == windows.count ? pendingPeaks : []
+            let peaks = windows.indices.contains(index) ? windows[index] : (index == windows.count ? pendingPeaks : [])
+            return hasLFE && !includingLFE ? Array(peaks.dropLast()) : peaks
         }
     }
 
