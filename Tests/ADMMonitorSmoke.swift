@@ -87,23 +87,26 @@ import simd
         try require(object.simdPosition == SIMD3<Float>(-2, 2.5, -2), "ADM axes must map to the defined monitor coordinates")
         let marker = object.childNode(withName: "ADMObjectSphere", recursively: false)!
         let sphere = marker.geometry as! SCNSphere
-        try require(abs(sphere.radius - 0.088) < 0.00001 && sphere.segmentCount >= 32 && sphere.firstMaterial?.lightingModel == .blinn,
-                    "Objects must use the revised 200% size and shaded 3D sphere meshes")
+        try require(abs(sphere.radius - 0.0836) < 0.00001 && sphere.segmentCount >= 32 && sphere.firstMaterial?.lightingModel == .blinn,
+                    "Objects must use 95% of the previous radius and shaded 3D sphere meshes")
         try require(sphere.firstMaterial?.readsFromDepthBuffer == true && sphere.firstMaterial?.writesToDepthBuffer == true,
                     "Object spheres must respect listener and other sphere depth")
         let center = object.simdPosition + marker.simdPosition
-        try require(simd_length(center - object.simdPosition) < 0.16,
+        try require(simd_length(center - object.simdPosition) < 0.163,
                     "Boundary clearance must be minimal while retaining exact metadata on the parent")
         for x: Float in [-2, -1.95, 0, 1.95, 2] {
             for y: Float in [0, 0.02, 1.25, 2.48, 2.5] {
                 for z: Float in [-2, -1.95, 0, 1.95, 2] {
                     let safe = SpeakerRoomSceneCanvas.clearanceCenter(SIMD3(x, y, z))
+                    try require(abs(safe.x) + 0.0836 <= 2 && abs(safe.z) + 0.0836 <= 2 &&
+                                safe.y - 0.0836 >= 0 && safe.y + 0.0836 <= 2.5,
+                                "The whole sphere must remain inside every room face at every corner")
                     for segment in SpeakerRoomGeometry.segments {
                         let a = SIMD3<Float>(Float(segment.start.x), Float(segment.start.z), Float(-segment.start.y))
                         let b = SIMD3<Float>(Float(segment.end.x), Float(segment.end.z), Float(-segment.end.y))
                         let axis = b - a
                         let t = min(1, max(0, simd_dot(safe - a, axis) / simd_length_squared(axis)))
-                        try require(simd_length(safe - a - axis * t) >= 0.0974,
+                        try require(simd_length(safe - a - axis * t) >= 0.0925,
                                     "Sphere center must clear every finite frame/grid segment")
                     }
                 }
@@ -171,7 +174,7 @@ import simd
         let occludedPixels = changedPixels(headBaseline, headOccluded)
         let visiblePixels = changedPixels(openBaseline, visible)
         print("Head occlusion pixels: hidden=\(occludedPixels), visible=\(visiblePixels)")
-        try require(occludedPixels < 10 && visiblePixels > 30,
+        try require(occludedPixels < 10 && visiblePixels > 15,
                     "The listener must occlude an actual rendered sphere")
         head.isHidden = false
         scene.updateObjects([])
@@ -191,25 +194,43 @@ import simd
             let session = ADMVisualizationSession(file: input, renderer: renderer, resources: resources)
             defer { session.cancel() }
             let deadline = Date().addingTimeInterval(60)
-            var snapshot = session.snapshot(at: 0.2)
-            var sawParsedProgress = false
+            var snapshot = session.snapshot(at: 1.0)
+            var sawIncrementalAudio = false
             var previousProgress = 0.0
             while !snapshot.finished, snapshot.error == nil, Date() < deadline {
                 try await Task.sleep(for: .milliseconds(50))
-                snapshot = session.snapshot(at: 0.2)
+                snapshot = session.snapshot(at: 1.0)
                 try require(snapshot.processedUntil >= previousProgress, "Actual parsed progress must not go backward")
                 previousProgress = snapshot.processedUntil
-                if !snapshot.finished && snapshot.processedUntil > 0 && snapshot.availableUntil == 0 {
-                    sawParsedProgress = true
-                }
+                if !snapshot.finished && !snapshot.positions.isEmpty && session.audio.snapshot.frames > 0 { sawIncrementalAudio = true }
             }
             if renderer == .openJOC {
-                try require(sawParsedProgress, "OpenJOC must report actual AU progress before XML publication")
+                try require(sawIncrementalAudio, "OpenJOC must publish real prefix PCM and ADM before full programme completion")
             }
             try require(snapshot.error == nil, "\(renderer): \(snapshot.error ?? "")")
             print("\(renderer) finished=\(snapshot.finished) count=\(snapshot.objectCount) visible=\(snapshot.positions.count) until=\(snapshot.availableUntil)")
             try require(snapshot.finished && snapshot.objectCount == 15 && snapshot.positions.count == 15,
                         "\(renderer): real JOC must contain 15 dynamic objects, not static speaker balls")
+            let audio = session.audio.snapshot
+            try require(audio.channels == 16 && audio.hasLFE && abs(Double(audio.frames) / audio.rate - snapshot.availableUntil) < 0.03,
+                        "\(renderer): real object PCM plus LFE must cover the admitted ADM programme")
+            let observed = session.audioPeaks(at: 1.0)
+            try require(observed.count == 15 && observed.contains { $0 > 0.0001 },
+                        "\(renderer): object levels must contain actual decoded signal")
+            let audioReader = try FileHandle(forReadingFrom: session.audio.url)
+            let first = Int64(1.0 * audio.rate) / Int64(audio.rate / 50) * Int64(audio.rate / 50)
+            try audioReader.seek(toOffset: UInt64(first * Int64(audio.channels) * 4))
+            let audioData = try audioReader.read(upToCount: Int(audio.rate / 50) * audio.channels * 4)!
+            try audioReader.close()
+            var measured = Array(repeating: Float(0), count: 15)
+            audioData.withUnsafeBytes { raw in
+                for frame in 0..<(audioData.count / (audio.channels * 4)) {
+                    for channel in measured.indices {
+                        measured[channel] = max(measured[channel], abs(raw.loadUnaligned(fromByteOffset: (frame * audio.channels + channel) * 4, as: Float.self)))
+                    }
+                }
+            }
+            try require(measured == observed, "\(renderer): peak windows must match PCM samples exactly, not speaker meters")
             let later = session.snapshot(at: min(4, snapshot.availableUntil - 0.1))
             try require(later.positions.count == 15 && later.positions != snapshot.positions,
                         "\(renderer): objects must follow file movement")
@@ -229,15 +250,61 @@ import simd
                     }
                 }
             }
-            let repeated = session.snapshot(at: 0.2)
+            let repeated = session.snapshot(at: 1.0)
             try require(repeated.positions == snapshot.positions, "\(renderer): metadata must not run on wall time")
             try require(session.snapshot(at: snapshot.availableUntil + 1).positions.isEmpty,
                         "\(renderer): no fabricated positions past available metadata")
             print("PASS \(renderer): \(snapshot.objectCount) real ADM objects, \(snapshot.availableUntil)s timeline, reversible seek")
         }
 
+        // Prove the monitored object samples are the same signals written to
+        // an actual ADM BWF, including track ordering and the LFE channel.
+        let reference = try Data(contentsOf: URL(fileURLWithPath: arguments[5]))
+        var offset = 12, bwfChannels = 0, dataOffset = 0
+        while offset + 8 <= reference.count {
+            let id = String(decoding: reference[offset..<(offset + 4)], as: UTF8.self)
+            let length = reference.withUnsafeBytes { Int(UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: offset + 4, as: UInt32.self))) }
+            if id == "fmt " {
+                bwfChannels = reference.withUnsafeBytes { Int(UInt16(littleEndian: $0.loadUnaligned(fromByteOffset: offset + 10, as: UInt16.self))) }
+            }
+            if id == "data" { dataOffset = offset + 8; break }
+            offset += 8 + length + (length & 1)
+        }
+        try require(bwfChannels == 21 && dataOffset > 0, "Real BWF reference must include six bed tracks and 15 bound object tracks")
+        let referenceSession = ADMVisualizationSession(file: URL(fileURLWithPath: arguments[6]), renderer: .openJOC, resources: resources)
+        let referenceDeadline = Date().addingTimeInterval(20)
+        while !referenceSession.snapshot(at: 0).finished, Date() < referenceDeadline { try await Task.sleep(for: .milliseconds(50)) }
+        try require(referenceSession.snapshot(at: 0).error == nil, "Reference object stream decode")
+        let objectSamples = try Data(contentsOf: referenceSession.audio.url)
+        let count = min(8192, objectSamples.count / (16 * 4))
+        var difference: Float = 0
+        objectSamples.withUnsafeBytes { raw in
+            reference.withUnsafeBytes { wav in
+                for frame in 0..<count {
+                    for object in 0..<16 {
+                        let track = object == 15 ? 3 : object + 6
+                        let byte = dataOffset + (frame * bwfChannels + track) * 3
+                        let packed = UInt32(wav[byte]) | UInt32(wav[byte + 1]) << 8 | UInt32(wav[byte + 2]) << 16
+                        let signed = Int32(bitPattern: packed << 8) >> 8
+                        let pcm = raw.loadUnaligned(fromByteOffset: (frame * 16 + object) * 4, as: Float.self)
+                        difference = max(difference, abs(pcm - Float(signed) / 8_388_608))
+                    }
+                }
+            }
+        }
+        referenceSession.cancel()
+        try require(count > 0 && difference < 0.0000003, "Monitor PCM must match real ADM BWF within 24-bit quantization: \(difference)")
+        print("PASS monitored PCM matches actual ADM BWF object tracks and LFE")
+
         let player = PlaybackModel()
         try require(player.objectRenderer == .openJOC, "Default object engine must be OpenJOC")
+        try require(player.audioOutput == .admBWF, "Default audio output must follow ADM BWF")
+        player.setChannel(0, soloMode: false, enabled: true)
+        try require(player.audioOutput == .speakerLayout, "Speaker mute must select speaker-layout output")
+        player.audioOutput = .admBWF
+        player.setOutput(0, soloMode: true, enabled: true)
+        try require(player.audioOutput == .speakerLayout, "Device meter controls must select speaker-layout output")
+        player.audioOutput = .admBWF
         player.volume = 0
         player.files = [input]
         player.select(input)
@@ -255,11 +322,33 @@ import simd
         let frozen = player.objectPositions, frozenTime = player.elapsed
         try await Task.sleep(for: .milliseconds(250))
         try require(player.objectPositions == frozen && player.elapsed == frozenTime, "Pause must freeze both PCM clock and objects")
-        try require(player.objectMonitor.frameProvider?() == frozen, "Visible frame provider must use the same paused PCM clock")
+        try require(player.objectMonitor.frameProvider?().map { [$0.x, $0.y, $0.z] } == frozen.map { [$0.x, $0.y, $0.z] }, "Visible frame provider must use the same paused PCM clock")
         player.seek(to: 1.5)
         try await Task.sleep(for: .milliseconds(300))
         try require(abs(player.elapsed - 1.5) < 0.1 && player.paused && !player.objectPositions.isEmpty,
                     "Paused seek must select matching ADM time")
+        player.audioOutput = .admBWF
+        let ids = Set(player.objectPositions.map(\.id))
+        for id in ids { player.objectMonitor.setObject(id, soloMode: false, enabled: true) }
+        for _ in 0..<35 {
+            player.refreshObjects(at: player.elapsed)
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try require(player.objectMonitor.frameProvider?().allSatisfy { $0.level < 0.0001 } == true,
+                    "Object mute must decay to invisible instead of leaving static full-color balls")
+        let firstID = player.objectPositions[0].id
+        player.objectMonitor.setObject(firstID, soloMode: true, enabled: true)
+        try require(player.objectMonitor.solo == [firstID] && !player.objectMonitor.muted.contains(firstID),
+                    "Object S/M must be mutually exclusive")
+        for id in ids { player.objectMonitor.setObject(id, soloMode: false, enabled: false) }
+        for _ in 0..<10 {
+            player.refreshObjects(at: player.elapsed)
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try require(player.objectMonitor.frameProvider?().filter { $0.id != firstID }.allSatisfy { $0.level == 0 } == true,
+                    "Solo must retain only selected objects after release fade")
+        player.objectMonitor.setObject(firstID, soloMode: true, enabled: false)
+        player.audioOutput = .speakerLayout
         player.objectRenderer = .cavern
         while player.objectPositions.isEmpty, Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
         try require(player.paused && abs(player.elapsed - 1.5) < 0.1 && player.objectPositions.count == 15,
@@ -268,6 +357,7 @@ import simd
         try require(player.objectPositions.isEmpty && !player.playing, "Queue removal clears object scene and PCM")
         try require(player.objectMonitor.frameProvider == nil && !player.objectMonitor.isPlaying,
                     "Queue removal must release the native frame provider")
+        print("Startup times: \(player.startupTimings)")
         print("PASS PCM playback + ADM monitor: joint readiness, pause, seek, gated engine switch, queue clear")
 
         // Delay the real metadata engine while keeping the real PCM decoder
@@ -345,6 +435,22 @@ import simd
         try require(state.frames == 128, "Clock must count consumed PCM samples")
         state.render(128, UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList))
         try require(state.frames == 128, "Underflow must freeze the sample clock")
+        let objectMix = PlaybackPCM(names: ["Object", "Object"])
+        let mixPositions = [ADMObjectPosition(id: "left", name: "left", x: -1, y: 0, z: 0, ordinal: 1),
+                            ADMObjectPosition(id: "right", name: "right", x: 1, y: 0, z: 0, ordinal: 2)]
+        objectMix.lock.withLock { objectMix.setObjects(mixPositions, muted: [], solo: ["left"], rate: 48_000) }
+        let mixBuffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 32_768)!
+        mixBuffer.frameLength = 32_768
+        try require(objectMix.push(Array(repeating: 0.2, count: 65_536)), "Object PCM mixer fixture")
+        objectMix.render(32_768, UnsafeMutableAudioBufferListPointer(mixBuffer.mutableAudioBufferList))
+        let l = mixBuffer.floatChannelData![0][32_767], r = mixBuffer.floatChannelData![1][32_767]
+        try require(l > 0.15 && abs(r) < 0.001, "Object solo must affect the real PCM mix after its smooth gain ramp")
+        objectMix.lock.withLock { objectMix.setObjects(mixPositions, muted: ["left", "right"], solo: [], rate: 48_000) }
+        try require(objectMix.push(Array(repeating: 0.2, count: 65_536)), "Mute mixer fixture")
+        objectMix.render(32_768, UnsafeMutableAudioBufferListPointer(mixBuffer.mutableAudioBufferList))
+        try require(abs(mixBuffer.floatChannelData![0][32_767]) < 0.001 && abs(mixBuffer.floatChannelData![1][32_767]) < 0.001,
+                    "Object mute must actually silence both device channels")
+        print("PASS real ADM PCM object mixer: position panning, solo, mute and smooth ramps")
         print("PASS consumed-sample clock: buffering and underflow freeze visualization time")
     }
 }

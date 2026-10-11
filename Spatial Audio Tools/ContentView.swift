@@ -7,7 +7,9 @@ struct ContentView: View {
     @ObservedObject var model: ConversionModel
     @ObservedObject var windowState: WindowState
 
-    @StateObject private var player = PlaybackModel()
+    // The shell retains playback, while meter/transport children observe it.
+    // Audio meter ticks must not rebuild every split-column hosting root.
+    @State private var player = PlaybackModel()
     @StateObject private var navigation = WorkspaceNavigation()
 
     var body: some View {
@@ -40,23 +42,24 @@ struct ContentView: View {
                 .accessibilityLabel("显示或隐藏播放列表")
                 .keyboardShortcut("l", modifiers: [.command, .option])
             }
-            Group {
+            ZStack(alignment: .topLeading) {
+                PlaybackView(player: player, exportCurrentFile: exportPlaybackFile,
+                             showLayoutGuide: { navigation.layoutGuidePresented = true },
+                             active: !navigation.layoutGuidePresented && navigation.page == "播放 Atmos")
+                    .opacity(!navigation.layoutGuidePresented && navigation.page == "播放 Atmos" ? 1 : 0)
+                    .allowsHitTesting(!navigation.layoutGuidePresented && navigation.page == "播放 Atmos")
+                    .accessibilityHidden(navigation.layoutGuidePresented || navigation.page != "播放 Atmos")
                 if navigation.layoutGuidePresented {
                     SpeakerLayoutGuideView { navigation.layoutGuidePresented = false }
                 } else if navigation.page != "播放 Atmos" {
                     exportContent
-                } else {
-                    PlaybackView(player: player, exportCurrentFile: exportPlaybackFile,
-                                 showLayoutGuide: { navigation.layoutGuidePresented = true })
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            // Replace native Metal drawables at their actual bounds instead of
-            // carrying them through an outgoing-page geometry animation.
-            .transaction { transaction in
-                transaction.animation = nil
-                transaction.disablesAnimations = true
-            }
+            // Page replacement is immediate; local controls and disclosures
+            // retain their own motion without animating the Metal view bounds.
+            .animation(nil, value: navigation.page)
+            .animation(nil, value: navigation.layoutGuidePresented)
             GeometryReader { geometry in
                 PlaybackTransportView(player: player, playlistPresented: $navigation.playlistPresented)
                     .frame(width: min(geometry.size.width, max(420, geometry.size.width * 0.88)))
@@ -64,7 +67,7 @@ struct ContentView: View {
             }
             .frame(height: PlaybackTransportView.height)
         }
-        .padding(.top, 6)
+        .padding(.top, -12)
         .padding(.bottom, 20)
         .padding(.horizontal, 24)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in

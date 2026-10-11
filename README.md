@@ -24,7 +24,7 @@ python3 script/verify_runtime.py
 - Dolby Reference Player、Cavernize、OpenJOC，保留原引擎限制和选项。
 - 原扬声器布局，包括 5.1、7.1.4、9.1.6 和 OpenJOC 22.2。
 - 流式多声道 PCM 解码、真实输入声道电平、M/S 控制、系统设备立体声折叠监听。
-- 解码页的 3D 对象监视器支持 Cavern／OpenJOC，仅解析重构的 ADM 对象元数据，不输出声音。声音和电平继续来自 PCM，监视器使用实际消费的 PCM 采样计数同步暂停、缓冲和定位。布局说明页保留固定扬声器球。
+- 解码页的 3D 对象监视器支持 Cavern／OpenJOC，解析重构 ADM 元数据与真实对象 PCM。默认音频输出跟随 ADM BWF；电平表 M/S 操作自动切到扬声器布局。监视器与音频使用同一个消费采样计数，同步暂停、缓冲和定位。布局说明页保留固定扬声器球。
 - 音轨检查、JOC 文件筛选、批处理、取消、重试、日志、覆盖确认。
 - 多声道 WAV/CAF、单声道拆分、ADM BWF 与原输出验证机制。
 
@@ -32,7 +32,9 @@ python3 script/verify_runtime.py
 
 `EngineSources/` 保存原 CavernRenderer、Dolby helper、Cavern 源码及 OpenJOC 补丁说明。`script/rebuild_engines.sh` 可使用 .NET NativeAOT SDK 重建 CavernRenderer 和 clang 重建 helper，结果放在 `build/engines/`，不自动覆盖已验证运行资源。OpenJOC 和 Dolby 专有核心沿用原项目分发版本及其许可证。
 
-对象可视化的 Cavern 接口每约 0.25 秒提交一段 ADM XML；Swift 在后台解析，并根据 PCM 采样位置查找对象坐标。OpenJOC 的 `--metadata-only` 使用同一 ADM 导出计划和严格对象绑定校验，在元数据扫描完成后发布 XML；准备期间 PCM 继续播放。遇到不支持的对象数据会显示提示，不用模拟轨迹替代。当前与下一首各保留一个元数据会话，清空队列和退出应用会终止后台进程。对象 UI 使用独立观察状态，60 Hz 位置更新不会让整个播放列表和电平表重复重建。
+对象可视化的 Cavern 接口每约 0.25 秒提交 ADM XML 与对象 PCM。OpenJOC 的 `--monitor-stream` 输出同一严格 ADM 导出计划对应的对象 PCM；应用优先处理前 2 秒，完整元数据分析在后台继续，交接时跳过已提交样本。只有相同位置的扬声器 PCM、ADM 元数据和对象 PCM 全部就绪，才启动设备播放。未支持的 ADM 绑定明确报错，不生成模拟对象。
+
+对象球和列表采用一致的 15 色彩虹配色，球半径为前一版的 95%。列表包含真实对象电平与 M/S 控件。电平表更新不再触发整个分栏窗口重建，峰值批量发布；场景刷新最高 60 Hz，折叠或切到其他页面时停掉对象帧刷新并保留原生场景。视角切换、折叠和控件反馈使用短动画，遵循系统减少动态效果设置。可执行 `script/monitor_lifecycle_test.sh` 验证折叠和页面隐藏不会重建场景。
 
 Xcode 适配包含显式 Combine 导入、应用入口命名、资源打包及与原项目一致的 Swift 6 / macOS 14 编译设置。播放列表按用户要求使用原生侧栏和异步元数据缓存；清空/移除会使未完成读取失效，删除当前曲目时保留暂停状态。Swift 6 的音频回调改为在 nonisolated 工厂中创建，避免 Core Audio 线程触发 MainActor 断言。应用图标由 Resources/eac3decoder.icon 经 Xcode 原生编译，启动时显式加载编译后的 icns 作为 Dock 兼容图标，避免通用图标缓存。应用沿用原项目的非沙盒进程模型，以访问用户文件和启动嵌入的解码引擎。
 

@@ -13,6 +13,8 @@ cat > "$TEST_BUNDLE/Contents/Info.plist" <<'PLIST'
 <plist version="1.0"><dict><key>CFBundleExecutable</key><string>ADMMonitorSmoke</string><key>CFBundleIdentifier</key><string>com.xiaoliya.spatools.admmonitorsmoke</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>
 PLIST
 "$TEST_BUNDLE/Contents/Resources/OpenJOC/ffmpeg" -v error -y -f lavfi -i 'sine=frequency=440:duration=6' -ac 2 -c:a pcm_s16le "$TEST_DIR/no-objects.wav"
+"$TEST_BUNDLE/Contents/Resources/OpenJOC/ffmpeg" -v error -y -i "$SOURCE" -t 4 -map 0:a:0 -c:a copy -f mp4 "$TEST_DIR/reference-input.m4a"
+"$TEST_BUNDLE/Contents/Resources/OpenJOC/openjoc" export-adm "$TEST_DIR/reference-input.m4a" -o "$TEST_DIR/reference.wav" --adm-policy strict --no-progress
 xcrun swiftc -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
   "$PROJECT_ROOT/Spatial Audio Tools/ConversionModel.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/OutputLog.swift" \
@@ -24,9 +26,11 @@ xcrun swiftc -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
   "$PROJECT_ROOT/Spatial Audio Tools/PlaybackModel.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/ADMObjectTimeline.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/ADMVisualizationSession.swift" \
+  "$PROJECT_ROOT/Spatial Audio Tools/ADMObjectAudio.swift" \
+  "$PROJECT_ROOT/Spatial Audio Tools/ADMObjectColors.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/SpeakerMonitorLayout.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/SpeakerMonitorViewpoint.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/SpeakerRoomGeometry.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/SpeakerRoomSceneView.swift" \
   "$PROJECT_ROOT/Tests/ADMMonitorSmoke.swift" -o "$TEST_BUNDLE/Contents/MacOS/ADMMonitorSmoke"
-"$TEST_BUNDLE/Contents/MacOS/ADMMonitorSmoke" "$SOURCE" "$TEST_BUNDLE/Contents/Resources" "$TEST_DIR/no-objects.wav" "${SPATIAL_MONITOR_SNAPSHOT_DIR:-$TEST_DIR/rendered}"
+"$TEST_BUNDLE/Contents/MacOS/ADMMonitorSmoke" "$SOURCE" "$TEST_BUNDLE/Contents/Resources" "$TEST_DIR/no-objects.wav" "${SPATIAL_MONITOR_SNAPSHOT_DIR:-$TEST_DIR/rendered}" "$TEST_DIR/reference.wav" "$TEST_DIR/reference-input.m4a"

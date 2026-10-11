@@ -60,7 +60,7 @@ struct SpeakerObjectMonitorView: View {
             HStack(alignment: .top) {
                 angleInformation
                 Spacer(minLength: 0)
-                zoomInformation
+                if zoomEnabled { zoomInformation }
             }
             .padding(.horizontal, verticalControls ? 10 : 14)
             .padding(.top, 12)

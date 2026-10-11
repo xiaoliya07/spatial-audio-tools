@@ -3,7 +3,7 @@
 - Upstream project: https://github.com/chyinan/OpenJOC
 - Upstream release API version: 0.18.0
 - Source revision used for this binary: `52e68addec99b26321cd0c1bba87a2184085ede8` (OpenJOC master snapshot reviewed on 2026-10-07)
-- Binary SHA-256: `f8b2415ac1f91b352625c71ee4d6e1e2268220ecd8188f1ca7a3fa4763065161`
+- Binary SHA-256: `59686355ce91ef1f0918d24c72fb8c5571da028099bb7a24341faef2bcfdcc88`
 
 This binary adds `E_AC_3_JOC_OBSERVED_ORDINARY_COMPAT_WARP0_PROFILE`. It is admitted only when all of the following hold:
 
@@ -18,14 +18,19 @@ This binary adds `E_AC_3_JOC_OBSERVED_ORDINARY_COMPAT_WARP0_PROFILE`. It is admi
 
 The source diff is included as `warp0-profile.patch`. The profile is carrier-local. It does not claim recovery of authored Atmos object identity or the original ADM master. Unsupported profiles continue to fail in strict ADM export.
 
-The app's silent object monitor uses `export-adm INPUT -o OUTPUT.xml --adm-policy
-strict --metadata-only`. This opt-in mode reconstructs the identical ADM export
-plan with the same preflight and binding gate, then writes only AXML. It does
-not decode/write object PCM or change ordinary ADM BWF export. Programme metadata
-is scanned before publication; the app waits for both ADM and PCM readiness.
-The opt-in `--metadata-progress` flag reports `metadata_seconds=SECONDS` on
-stderr from validated access-unit sample counts, throttled to 100 ms. It does
-not change timeline admission, XML publication or ordinary audio/export paths.
+The object monitor uses strict `--metadata-only` admission with the opt-in
+`--monitor-stream PATH` sidecar. XML records have a little-endian UInt32 length;
+object PCM records set bit 31 and carry four UInt32 values (sample rate, object
+channel count, frame count, LFE flag), followed by float32 interleaved PCM. The
+samples are the same decoded reconstruction rows and Base LFE used by ADM BWF.
+Ordinary ADM export remains unchanged. `--metadata-progress` reports validated
+AU sample counts as `metadata_seconds=SECONDS`, throttled to 100 ms.
+
+The app admits a short 2-second prefix while full-programme admission continues
+in parallel. The full stream replaces prefix metadata and skips the already
+committed PCM frames. Playback starts only when both speaker PCM and admitted
+ADM/object PCM exist at the same source position. Unsupported bindings still
+fail explicitly; this does not claim recovery of the original ADM master.
 
 Rebuild from the pinned revision by applying `warp0-profile.patch`, then running
 `cargo build --release --locked -p openjoc-cli`. The patch applies cleanly to the

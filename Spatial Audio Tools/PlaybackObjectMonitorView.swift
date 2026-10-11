@@ -1,38 +1,44 @@
 import SwiftUI
+import Combine
 
 struct PlaybackObjectMonitorView: View {
-    @ObservedObject var state: ADMMonitorState
+    let state: ADMMonitorState
     @Binding var renderer: ADMVisualizationEngine
+    var active = true
+    @State private var frameProvider: (() -> [ADMObjectPosition])?
+    @State private var isPlaying = false
     @AppStorage("playbackObjectMonitorStyle") private var monitorStyle: ObjectMonitorStyle = .logicPro
 
     var body: some View {
-        GeometryReader { viewport in
-            // The trailing third is reserved for future object controls.
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    Text("渲染引擎").fixedSize()
-                    Picker("对象渲染引擎", selection: $renderer) {
-                        ForEach(ADMVisualizationEngine.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    .labelsHidden()
-                    .frame(width: 100)
-                    Text("监视器样式").fixedSize().padding(.leading, 8)
-                    Picker("监视器样式", selection: $monitorStyle) {
-                        ForEach(ObjectMonitorStyle.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    .labelsHidden()
-                    .frame(width: 170)
-                    Spacer(minLength: 4)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("渲染引擎").fixedSize()
+                Picker("对象渲染引擎", selection: $renderer) {
+                    ForEach(ADMVisualizationEngine.allCases) { Text($0.rawValue).tag($0) }
                 }
-                .controlSize(.small)
-                SpeakerObjectMonitorView(speakers: SpeakerMonitorLayout(), showsSpeakers: false,
-                                         objectFrameProvider: state.frameProvider, objectsAnimating: state.isPlaying,
-                                         zoomEnabled: false, verticalControls: true, monitorStyle: monitorStyle)
-                    .frame(height: 360)
+                .labelsHidden().frame(width: 100)
+                Text("监视器样式").fixedSize().padding(.leading, 8)
+                Picker("监视器样式", selection: $monitorStyle) {
+                    ForEach(ObjectMonitorStyle.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .labelsHidden().frame(width: 170)
+                Spacer(minLength: 4)
             }
-            .frame(width: viewport.size.width * 2 / 3, alignment: .leading)
+            .controlSize(.small)
+            GeometryReader { viewport in
+                HStack(spacing: 12) {
+                    SpeakerObjectMonitorView(speakers: SpeakerMonitorLayout(), showsSpeakers: false,
+                                             objectFrameProvider: frameProvider, objectsAnimating: isPlaying && active,
+                                             zoomEnabled: false, verticalControls: true, monitorStyle: monitorStyle)
+                        .frame(width: max(280, (viewport.size.width - 12) * 0.64))
+                    ADMObjectListView(state: state)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .frame(height: 360)
         }
-        .frame(height: 392)
         .padding(.top, 8)
+        .onReceive(state.$frameProvider) { frameProvider = $0 }
+        .onReceive(state.$isPlaying.removeDuplicates()) { isPlaying = $0 }
     }
 }

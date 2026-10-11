@@ -24,7 +24,13 @@ final class PlaybackPCM: @unchecked Sendable {
     var outputMuted: Set<Int> = []
     var outputSolo: Set<Int> = []
     var outputAlarms: Set<Int> = []
+    var followsADM = false
+    private var smoothWeights = false
+    private var currentLeft: [Float]
+    private var currentRight: [Float]
+    private var weightStep: Float = 1
     var drained: Bool { queued == 0 }
+    var availableFrames: Int { lock.withLock { queued / channels } }
 
     init(names: [String]) {
         channels = names.count
@@ -36,6 +42,23 @@ final class PlaybackPCM: @unchecked Sendable {
         baseRight = names.map { $0 == "LFE" ? gain * 0.5 : ($0.hasPrefix("R") ? gain : ($0.hasPrefix("L") ? 0 : gain * 0.707)) }
         leftWeights = baseLeft
         rightWeights = baseRight
+        currentLeft = baseLeft
+        currentRight = baseRight
+    }
+
+    // Caller holds lock; positions are ordered by the admitted ADM track map.
+    func setObjects(_ objects: [ADMObjectPosition], muted: Set<String>, solo: Set<String>, rate: Double) {
+        smoothWeights = true
+        weightStep = Float(1 - exp(-1 / (rate * 0.08)))
+        let gain = Float(1 / sqrt(Double(max(1, objects.count / 2))))
+        for object in objects {
+            let index = object.ordinal - 1
+            guard (0..<channels).contains(index) else { continue }
+            let enabled = !muted.contains(object.id) && (solo.isEmpty || solo.contains(object.id))
+            let pan = Float(min(1, max(0, (object.x + 1) / 2)))
+            leftWeights[index] = enabled ? sqrt(1 - pan) * gain : 0
+            rightWeights[index] = enabled ? sqrt(pan) * gain : 0
+        }
     }
 
     // Caller holds lock.
@@ -75,8 +98,12 @@ final class PlaybackPCM: @unchecked Sendable {
             for channel in 0..<channels {
                 let value = samples[readIndex + channel]
                 peaks[channel] = max(peaks[channel], abs(value))
-                l += value * leftWeights[channel]
-                r += value * rightWeights[channel]
+                if smoothWeights {
+                    currentLeft[channel] += (leftWeights[channel] - currentLeft[channel]) * weightStep
+                    currentRight[channel] += (rightWeights[channel] - currentRight[channel]) * weightStep
+                }
+                l += value * (smoothWeights ? currentLeft[channel] : leftWeights[channel])
+                r += value * (smoothWeights ? currentRight[channel] : rightWeights[channel])
             }
             readIndex += channels
             if readIndex == capacity { readIndex = 0 }
@@ -88,6 +115,24 @@ final class PlaybackPCM: @unchecked Sendable {
             right[frame] = max(-1, min(1, r))
             outputPeaks[0] = max(outputPeaks[0], abs(left[frame]))
             outputPeaks[1] = max(outputPeaks[1], abs(right[frame]))
+        }
+        queued -= available * channels
+        frames += Int64(available)
+    }
+
+    /// Advance the non-selected source ring by the same number of frames so
+    /// switching output modes never introduces a timing jump.
+    func discard(_ count: Int) {
+        lock.lock(); defer { lock.unlock() }
+        guard !paused, !stopped else { return }
+        let available = min(count, queued / channels)
+        guard available > 0 else { return }
+        for _ in 0..<available {
+            for channel in 0..<channels {
+                peaks[channel] = max(peaks[channel], abs(samples[readIndex + channel]))
+            }
+            readIndex += channels
+            if readIndex == capacity { readIndex = 0 }
         }
         queued -= available * channels
         frames += Int64(available)

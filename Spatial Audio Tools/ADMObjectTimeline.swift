@@ -7,6 +7,8 @@ struct ADMObjectPosition: Identifiable, Equatable, Sendable {
     let x: Double
     let y: Double
     let z: Double
+    var level: Float = 1
+    var ordinal: Int = 0
 }
 
 struct ADMObjectBlock: Sendable {

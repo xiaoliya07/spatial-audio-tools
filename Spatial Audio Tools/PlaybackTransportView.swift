@@ -53,7 +53,9 @@ struct PlaybackTransportView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay(alignment: .bottom) { seekTrack.offset(y: 8) }
             .contentShape(Rectangle())
-            .onHover { progressHovered = $0 }
+            .onHover { hovering in
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) { progressHovered = hovering }
+            }
 
             HStack(spacing: 8) {
                 Button {

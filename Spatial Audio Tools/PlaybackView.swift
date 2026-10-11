@@ -5,22 +5,21 @@ struct PlaybackView: View {
     @ObservedObject var player: PlaybackModel
     var exportCurrentFile: (URL) -> Void = { _ in }
     var showLayoutGuide: () -> Void = {}
+    var active = true
     @StateObject private var interaction = PlaybackInteraction()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var playbackFocused: Bool
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                DisclosureGroup("3D 对象监视器", isExpanded: $objectMonitorExpanded) {
-                    PlaybackObjectMonitorView(state: player.objectMonitor, renderer: $player.objectRenderer)
+                PlaybackSection(title: "3D 对象监视器", expanded: $objectMonitorExpanded) {
+                    PlaybackObjectMonitorView(state: player.objectMonitor, renderer: $player.objectRenderer,
+                                              active: active && objectMonitorExpanded)
                 }
                 .font(.callout.weight(.medium))
                 monitor
             }
             .padding(.trailing, 2)
-            .transaction { transaction in
-                transaction.animation = nil
-                transaction.disablesAnimations = true
-            }
         }
         .focusable()
         .focusEffectDisabled()
@@ -49,7 +48,7 @@ struct PlaybackView: View {
                 }
                 .labelsHidden()
                 .pickerStyle(.menu)
-                .frame(width: 165)
+                .frame(width: 140)
                 .help("Dolby Reference Player / Cavernize")
                 .disabled(player.playing)
             }
@@ -65,10 +64,16 @@ struct PlaybackView: View {
                 layoutHelpButton
             }
             .fixedSize(horizontal: true, vertical: false)
-            Button("去导出", systemImage: "square.and.arrow.up") {
-                if let file = player.file { exportCurrentFile(file) }
+            HStack(spacing: 6) {
+                Text("音频输出").fixedSize()
+                Picker("音频输出", selection: $player.audioOutput) {
+                    ForEach(PlaybackAudioOutput.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(width: 134)
+                .help("跟随 ADM BWF 或跟随扬声器布局")
             }
-            .disabled(player.file == nil)
             Spacer(minLength: 8)
             Button("清除过载", action: player.clearAlarms)
             Button("清除峰值", action: player.clearPeaks)
@@ -108,17 +113,17 @@ struct PlaybackView: View {
         }
     }
 
-    private var surfaceWidth: CGFloat { max(740, CGFloat(player.names.count) * channelPitch + 200) }
+    private var surfaceWidth: CGFloat { max(750, CGFloat(player.names.count) * channelPitch + 200) }
 
     private var monitor: some View {
-        DisclosureGroup("电平表", isExpanded: $meterExpanded) {
+        PlaybackSection(title: "电平表", expanded: $meterExpanded) {
             GeometryReader { viewport in
                 ScrollView(.horizontal, showsIndicators: false) {
                     VStack(spacing: 8) {
-                        configurationBar.frame(width: surfaceWidth)
-                        meterSurface
+                        configurationBar.frame(width: max(surfaceWidth, viewport.size.width))
+                        meterSurface(width: max(surfaceWidth, viewport.size.width))
                     }
-                        .frame(minWidth: viewport.size.width)
+                        .frame(minWidth: viewport.size.width, alignment: .leading)
                 }
             }
             .frame(height: meterHeight + 174)
@@ -127,9 +132,9 @@ struct PlaybackView: View {
         .font(.callout.weight(.medium))
     }
 
-    private var meterSurface: some View {
+    private func meterSurface(width: CGFloat) -> some View {
         HStack(alignment: .top, spacing: 12) {
-            meterCard("输出电平表", width: surfaceWidth - 132) {
+            meterCard("输出电平表", width: width - 132) {
                 HStack(alignment: .top, spacing: 6) {
                     meterScale
                     VStack(spacing: 4) {
@@ -281,6 +286,7 @@ struct PlaybackView: View {
         }
         .buttonStyle(.plain)
         .accessibilityValue(active ? "已启用" : "未启用")
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: active)
     }
 
     private var meterColors: some View {

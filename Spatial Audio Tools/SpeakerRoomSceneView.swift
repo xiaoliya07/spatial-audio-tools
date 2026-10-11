@@ -347,7 +347,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         let needed = (objectsAnimating && objectFrameProvider != nil) || onAnimationFrame != nil
         guard window != nil, needed else { stopDisplayLink(); return }
         guard frameLink == nil else { return }
-        let rate = Float(min(120, max(60, window?.screen?.maximumFramesPerSecond ?? 60)))
+        let rate = Float(min(60, max(30, window?.screen?.maximumFramesPerSecond ?? 60)))
         preferredFramesPerSecond = Int(rate)
         let link = displayLink(target: frameTarget, selector: #selector(MonitorDisplayLinkTarget.tick(_:)))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: rate, preferred: rate)
@@ -646,8 +646,8 @@ final class SpeakerRoomSceneCanvas: SCNView {
                 let material = SCNMaterial()
                 material.lightingModel = .blinn
                 configureAppearance(material,
-                                    light: NSColor(calibratedWhite: 0.46, alpha: 1),
-                                    dark: NSColor(calibratedRed: 0.12, green: 0.40, blue: 0.67, alpha: 1))
+                                    light: ADMObjectColors.color(object.ordinal, dark: false),
+                                    dark: ADMObjectColors.color(object.ordinal, dark: true))
                 material.specular.contents = NSColor(calibratedWhite: 0.9, alpha: 1)
                 material.shininess = 65
                 // Room references do not write depth; the opaque listener does.
@@ -674,6 +674,11 @@ final class SpeakerRoomSceneCanvas: SCNView {
             // mesh moves by the minimum clearance needed to avoid frame lines.
             if let marker = node.childNode(withName: "ADMObjectSphere", recursively: false) {
                 marker.simdPosition = Self.clearanceCenter(node.simdPosition) - node.simdPosition
+                let db = object.level > 0 ? Double(20 * log10(object.level)) : -100
+                let opacity = min(1, max(0, (db + 65) / 40))
+                marker.opacity = CGFloat(opacity)
+                marker.isHidden = opacity <= 0.001
+
             }
         }
         SCNTransaction.commit()
@@ -681,7 +686,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         needsDisplay = true
     }
 
-    private static let objectRadius = 0.088
+    private static let objectRadius = 0.0836
 
     private static let frameRadius: Float = 0.009
     private static let frameSegments: [(SIMD3<Float>, SIMD3<Float>)] = SpeakerRoomGeometry.segments.map {
@@ -693,6 +698,9 @@ final class SpeakerRoomSceneCanvas: SCNView {
     static func clearanceCenter(_ source: SIMD3<Float>) -> SIMD3<Float> {
         let clearance = Float(objectRadius) + frameRadius + 0.0005
         var center = source
+        // Contain the entire sphere, even where perspective exposes a corner.
+        center.x = min(2 - clearance, max(-2 + clearance, center.x))
+        center.z = min(2 - clearance, max(-2 + clearance, center.z))
         center.y = min(Float(SpeakerRoomGeometry.height) - clearance, max(clearance, center.y))
         for _ in 0..<2 {
             for (a, b) in frameSegments {

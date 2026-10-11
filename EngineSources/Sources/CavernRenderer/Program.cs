@@ -160,7 +160,7 @@ sealed class RendererApp : ICavernizeApp
             if (options.GetValueOrDefault("-metadata-only", "false") == "true")
             {
                 environment.AttachToListener(SelectedTrack);
-                ObjectMetadataExporter.Write(SelectedTrack, options["-output"]);
+                ObjectMetadataExporter.Write(SelectedTrack, options["-output"], options.GetValueOrDefault("-object-pcm", "false") == "true");
             }
             else if (options.GetValueOrDefault("-stream", "false") == "true") StreamToSpeakers();
             else RenderContent(options["-output"]);

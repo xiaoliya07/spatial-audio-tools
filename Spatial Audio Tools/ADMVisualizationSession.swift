@@ -7,6 +7,46 @@ final class ADMMonitorState: ObservableObject {
     @Published var status = "添加音频后显示 ADM 对象运动"
     @Published var frameProvider: (() -> [ADMObjectPosition])?
     @Published var isPlaying = false
+    @Published var muted: Set<String> = []
+    @Published var solo: Set<String> = []
+    @Published private(set) var displayLevels: [String: Float] = [:]
+    private var lastLevelUpdate = Date.timeIntervalSinceReferenceDate
+    var onControlsChanged: (() -> Void)?
+
+    func setObject(_ id: String, soloMode: Bool, enabled: Bool) {
+        if soloMode {
+            if enabled { solo.insert(id); muted.remove(id) } else { solo.remove(id) }
+        } else {
+            if enabled { muted.insert(id); solo.remove(id) } else { muted.remove(id) }
+        }
+        onControlsChanged?()
+    }
+
+    func applyingControls(_ positions: [ADMObjectPosition]) -> [ADMObjectPosition] {
+        positions.map {
+            var object = $0
+            object.level = displayLevels[object.id] ?? 0
+            return object
+        }
+    }
+
+    func updateLevels(_ positions: [ADMObjectPosition]) {
+        let now = Date.timeIntervalSinceReferenceDate
+        let dt = min(0.1, max(0.001, now - lastLevelUpdate)); lastLevelUpdate = now
+        var next: [String: Float] = [:]
+        for object in positions {
+            let target: Float = muted.contains(object.id) || (!solo.isEmpty && !solo.contains(object.id)) ? 0 : object.level
+            let previous = displayLevels[object.id] ?? 0
+            let blend = Float(1 - exp(-dt / (target > previous ? 0.045 : 0.12)))
+            let level = previous + (target - previous) * blend
+            next[object.id] = level < 0.0001 ? 0 : level
+        }
+        displayLevels = next
+    }
+
+    func clear() {
+        positions = []; displayLevels = [:]; muted = []; solo = []
+    }
 }
 
 enum ADMVisualizationEngine: String, CaseIterable, Identifiable, Sendable {
@@ -15,7 +55,7 @@ enum ADMVisualizationEngine: String, CaseIterable, Identifiable, Sendable {
     var id: Self { self }
 }
 
-/// Independent, silent metadata reconstruction. No AVAudioEngine/PCM output.
+/// Independent ADM reconstruction with object PCM sidecar. No audio device output.
 /// All file parsing happens on the worker. The UI only binary-searches committed
 /// position blocks using its consumed PCM sample clock.
 final class ADMVisualizationSession: @unchecked Sendable {
@@ -29,10 +69,12 @@ final class ADMVisualizationSession: @unchecked Sendable {
     }
     let file: URL
     let renderer: ADMVisualizationEngine
+    let audio: ADMObjectAudio
     private let resources: URL
     private let work = FileManager.default.temporaryDirectory.appendingPathComponent("ADMMonitor-\(UUID().uuidString)")
     private let lock = NSLock()
     private var process: Process?
+    private var prefixProcess: Process?
     private var cancelled = false
     private var finished = false
     private var failure: String?
@@ -43,27 +85,39 @@ final class ADMVisualizationSession: @unchecked Sendable {
 
     init(file: URL, renderer: ADMVisualizationEngine, resources: URL) {
         self.file = file; self.renderer = renderer; self.resources = resources
-        DispatchQueue.global(qos: .utility).async { self.reconstruct() }
+        audio = ADMObjectAudio(url: work.appendingPathComponent("objects.pcm"))
+        DispatchQueue.global(qos: .userInitiated).async { self.reconstruct() }
     }
 
     func snapshot(at time: Double) -> Snapshot {
         lock.withLock {
             let ready = failure == nil && !cancelled && time <= availableUntil + 0.00002
-            return Snapshot(positions: ready ? tracks.compactMap { $0.position(at: time) } : [],
+            let peaks = audio.peaks(at: time)
+            let positions = ready ? tracks.enumerated().compactMap { index, track -> ADMObjectPosition? in
+                guard var point = track.position(at: time) else { return nil }
+                point.ordinal = index + 1
+                point.level = peaks.indices.contains(index) ? peaks[index] : 0
+                return point
+            } : []
+            return Snapshot(positions: positions,
                             availableUntil: availableUntil, processedUntil: max(processedUntil, availableUntil), finished: finished, error: failure, objectCount: tracks.count)
         }
     }
+
+    func audioPeaks(at time: Double) -> [Float] { audio.peaks(at: time) }
 
     func cancel() {
         lock.withLock {
             cancelled = true
             if process?.isRunning == true { process?.terminate() }
+            if prefixProcess?.isRunning == true { prefixProcess?.terminate() }
         }
     }
 
-    private func commit(_ timeline: ADMObjectTimeline) {
+    private func commit(_ timeline: ADMObjectTimeline, replacing: Bool = false) {
         lock.withLock {
             guard !cancelled else { return }
+            if replacing { tracks = []; trackIndices = [:] }
             for incoming in timeline.tracks {
                 if let index = trackIndices[incoming.id] {
                     tracks[index].blocks.append(contentsOf: incoming.blocks)
@@ -92,10 +146,10 @@ final class ADMVisualizationSession: @unchecked Sendable {
             task.standardOutput = log; task.standardError = log
             if renderer == .cavern {
                 task.executableURL = resources.appendingPathComponent("CavernRenderer/CavernRenderer")
-                task.arguments = ["-input", file.path, "-output", metadata.path, "-format", "ADM_BWF", "-metadata-only", "true"]
+                task.arguments = ["-input", file.path, "-output", metadata.path, "-format", "ADM_BWF", "-metadata-only", "true", "-object-pcm", "true"]
             } else {
                 task.executableURL = resources.appendingPathComponent("OpenJOC/openjoc")
-                task.arguments = ["export-adm", file.path, "-o", metadata.path, "--adm-policy", "strict", "--metadata-only", "--metadata-progress", "--no-progress"]
+                task.arguments = ["export-adm", file.path, "-o", metadata.path, "--adm-policy", "strict", "--metadata-only", "--metadata-progress", "--monitor-stream", work.appendingPathComponent("objects.admstream").path, "--no-progress"]
                 var environment = ProcessInfo.processInfo.environment
                 environment["PATH"] = resources.appendingPathComponent("OpenJOC").path + ":" + (environment["PATH"] ?? "/usr/bin:/bin")
                 task.environment = environment
@@ -106,16 +160,26 @@ final class ADMVisualizationSession: @unchecked Sendable {
             }
             if renderer == .cavern { try readCavern(metadata, task: task) }
             else {
+                // Full-file admission runs concurrently with a short prefix.
+                // The prefix publishes exact initial samples and positions;
+                // the full replay skips those samples instead of duplicating them.
+                try? reconstructPrefix()
                 let progressReader = try FileHandle(forReadingFrom: logURL)
                 defer { try? progressReader.close() }
                 var pending = Data()
+                var stream: FileHandle?
+                var streamPending = Data()
+                var replayFrames: Int64 = 0
+                defer { try? stream?.close() }
                 while task.isRunning, !lock.withLock({ cancelled }) {
                     try readProgress(progressReader, pending: &pending)
+                    try readRecords(work.appendingPathComponent("objects.admstream"), reader: &stream, pending: &streamPending, replayFrames: &replayFrames)
                     Thread.sleep(forTimeInterval: 0.025)
                 }
                 try readProgress(progressReader, pending: &pending)
+                while try readRecords(work.appendingPathComponent("objects.admstream"), reader: &stream, pending: &streamPending, replayFrames: &replayFrames) > 0 { }
                 task.waitUntilExit()
-                if !lock.withLock({ cancelled }), task.terminationStatus == 0 {
+                if !lock.withLock({ cancelled }), task.terminationStatus == 0, lock.withLock({ tracks.isEmpty }) {
                     commit(try ADMObjectTimeline.read(xml: metadata))
                 }
             }
@@ -156,23 +220,8 @@ final class ADMVisualizationSession: @unchecked Sendable {
         defer { try? reader?.close() }
         var pending = Data()
         while !lock.withLock({ cancelled }) {
-            if reader == nil, FileManager.default.fileExists(atPath: url.path) { reader = try FileHandle(forReadingFrom: url) }
-            let data = try reader?.read(upToCount: 262_144) ?? Data()
-            pending.append(data)
-            var consumed = 0
-            while pending.count - consumed >= 4 {
-                let length = pending.withUnsafeBytes { Int(UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: consumed, as: UInt32.self))) }
-                guard length > 0, length <= 16_777_216 else { throw CocoaError(.fileReadCorruptFile) }
-                guard pending.count - consumed - 4 >= length else { break }
-                // Data.removeFirst preserves a nonzero collection startIndex.
-                // Unsafe-buffer offsets are relative; subdata ranges are not.
-                let first = pending.startIndex + consumed + 4
-                let xml = pending.subdata(in: first..<(first + length))
-                commit(try ADMObjectTimeline.read(data: xml))
-                consumed += 4 + length
-            }
-            if consumed > 0 { pending.removeFirst(consumed) }
-            if data.isEmpty {
+            let count = try readRecords(url, reader: &reader, pending: &pending)
+            if count == 0 {
                 if !task.isRunning {
                     guard pending.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
                     break
@@ -180,6 +229,77 @@ final class ADMVisualizationSession: @unchecked Sendable {
                 Thread.sleep(forTimeInterval: 0.025)
             }
         }
+    }
+
+    private func reconstructPrefix() throws {
+        let input = work.appendingPathComponent("prefix.ec3")
+        let extract = Process()
+        extract.executableURL = resources.appendingPathComponent("OpenJOC/ffmpeg")
+        extract.arguments = ["-v", "error", "-nostdin", "-y", "-i", file.path,
+                             "-t", "2", "-map", "0:a:0", "-c:a", "copy", "-f", "eac3", input.path]
+        extract.standardOutput = FileHandle.nullDevice
+        extract.standardError = FileHandle.nullDevice
+        try lock.withLock {
+            if cancelled { throw CancellationError() }
+            try extract.run(); prefixProcess = extract
+        }
+        extract.waitUntilExit()
+        guard extract.terminationStatus == 0 else { return }
+        let task = Process()
+        task.executableURL = resources.appendingPathComponent("OpenJOC/openjoc")
+        let streamURL = work.appendingPathComponent("prefix.admstream")
+        task.arguments = ["export-adm", input.path, "-o", work.appendingPathComponent("prefix.xml").path,
+                          "--adm-policy", "strict", "--metadata-only", "--monitor-stream", streamURL.path, "--no-progress"]
+        task.standardOutput = FileHandle.nullDevice
+        task.standardError = FileHandle.nullDevice
+        try lock.withLock {
+            if cancelled { throw CancellationError() }
+            try task.run(); prefixProcess = task
+        }
+        var reader: FileHandle?, pending = Data()
+        defer { try? reader?.close(); lock.withLock { prefixProcess = nil } }
+        while task.isRunning, !lock.withLock({ cancelled }) {
+            try readRecords(streamURL, reader: &reader, pending: &pending)
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        while try readRecords(streamURL, reader: &reader, pending: &pending) > 0 { }
+        task.waitUntilExit()
+    }
+
+    @discardableResult private func readRecords(_ url: URL, reader: inout FileHandle?, pending: inout Data) throws -> Int {
+        var replayFrames: Int64 = -1
+        return try readRecords(url, reader: &reader, pending: &pending, replayFrames: &replayFrames)
+    }
+
+    @discardableResult private func readRecords(_ url: URL, reader: inout FileHandle?, pending: inout Data,
+                                                replayFrames: inout Int64) throws -> Int {
+            if reader == nil, FileManager.default.fileExists(atPath: url.path) { reader = try FileHandle(forReadingFrom: url) }
+            let data = try reader?.read(upToCount: 262_144) ?? Data()
+            pending.append(data)
+            var consumed = 0
+            while pending.count - consumed >= 4 {
+                let header = pending.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: consumed, as: UInt32.self)) }
+                let isPCM = header & 0x80000000 != 0
+                let length = Int(header & 0x7fffffff)
+                guard length > 0, length <= 1_073_741_824 else { throw CocoaError(.fileReadCorruptFile) }
+                guard pending.count - consumed - 4 >= length else { break }
+                // Data.removeFirst preserves a nonzero collection startIndex.
+                // Unsafe-buffer offsets are relative; subdata ranges are not.
+                let first = pending.startIndex + consumed + 4
+                let xml = pending.subdata(in: first..<(first + length))
+                if isPCM {
+                    guard xml.count >= 16 else { throw CocoaError(.fileReadCorruptFile) }
+                    let frames = xml.withUnsafeBytes { Int64(UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: 8, as: UInt32.self))) }
+                    let skip = replayFrames >= 0 ? max(0, audio.snapshot.frames - replayFrames) : 0
+                    try audio.append(xml, skippingFrames: Int(min(frames, skip)))
+                    if replayFrames >= 0 { replayFrames += frames }
+                } else {
+                    commit(try ADMObjectTimeline.read(data: xml), replacing: replayFrames == 0)
+                }
+                consumed += 4 + length
+            }
+            if consumed > 0 { pending.removeFirst(consumed) }
+            return data.count
     }
 
     deinit { try? FileManager.default.removeItem(at: work) }

@@ -18,6 +18,7 @@ final class PlaybackModel: ObservableObject {
                 return
             }
             pcm?.lock.withLock { pcm?.volume = Float(volume) }
+            objectPCM?.lock.withLock { objectPCM?.volume = Float(volume) }
         }
     }
     @Published var decoder: RenderEngine = .dolbyReferencePlayer {
@@ -50,6 +51,11 @@ final class PlaybackModel: ObservableObject {
             if resume { play(from: position, initiallyPaused: wasPaused) }
         }
     }
+    @Published var audioOutput: PlaybackAudioOutput = .admBWF {
+        didSet {
+            pcm?.lock.withLock { pcm?.followsADM = audioOutput == .admBWF }
+        }
+    }
     // Publish 3D frames only to the monitor, not the whole playlist and meters.
     let objectMonitor = ADMMonitorState()
     private(set) var objectPositions: [ADMObjectPosition] {
@@ -77,6 +83,7 @@ final class PlaybackModel: ObservableObject {
     private var engine: AVAudioEngine?
     private var source: AVAudioSourceNode?
     private var pcm: PlaybackPCM?
+    private var objectPCM: PlaybackPCM?
     private var timer: Timer?
     private var preparationTimer: Timer?
     private var generation = UUID()
@@ -87,7 +94,13 @@ final class PlaybackModel: ObservableObject {
     private var playlistGeneration = UUID()
     var names: [String] { layout.channelOrder.components(separatedBy: ", ") }
 
-    init(resources: URL? = Bundle.main.resourceURL) { self.resources = resources }
+    init(resources: URL? = Bundle.main.resourceURL) {
+        self.resources = resources
+        objectMonitor.onControlsChanged = { [weak self] in
+            guard let self else { return }
+            self.refreshObjects(at: self.elapsed)
+        }
+    }
 
     private func updateObjectAnimationState() {
         objectMonitor.isPlaying = playing && !paused && !isDecoding
@@ -248,29 +261,43 @@ final class PlaybackModel: ObservableObject {
     func clearAlarms() {
         alarms = []; outputAlarms = []
         pcm?.lock.withLock { pcm?.outputAlarms = [] }
+        objectPCM?.lock.withLock { objectPCM?.outputAlarms = [] }
     }
 
     func refreshMeters(from state: PlaybackPCM) -> (frames: Int64, finished: Bool) {
-        let (peaks, outputs, outputAlarms, frames, finished) = state.lock.withLock {
+        let (peaks, speakerOutputs, speakerAlarms, frames, finished) = state.lock.withLock {
             let result = (state.peaks, state.outputPeaks, state.outputAlarms, state.frames, state.ended && state.drained)
             state.peaks = state.peaks.map { $0 * 0.7 }
             state.outputPeaks = state.outputPeaks.map { $0 * 0.7 }
             return result
         }
-        levels = peaks
-        outputLevels = outputs
-        self.outputAlarms = outputAlarms
-        for (index, peak) in peaks.enumerated() where heldPeaks.indices.contains(index) {
-            heldPeaks[index] = decayedPeak(heldPeaks[index], signal: peak)
-            if peak >= 1 { alarms.insert(index) }
+        var outputs = speakerOutputs, deviceAlarms = speakerAlarms
+        if let objectPCM {
+            objectPCM.lock.withLock {
+                if audioOutput == .admBWF { outputs = objectPCM.outputPeaks; deviceAlarms = objectPCM.outputAlarms }
+                objectPCM.outputPeaks = objectPCM.outputPeaks.map { $0 * 0.7 }
+                objectPCM.peaks = objectPCM.peaks.map { $0 * 0.7 }
+            }
+        }
+        if levels != peaks { levels = peaks }
+        if outputLevels != outputs { outputLevels = outputs }
+        if outputAlarms != deviceAlarms { outputAlarms = deviceAlarms }
+        var nextPeaks = heldPeaks, nextAlarms = alarms, nextOutputPeaks = outputHeldPeaks
+        for (index, peak) in peaks.enumerated() where nextPeaks.indices.contains(index) {
+            nextPeaks[index] = decayedPeak(nextPeaks[index], signal: peak)
+            if peak >= 1 { nextAlarms.insert(index) }
         }
         for (index, peak) in outputs.enumerated() {
-            outputHeldPeaks[index] = decayedPeak(outputHeldPeaks[index], signal: peak)
+            nextOutputPeaks[index] = decayedPeak(nextOutputPeaks[index], signal: peak)
         }
         if !playing || file == nil ||
             (peaks.allSatisfy { $0 < 0.001 } && outputs.allSatisfy { $0 < 0.001 }) {
-            clearPeaks()
+            nextPeaks = Array(repeating: 0, count: layout.channels)
+            nextOutputPeaks = [0, 0]
         }
+        if heldPeaks != nextPeaks { heldPeaks = nextPeaks }
+        if outputHeldPeaks != nextOutputPeaks { outputHeldPeaks = nextOutputPeaks }
+        if alarms != nextAlarms { alarms = nextAlarms }
         return (frames, finished)
     }
 
@@ -288,6 +315,7 @@ final class PlaybackModel: ObservableObject {
 
     func setOutput(_ channel: Int, soloMode: Bool, enabled: Bool) {
         guard (0..<2).contains(channel) else { return }
+        if audioOutput != .speakerLayout { audioOutput = .speakerLayout }
         if soloMode {
             if enabled { outputSolo.insert(channel); outputMuted.remove(channel) }
             else { outputSolo.remove(channel) }
@@ -297,6 +325,7 @@ final class PlaybackModel: ObservableObject {
             else { outputMuted.remove(channel) }
         }
         pcm?.lock.withLock { pcm?.outputMuted = outputMuted; pcm?.outputSolo = outputSolo }
+        objectPCM?.lock.withLock { objectPCM?.outputMuted = outputMuted; objectPCM?.outputSolo = outputSolo }
     }
 
     func cancelDecodedSessions() {
@@ -355,7 +384,7 @@ final class PlaybackModel: ObservableObject {
         objectMonitor.frameProvider = { [weak self] in
             guard let self, !self.isDecoding, let session = self.objectSession, let pcm = self.pcm else { return [] }
             let frames = pcm.lock.withLock { pcm.frames }
-            return session.snapshot(at: self.objectPlaybackStart + Double(frames) / self.sampleRate).positions
+            return self.objectMonitor.applyingControls(session.snapshot(at: self.objectPlaybackStart + Double(frames) / self.sampleRate).positions)
         }
         refreshObjects(at: elapsed)
     }
@@ -363,7 +392,9 @@ final class PlaybackModel: ObservableObject {
     func refreshObjects(at seconds: Double) {
         guard let objectSession else { return }
         let snapshot = objectSession.snapshot(at: seconds)
-        if objectPositions != snapshot.positions { objectPositions = snapshot.positions }
+        let visible = snapshot.positions
+        objectMonitor.updateLevels(visible)
+        if objectPositions != visible { objectPositions = visible }
         let message: String
         if let error = snapshot.error { message = error }
         else if seconds > snapshot.availableUntil + 0.00002 || snapshot.availableUntil == 0 {
@@ -371,11 +402,12 @@ final class PlaybackModel: ObservableObject {
         } else if snapshot.objectCount == 0 { message = "此引擎未解析到可显示的 ADM 对象" }
         else { message = "\(snapshot.objectCount) 个对象 · ADM 可视化 · 声音由 PCM 输出" }
         if objectStatus != message { objectStatus = message }
+        objectPCM?.lock.withLock { objectPCM?.setObjects(visible, muted: objectMonitor.muted, solo: objectMonitor.solo, rate: sampleRate) }
     }
 
     func cancelObjectSessions() {
         objectSessions.forEach { $0.cancel() }
-        objectSessions = []; objectSession = nil; objectPositions = []
+        objectSessions = []; objectSession = nil; objectMonitor.clear()
         objectMonitor.frameProvider = nil
         objectStatus = "添加音频后显示 ADM 对象运动"
     }
@@ -383,6 +415,9 @@ final class PlaybackModel: ObservableObject {
 
     func setChannel(_ channel: Int, soloMode: Bool, enabled: Bool) {
         guard names.indices.contains(channel) else { return }
+        // Per-channel controls describe the rendered speaker bed. Selecting
+        // either M or S therefore explicitly switches the audible source to it.
+        if audioOutput != .speakerLayout { audioOutput = .speakerLayout }
         if soloMode {
             if enabled { solo.insert(channel); muted.remove(channel) } else { solo.remove(channel) }
             if solo.count == names.count { solo.removeAll() }
@@ -407,17 +442,19 @@ final class PlaybackModel: ObservableObject {
     func pause() {
         paused.toggle()
         pcm?.lock.lock(); pcm?.paused = paused; pcm?.lock.unlock()
+        objectPCM?.lock.withLock { objectPCM?.paused = paused }
         status = paused ? "已暂停" : "播放中 · \(decoder.title)"
     }
 
     func stop() {
         generation = UUID()
         pcm?.lock.lock(); pcm?.stopped = true; pcm?.lock.unlock()
+        objectPCM?.lock.withLock { objectPCM?.stopped = true }; objectPCM = nil
         engine?.stop(); engine = nil; source = nil
         timer?.invalidate(); timer = nil; pcm = nil
         preparationTimer?.invalidate(); preparationTimer = nil
         objectTimer?.invalidate(); objectTimer = nil
-        objectSession = nil; objectPositions = []
+        objectSession = nil; objectPositions = []; objectMonitor.updateLevels([])
         objectMonitor.frameProvider = nil
         objectStatus = "添加音频后显示 ADM 对象运动"
         seeking = false; outputLevels = [0, 0]
@@ -446,16 +483,20 @@ final class PlaybackModel: ObservableObject {
         state.outputMuted = outputMuted; state.outputSolo = outputSolo
         state.paused = initiallyPaused
         pcm = state; playing = true
+        state.followsADM = audioOutput == .admBWF
         objectPlaybackStart = start
         beginObjectVisualization(using: admSession)
         beginPreparationProgress(session: session, adm: admSession, id: id)
         status = start > 0 ? "正在定位到 \(Int(start)) 秒…" : "正在解码…"
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             var reader: FileHandle?
-            defer { try? reader?.close() }
+            var objectReader: FileHandle?
+            var admPCM: PlaybackPCM?
+            defer { try? reader?.close(); try? objectReader?.close() }
             var cursor: Int64 = 0
             var audioStarted = false
             var positioned = false
+            var reportedPCM = false
             while !state.lock.withLock({ state.stopped }) {
                 let snapshot = session.snapshot
                 if let error = snapshot.error {
@@ -467,9 +508,47 @@ final class PlaybackModel: ObservableObject {
                 }
                 guard snapshot.rate > 0 else { Thread.sleep(forTimeInterval: 0.005); continue }
                 if !positioned { cursor = Int64(start * snapshot.rate); positioned = true }
-                let available = min(Int64(4096), snapshot.frames - cursor)
+                if !reportedPCM, snapshot.frames > cursor {
+                    reportedPCM = true
+                    let readyAt = Date.timeIntervalSinceReferenceDate
+                    Task { @MainActor in
+                        guard let self, self.generation == id else { return }
+                        self.startupTimings["firstPCM"] = readyAt
+                    }
+                }
+                let objectAudio = admSession.audio.snapshot
+                let adm = admSession.snapshot(at: start)
+                if let error = adm.error {
+                    Task { @MainActor in
+                        guard let self, self.generation == id else { return }
+                        self.stop(); self.status = error; self.objectStatus = error
+                    }
+                    return
+                }
+                guard objectAudio.rate > 0 else {
+                    if adm.finished {
+                        Task { @MainActor in
+                            guard let self, self.generation == id else { return }
+                            self.stop(); self.status = "ADM 没有输出有效对象 PCM。"
+                        }
+                        return
+                    }
+                    Thread.sleep(forTimeInterval: 0.005); continue
+                }
+                guard objectAudio.rate == snapshot.rate else {
+                    Task { @MainActor in
+                        guard let self, self.generation == id else { return }
+                        self.stop(); self.status = "ADM 与扬声器 PCM 采样率不一致。"
+                    }
+                    return
+                }
+                if admPCM == nil {
+                    let names = Array(repeating: "Object", count: objectAudio.channels - (objectAudio.hasLFE ? 1 : 0)) + (objectAudio.hasLFE ? ["LFE"] : [])
+                    admPCM = PlaybackPCM(names: names)
+                }
+                let available = min(Int64(4096), snapshot.frames - cursor, objectAudio.frames - cursor)
                 if available <= 0 {
-                    if snapshot.finished {
+                    if snapshot.finished && adm.finished {
                         if audioStarted {
                             Task { @MainActor in
                                 guard let self, self.generation == id else { return }
@@ -503,16 +582,29 @@ final class PlaybackModel: ObservableObject {
                                 : raw.loadUnaligned(fromByteOffset: $0, as: Float.self)
                         }
                     }
+                    guard let admPCM else { throw CocoaError(.fileReadCorruptFile) }
+                    if objectReader == nil { objectReader = try FileHandle(forReadingFrom: admSession.audio.url) }
+                    try objectReader?.seek(toOffset: UInt64(cursor * Int64(objectAudio.channels * 4)))
+                    let objectSize = Int(available) * objectAudio.channels * 4
+                    let objectData = try objectReader?.read(upToCount: objectSize) ?? Data()
+                    guard objectData.count == objectSize else { throw CocoaError(.fileReadCorruptFile) }
+                    let objectValues = objectData.withUnsafeBytes { raw in
+                        stride(from: 0, to: objectSize, by: 4).map { raw.loadUnaligned(fromByteOffset: $0, as: Float.self) }
+                    }
+                    while !admPCM.push(objectValues) {
+                        if state.lock.withLock({ state.stopped }) { return }
+                        Thread.sleep(forTimeInterval: 0.005)
+                    }
                     while !state.push(values) {
                         if state.lock.withLock({ state.stopped }) { return }
                         Thread.sleep(forTimeInterval: 0.005)
                     }
                     cursor += available
-                    if !audioStarted {
+            if !audioStarted {
                         let readyAt = Date.timeIntervalSinceReferenceDate
                         Task { @MainActor in
                             guard let self, self.generation == id else { return }
-                            self.startupTimings["firstPCM"] = readyAt
+                            if self.startupTimings["firstPCM"] == nil { self.startupTimings["firstPCM"] = readyAt }
                             self.status = "PCM 已准备，正在等待 ADM 对象…"
                         }
                         // Do not start Core Audio until the same time range has
@@ -539,7 +631,7 @@ final class PlaybackModel: ObservableObject {
                         Task { @MainActor in
                             guard let self, self.generation == id else { return }
                             self.startupTimings["firstADM"] = admReadyAt
-                            self.startAudio(state, session: session, rate: snapshot.rate, id: id, start: start)
+                            self.startAudio(state, objects: admPCM, session: session, rate: snapshot.rate, id: id, start: start)
                         }
                     }
                 } catch {
@@ -572,13 +664,20 @@ final class PlaybackModel: ObservableObject {
         RunLoop.main.add(progressTimer, forMode: .common)
     }
 
-    private func startAudio(_ state: PlaybackPCM, session: PlaybackDecodeSession, rate: Double, id: UUID, start: Double) {
+    private func startAudio(_ state: PlaybackPCM, objects: PlaybackPCM, session: PlaybackDecodeSession, rate: Double, id: UUID, start: Double) {
         guard generation == id else { return }
         startupTimings.merge(session.startupTimings) { _, latest in latest }
         startupTimings["engineSetup"] = Date.timeIntervalSinceReferenceDate
         let audio = AVAudioEngine()
         let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2)!
-        let node = Self.makeSourceNode(state: state, format: format)
+        objectPCM = objects
+        objects.lock.withLock {
+            objects.paused = paused; objects.volume = Float(volume)
+            objects.outputMuted = outputMuted; objects.outputSolo = outputSolo
+        }
+        sampleRate = rate
+        refreshObjects(at: start)
+        let node = Self.makeSourceNode(state: state, objects: objects, format: format)
         audio.attach(node); audio.connect(node, to: audio.mainMixerNode, format: format)
         do { try audio.start() } catch { stop(); status = error.localizedDescription; return }
         startupTimings["engineReady"] = Date.timeIntervalSinceReferenceDate
@@ -629,9 +728,18 @@ final class PlaybackModel: ObservableObject {
 
     // Core Audio invokes this block on its render thread. Construct it outside
     // MainActor so Swift 6 does not insert a main-executor assertion there.
-    private nonisolated static func makeSourceNode(state: PlaybackPCM, format: AVAudioFormat) -> AVAudioSourceNode {
+    private nonisolated static func makeSourceNode(state: PlaybackPCM, objects: PlaybackPCM, format: AVAudioFormat) -> AVAudioSourceNode {
         AVAudioSourceNode(format: format) { _, _, count, list in
-            state.render(Int(count), UnsafeMutableAudioBufferListPointer(list))
+            let ready = min(Int(count), state.availableFrames, objects.availableFrames)
+            let followsADM = state.lock.withLock { state.followsADM }
+            let buffers = UnsafeMutableAudioBufferListPointer(list)
+            // Consume both rings on one sample clock. Only the selected source
+            // writes the device buffers; the other is discarded for synchrony.
+            if followsADM {
+                state.discard(ready); objects.render(ready, buffers)
+            } else {
+                objects.discard(ready); state.render(ready, buffers)
+            }
             return noErr
         }
     }

@@ -118,6 +118,9 @@ namespace Cavern.Format.Renderers {
         /// <inheritdoc/>
         public ReferenceChannel[] GetStaticChannels() => ((EnhancedAC3Decoder)stream).Extensions.OAMD.GetStaticChannels();
 
+        /// <summary>Stable LFE object index before lazy source updates.</summary>
+        public int GetLFEPosition() => ((EnhancedAC3Decoder)stream).Extensions.OAMD.GetLFEPosition();
+
         /// <inheritdoc/>
         public override void Update(int samples) {
             if (lfeResult.Length != samples) {
