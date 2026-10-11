@@ -409,8 +409,8 @@ final class SpeakerRoomSceneCanvas: SCNView {
 
         let head = SCNNode()
         head.name = "FBHead"
-        // Monitor coordinates are -100...100; y = -10 maps to -0.25 in the room.
-        head.position = SCNVector3(0, roomHeight * 10 / 100, 0)
+        // Monitor coordinates are -100...100; y = +15 maps to the room's upper side.
+        head.position = SCNVector3(0, roomHeight * 15 / 100, 0)
         head.scale = SCNVector3(0.224, 0.224, 0.224)
         head.eulerAngles.y = .pi
         let material = SCNMaterial()
