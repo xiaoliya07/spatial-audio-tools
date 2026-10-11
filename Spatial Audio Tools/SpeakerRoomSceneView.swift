@@ -337,6 +337,24 @@ final class SpeakerRoomSceneCanvas: SCNView {
         floor.name = "roomFloor"
         floor.eulerAngles.x = -.pi / 2
         scene.rootNode.addChildNode(floor)
+
+        // Keep the grid visible from both sides without adding an opaque
+        // underside that would hide the head at negative pitch angles.
+        let gridMaterial = SCNMaterial()
+        gridMaterial.lightingModel = .constant
+        gridMaterial.isDoubleSided = true
+        gridMaterial.readsFromDepthBuffer = false
+        gridMaterial.writesToDepthBuffer = false
+        gridMaterial.transparencyMode = .aOne
+        configureAppearance(gridMaterial,
+                            light: floorGridTexture(columns: 4, height: 4, isLight: true),
+                            dark: floorGridTexture(columns: 4, height: 4, isLight: false))
+        let grid = plane(width: 4, height: 4, material: gridMaterial)
+        grid.name = "roomFloorGrid"
+        grid.eulerAngles.x = -.pi / 2
+        grid.position.y = 0.002
+        grid.renderingOrder = 20
+        scene.rootNode.addChildNode(grid)
         for (name, x, z, angle) in [("roomRearWall", 0.0, 2.0, 0.0),
                                    ("roomRightWall", 2.0, 0.0, Double.pi / 2),
                                    ("roomFrontWall", 0.0, -2.0, Double.pi),
@@ -392,7 +410,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         let head = SCNNode()
         head.name = "FBHead"
         // Monitor coordinates are -100...100; y = -10 maps to -0.25 in the room.
-        head.position = SCNVector3(0, -roomHeight * 10 / 100, 0)
+        head.position = SCNVector3(0, roomHeight * 10 / 100, 0)
         head.scale = SCNVector3(0.224, 0.224, 0.224)
         head.eulerAngles.y = .pi
         let material = SCNMaterial()
@@ -578,6 +596,31 @@ final class SpeakerRoomSceneCanvas: SCNView {
         grid.move(to: NSPoint(x: 0, y: size.height))
         grid.line(to: NSPoint(x: size.width, y: size.height))
         if showGrid { grid.stroke() }
+        image.unlockFocus()
+        return image
+    }
+
+    private func floorGridTexture(columns: Int, height: Double, isLight: Bool) -> NSImage {
+        let size = NSSize(width: Double(columns) * 64, height: height * 64)
+        let image = NSImage(size: size)
+        image.lockFocus()
+        NSColor.clear.setFill()
+        NSRect(origin: .zero, size: size).fill()
+        let gridColor = isLight
+            ? NSColor(calibratedRed: 0.74, green: 0.79, blue: 0.83, alpha: 1)
+            : NSColor(calibratedRed: 0.29, green: 0.39, blue: 0.49, alpha: 1)
+        gridColor.setStroke()
+        let grid = NSBezierPath()
+        grid.lineWidth = 0.7
+        for column in 0...columns {
+            grid.move(to: NSPoint(x: column * 64, y: 0))
+            grid.line(to: NSPoint(x: CGFloat(column * 64), y: size.height))
+        }
+        for row in 0...Int(height) {
+            grid.move(to: NSPoint(x: 0, y: row * 64))
+            grid.line(to: NSPoint(x: columns * 64, y: row * 64))
+        }
+        grid.stroke()
         image.unlockFocus()
         return image
     }
