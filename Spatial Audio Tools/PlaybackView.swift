@@ -11,7 +11,14 @@ struct PlaybackView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 monitor
+                DisclosureGroup("3D 对象监视器", isExpanded: $objectMonitorExpanded) {
+                    SpeakerObjectMonitorView(speakers: monitorLayout)
+                        .frame(height: 460)
+                        .padding(.top, 8)
+                }
+                .font(.callout.weight(.medium))
             }
+            .padding(.trailing, 2)
         }
         .focusable()
         .focusEffectDisabled()
@@ -26,6 +33,13 @@ struct PlaybackView: View {
     private let meterHeight: CGFloat = 200
     @State private var layoutHelpPresented = false
     @State private var meterExpanded = true
+    @State private var objectMonitorExpanded = true
+
+    private var monitorLayout: SpeakerMonitorLayout {
+        let counts = player.layout.name.split(separator: ".").compactMap { Int($0) }
+        return SpeakerMonitorLayout(groundCount: counts[0], lfeCount: counts[1],
+                                    topCount: counts.count > 2 ? counts[2] : 0)
+    }
 
     private var configurationBar: some View {
         HStack(spacing: 10) {
@@ -99,23 +113,25 @@ struct PlaybackView: View {
     private var surfaceWidth: CGFloat { max(740, CGFloat(player.names.count) * 38 + 176) }
 
     private var monitor: some View {
-        GeometryReader { viewport in
-            ScrollView(.horizontal, showsIndicators: false) {
-                VStack(spacing: 14) {
+        VStack(alignment: .leading, spacing: 14) {
+            GeometryReader { viewport in
+                ScrollView(.horizontal, showsIndicators: false) {
                     configurationBar.frame(width: surfaceWidth)
-                    DisclosureGroup(isExpanded: $meterExpanded) {
+                        .frame(minWidth: viewport.size.width)
+                }
+            }
+            .frame(height: 32)
+            DisclosureGroup("电平表", isExpanded: $meterExpanded) {
+                GeometryReader { viewport in
+                    ScrollView(.horizontal, showsIndicators: false) {
                         meterSurface
-                    } label: {
-                        Label("电平表", systemImage: meterExpanded ? "chevron.down" : "chevron.right")
-                            .font(.callout.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(minWidth: viewport.size.width)
                     }
                 }
-                .frame(minWidth: viewport.size.width, alignment: .center)
+                .frame(height: meterHeight + 154)
             }
+            .font(.callout.weight(.medium))
         }
-        .frame(height: meterExpanded ? meterHeight + 270 : 92)
     }
 
     private var meterSurface: some View {
