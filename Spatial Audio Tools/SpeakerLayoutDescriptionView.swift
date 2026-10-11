@@ -27,10 +27,9 @@ struct SpeakerLayoutDescriptionView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         Text(speaker.chineseName)
                             .font(.system(size: 12, weight: .regular))
-                            .frame(width: 78, alignment: .leading)
+                            .frame(width: 78, alignment: .trailing)
                     }
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, startsTopSection ? 4 : 0)
                     .padding(.horizontal, 6)
                     .background(highlightedSpeaker == speaker.abbreviation
                                 ? Color.accentColor.opacity(0.14)
@@ -45,6 +44,7 @@ struct SpeakerLayoutDescriptionView: View {
                         highlightedSpeaker = speaker.abbreviation
                     }
                     .accessibilityElement(children: .combine)
+                    .padding(.top, startsTopSection ? 4 : 0)
                 }
             }
             .padding(.leading, 13)
