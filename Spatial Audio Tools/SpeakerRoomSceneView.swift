@@ -135,6 +135,8 @@ final class SpeakerRoomSceneHost: NSView {
 }
 
 final class SpeakerRoomSceneCanvas: SCNView {
+    private static let lightEdgeColor = NSColor(calibratedRed: 0.48, green: 0.56, blue: 0.63, alpha: 1)
+    private static let darkEdgeColor = NSColor(calibratedRed: 0.32, green: 0.43, blue: 0.55, alpha: 1)
     static let surfaceColor = NSColor(calibratedRed: 0.09, green: 0.12, blue: 0.16, alpha: 1)
     private static let lightSurfaceColor = NSColor.controlBackgroundColor
     private var displayedColorScheme = ColorScheme.dark
@@ -218,7 +220,6 @@ final class SpeakerRoomSceneCanvas: SCNView {
         allowsCameraControl = false
         buildRoom(in: scene)
         buildHead(in: scene)
-        buildForwardArrow(in: scene)
         buildSpeakers(in: scene)
         setAccessibilityLabel("3D 对象监视器，可拖动旋转和缩放")
     }
@@ -363,8 +364,8 @@ final class SpeakerRoomSceneCanvas: SCNView {
         let edgeMaterial = SCNMaterial()
         edgeMaterial.lightingModel = .constant
         configureAppearance(edgeMaterial,
-                            light: NSColor(calibratedRed: 0.48, green: 0.56, blue: 0.63, alpha: 1),
-                            dark: NSColor(calibratedRed: 0.32, green: 0.43, blue: 0.55, alpha: 1))
+                            light: Self.lightEdgeColor,
+                            dark: Self.darkEdgeColor)
         for height in [0.0, roomHeight] {
             for index in SpeakerRoomGeometry.corners.indices {
                 let a = SpeakerRoomGeometry.corners[index]
@@ -379,32 +380,6 @@ final class SpeakerRoomSceneCanvas: SCNView {
         }
     }
 
-    private func buildForwardArrow(in scene: SCNScene) {
-        // Anchor the tail at monitor (0, 0, 0). +Y toward C is -Z in SceneKit.
-        let vertices = [
-            SCNVector3(-0.045, 0, 0), SCNVector3(0.045, 0, 0),
-            SCNVector3(0.045, 0, -0.55), SCNVector3(0.18, 0, -0.55),
-            SCNVector3(0, 0, -0.90), SCNVector3(-0.18, 0, -0.55),
-            SCNVector3(-0.045, 0, -0.55)
-        ]
-        let geometry = SCNGeometry(sources: [SCNGeometrySource(vertices: vertices)],
-                                   elements: [SCNGeometryElement(indices: [Int32(0), 1, 2, 0, 2, 6, 5, 3, 4],
-                                                                 primitiveType: .triangles)])
-        let material = SCNMaterial()
-        material.lightingModel = .constant
-        configureAppearance(material,
-                            light: NSColor(calibratedRed: 0.31, green: 0.44, blue: 0.55, alpha: 1),
-                            dark: NSColor(calibratedRed: 0.75, green: 0.88, blue: 1, alpha: 1))
-        material.isDoubleSided = true
-        material.readsFromDepthBuffer = false
-        material.writesToDepthBuffer = false
-        geometry.materials = [material]
-        let arrow = SCNNode(geometry: geometry)
-        arrow.name = "frontDirectionArrow"
-        arrow.renderingOrder = 50
-        scene.rootNode.addChildNode(arrow)
-    }
-
     private func buildHead(in scene: SCNScene) {
         guard let url = Bundle.main.url(forResource: "FBHead", withExtension: "obj"),
               let imported = try? SCNScene(url: url, options: [.checkConsistency: true]) else {
@@ -413,21 +388,39 @@ final class SpeakerRoomSceneCanvas: SCNView {
 
         let head = SCNNode()
         head.name = "FBHead"
-        head.position = SCNVector3(0, 0, 0)
-        head.scale = SCNVector3(0.35, 0.35, 0.35)
+        head.position = SCNVector3(0, roomHeight * 20 / 100, 0)
+        head.scale = SCNVector3(0.224, 0.224, 0.224)
+        head.eulerAngles.y = .pi
         let material = SCNMaterial()
-        material.lightingModel = .physicallyBased
-        material.roughness.contents = 0.78
+        material.lightingModel = .lambert
         configureAppearance(material,
-                            light: NSColor(calibratedWhite: 0.34, alpha: 1),
-                            dark: NSColor(calibratedWhite: 0.68, alpha: 1))
+                            light: Self.lightEdgeColor,
+                            dark: Self.darkEdgeColor)
         imported.rootNode.enumerateChildNodes { node, _ in
+            node.categoryBitMask = 2
             if let geometry = node.geometry {
                 geometry.materials = [material]
             }
-            head.addChildNode(node)
         }
+        for node in imported.rootNode.childNodes { head.addChildNode(node) }
         scene.rootNode.addChildNode(head)
+
+        // Dedicated lights reveal the head's contours without changing the room materials.
+        let ambient = SCNNode()
+        ambient.name = "headAmbientLight"
+        ambient.light = SCNLight()
+        ambient.light?.type = .ambient
+        ambient.light?.intensity = 350
+        ambient.light?.categoryBitMask = 2
+        scene.rootNode.addChildNode(ambient)
+        let key = SCNNode()
+        key.name = "headKeyLight"
+        key.light = SCNLight()
+        key.light?.type = .directional
+        key.light?.intensity = 850
+        key.light?.categoryBitMask = 2
+        key.eulerAngles = SCNVector3(-0.6, -0.7, 0)
+        scene.rootNode.addChildNode(key)
     }
 
     func updateSpeakers(_ layout: SpeakerMonitorLayout) {

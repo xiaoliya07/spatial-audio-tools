@@ -243,10 +243,19 @@ final class PlaybackModel: ObservableObject {
 
     func toggleOutput(_ channel: Int, soloMode: Bool) {
         guard (0..<2).contains(channel) else { return }
+        let selected = soloMode ? outputSolo : outputMuted
+        setOutput(channel, soloMode: soloMode, enabled: !selected.contains(channel))
+    }
+
+    func setOutput(_ channel: Int, soloMode: Bool, enabled: Bool) {
+        guard (0..<2).contains(channel) else { return }
         if soloMode {
-            if !outputSolo.insert(channel).inserted { outputSolo.remove(channel) }
+            if enabled { outputSolo.insert(channel); outputMuted.remove(channel) }
+            else { outputSolo.remove(channel) }
+            if outputSolo.count == 2 { outputSolo.removeAll() }
         } else {
-            if !outputMuted.insert(channel).inserted { outputMuted.remove(channel) }
+            if enabled { outputMuted.insert(channel); outputSolo.remove(channel) }
+            else { outputMuted.remove(channel) }
         }
         pcm?.lock.withLock { pcm?.outputMuted = outputMuted; pcm?.outputSolo = outputSolo }
     }
@@ -287,9 +296,11 @@ final class PlaybackModel: ObservableObject {
     func setChannel(_ channel: Int, soloMode: Bool, enabled: Bool) {
         guard names.indices.contains(channel) else { return }
         if soloMode {
-            if enabled { solo.insert(channel) } else { solo.remove(channel) }
+            if enabled { solo.insert(channel); muted.remove(channel) } else { solo.remove(channel) }
+            if solo.count == names.count { solo.removeAll() }
         } else {
-            if enabled { muted.insert(channel) } else { muted.remove(channel) }
+            if enabled { muted.insert(channel); solo.remove(channel) } else { muted.remove(channel) }
+            if muted.count == names.count { muted.removeAll() }
         }
         pcm?.lock.withLock { pcm?.setChannels(muted: muted, solo: solo) }
     }

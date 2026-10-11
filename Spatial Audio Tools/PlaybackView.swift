@@ -219,6 +219,24 @@ struct PlaybackView: View {
                     .frame(width: 34)
             }
         }
+        .contentShape(Rectangle())
+        .highPriorityGesture(DragGesture(minimumDistance: 0).onChanged { value in
+            let first = Int(value.startLocation.x / 38)
+            guard (0..<2).contains(first) else { return }
+            if interaction.dragEnabled == nil {
+                let selected = soloMode ? player.outputSolo : player.outputMuted
+                interaction.dragEnabled = !selected.contains(first)
+                interaction.visited = []
+            }
+            let current = min(max(Int(value.location.x / 38), 0), 1)
+            for index in min(first, current)...max(first, current) where !interaction.visited.contains(index) {
+                player.setOutput(index, soloMode: soloMode, enabled: interaction.dragEnabled!)
+                interaction.visited.insert(index)
+            }
+        }.onEnded { _ in
+            interaction.dragEnabled = nil
+            interaction.visited = []
+        })
     }
 
     private func channelButton(_ title: String, active: Bool, color: Color,
