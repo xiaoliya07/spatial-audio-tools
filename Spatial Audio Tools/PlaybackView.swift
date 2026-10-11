@@ -235,8 +235,8 @@ struct PlaybackView: View {
 
     private var meterColors: some View {
         VStack(spacing: 0) {
-            Color.red.frame(height: meterHeight * 5 / 60)
-            Color.yellow.frame(height: meterHeight * 15 / 60)
+            Color.red.frame(height: meterHeight * 6 / 60)
+            Color.yellow.frame(height: meterHeight * 14 / 60)
             Color.green
         }
     }
