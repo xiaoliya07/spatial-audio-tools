@@ -4,6 +4,12 @@ import SwiftUI
 import simd
 import QuartzCore
 
+enum ObjectMonitorStyle: String, CaseIterable, Identifiable {
+    case logicPro = "Logic Pro"
+    case dolbyAtmosRenderer = "Dolby Atmos Renderer"
+    var id: Self { self }
+}
+
 /// SwiftUI owns the orbit state; SceneKit owns projection, depth and rendering.
 struct SpeakerRoomSceneView: NSViewRepresentable {
     @Environment(\.colorScheme) private var colorScheme
@@ -17,6 +23,7 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
     var roundsBottomCorners = false
     var objectFrameProvider: (() -> [ADMObjectPosition])?
     var objectsAnimating = false
+    var monitorStyle: ObjectMonitorStyle = .logicPro
     var onAnimationFrame: ((TimeInterval) -> Void)?
     var onRotate: (Double, Double) -> Void
     var onZoom: ((Double) -> Void)?
@@ -34,6 +41,7 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
             : [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         let view = host.canvas
         view.updateSurfaceColor(for: colorScheme)
+        view.updateMonitorStyle(monitorStyle)
         view.yaw = yaw
         view.pitch = pitch
         view.zoom = zoom
@@ -51,7 +59,7 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ host: SpeakerRoomSceneHost, coordinator: ()) {
-        host.canvas.stopDisplayLink()
+        host.tearDown()
     }
 }
 
@@ -84,7 +92,7 @@ final class SpeakerRoomSceneHost: NSView {
         layer?.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         layer?.masksToBounds = true
         addSubview(canvas)
-        resizeImage.imageScaling = .scaleProportionallyUpOrDown
+        resizeImage.imageScaling = .scaleAxesIndependently
         resizeImage.imageAlignment = .alignCenter
         resizeImage.isHidden = true
         addSubview(resizeImage)
@@ -99,7 +107,11 @@ final class SpeakerRoomSceneHost: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         NotificationCenter.default.removeObserver(self)
-        guard let window else { return }
+        guard let window else {
+            resetResizePresentation()
+            canvas.stopDisplayLink()
+            return
+        }
         NotificationCenter.default.addObserver(self, selector: #selector(windowWillResize),
                                                name: NSWindow.willStartLiveResizeNotification, object: window)
         NotificationCenter.default.addObserver(self, selector: #selector(windowDidResize),
@@ -112,10 +124,13 @@ final class SpeakerRoomSceneHost: NSView {
     var isShowingResizeFrame: Bool { !resizeImage.isHidden && resizeImage.image != nil }
 
     override func setFrameSize(_ newSize: NSSize) {
-        if newSize != frame.size { beginResizePresentation() }
+        // Page replacement and disclosure layout are not live resizing. Taking
+        // snapshots there captures temporary drawable sizes and leaves stale
+        // scene rectangles visible over the next page.
+        if newSize != frame.size, window?.inLiveResize == true { beginResizePresentation() }
         super.setFrameSize(newSize)
         layoutScene()
-        scheduleResizeCompletion()
+        if resizePending { scheduleResizeCompletion() }
     }
 
     override func layout() {
@@ -124,13 +139,16 @@ final class SpeakerRoomSceneHost: NSView {
     }
 
     private func layoutScene() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         canvas.frame = bounds
         resizeImage.frame = bounds
         layer?.backgroundColor = canvas.backgroundColor.cgColor
+        CATransaction.commit()
     }
 
     func beginResizePresentation() {
-        guard !resizePending, canvas.bounds.width > 0, canvas.bounds.height > 0 else { return }
+        guard window != nil, !resizePending, canvas.bounds.width > 0, canvas.bounds.height > 0 else { return }
         canvas.updateCamera()
         resizeImage.image = canvas.snapshot()
         resizeImage.isHidden = false
@@ -143,14 +161,14 @@ final class SpeakerRoomSceneHost: NSView {
         resizeRevision += 1
         let revision = resizeRevision
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
-            guard let self, self.resizeRevision == revision else { return }
+            guard let self, self.window != nil, self.resizeRevision == revision else { return }
             if self.window?.inLiveResize == true { return }
             self.finishResizePresentation()
         }
     }
 
     func finishResizePresentation() {
-        guard resizePending else { return }
+        guard window != nil, resizePending else { return }
         canvas.updateCamera()
         SCNTransaction.flush()
         resizeImage.image = canvas.snapshot()
@@ -159,11 +177,32 @@ final class SpeakerRoomSceneHost: NSView {
         canvas.displayIfNeeded()
         let revision = resizeRevision
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-            guard let self, self.resizeRevision == revision, self.window?.inLiveResize != true else { return }
+            guard let self, self.window != nil, self.resizeRevision == revision, self.window?.inLiveResize != true else { return }
             self.resizeImage.isHidden = true
             self.resizeImage.image = nil
             self.resizePending = false
         }
+    }
+
+    private func resetResizePresentation() {
+        resizeRevision += 1
+        resizePending = false
+        resizeImage.isHidden = true
+        resizeImage.image = nil
+        canvas.isHidden = false
+        canvas.rendersContinuously = false
+    }
+
+    func tearDown() {
+        resetResizePresentation()
+        canvas.stopDisplayLink()
+        canvas.objectFrameProvider = nil
+        canvas.onAnimationFrame = nil
+        canvas.onRotate = nil
+        canvas.onZoom = nil
+        canvas.onInteractionBegan = nil
+        canvas.isHidden = true
+        canvas.scene = nil
     }
 }
 
@@ -173,6 +212,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
     static let surfaceColor = NSColor(calibratedRed: 0.09, green: 0.12, blue: 0.16, alpha: 1)
     private static let lightSurfaceColor = NSColor.controlBackgroundColor
     private var displayedColorScheme = ColorScheme.dark
+    private var monitorStyle = ObjectMonitorStyle.logicPro
     private struct MaterialAppearance {
         let material: SCNMaterial
         let light: Any
@@ -181,7 +221,15 @@ final class SpeakerRoomSceneCanvas: SCNView {
     private var materialAppearances: [MaterialAppearance] = []
 
     static func surfaceColor(for colorScheme: ColorScheme) -> NSColor {
-        colorScheme == .light ? lightSurfaceColor : surfaceColor
+        guard colorScheme == .light else { return surfaceColor }
+        // Resolve the semantic surface for this viewport's appearance. Offscreen
+        // scenes and newly inserted pages may precede the window's appearance
+        // propagation; using a dynamic NSColor there can show one dark frame.
+        var resolved = lightSurfaceColor
+        NSAppearance(named: .aqua)?.performAsCurrentDrawingAppearance {
+            resolved = NSColor(cgColor: lightSurfaceColor.cgColor) ?? .white
+        }
+        return resolved
     }
 
     func updateSurfaceColor(for colorScheme: ColorScheme) {
@@ -203,7 +251,22 @@ final class SpeakerRoomSceneCanvas: SCNView {
 
     private func configureAppearance(_ material: SCNMaterial, light: Any, dark: Any) {
         materialAppearances.append(.init(material: material, light: light, dark: dark))
-        material.diffuse.contents = dark
+        material.diffuse.contents = displayedColorScheme == .light ? light : dark
+    }
+
+    func updateMonitorStyle(_ style: ObjectMonitorStyle) {
+        guard style != monitorStyle else { return }
+        monitorStyle = style
+        SCNTransaction.begin()
+        SCNTransaction.disableActions = true
+        // Logic uses a filled room and listener reference. Renderer uses an
+        // open wireframe so object positions are unobstructed from every side.
+        for name in ["roomRearWall", "roomRightWall", "roomFrontWall", "roomLeftWall",
+                     "roomCeiling", "FBHead"] {
+            scene?.rootNode.childNode(withName: name, recursively: false)?.isHidden = style == .dolbyAtmosRenderer
+        }
+        SCNTransaction.commit()
+        needsDisplay = true
     }
     var yaw = SpeakerMonitorViewpoint.angleYaw
     var pitch = SpeakerMonitorViewpoint.anglePitch {
@@ -249,6 +312,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         backgroundColor = background
         layer?.backgroundColor = background.cgColor
         self.scene = scene
+        layer?.masksToBounds = true
         cameraNode.camera = SCNCamera()
         cameraNode.camera?.usesOrthographicProjection = false
         cameraNode.camera?.fieldOfView = 35
@@ -386,7 +450,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         let verticalHalfAngle = 35.0 * .pi / 360
         let horizontalHalfAngle = atan(tan(verticalHalfAngle) * aspect)
         let radius = sqrt(2 * 2 + 2 * 2 + roomHeight * roomHeight / 4)
-        let distance = max(radius * 1.15, radius / sin(min(verticalHalfAngle, horizontalHalfAngle)) * 1.08 / zoom)
+        let distance = max(radius * 1.15, radius / sin(min(verticalHalfAngle, horizontalHalfAngle)) * 1.01 / zoom)
         let target = SCNVector3(0, roomHeight / 2, 0)
         let cameraYaw = SpeakerMonitorViewpoint.cameraYaw(for: yaw)
         SCNTransaction.begin()
@@ -562,7 +626,12 @@ final class SpeakerRoomSceneCanvas: SCNView {
         // Reuse geometry/materials while playing. Discard departed tracks on
         // song changes, so repeated playback cannot accumulate scene resources.
         for id in Array(objectNodes.keys) where !ids.contains(id) {
-            objectNodes.removeValue(forKey: id)?.removeFromParentNode()
+            if let removed = objectNodes.removeValue(forKey: id) {
+                if let material = removed.childNode(withName: "ADMObjectSphere", recursively: false)?.geometry?.firstMaterial {
+                    materialAppearances.removeAll { $0.material === material }
+                }
+                removed.removeFromParentNode()
+            }
         }
         for object in objects {
             let node: SCNNode
@@ -572,7 +641,9 @@ final class SpeakerRoomSceneCanvas: SCNView {
                 sphere.segmentCount = 32
                 let material = SCNMaterial()
                 material.lightingModel = .blinn
-                material.diffuse.contents = NSColor(calibratedRed: 0.25, green: 0.66, blue: 0.92, alpha: 1)
+                configureAppearance(material,
+                                    light: NSColor(calibratedWhite: 0.46, alpha: 1),
+                                    dark: NSColor(calibratedRed: 0.12, green: 0.40, blue: 0.67, alpha: 1))
                 material.specular.contents = NSColor(calibratedWhite: 0.9, alpha: 1)
                 material.shininess = 65
                 // The room is a coordinate reference. Draw shaded, back-face
@@ -596,15 +667,10 @@ final class SpeakerRoomSceneCanvas: SCNView {
             node.position = SCNVector3(min(1, max(-1, object.x)) * 2,
                                       min(1, max(0, object.z)) * roomHeight,
                                       -min(1, max(-1, object.y)) * 2)
-            // Keep the data node at its exact ADM coordinate. Only the visual
-            // sphere is inset from walls/floor so the frame cannot bisect it.
+            // Keep the sphere exactly on its ADM coordinate, including at the
+            // room boundary. Its surface masks reference lines behind it.
             if let marker = node.childNode(withName: "ADMObjectSphere", recursively: false) {
-                let margin = Float(Self.objectRadius + 0.025)
-                let p = node.simdPosition
-                let inset = SIMD3<Float>(min(2 - margin, max(-2 + margin, p.x)),
-                                         min(Float(roomHeight) - margin, max(margin, p.y)),
-                                         min(2 - margin, max(-2 + margin, p.z)))
-                marker.simdPosition = inset - p
+                marker.simdPosition = .zero
             }
         }
         SCNTransaction.commit()
@@ -612,7 +678,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         needsDisplay = true
     }
 
-    private static let objectRadius = 0.11
+    private static let objectRadius = 0.088
 
     private func buildObjectLights(in scene: SCNScene) {
         let ambient = SCNNode()

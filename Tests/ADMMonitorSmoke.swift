@@ -12,6 +12,10 @@ import SwiftUI
 
     static func main() {
         NSApplication.shared.setActivationPolicy(.prohibited)
+        DispatchQueue.global().asyncAfter(deadline: .now() + 120) {
+            FileHandle.standardError.write(Data("FAIL test watchdog: 120s timeout\n".utf8))
+            exit(2)
+        }
         Task { @MainActor in
             do { try await run(); exit(0) }
             catch { print("FAIL \(error)"); exit(1) }
@@ -20,6 +24,7 @@ import SwiftUI
     }
 
     @MainActor static func run() async throws {
+        FileHandle.standardOutput.write(Data("START ADM monitor regression\n".utf8))
         let arguments = CommandLine.arguments
         let input = URL(fileURLWithPath: arguments[1])
         let resources = URL(fileURLWithPath: arguments[2])
@@ -53,6 +58,7 @@ import SwiftUI
         catch let error as NSError where error.domain == "ADM" { }
 
         let scene = SpeakerRoomSceneCanvas(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
+        FileHandle.standardOutput.write(Data("START scene checks\n".utf8))
         let fullLayout = SpeakerMonitorLayout()
         scene.updateSpeakers(fullLayout, visible: false)
         let root = scene.scene!.rootNode
@@ -65,14 +71,33 @@ import SwiftUI
         try require(object.simdPosition == SIMD3<Float>(-2, 2.5, -2), "ADM axes must map to the defined monitor coordinates")
         let marker = object.childNode(withName: "ADMObjectSphere", recursively: false)!
         let sphere = marker.geometry as! SCNSphere
-        try require(sphere.radius > 0.1 && sphere.segmentCount >= 32 && sphere.firstMaterial?.lightingModel == .blinn,
-                    "Objects must be larger, shaded 3D sphere meshes")
+        try require(abs(sphere.radius - 0.088) < 0.00001 && sphere.segmentCount >= 32 && sphere.firstMaterial?.lightingModel == .blinn,
+                    "Objects must use the revised 200% size and shaded 3D sphere meshes")
         try require(sphere.firstMaterial?.readsFromDepthBuffer == false,
                     "Room reference lines must not draw across the object surface")
         let center = object.simdPosition + marker.simdPosition
-        let radius = Float(sphere.radius)
-        try require(center.x - radius > -2 && center.y + radius < 2.5 && center.z - radius > -2,
-                    "Visual spheres must fit inside the room without changing metadata coordinates")
+        try require(center == object.simdPosition,
+                    "Visual spheres must touch boundaries at their exact ADM coordinates, without an inset gap")
+        scene.updateSurfaceColor(for: .light)
+        let lightSurface = (scene.scene!.background.contents as! NSColor).usingColorSpace(.deviceRGB)!
+        try require(lightSurface.redComponent > 0.8, "Light surface must resolve independently of the system's current dark appearance")
+        let lightColor = (sphere.firstMaterial!.diffuse.contents as! NSColor).usingColorSpace(.deviceRGB)!
+        try require(abs(lightColor.redComponent - lightColor.blueComponent) < 0.00001,
+                    "Light mode object spheres must be neutral gray")
+        scene.updateSurfaceColor(for: .dark)
+        let darkSurface = (scene.scene!.background.contents as! NSColor).usingColorSpace(.deviceRGB)!
+        try require(darkSurface.redComponent < 0.2, "Dark viewport surface")
+        let darkColor = (sphere.firstMaterial!.diffuse.contents as! NSColor).usingColorSpace(.deviceRGB)!
+        try require(darkColor.blueComponent > darkColor.redComponent && darkColor.blueComponent < 0.8,
+                    "Dark mode object spheres must be a deeper blue")
+        scene.updateMonitorStyle(.dolbyAtmosRenderer)
+        try require(root.childNode(withName: "roomFrontWall", recursively: false)!.isHidden &&
+                    root.childNode(withName: "FBHead", recursively: false)!.isHidden,
+                    "Renderer style must use the open wireframe presentation")
+        scene.updateMonitorStyle(.logicPro)
+        try require(!root.childNode(withName: "roomFrontWall", recursively: false)!.isHidden &&
+                    !root.childNode(withName: "FBHead", recursively: false)!.isHidden,
+                    "Logic style must restore the room and listener")
         scene.updateObjects([ADMObjectPosition(id: "coordinate", name: "Coordinate", x: 1, y: -1, z: 0)])
         try require(root.childNode(withName: "Coordinate", recursively: false) === object && object.simdPosition == SIMD3<Float>(2, 0, 2),
                     "Motion must reuse scene nodes and preserve handedness")
@@ -93,6 +118,14 @@ import SwiftUI
         try require(frameObject.simdPosition == frozenFrame, "Display time must never advance object metadata independently")
         scene.objectFrameProvider = nil
         scene.updateObjects([])
+        let host = SpeakerRoomSceneHost(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
+        FileHandle.standardOutput.write(Data("START host lifecycle checks\n".utf8))
+        host.setFrameSize(NSSize(width: 450, height: 360))
+        try require(!host.isShowingResizeFrame, "Ordinary page layout must not capture a stale Metal frame")
+        host.canvas.objectFrameProvider = { framePositions }
+        host.tearDown()
+        try require(host.canvas.scene == nil && host.canvas.objectFrameProvider == nil,
+                    "Page removal must release its native scene and pending callbacks")
         print("PASS scene: separate object/speaker modes, coordinate axes, stable nodes, removal")
 
         for renderer in ADMVisualizationEngine.allCases {
@@ -117,11 +150,14 @@ import SwiftUI
                 scene.updateSpeakers(fullLayout, visible: false)
                 scene.updateObjects(later.positions)
                 scene.updateCamera()
-                for (name, scheme) in [("light", ColorScheme.light), ("dark", .dark)] {
-                    scene.updateSurfaceColor(for: scheme)
-                    let bitmap = NSBitmapImageRep(data: scene.snapshot().tiffRepresentation!)!
-                    try bitmap.representation(using: .png, properties: [:])!.write(to:
-                        directory.appendingPathComponent("\(renderer.rawValue)-\(name).png"))
+                for style in ObjectMonitorStyle.allCases {
+                    scene.updateMonitorStyle(style)
+                    for (name, scheme) in [("light", ColorScheme.light), ("dark", .dark)] {
+                        scene.updateSurfaceColor(for: scheme)
+                        let bitmap = NSBitmapImageRep(data: scene.snapshot().tiffRepresentation!)!
+                        try bitmap.representation(using: .png, properties: [:])!.write(to:
+                            directory.appendingPathComponent("\(renderer.rawValue)-\(style.rawValue)-\(name).png"))
+                    }
                 }
             }
             let repeated = session.snapshot(at: 0.2)
@@ -140,7 +176,10 @@ import SwiftUI
         while (player.elapsed < 0.3 || player.objectPositions.isEmpty), Date() < deadline {
             try await Task.sleep(for: .milliseconds(50))
         }
-        try require(player.playing && player.elapsed >= 0.3, "Existing PCM playback must run independently")
+        try require(player.playing && player.elapsed >= 0.3, "PCM playback must start after ADM is ready")
+        try require(player.startupTimings["engineReady"]! >= player.startupTimings["firstADM"]! &&
+                    player.startupTimings["engineReady"]! >= player.startupTimings["firstPCM"]!,
+                    "Core Audio must start after both PCM and ADM are ready")
         try require(player.objectPositions.count == 15, "Monitor must display parsed objects during PCM playback")
         player.pause()
         try await Task.sleep(for: .milliseconds(100))
@@ -160,23 +199,71 @@ import SwiftUI
         try require(player.objectPositions.isEmpty && !player.playing, "Queue removal clears object scene and PCM")
         try require(player.objectMonitor.frameProvider == nil && !player.objectMonitor.isPlaying,
                     "Queue removal must release the native frame provider")
-        print("PASS PCM playback + ADM monitor: independent audio, pause, seek, engine switch, queue clear")
+        print("PASS PCM playback + ADM monitor: joint readiness, pause, seek, gated engine switch, queue clear")
+
+        // Delay the real metadata engine while keeping the real PCM decoder
+        // intact, proving silence is enforced when PCM arrives first.
+        let delayedResources = FileManager.default.temporaryDirectory.appendingPathComponent("ADMReadyGate-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: delayedResources) }
+        try FileManager.default.createDirectory(at: delayedResources, withIntermediateDirectories: true)
+        for item in try FileManager.default.contentsOfDirectory(at: resources, includingPropertiesForKeys: nil) {
+            if item.lastPathComponent == "OpenJOC" { continue }
+            try FileManager.default.createSymbolicLink(at: delayedResources.appendingPathComponent(item.lastPathComponent), withDestinationURL: item)
+        }
+        let delayedJOC = delayedResources.appendingPathComponent("OpenJOC")
+        try FileManager.default.createDirectory(at: delayedJOC, withIntermediateDirectories: true)
+        let originalJOC = resources.appendingPathComponent("OpenJOC")
+        for item in try FileManager.default.contentsOfDirectory(at: originalJOC, includingPropertiesForKeys: nil) where item.lastPathComponent != "openjoc" {
+            try FileManager.default.createSymbolicLink(at: delayedJOC.appendingPathComponent(item.lastPathComponent), withDestinationURL: item)
+        }
+        let originalExecutable = originalJOC.appendingPathComponent("openjoc").path.replacingOccurrences(of: "'", with: "'\\''")
+        let delayedExecutable = delayedJOC.appendingPathComponent("openjoc")
+        try "#!/bin/sh\n/bin/sleep 2\nexec '\(originalExecutable)' \"$@\"\n".write(to: delayedExecutable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: delayedExecutable.path)
+        let delayedPlayer = PlaybackModel(resources: delayedResources)
+        delayedPlayer.volume = 0
+        delayedPlayer.files = [input]
+        delayedPlayer.select(input)
+        let delayedDeadline = Date().addingTimeInterval(30)
+        while delayedPlayer.startupTimings["firstPCM"] == nil, delayedPlayer.playing, Date() < delayedDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try require(delayedPlayer.startupTimings["firstPCM"] != nil && delayedPlayer.startupTimings["firstADM"] == nil,
+                    "Delay fixture must deliver PCM before ADM")
+        try await Task.sleep(for: .milliseconds(200))
+        try require(delayedPlayer.elapsed == 0 && delayedPlayer.isDecoding && delayedPlayer.outputLevels == [0, 0] &&
+                    !delayedPlayer.objectMonitor.isPlaying && delayedPlayer.startupTimings["engineReady"] == nil,
+                    "Pending ADM must keep Core Audio silent and clocks frozen")
+        while delayedPlayer.elapsed < 0.2, delayedPlayer.playing, Date() < delayedDeadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try require(delayedPlayer.elapsed >= 0.2 && delayedPlayer.objectPositions.count == 15,
+                    "Ready ADM and PCM must start together after the delay")
+        delayedPlayer.clearPlaylist()
+        delayedPlayer.files = [input]
+        delayedPlayer.select(input)
+        delayedPlayer.clearPlaylist()
+        try await Task.sleep(for: .milliseconds(300))
+        try require(!delayedPlayer.playing && delayedPlayer.startupTimings["engineReady"] == nil && delayedPlayer.objectPositions.isEmpty,
+                    "Clearing a pending song must not resurrect audio from a stale preparation")
+        print("PASS delayed real ADM: PCM ready first stays silent, synchronized start, pending cancellation")
 
         // A WAV is valid PCM but is rejected by OpenJOC's compressed ADM gate.
-        // That independent failure must not silence or stop normal playback.
+        // Rejected metadata must prevent PCM playback, as requested.
         let wave = URL(fileURLWithPath: arguments[3])
         player.decoder = .cavernRenderer
         player.objectRenderer = .openJOC
         player.files = [wave]
         player.select(wave)
         let failureDeadline = Date().addingTimeInterval(15)
-        while (player.elapsed < 0.4 || !player.objectStatus.contains("无法解析")), Date() < failureDeadline {
+        while player.playing, Date() < failureDeadline {
             try await Task.sleep(for: .milliseconds(50))
         }
-        try require(player.playing && player.elapsed >= 0.4 && player.objectPositions.isEmpty && player.objectStatus.contains("无法解析"),
-                    "ADM rejection must remain independent of valid PCM playback: \(player.status) / \(player.objectStatus)")
+        try require(!player.playing && player.elapsed == 0 && player.objectPositions.isEmpty && player.objectStatus.contains("无法解析") &&
+                    player.startupTimings["engineReady"] == nil,
+                    "ADM rejection must block PCM playback: \(player.status) / \(player.objectStatus)")
         player.clearPlaylist()
-        print("PASS rejected ADM input: explicit error, empty scene, PCM playback unaffected")
+        print("PASS rejected ADM input: explicit error, empty scene, PCM does not start")
 
         let state = PlaybackPCM(names: ["L", "R"])
         let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!

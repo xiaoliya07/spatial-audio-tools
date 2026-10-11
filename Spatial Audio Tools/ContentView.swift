@@ -31,7 +31,6 @@ struct ContentView: View {
             HStack(alignment: .top) {
                 Text(navigation.layoutGuidePresented ? "扬声器布局" : pageTitle)
                     .font(.largeTitle.weight(.semibold))
-                    .contentTransition(.opacity)
                 Spacer(minLength: 12)
                 Button { navigation.playlistPresented.toggle() } label: {
                     Image(systemName: "sidebar.right").frame(width: 28, height: 28)
@@ -46,13 +45,18 @@ struct ContentView: View {
                     SpeakerLayoutGuideView { navigation.layoutGuidePresented = false }
                 } else if navigation.page != "播放 Atmos" {
                     exportContent
-                        .transition(.opacity.combined(with: .move(edge: .trailing)))
                 } else {
                     PlaybackView(player: player, exportCurrentFile: exportPlaybackFile,
                                  showLayoutGuide: { navigation.layoutGuidePresented = true })
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            // Replace native Metal drawables at their actual bounds instead of
+            // carrying them through an outgoing-page geometry animation.
+            .transaction { transaction in
+                transaction.animation = nil
+                transaction.disablesAnimations = true
+            }
             GeometryReader { geometry in
                 PlaybackTransportView(player: player, playlistPresented: $navigation.playlistPresented)
                     .frame(width: min(geometry.size.width, max(420, geometry.size.width * 0.88)))
@@ -62,7 +66,6 @@ struct ContentView: View {
         }
         .padding(.vertical, 20)
         .padding(.horizontal, 24)
-        .animation(.snappy(duration: 0.28), value: navigation.page)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
             player.stop()
             player.cancelDecodedSessions()

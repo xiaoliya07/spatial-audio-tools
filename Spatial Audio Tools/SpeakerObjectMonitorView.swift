@@ -20,6 +20,7 @@ struct SpeakerObjectMonitorView: View {
     var objectsAnimating = false
     var zoomEnabled = true
     var verticalControls = false
+    var monitorStyle: ObjectMonitorStyle = .logicPro
     @State private var yaw = SpeakerMonitorViewpoint.angleYaw
     @State private var pitch = SpeakerMonitorViewpoint.anglePitch
     @State private var zoom = 1.0
@@ -50,6 +51,11 @@ struct SpeakerObjectMonitorView: View {
         }
         .background(Color(nsColor: SpeakerRoomSceneCanvas.surfaceColor(for: colorScheme)),
                     in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(colorScheme == .light ? Color.gray.opacity(0.32) : .clear, lineWidth: 1)
+                .allowsHitTesting(false)
+        }
         .overlay(alignment: .top) {
             HStack(alignment: .top) {
                 angleInformation
@@ -67,6 +73,7 @@ struct SpeakerObjectMonitorView: View {
                                  highlightedSpeaker: highlightedSpeaker, showsSpeakers: showsSpeakers,
                                  objects: objects, roundsBottomCorners: verticalControls,
                                  objectFrameProvider: objectFrameProvider, objectsAnimating: objectsAnimating,
+                                 monitorStyle: monitorStyle,
                                  onAnimationFrame: animationFrame,
                                  onRotate: { dx, dy in rotate(dx: dx, dy: dy) },
                                  onZoom: zoomEnabled ? { factor in setZoom(zoom * factor) } : nil,

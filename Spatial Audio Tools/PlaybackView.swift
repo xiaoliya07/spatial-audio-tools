@@ -17,6 +17,10 @@ struct PlaybackView: View {
                 monitor
             }
             .padding(.trailing, 2)
+            .transaction { transaction in
+                transaction.animation = nil
+                transaction.disablesAnimations = true
+            }
         }
         .focusable()
         .focusEffectDisabled()
