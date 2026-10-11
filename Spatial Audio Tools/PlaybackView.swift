@@ -10,11 +10,11 @@ struct PlaybackView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                monitor
                 DisclosureGroup("3D 对象监视器", isExpanded: $objectMonitorExpanded) {
                     PlaybackObjectMonitorView(state: player.objectMonitor, renderer: $player.objectRenderer)
                 }
                 .font(.callout.weight(.medium))
+                monitor
             }
             .padding(.trailing, 2)
         }
@@ -28,7 +28,9 @@ struct PlaybackView: View {
             return .handled
         }
     }
-    private let meterHeight: CGFloat = 200
+    private let meterHeight: CGFloat = 120
+    private let channelWidth: CGFloat = 32
+    private var channelPitch: CGFloat { channelWidth + 4 }
     @State private var layoutHelpPresented = false
     @State private var meterExpanded = true
     @State private var objectMonitorExpanded = true
@@ -102,62 +104,77 @@ struct PlaybackView: View {
         }
     }
 
-    private var surfaceWidth: CGFloat { max(740, CGFloat(player.names.count) * 38 + 176) }
+    private var surfaceWidth: CGFloat { max(740, CGFloat(player.names.count) * channelPitch + 200) }
 
     private var monitor: some View {
         DisclosureGroup("电平表", isExpanded: $meterExpanded) {
             GeometryReader { viewport in
                 ScrollView(.horizontal, showsIndicators: false) {
-                    VStack(spacing: 14) {
+                    VStack(spacing: 8) {
                         configurationBar.frame(width: surfaceWidth)
                         meterSurface
                     }
                         .frame(minWidth: viewport.size.width)
                 }
             }
-            .frame(height: meterHeight + 200)
+            .frame(height: meterHeight + 174)
             .padding(.top, 8)
         }
         .font(.callout.weight(.medium))
     }
 
     private var meterSurface: some View {
-            HStack(alignment: .top, spacing: 4) {
-                    VStack(spacing: 6) {
-                        Text("dBFS").font(.caption2).frame(height: 10)
-                        GeometryReader { geometry in
-                            ForEach([0, -5, -10, -15, -20, -30, -40, -50, -60], id: \.self) { db in
-                                Text("\(db)").font(.caption.monospacedDigit())
-                                    .frame(width: geometry.size.width, alignment: .trailing)
-                                    .position(x: geometry.size.width / 2,
-                                              y: CGFloat(-db) / 60 * geometry.size.height)
-                            }
-                        }.frame(width: 35, height: meterHeight)
-                    }
-                    VStack(spacing: 6) {
+        HStack(alignment: .top, spacing: 12) {
+            meterCard("输出电平表", width: surfaceWidth - 132) {
+                HStack(alignment: .top, spacing: 6) {
+                    meterScale
+                    VStack(spacing: 4) {
                         HStack(spacing: 4) {
                             ForEach(Array(player.names.enumerated()), id: \.offset) { index, name in channel(index, name) }
                         }
                         selectionRow(soloMode: true)
                         selectionRow(soloMode: false)
                     }
-                    Divider().frame(height: meterHeight + 55).padding(.horizontal, 12)
-                    VStack(spacing: 6) {
-                        HStack(spacing: 4) {
-                            outputChannel(0, "左")
-                            outputChannel(1, "右")
-                        }
-                        outputSelectionRow(soloMode: true)
-                        outputSelectionRow(soloMode: false)
-                    }
                 }
-                .frame(width: surfaceWidth - 36, alignment: .center)
-                .padding(.vertical, 20)
-                .padding(.horizontal, 18)
-                // Keep the border on the content-sized surface so it reaches past the
-                // final output channel instead of ending at the scroll viewport.
-                .background(Color(nsColor: .controlBackgroundColor).opacity(0.82), in: RoundedRectangle(cornerRadius: 16))
-                .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.primary.opacity(0.22), lineWidth: 1))
+            }
+            meterCard("设备输出电平表", width: 120) {
+                VStack(spacing: 4) {
+                    HStack(spacing: 4) {
+                        outputChannel(0, "左")
+                        outputChannel(1, "右")
+                    }
+                    outputSelectionRow(soloMode: true)
+                    outputSelectionRow(soloMode: false)
+                }
+            }
+        }
+    }
+
+    private func meterCard<Content: View>(_ title: String, width: CGFloat,
+                                         @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.caption.weight(.medium)).fixedSize()
+            content().frame(maxWidth: .infinity)
+        }
+        .padding(.vertical, 12)
+        .padding(.horizontal, 14)
+        .frame(width: width)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.82), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.18), lineWidth: 1))
+    }
+
+    private var meterScale: some View {
+        VStack(spacing: 4) {
+            Text("dBFS").font(.caption2).frame(height: 10)
+            GeometryReader { geometry in
+                ForEach([0, -5, -10, -15, -20, -30, -40, -50, -60], id: \.self) { db in
+                    Text("\(db)").font(.caption2.monospacedDigit())
+                        .frame(width: geometry.size.width, alignment: .trailing)
+                        .position(x: geometry.size.width / 2,
+                                  y: CGFloat(-db) / 60 * geometry.size.height)
+                }
+            }.frame(width: 35, height: meterHeight)
+        }
     }
     private func channel(_ index: Int, _ name: String) -> some View {
         let peak = player.levels.indices.contains(index) ? player.levels[index] : 0
@@ -165,7 +182,7 @@ struct PlaybackView: View {
         let db = peak > 0 ? max(-60, 20 * log10(peak)) : -60
         let heldDB = held > 0 ? max(-60, 20 * log10(held)) : -60
         let enabled = !player.muted.contains(index) && (player.solo.isEmpty || player.solo.contains(index))
-        return VStack(spacing: 6) {
+        return VStack(spacing: 4) {
             RoundedRectangle(cornerRadius: 3).fill(player.alarms.contains(index) ? Color.red : Color.red.opacity(0.2))
                 .frame(width: 16, height: 10).accessibilityLabel("\(name) 过载 \(player.alarms.contains(index) ? "是" : "否")")
             ZStack(alignment: .bottom) {
@@ -178,19 +195,19 @@ struct PlaybackView: View {
             }.frame(width: 16, height: meterHeight).clipShape(RoundedRectangle(cornerRadius: 3))
                 .accessibilityLabel("\(name) 电平 \(db) dBFS")
             Text(name).font(.caption).foregroundStyle(.secondary)
-        }.frame(width: 34)
+        }.frame(width: channelWidth)
     }
     private func selectionRow(soloMode: Bool) -> some View {
         HStack(spacing: 4) {
             ForEach(player.names.indices, id: \.self) { index in
-                channelButton(soloMode ? "S" : "M", active: (soloMode ? player.solo : player.muted).contains(index), color: soloMode ? .yellow : .red) { player.toggle(index, soloMode: soloMode) }.frame(width: 34)
+                channelButton(soloMode ? "S" : "M", active: (soloMode ? player.solo : player.muted).contains(index), color: soloMode ? .yellow : .red) { player.toggle(index, soloMode: soloMode) }.frame(width: channelWidth)
             }
         }.contentShape(Rectangle())
         .highPriorityGesture(DragGesture(minimumDistance: 0).onChanged { value in
-            let first = Int(value.startLocation.x / 38)
+            let first = Int(value.startLocation.x / channelPitch)
             guard player.names.indices.contains(first) else { return }
             if interaction.dragEnabled == nil { interaction.dragEnabled = !(soloMode ? player.solo : player.muted).contains(first); interaction.visited = [] }
-            let current = min(max(Int(value.location.x / 38), 0), player.names.count - 1)
+            let current = min(max(Int(value.location.x / channelPitch), 0), player.names.count - 1)
             for index in min(first, current)...max(first, current) where !interaction.visited.contains(index) {
                 player.setChannel(index, soloMode: soloMode, enabled: interaction.dragEnabled!)
                 interaction.visited.insert(index)
@@ -204,7 +221,7 @@ struct PlaybackView: View {
         let enabled = !player.outputMuted.contains(index) && (player.outputSolo.isEmpty || player.outputSolo.contains(index))
         let db = peak > 0 ? max(-60, 20 * log10(peak)) : -60
         let heldDB = held > 0 ? max(-60, 20 * log10(held)) : -60
-        return VStack(spacing: 6) {
+        return VStack(spacing: 4) {
             RoundedRectangle(cornerRadius: 3).fill(player.outputAlarms.contains(index) ? Color.red : Color.red.opacity(0.2))
                 .frame(width: 16, height: 10)
             ZStack(alignment: .bottom) {
@@ -219,7 +236,7 @@ struct PlaybackView: View {
             .clipShape(RoundedRectangle(cornerRadius: 3))
             .accessibilityLabel("输出\(name) 电平 \(db) dBFS")
             Text(name).font(.caption).foregroundStyle(.secondary)
-        }.frame(width: 34)
+        }.frame(width: channelWidth)
     }
 
     private func outputSelectionRow(soloMode: Bool) -> some View {
@@ -227,19 +244,19 @@ struct PlaybackView: View {
             ForEach(0..<2, id: \.self) { index in
                 channelButton(soloMode ? "S" : "M", active: (soloMode ? player.outputSolo : player.outputMuted).contains(index),
                               color: soloMode ? .yellow : .red) { player.toggleOutput(index, soloMode: soloMode) }
-                    .frame(width: 34)
+                    .frame(width: channelWidth)
             }
         }
         .contentShape(Rectangle())
         .highPriorityGesture(DragGesture(minimumDistance: 0).onChanged { value in
-            let first = Int(value.startLocation.x / 38)
+            let first = Int(value.startLocation.x / channelPitch)
             guard (0..<2).contains(first) else { return }
             if interaction.dragEnabled == nil {
                 let selected = soloMode ? player.outputSolo : player.outputMuted
                 interaction.dragEnabled = !selected.contains(first)
                 interaction.visited = []
             }
-            let current = min(max(Int(value.location.x / 38), 0), 1)
+            let current = min(max(Int(value.location.x / channelPitch), 0), 1)
             for index in min(first, current)...max(first, current) where !interaction.visited.contains(index) {
                 player.setOutput(index, soloMode: soloMode, enabled: interaction.dragEnabled!)
                 interaction.visited.insert(index)
@@ -255,7 +272,7 @@ struct PlaybackView: View {
         Button(action: action) {
             Text(title).font(.system(.body, design: .rounded).weight(.medium))
                 .foregroundStyle(active ? Color.black : Color.secondary)
-                .frame(width: 30, height: 28)
+                .frame(width: 30, height: 24)
                 .background(active ? color : Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
         }
         .buttonStyle(.plain)

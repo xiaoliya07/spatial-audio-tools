@@ -435,7 +435,7 @@ struct ContentView: View {
 
     private var pageTitle: String {
         switch navigation.page {
-        case "播放 Atmos": return "Atmos 多声道解码"
+        case "播放 Atmos": return "Atmos 实时解码"
         case "渲染 Atmos": return "将 Atmos 按照扬声器布局渲染"
         case "重构 ADM": return "将 Atmos 重构到 ADM BWF 主文档"
         case "渲染 ADM": return "将 ADM BWF 编码为 空间音频"
@@ -488,7 +488,7 @@ struct ContentView: View {
 
     private var buildInformation: String {
         let bundle = Bundle.main
-        let version = bundle.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.0"
+        let version = bundle.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.5.0"
         return "版本 \(version)"
     }
 

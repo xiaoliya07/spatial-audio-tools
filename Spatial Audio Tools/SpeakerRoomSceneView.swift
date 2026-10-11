@@ -13,8 +13,9 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
     let highlightedSpeaker: String?
     var showsSpeakers = true
     var objects: [ADMObjectPosition] = []
+    var roundsBottomCorners = false
     var onRotate: (Double, Double) -> Void
-    var onZoom: (Double) -> Void
+    var onZoom: ((Double) -> Void)?
     var onInteractionBegan: () -> Void
 
     func makeNSView(context: Context) -> SpeakerRoomSceneHost {
@@ -24,6 +25,9 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
     }
 
     func updateNSView(_ host: SpeakerRoomSceneHost, context: Context) {
+        host.layer?.maskedCorners = roundsBottomCorners
+            ? [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+            : [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         let view = host.canvas
         view.updateSurfaceColor(for: colorScheme)
         view.yaw = yaw
@@ -253,13 +257,18 @@ final class SpeakerRoomSceneCanvas: SCNView {
     override func mouseUp(with event: NSEvent) { dragPosition = nil }
 
     override func magnify(with event: NSEvent) {
+        guard let onZoom else { return }
         onInteractionBegan?()
-        onZoom?(max(0.1, 1 + Double(event.magnification)))
+        onZoom(max(0.1, 1 + Double(event.magnification)))
     }
 
     override func scrollWheel(with event: NSEvent) {
+        guard let onZoom else {
+            super.scrollWheel(with: event)
+            return
+        }
         onInteractionBegan?()
-        onZoom?(exp(Double(event.scrollingDeltaY) * 0.015))
+        onZoom(exp(Double(event.scrollingDeltaY) * 0.015))
     }
 
     override func keyDown(with event: NSEvent) {

@@ -9,6 +9,8 @@ struct SpeakerObjectMonitorView: View {
     var highlightedSpeaker: String? = nil
     var showsSpeakers = true
     var objects: [ADMObjectPosition] = []
+    var zoomEnabled = true
+    var verticalControls = false
     @State private var yaw = SpeakerMonitorViewpoint.angleYaw
     @State private var pitch = SpeakerMonitorViewpoint.anglePitch
     @State private var zoom = 1.0
@@ -24,36 +26,65 @@ struct SpeakerObjectMonitorView: View {
     }
 
     private var monitor: some View {
-        VStack(spacing: 0) {
-            ZStack(alignment: .top) {
-                SpeakerRoomSceneView(yaw: yaw, pitch: pitch, zoom: zoom, speakers: speakers,
-                                     highlightedSpeaker: highlightedSpeaker, showsSpeakers: showsSpeakers,
-                                     objects: objects, onRotate: { dx, dy in
-                    rotate(dx: dx, dy: dy)
-                }, onZoom: { factor in setZoom(zoom * factor) }, onInteractionBegan: stopViewTransition)
-                    .contentShape(Rectangle())
-                    .focusable()
-                    .onKeyPress(.leftArrow) { rotate(dx: -12.5, dy: 0); return .handled }
-                    .onKeyPress(.rightArrow) { rotate(dx: 12.5, dy: 0); return .handled }
-                    .onKeyPress(.upArrow) { rotate(dx: 0, dy: -16.7); return .handled }
-                    .onKeyPress(.downArrow) { rotate(dx: 0, dy: 16.7); return .handled }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                HStack(alignment: .top) {
-                    angleInformation
-                    Spacer(minLength: 0)
-                    zoomInformation
+        Group {
+            if verticalControls {
+                HStack(spacing: 0) {
+                    verticalPositionButtons
+                    sceneViewport
                 }
-                .padding(.horizontal, 14)
-                .padding(.top, 12)
-                .allowsHitTesting(false)
+            } else {
+                VStack(spacing: 0) {
+                    sceneViewport
+                    monitorFooter
+                }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            monitorFooter
         }
         .background(Color(nsColor: SpeakerRoomSceneCanvas.surfaceColor(for: colorScheme)),
                     in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private var sceneViewport: some View {
+        ZStack(alignment: .top) {
+            SpeakerRoomSceneView(yaw: yaw, pitch: pitch, zoom: zoom, speakers: speakers,
+                                 highlightedSpeaker: highlightedSpeaker, showsSpeakers: showsSpeakers,
+                                 objects: objects, roundsBottomCorners: verticalControls,
+                                 onRotate: { dx, dy in rotate(dx: dx, dy: dy) },
+                                 onZoom: zoomEnabled ? { factor in setZoom(zoom * factor) } : nil,
+                                 onInteractionBegan: stopViewTransition)
+                .contentShape(Rectangle())
+                .focusable()
+                .onKeyPress(.leftArrow) { rotate(dx: -12.5, dy: 0); return .handled }
+                .onKeyPress(.rightArrow) { rotate(dx: 12.5, dy: 0); return .handled }
+                .onKeyPress(.upArrow) { rotate(dx: 0, dy: -16.7); return .handled }
+                .onKeyPress(.downArrow) { rotate(dx: 0, dy: 16.7); return .handled }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            HStack(alignment: .top) {
+                angleInformation
+                Spacer(minLength: 0)
+                zoomInformation
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 12)
+            .allowsHitTesting(false)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var verticalPositionButtons: some View {
+        VStack(spacing: 6) {
+            presetButton("角度", .angle)
+            presetButton("后侧", .rear)
+            presetButton("左侧", .left)
+            presetButton("右侧", .right)
+            presetButton("俯视", .overhead)
+            presetButton("自定义", .custom)
+        }
+        .controlSize(.small)
+        .buttonStyle(.bordered)
+        .padding(.leading, 10)
+        .padding(.trailing, 6)
+        .foregroundStyle(.primary)
     }
 
     private var monitorFooter: some View {
@@ -93,7 +124,13 @@ struct SpeakerObjectMonitorView: View {
     }
 
     private func presetButton(_ title: String, _ preset: ViewPreset) -> some View {
-        Button(title) { select(preset) }
+        Button { select(preset) } label: {
+            if verticalControls {
+                Text(title).frame(width: 44, height: 22, alignment: .center)
+            } else {
+                Text(title)
+            }
+        }
             .tint(activePreset == .some(preset) ? Color.accentColor : Color.secondary)
             .accessibilityValue(activePreset == .some(preset) ? "已选择" : "未选择")
     }
@@ -112,6 +149,7 @@ struct SpeakerObjectMonitorView: View {
     }
 
     private func setZoom(_ value: Double) {
+        guard zoomEnabled else { return }
         stopViewTransition()
         zoom = boundedZoom(value)
         customOrbit = .init(yaw: yaw, pitch: pitch, zoom: zoom)
@@ -125,7 +163,7 @@ struct SpeakerObjectMonitorView: View {
     private func apply(_ orbit: SpeakerMonitorViewpoint.Orbit) {
         yaw = orbit.yaw
         pitch = SpeakerMonitorViewpoint.boundedPitch(orbit.pitch)
-        zoom = orbit.zoom
+        zoom = zoomEnabled ? orbit.zoom : 1
     }
 
     private var activePreset: ViewPreset? {
@@ -163,7 +201,7 @@ struct SpeakerObjectMonitorView: View {
     private func setView(yaw targetYaw: Double, pitch targetPitch: Double, zoom targetZoom: Double = 1) {
         stopViewTransition()
         let start = SpeakerMonitorViewpoint.Orbit(yaw: yaw, pitch: pitch, zoom: zoom)
-        let target = SpeakerMonitorViewpoint.Orbit(yaw: targetYaw, pitch: SpeakerMonitorViewpoint.boundedPitch(targetPitch), zoom: boundedZoom(targetZoom))
+        let target = SpeakerMonitorViewpoint.Orbit(yaw: targetYaw, pitch: SpeakerMonitorViewpoint.boundedPitch(targetPitch), zoom: zoomEnabled ? boundedZoom(targetZoom) : 1)
         if reduceMotion {
             apply(target)
             return
