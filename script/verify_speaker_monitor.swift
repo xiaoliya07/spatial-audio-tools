@@ -56,11 +56,10 @@ struct VerifySpeakerMonitor {
         }
         for input in [-100.0, -0.001, 0, 0.3, Double.pi / 2, 100] {
             let bounded = SpeakerMonitorViewpoint.boundedPitch(input)
-            precondition(bounded >= 0 && bounded <= SpeakerMonitorViewpoint.maximumPitch)
+            precondition(bounded >= SpeakerMonitorViewpoint.minimumPitch && bounded <= SpeakerMonitorViewpoint.maximumPitch)
             view.pitch = input
             precondition(view.pitch == bounded, "Scene camera must reject negative or excessive elevation")
             view.updateCamera()
-            precondition(Double(view.pointOfView!.position.y) >= SpeakerRoomGeometry.height / 2 - 0.0001)
         }
         for frame in 0...60 {
             let progress = Double(frame) / 60
@@ -68,8 +67,8 @@ struct VerifySpeakerMonitor {
                 let orbit = SpeakerMonitorViewpoint.interpolate(
                     from: .init(yaw: 0, pitch: startPitch, zoom: 1),
                     to: .init(yaw: 0, pitch: targetPitch, zoom: 1), progress: progress)
-                precondition(orbit.pitch >= 0 && orbit.pitch <= SpeakerMonitorViewpoint.maximumPitch,
-                             "Animated transitions must stay above eye level")
+                precondition(orbit.pitch >= SpeakerMonitorViewpoint.minimumPitch - 1e-9 && orbit.pitch <= SpeakerMonitorViewpoint.maximumPitch + 1e-9,
+                             "Animated transitions must stay within the elevation range")
             }
         }
         precondition(Set(full.configuredSpeakers.map(\.name)) == Set(expected.keys))

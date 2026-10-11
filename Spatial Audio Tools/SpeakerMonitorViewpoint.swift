@@ -12,11 +12,11 @@ enum SpeakerMonitorViewpoint {
     static let rightYaw = Double.pi / 2
     // Keep forward at the top of the overhead view, matching the floor arrow.
     static let overheadYaw = 0.0
-    // Stop just before the pole so the camera retains a stable up direction.
-    static let maximumPitch = Double.pi / 2 - 0.001
+    static let minimumPitch = -20.0 * .pi / 180
+    static let maximumPitch = Double.pi / 2
 
     static func boundedPitch(_ value: Double) -> Double {
-        min(maximumPitch, max(0, value))
+        min(maximumPitch, max(minimumPitch, value))
     }
 
     struct Orbit {
