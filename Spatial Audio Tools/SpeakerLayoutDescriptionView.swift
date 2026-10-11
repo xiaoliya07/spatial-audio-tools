@@ -10,7 +10,7 @@ struct SpeakerLayoutDescriptionView: View {
             Text(layout.speakerSummary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            VStack(spacing: 8) {
+            VStack(spacing: 6.4) {
                 ForEach(Array(layout.speakerDescriptions.enumerated()), id: \.element.id) { index, speaker in
                     let startsTopSection = speaker.isTop && (index == 0 || !layout.speakerDescriptions[index - 1].isTop)
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -44,7 +44,7 @@ struct SpeakerLayoutDescriptionView: View {
                         highlightedSpeaker = speaker.abbreviation
                     }
                     .accessibilityElement(children: .combine)
-                    .padding(.top, startsTopSection ? 4 : 0)
+                    .padding(.top, startsTopSection ? 3.2 : 0)
                 }
             }
             .padding(.leading, 13)
