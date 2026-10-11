@@ -110,8 +110,8 @@ struct SpeakerLayoutGuideView: View {
 
     private func presetButton(_ title: String, _ preset: ViewPreset) -> some View {
         Button(title) { select(preset) }
-            .tint(activePreset == preset ? Color.accentColor : Color.secondary)
-            .accessibilityValue(activePreset == preset ? "已选择" : "未选择")
+            .tint(activePreset == .some(preset) ? Color.accentColor : Color.secondary)
+            .accessibilityValue(activePreset == .some(preset) ? "已选择" : "未选择")
     }
 
     private var horizontalDegrees: Int {
@@ -144,7 +144,8 @@ struct SpeakerLayoutGuideView: View {
         zoom = orbit.zoom
     }
 
-    private var activePreset: ViewPreset {
+    private var activePreset: ViewPreset? {
+        guard viewTransition == nil else { return nil }
         if isNear(yaw, SpeakerMonitorViewpoint.angleYaw) && isNear(pitch, SpeakerMonitorViewpoint.anglePitch) { return .angle }
         if isNear(yaw, SpeakerMonitorViewpoint.rearYaw) && isNear(pitch, 0) { return .rear }
         if isNear(yaw, SpeakerMonitorViewpoint.leftYaw) && isNear(pitch, 0) { return .left }

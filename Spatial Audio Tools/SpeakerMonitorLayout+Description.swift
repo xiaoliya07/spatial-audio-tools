@@ -24,10 +24,10 @@ extension SpeakerMonitorLayout {
 
     var speakerSummary: String {
         let title = Self.presets.first(where: { matches($0) })?.title
-            ?? (topCount == 0 ? "\(groundCount).\(lfeCount)" : "\(groundCount).\(lfeCount).\(topCount)")
+            ?? (topCount == 0 ? "\(groundCount).\(lfeCount) 声道" : "\(groundCount).\(lfeCount).\(topCount) 声道")
         let speakers = speakerDescriptions
         let names = speakers.map(\.abbreviation).joined(separator: ", ")
-        return "\(title) 声道：由 \(names) \(speakers.count) 个扬声器组成。"
+        return "\(title)：由 \(names) \(speakers.count) 个扬声器组成。"
     }
 
     private struct CatalogSpeaker {

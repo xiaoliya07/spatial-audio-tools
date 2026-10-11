@@ -136,7 +136,7 @@ final class SpeakerRoomSceneHost: NSView {
 
 final class SpeakerRoomSceneCanvas: SCNView {
     static let surfaceColor = NSColor(calibratedRed: 0.09, green: 0.12, blue: 0.16, alpha: 1)
-    private static let lightSurfaceColor = NSColor(calibratedRed: 0.985, green: 0.987, blue: 0.99, alpha: 1)
+    private static let lightSurfaceColor = NSColor.controlBackgroundColor
     private var displayedColorScheme = ColorScheme.dark
     private struct MaterialAppearance {
         let material: SCNMaterial

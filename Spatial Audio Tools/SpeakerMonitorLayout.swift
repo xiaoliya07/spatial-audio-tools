@@ -37,7 +37,7 @@ struct SpeakerMonitorLayout: Equatable {
         var title: String {
             if ground == 1 { return "单声道 (1.0)" }
             if ground == 2 { return "立体声 (2.0)" }
-            return top == 0 ? "\(ground).\(lfe)" : id
+            return top == 0 ? "\(ground).\(lfe) 声道" : "\(id) 声道"
         }
     }
 
