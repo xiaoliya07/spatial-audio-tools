@@ -59,6 +59,7 @@ enum ADMVisualizationEngine: String, CaseIterable, Identifiable, Sendable {
 /// All file parsing happens on the worker. The UI only binary-searches committed
 /// position blocks using its consumed PCM sample clock.
 final class ADMVisualizationSession: @unchecked Sendable {
+    static let priorityDuration = 15.0
     struct Snapshot {
         let positions: [ADMObjectPosition]
         let availableUntil: Double
@@ -236,7 +237,7 @@ final class ADMVisualizationSession: @unchecked Sendable {
         let extract = Process()
         extract.executableURL = resources.appendingPathComponent("OpenJOC/ffmpeg")
         extract.arguments = ["-v", "error", "-nostdin", "-y", "-i", file.path,
-                             "-t", "2", "-map", "0:a:0", "-c:a", "copy", "-f", "eac3", input.path]
+                             "-t", String(Self.priorityDuration), "-map", "0:a:0", "-c:a", "copy", "-f", "eac3", input.path]
         extract.standardOutput = FileHandle.nullDevice
         extract.standardError = FileHandle.nullDevice
         try lock.withLock {

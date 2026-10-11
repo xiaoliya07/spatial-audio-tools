@@ -10,6 +10,11 @@ xcrun swiftc -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
   "$PROJECT_ROOT/Spatial Audio Tools/SpeakerMonitorViewpoint.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/SpeakerRoomGeometry.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/SpeakerRoomSceneView.swift" \
+  "$PROJECT_ROOT/Spatial Audio Tools/SpeakerObjectMonitorView.swift" \
+  "$PROJECT_ROOT/Spatial Audio Tools/ADMObjectAudio.swift" \
+  "$PROJECT_ROOT/Spatial Audio Tools/ADMVisualizationSession.swift" \
+  "$PROJECT_ROOT/Spatial Audio Tools/ADMObjectListView.swift" \
+  "$PROJECT_ROOT/Spatial Audio Tools/PlaybackObjectMonitorView.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/PlaybackSection.swift" \
   "$PROJECT_ROOT/Tests/MonitorLifecycleSmoke.swift" -o "$TEST_DIR/MonitorLifecycleSmoke"
 "$TEST_DIR/MonitorLifecycleSmoke"

@@ -5,6 +5,8 @@ import Combine
 @MainActor private final class MonitorVisibility: ObservableObject {
     @Published var expanded = true
     @Published var pageVisible = true
+    @Published var renderer: ADMVisualizationEngine = .openJOC
+    let monitor = ADMMonitorState()
 }
 
 private struct MonitorFixture: View {
@@ -12,10 +14,8 @@ private struct MonitorFixture: View {
     var body: some View {
         VStack {
             PlaybackSection(title: "3D 对象监视器", expanded: $visibility.expanded) {
-                SpeakerRoomSceneView(yaw: -0.8, pitch: 0.3, zoom: 1,
-                                     speakers: SpeakerMonitorLayout(), highlightedSpeaker: nil,
-                                     showsSpeakers: false, onRotate: { _, _ in }, onInteractionBegan: {})
-                    .frame(height: 260)
+                PlaybackObjectMonitorView(state: visibility.monitor, renderer: $visibility.renderer,
+                                          active: visibility.expanded && visibility.pageVisible)
             }
             Spacer()
         }
@@ -32,7 +32,7 @@ private struct MonitorFixture: View {
 
     @MainActor static func run() async throws {
         let state = MonitorVisibility()
-        let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 520, height: 420),
+        let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 800, height: 470),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         let hosting = NSHostingView(rootView: MonitorFixture(visibility: state))

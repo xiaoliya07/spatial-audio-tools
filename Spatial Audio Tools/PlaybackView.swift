@@ -21,6 +21,7 @@ struct PlaybackView: View {
             }
             .padding(.trailing, 2)
         }
+        .defaultScrollAnchor(.top)
         .focusable()
         .focusEffectDisabled()
         .focused($playbackFocused)
@@ -31,7 +32,7 @@ struct PlaybackView: View {
             return .handled
         }
     }
-    private let meterHeight: CGFloat = 120
+    private let meterHeight: CGFloat = 220
     private let channelWidth: CGFloat = 32
     private var channelPitch: CGFloat { channelWidth + 4 }
     @State private var layoutHelpPresented = false
@@ -50,7 +51,6 @@ struct PlaybackView: View {
                 .pickerStyle(.menu)
                 .frame(width: 140)
                 .help("Dolby Reference Player / Cavernize")
-                .disabled(player.playing)
             }
             .fixedSize(horizontal: true, vertical: false)
             HStack(spacing: 5) {
@@ -60,7 +60,6 @@ struct PlaybackView: View {
                 }
                 .labelsHidden()
                 .frame(width: 68)
-                .disabled(player.playing)
                 layoutHelpButton
             }
             .fixedSize(horizontal: true, vertical: false)
@@ -71,7 +70,7 @@ struct PlaybackView: View {
                 }
                 .labelsHidden()
                 .pickerStyle(.menu)
-                .frame(width: 134)
+                .frame(width: 130)
                 .help("跟随 ADM BWF 或跟随扬声器布局")
             }
             Spacer(minLength: 8)
@@ -113,7 +112,11 @@ struct PlaybackView: View {
         }
     }
 
-    private var surfaceWidth: CGFloat { max(750, CGFloat(player.names.count) * channelPitch + 200) }
+    private var speakerMeterWidth: CGFloat {
+        // Scale, column spacing and the card's insets are the only margins.
+        35 + 6 + CGFloat(player.names.count) * channelPitch - 4 + 28
+    }
+    private var surfaceWidth: CGFloat { max(750, speakerMeterWidth + 132) }
 
     private var monitor: some View {
         PlaybackSection(title: "电平表", expanded: $meterExpanded) {
@@ -122,6 +125,8 @@ struct PlaybackView: View {
                     VStack(spacing: 8) {
                         configurationBar.frame(width: max(surfaceWidth, viewport.size.width))
                         meterSurface(width: max(surfaceWidth, viewport.size.width))
+                            .opacity(player.audioOutput == .admBWF ? 0.5 : 1)
+                            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: player.audioOutput)
                     }
                         .frame(minWidth: viewport.size.width, alignment: .leading)
                 }
@@ -134,7 +139,7 @@ struct PlaybackView: View {
 
     private func meterSurface(width: CGFloat) -> some View {
         HStack(alignment: .top, spacing: 12) {
-            meterCard("输出电平表", width: width - 132) {
+            meterCard("输出电平表", width: speakerMeterWidth) {
                 HStack(alignment: .top, spacing: 6) {
                     meterScale
                     VStack(spacing: 4) {
@@ -157,13 +162,14 @@ struct PlaybackView: View {
                 }
             }
         }
+        .frame(width: width, alignment: .leading)
     }
 
     private func meterCard<Content: View>(_ title: String, width: CGFloat,
                                          @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title).font(.caption.weight(.medium)).fixedSize()
-            content().frame(maxWidth: .infinity)
+            content().frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.vertical, 12)
         .padding(.horizontal, 14)

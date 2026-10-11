@@ -10,9 +10,9 @@ final class PlaybackModel: ObservableObject {
     @Published private(set) var isImporting = false
     @Published var seeking = false
     @Published var outputLevels: [Float] = [0, 0]
-    @Published var volume = 5.0 {
+    @Published var volume = PlaybackSliderValues.defaultVolume {
         didSet {
-            let boundedVolume = volume.isFinite ? min(10, max(0, volume)) : 5
+            let boundedVolume = volume.isFinite ? min(PlaybackSliderValues.maximumVolume, max(0, volume)) : PlaybackSliderValues.defaultVolume
             if volume != boundedVolume {
                 volume = boundedVolume
                 return
@@ -22,7 +22,7 @@ final class PlaybackModel: ObservableObject {
         }
     }
     @Published var decoder: RenderEngine = .dolbyReferencePlayer {
-        didSet { if decoder != oldValue { cancelDecodedSessions() } }
+        didSet { if decoder != oldValue { reconfigureSpeakerPlayback(resetChannels: false) } }
     }
     @Published var files: [URL] = []
     @Published var duration = 0.0
@@ -30,7 +30,7 @@ final class PlaybackModel: ObservableObject {
     @Published var alarms: Set<Int> = []
     @Published var file: URL?
     @Published var layout = RenderLayout.supported.first { $0.name == "9.1.6" }! {
-        didSet { if layout != oldValue { cancelDecodedSessions() } }
+        didSet { if layout != oldValue { reconfigureSpeakerPlayback(resetChannels: true) } }
     }
     @Published var playing = false {
         didSet { updateObjectAnimationState() }
@@ -98,6 +98,7 @@ final class PlaybackModel: ObservableObject {
         self.resources = resources
         objectMonitor.onControlsChanged = { [weak self] in
             guard let self else { return }
+            if self.audioOutput != .admBWF { self.audioOutput = .admBWF }
             self.refreshObjects(at: self.elapsed)
         }
     }
@@ -333,6 +334,20 @@ final class PlaybackModel: ObservableObject {
         decodedSessions = []
     }
 
+    private func reconfigureSpeakerPlayback(resetChannels: Bool) {
+        let resume = playing, position = elapsed, wasPaused = paused
+        cancelDecodedSessions()
+        if resetChannels { muted = []; solo = [] }
+        if resume {
+            // Keep the source, queue, ADM session and sample position. Only the
+            // speaker PCM cache needs a new decode for the new layout/engine.
+            play(from: position, initiallyPaused: wasPaused)
+        } else {
+            levels = Array(repeating: 0, count: layout.channels)
+            clearPeaks(); clearAlarms()
+        }
+    }
+
     private func decodedSession(for url: URL) -> PlaybackDecodeSession? {
         if let cached = decodedSessions.first(where: { $0.file == url && $0.decoder == decoder && $0.layout == layout && $0.snapshot.error == nil }) {
             return cached
@@ -480,6 +495,7 @@ final class PlaybackModel: ObservableObject {
         let state = PlaybackPCM(names: names)
         state.setChannels(muted: muted, solo: solo)
         state.volume = Float(volume)
+        state.outputGain = PlaybackAudioOutput.speakerLayoutGain
         state.outputMuted = outputMuted; state.outputSolo = outputSolo
         state.paused = initiallyPaused
         pcm = state; playing = true

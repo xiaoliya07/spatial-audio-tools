@@ -7,6 +7,7 @@ struct PlaybackObjectMonitorView: View {
     var active = true
     @State private var frameProvider: (() -> [ADMObjectPosition])?
     @State private var isPlaying = false
+    @Environment(\.colorScheme) private var colorScheme
     @AppStorage("playbackObjectMonitorStyle") private var monitorStyle: ObjectMonitorStyle = .logicPro
 
     var body: some View {
@@ -26,14 +27,21 @@ struct PlaybackObjectMonitorView: View {
             }
             .controlSize(.small)
             GeometryReader { viewport in
-                HStack(spacing: 12) {
+                HStack(spacing: 0) {
                     SpeakerObjectMonitorView(speakers: SpeakerMonitorLayout(), showsSpeakers: false,
                                              objectFrameProvider: frameProvider, objectsAnimating: isPlaying && active,
-                                             zoomEnabled: false, verticalControls: true, monitorStyle: monitorStyle)
-                        .frame(width: max(280, (viewport.size.width - 12) * 0.64))
+                                             zoomEnabled: false, verticalControls: true, monitorStyle: monitorStyle,
+                                             drawsChrome: false)
+                        .frame(width: max(280, viewport.size.width * 0.64))
+                    Divider().padding(.vertical, 12)
                     ADMObjectListView(state: state)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
+                .background(Color(nsColor: SpeakerRoomSceneCanvas.surfaceColor(for: colorScheme)),
+                            in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.18), lineWidth: 1)
+                    .allowsHitTesting(false))
             }
             .frame(height: 360)
         }

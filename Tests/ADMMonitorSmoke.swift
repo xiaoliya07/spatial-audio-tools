@@ -197,15 +197,25 @@ import simd
             var snapshot = session.snapshot(at: 1.0)
             var sawIncrementalAudio = false
             var previousProgress = 0.0
+            var initialNames: [String]?
+            var sawPriorityAudio = false
             while !snapshot.finished, snapshot.error == nil, Date() < deadline {
                 try await Task.sleep(for: .milliseconds(50))
                 snapshot = session.snapshot(at: 1.0)
                 try require(snapshot.processedUntil >= previousProgress, "Actual parsed progress must not go backward")
                 previousProgress = snapshot.processedUntil
                 if !snapshot.finished && !snapshot.positions.isEmpty && session.audio.snapshot.frames > 0 { sawIncrementalAudio = true }
+                if !snapshot.positions.isEmpty, initialNames == nil { initialNames = snapshot.positions.map(\.name) }
+                let audio = session.audio.snapshot
+                if !snapshot.finished && audio.rate > 0 && Double(audio.frames) / audio.rate >= ADMVisualizationSession.priorityDuration {
+                    sawPriorityAudio = true
+                }
             }
             if renderer == .openJOC {
                 try require(sawIncrementalAudio, "OpenJOC must publish real prefix PCM and ADM before full programme completion")
+                try require(sawPriorityAudio, "OpenJOC must prioritize 15 seconds of actual object PCM")
+                try require(initialNames == snapshot.positions.map(\.name) && snapshot.positions.allSatisfy { $0.name.hasPrefix("OpenJOC") },
+                            "OpenJOC prefix and full replay must preserve OpenJOC object names without a Cavern substitution")
             }
             try require(snapshot.error == nil, "\(renderer): \(snapshot.error ?? "")")
             print("\(renderer) finished=\(snapshot.finished) count=\(snapshot.objectCount) visible=\(snapshot.positions.count) until=\(snapshot.availableUntil)")
@@ -276,11 +286,13 @@ import simd
         while !referenceSession.snapshot(at: 0).finished, Date() < referenceDeadline { try await Task.sleep(for: .milliseconds(50)) }
         try require(referenceSession.snapshot(at: 0).error == nil, "Reference object stream decode")
         let objectSamples = try Data(contentsOf: referenceSession.audio.url)
-        let count = min(8192, objectSamples.count / (16 * 4))
+        let totalFrames = objectSamples.count / (16 * 4)
+        let seam = Int(ADMVisualizationSession.priorityDuration * referenceSession.audio.snapshot.rate)
+        let sampleRanges = [0..<min(8192, totalFrames), (seam - 4096)..<min(seam + 4096, totalFrames)]
         var difference: Float = 0
         objectSamples.withUnsafeBytes { raw in
             reference.withUnsafeBytes { wav in
-                for frame in 0..<count {
+                for frame in sampleRanges.flatMap({ Array($0) }) {
                     for object in 0..<16 {
                         let track = object == 15 ? 3 : object + 6
                         let byte = dataOffset + (frame * bwfChannels + track) * 3
@@ -293,8 +305,8 @@ import simd
             }
         }
         referenceSession.cancel()
-        try require(count > 0 && difference < 0.0000003, "Monitor PCM must match real ADM BWF within 24-bit quantization: \(difference)")
-        print("PASS monitored PCM matches actual ADM BWF object tracks and LFE")
+        try require(totalFrames > seam + 4096 && difference < 0.0000003, "Monitor PCM must match real ADM BWF across the 15-second handover within 24-bit quantization: \(difference)")
+        print("PASS monitored PCM matches actual ADM BWF object tracks and LFE across 15-second handover")
 
         let player = PlaybackModel()
         try require(player.objectRenderer == .openJOC, "Default object engine must be OpenJOC")
@@ -327,9 +339,10 @@ import simd
         try await Task.sleep(for: .milliseconds(300))
         try require(abs(player.elapsed - 1.5) < 0.1 && player.paused && !player.objectPositions.isEmpty,
                     "Paused seek must select matching ADM time")
-        player.audioOutput = .admBWF
+        player.audioOutput = .speakerLayout
         let ids = Set(player.objectPositions.map(\.id))
         for id in ids { player.objectMonitor.setObject(id, soloMode: false, enabled: true) }
+        try require(player.audioOutput == .admBWF, "Object M must automatically select ADM output")
         for _ in 0..<35 {
             player.refreshObjects(at: player.elapsed)
             try await Task.sleep(for: .milliseconds(50))
@@ -337,7 +350,9 @@ import simd
         try require(player.objectMonitor.frameProvider?().allSatisfy { $0.level < 0.0001 } == true,
                     "Object mute must decay to invisible instead of leaving static full-color balls")
         let firstID = player.objectPositions[0].id
+        player.audioOutput = .speakerLayout
         player.objectMonitor.setObject(firstID, soloMode: true, enabled: true)
+        try require(player.audioOutput == .admBWF, "Object S must automatically select ADM output")
         try require(player.objectMonitor.solo == [firstID] && !player.objectMonitor.muted.contains(firstID),
                     "Object S/M must be mutually exclusive")
         for id in ids { player.objectMonitor.setObject(id, soloMode: false, enabled: false) }
@@ -348,6 +363,22 @@ import simd
         try require(player.objectMonitor.frameProvider?().filter { $0.id != firstID }.allSatisfy { $0.level == 0 } == true,
                     "Solo must retain only selected objects after release fade")
         player.objectMonitor.setObject(firstID, soloMode: true, enabled: false)
+        let queued = player.files, originalSource = player.file
+        player.layout = RenderLayout.supported.first { $0.name == "7.1.4" }!
+        let layoutDeadline = Date().addingTimeInterval(15)
+        while player.isDecoding, Date() < layoutDeadline { try await Task.sleep(for: .milliseconds(50)) }
+        try require(!player.isDecoding && player.paused && abs(player.elapsed - 1.5) < 0.1 && player.names.count == 12 &&
+                    player.files == queued && player.file == originalSource && player.objectPositions.count == 15,
+                    "Changing speaker layout must re-decode without clearing the song or moving its paused position")
+        player.pause()
+        let currentTime = player.elapsed
+        player.layout = RenderLayout.supported.first { $0.name == "5.1" }!
+        while player.isDecoding, Date() < layoutDeadline { try await Task.sleep(for: .milliseconds(50)) }
+        try require(player.playing && !player.paused && player.names.count == 6 && player.elapsed >= currentTime && player.file == originalSource,
+                    "Changing layout during playback must resume the same song")
+        player.pause()
+        player.seek(to: 1.5)
+        while player.isDecoding, Date() < layoutDeadline { try await Task.sleep(for: .milliseconds(50)) }
         player.audioOutput = .speakerLayout
         player.objectRenderer = .cavern
         while player.objectPositions.isEmpty, Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
@@ -359,6 +390,22 @@ import simd
                     "Queue removal must release the native frame provider")
         print("Startup times: \(player.startupTimings)")
         print("PASS PCM playback + ADM monitor: joint readiness, pause, seek, gated engine switch, queue clear")
+
+        let continuous = PlaybackModel(resources: resources)
+        continuous.volume = 0; continuous.files = [input]; continuous.select(input)
+        let continuityDeadline = Date().addingTimeInterval(40)
+        var lastElapsed = 0.0, lastAdvance = Date(), longestStall = 0.0
+        while continuous.elapsed < 17, continuous.playing, Date() < continuityDeadline {
+            try await Task.sleep(for: .milliseconds(50))
+            if continuous.elapsed > lastElapsed {
+                if lastElapsed > 0.1 { longestStall = max(longestStall, Date().timeIntervalSince(lastAdvance)) }
+                lastAdvance = Date(); lastElapsed = continuous.elapsed
+            }
+        }
+        try require(continuous.elapsed >= 17 && longestStall < 0.5,
+                    "Uncached OpenJOC playback must continue past 2s and the 15s handover without starvation: \(continuous.elapsed)s, stall \(longestStall)s / \(continuous.status)")
+        continuous.clearPlaylist()
+        print("PASS continuous uncached OpenJOC playback through 17s, longest clock stall \(longestStall)s")
 
         // Delay the real metadata engine while keeping the real PCM decoder
         // intact, proving silence is enforced when PCM arrives first.

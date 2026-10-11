@@ -20,6 +20,7 @@ final class PlaybackPCM: @unchecked Sendable {
     var ended = false
     var frames: Int64 = 0
     var volume: Float = 1
+    var outputGain: Float = 1
     var outputPeaks: [Float] = [0, 0]
     var outputMuted: Set<Int> = []
     var outputSolo: Set<Int> = []
@@ -107,8 +108,8 @@ final class PlaybackPCM: @unchecked Sendable {
             }
             readIndex += channels
             if readIndex == capacity { readIndex = 0 }
-            l = leftEnabled ? l * volume : 0
-            r = rightEnabled ? r * volume : 0
+            l = leftEnabled ? l * volume * outputGain : 0
+            r = rightEnabled ? r * volume * outputGain : 0
             if abs(l) >= 1 { outputAlarms.insert(0) }
             if abs(r) >= 1 { outputAlarms.insert(1) }
             left[frame] = max(-1, min(1, l))

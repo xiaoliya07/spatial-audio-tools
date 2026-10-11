@@ -179,7 +179,7 @@ struct PlaybackTransportView: View {
         VStack(spacing: 14) {
             Text("\(volumePercent)%").monospacedDigit()
             Slider(value: Binding(get: { player.volume }, set: { player.volume = PlaybackSliderValues.snappedVolume($0) }),
-                   in: 0...10)
+                   in: 0...PlaybackSliderValues.maximumVolume)
                 .accessibilityLabel("音量百分比")
                 .accessibilityValue("\(volumePercent)%")
         }

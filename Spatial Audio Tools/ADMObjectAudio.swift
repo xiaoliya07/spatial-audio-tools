@@ -1,8 +1,11 @@
 import Foundation
 
 enum PlaybackAudioOutput: String, CaseIterable, Identifiable {
-    case speakerLayout = "跟随 扬声器布局"
-    case admBWF = "跟随 ADM BWF"
+    case speakerLayout = "跟随扬声器布局"
+    case admBWF = "跟随ADM BWF"
+
+    /// +10 dB compensation belongs only to the speaker-layout device mix.
+    static let speakerLayoutGain = Float(pow(10, 10.0 / 20))
     var id: Self { self }
 }
 

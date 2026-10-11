@@ -24,7 +24,7 @@ python3 script/verify_runtime.py
 - Dolby Reference Player、Cavernize、OpenJOC，保留原引擎限制和选项。
 - 原扬声器布局，包括 5.1、7.1.4、9.1.6 和 OpenJOC 22.2。
 - 流式多声道 PCM 解码、真实输入声道电平、M/S 控制、系统设备立体声折叠监听。
-- 解码页的 3D 对象监视器支持 Cavern／OpenJOC，解析重构 ADM 元数据与真实对象 PCM。默认音频输出跟随 ADM BWF；电平表 M/S 操作自动切到扬声器布局。监视器与音频使用同一个消费采样计数，同步暂停、缓冲和定位。布局说明页保留固定扬声器球。
+- 解码页的 3D 对象监视器支持 Cavern／OpenJOC，解析重构 ADM 元数据与真实对象 PCM。默认音频输出跟随 ADM BWF；电平表 M/S 操作自动切到扬声器布局；对象列表 M/S 操作自动切回 ADM BWF。扬声器布局设备输出补偿 10 dB，音量范围为 0–200%，吸附到 0%、100%、200%。播放与暂停期间可以直接更换扬声器布局，保留歌曲和播放位置。监视器与音频使用同一个消费采样计数，同步暂停、缓冲和定位。布局说明页保留固定扬声器球。
 - 音轨检查、JOC 文件筛选、批处理、取消、重试、日志、覆盖确认。
 - 多声道 WAV/CAF、单声道拆分、ADM BWF 与原输出验证机制。
 
@@ -32,7 +32,7 @@ python3 script/verify_runtime.py
 
 `EngineSources/` 保存原 CavernRenderer、Dolby helper、Cavern 源码及 OpenJOC 补丁说明。`script/rebuild_engines.sh` 可使用 .NET NativeAOT SDK 重建 CavernRenderer 和 clang 重建 helper，结果放在 `build/engines/`，不自动覆盖已验证运行资源。OpenJOC 和 Dolby 专有核心沿用原项目分发版本及其许可证。
 
-对象可视化的 Cavern 接口每约 0.25 秒提交 ADM XML 与对象 PCM。OpenJOC 的 `--monitor-stream` 输出同一严格 ADM 导出计划对应的对象 PCM；应用优先处理前 2 秒，完整元数据分析在后台继续，交接时跳过已提交样本。只有相同位置的扬声器 PCM、ADM 元数据和对象 PCM 全部就绪，才启动设备播放。未支持的 ADM 绑定明确报错，不生成模拟对象。
+对象可视化的 Cavern 接口每约 0.25 秒提交 ADM XML 与对象 PCM。OpenJOC 的 `--monitor-stream` 输出同一严格 ADM 导出计划对应的对象 PCM；应用优先处理前 15 秒，完整元数据分析在后台继续，交接时跳过已提交样本。只有相同位置的扬声器 PCM、ADM 元数据和对象 PCM 全部就绪，才启动设备播放。未支持的 ADM 绑定明确报错，不生成模拟对象。
 
 对象球和列表采用一致的 15 色彩虹配色，球半径为前一版的 95%。列表包含真实对象电平与 M/S 控件。电平表更新不再触发整个分栏窗口重建，峰值批量发布；场景刷新最高 60 Hz，折叠或切到其他页面时停掉对象帧刷新并保留原生场景。视角切换、折叠和控件反馈使用短动画，遵循系统减少动态效果设置。可执行 `script/monitor_lifecycle_test.sh` 验证折叠和页面隐藏不会重建场景。
 

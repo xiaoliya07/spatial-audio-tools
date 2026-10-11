@@ -21,6 +21,7 @@ struct SpeakerObjectMonitorView: View {
     var zoomEnabled = true
     var verticalControls = false
     var monitorStyle: ObjectMonitorStyle = .logicPro
+    var drawsChrome = true
     @State private var yaw = SpeakerMonitorViewpoint.angleYaw
     @State private var pitch = SpeakerMonitorViewpoint.anglePitch
     @State private var zoom = 1.0
@@ -49,11 +50,11 @@ struct SpeakerObjectMonitorView: View {
                 }
             }
         }
-        .background(Color(nsColor: SpeakerRoomSceneCanvas.surfaceColor(for: colorScheme)),
+        .background(drawsChrome ? Color(nsColor: SpeakerRoomSceneCanvas.surfaceColor(for: colorScheme)) : .clear,
                     in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(colorScheme == .light ? Color.gray.opacity(0.32) : .clear, lineWidth: 1)
+                .strokeBorder(drawsChrome && colorScheme == .light ? Color.gray.opacity(0.32) : .clear, lineWidth: 1)
                 .allowsHitTesting(false)
         }
         .overlay(alignment: .top) {

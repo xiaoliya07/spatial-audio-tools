@@ -51,15 +51,15 @@ struct PlaylistSmoke {
         }
         try check(PlaybackSliderValues.snappedVolume(1.5) == 1.5, "Volume must remain continuous between detents")
         try check(PlaybackSliderValues.snappedVolume(.nan) == 1, "Invalid slider value must recover")
-        try check(player.volume == 5, "Default volume must be 500%")
-        player.volume = 10
-        try check(player.volume == 10, "1000% gain is unavailable")
-        player.volume = 11
-        try check(player.volume == 10, "Volume exceeded 1000%")
+        try check(player.volume == 2, "Default volume must stay within the new 200% limit")
+        player.volume = 2
+        try check(player.volume == 2, "200% gain is unavailable")
+        player.volume = 3
+        try check(player.volume == 2, "Volume exceeded 200%")
         player.volume = -1
         try check(player.volume == 0, "Volume fell below 0%")
         player.volume = .nan
-        try check(player.volume == 5, "Non-finite volume must recover to default 500%")
+        try check(player.volume == 2, "Non-finite volume must recover to default 200%")
         player.volume = 0
         player.addFiles([source, source, duplicate])
         try await wait { !player.isImporting }
@@ -132,6 +132,14 @@ struct PlaylistSmoke {
         }
         var sample = try render()
         try check(sample.0 == 0.25 && sample.1 == 0.25, "Stereo output changed")
+        state.outputGain = PlaybackAudioOutput.speakerLayoutGain
+        sample = try render()
+        try check(abs(20 * log10(sample.0 / 0.25) - 10) < 0.0001 && sample.0 == sample.1,
+                  "Speaker-layout device mix must receive exactly +10 dB")
+        try check(state.peaks == [0.25, 0.25], "Output compensation must not alter the decoded channel meter")
+        state.outputGain = 1
+        sample = try render()
+        try check(sample.0 == 0.25 && sample.1 == 0.25, "ADM output must have no speaker-layout compensation")
         state.lock.withLock { state.outputMuted = [0] }
         sample = try render()
         try check(sample.0 == 0 && sample.1 == 0.25, "Left output M did not silence PCM")

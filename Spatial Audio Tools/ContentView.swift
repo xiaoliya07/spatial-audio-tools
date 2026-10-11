@@ -136,8 +136,8 @@ struct ContentView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }.buttonStyle(.plain)
                 if navigation.creditTaps >= 5 {
-                    Text("特别鸣谢\n不归、香菜、Codex、DeepSeek")
-                    Text("用到的项目\nDolby Reference Player\nCavernize\nOpenJOC")
+                    Text("特别鸣谢\n不归bgi、香菜、Codex、DeepSeek")
+                    Text("用到及参考的项目\nDolby Reference Player\nDolby Atmos Renderer\nCavern · OpenJOC\nLogic Pro")
                 }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -495,7 +495,7 @@ struct ContentView: View {
 
     private var buildInformation: String {
         let bundle = Bundle.main
-        let version = bundle.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.5.0"
+        let version = bundle.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.5.1"
         return "版本 \(version)"
     }
 
