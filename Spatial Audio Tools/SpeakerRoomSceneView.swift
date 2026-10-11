@@ -136,7 +136,7 @@ final class SpeakerRoomSceneHost: NSView {
 
 final class SpeakerRoomSceneCanvas: SCNView {
     static let surfaceColor = NSColor(calibratedRed: 0.09, green: 0.12, blue: 0.16, alpha: 1)
-    private static let lightSurfaceColor = NSColor(calibratedRed: 0.94, green: 0.95, blue: 0.96, alpha: 1)
+    private static let lightSurfaceColor = NSColor(calibratedRed: 0.985, green: 0.987, blue: 0.99, alpha: 1)
     private var displayedColorScheme = ColorScheme.dark
     private struct MaterialAppearance {
         let material: SCNMaterial
@@ -516,10 +516,10 @@ final class SpeakerRoomSceneCanvas: SCNView {
         let image = NSImage(size: size)
         image.lockFocus()
         let baseColor = isLight
-            ? NSColor(calibratedRed: 0.82, green: 0.86, blue: 0.89, alpha: 1)
+            ? NSColor(calibratedRed: 0.92, green: 0.94, blue: 0.96, alpha: 1)
             : NSColor(calibratedRed: 0.14, green: 0.21, blue: 0.29, alpha: 1)
         let gridColor = isLight
-            ? NSColor(calibratedRed: 0.65, green: 0.71, blue: 0.76, alpha: 1)
+            ? NSColor(calibratedRed: 0.74, green: 0.79, blue: 0.83, alpha: 1)
             : NSColor(calibratedRed: 0.29, green: 0.39, blue: 0.49, alpha: 1)
         baseColor.setFill()
         NSRect(origin: .zero, size: size).fill()
