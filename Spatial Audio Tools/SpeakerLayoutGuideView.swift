@@ -97,12 +97,12 @@ struct SpeakerLayoutGuideView: View {
 
     @ViewBuilder private var positionButtons: some View {
         presetButton("角度", .angle)
-        Spacer(minLength: 8)
+        Spacer().frame(width: 12)
         presetButton("后侧", .rear)
         presetButton("左侧", .left)
         presetButton("右侧", .right)
         presetButton("俯视", .overhead)
-        Spacer(minLength: 8)
+        Spacer().frame(width: 12)
         presetButton("自定义", .custom)
     }
 

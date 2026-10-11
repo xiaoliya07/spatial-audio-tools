@@ -177,6 +177,10 @@ final class SpeakerRoomSceneCanvas: SCNView {
     var onZoom: ((Double) -> Void)?
     var onInteractionBegan: (() -> Void)?
     private var dragPosition: NSPoint?
+    private var pressedSpeaker: String?
+    private var hoveredSpeaker: String?
+    private var selectedSpeaker: String?
+    private var trackingArea: NSTrackingArea?
     private let cameraNode = SCNNode()
     private let roomHeight = SpeakerRoomGeometry.height
     private var speakerNodes: [String: SCNNode] = [:]
@@ -226,7 +230,9 @@ final class SpeakerRoomSceneCanvas: SCNView {
     override func mouseDown(with event: NSEvent) {
         onInteractionBegan?()
         window?.makeFirstResponder(self)
-        dragPosition = convert(event.locationInWindow, from: nil)
+        let point = convert(event.locationInWindow, from: nil)
+        dragPosition = point
+        pressedSpeaker = speakerName(at: point)
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -237,7 +243,42 @@ final class SpeakerRoomSceneCanvas: SCNView {
         dragPosition = point
     }
 
-    override func mouseUp(with event: NSEvent) { dragPosition = nil }
+    override func mouseUp(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if let pressedSpeaker, pressedSpeaker == speakerName(at: point),
+           let dragPosition, hypot(point.x - dragPosition.x, point.y - dragPosition.y) < 4 {
+            selectedSpeaker = pressedSpeaker
+            updateSpeakerHighlight()
+        } else if speakerName(at: point) == nil {
+            selectedSpeaker = nil
+            updateSpeakerHighlight()
+        }
+        dragPosition = nil
+        pressedSpeaker = nil
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(rect: bounds,
+                                  options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
+                                  owner: self)
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let name = speakerName(at: convert(event.locationInWindow, from: nil))
+        if name != hoveredSpeaker {
+            hoveredSpeaker = name
+            updateSpeakerHighlight()
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hoveredSpeaker = nil
+        updateSpeakerHighlight()
+    }
 
     override func magnify(with event: NSEvent) {
         onInteractionBegan?()
@@ -407,6 +448,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         SCNTransaction.disableActions = true
         for (name, node) in speakerNodes { node.isHidden = !names.contains(name) }
         SCNTransaction.commit()
+        updateSpeakerHighlight()
         setAccessibilityValue("\(layout.groundCount).\(layout.lfeCount).\(layout.topCount)，显示 \(names.count) 个扬声器")
         needsDisplay = true
     }
@@ -433,6 +475,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
             material.writesToDepthBuffer = false
             sphere.materials = [material]
             let markerNode = SCNNode(geometry: sphere)
+            markerNode.name = "speakerMarker"
             markerNode.renderingOrder = 100
             node.addChildNode(markerNode)
 
@@ -454,6 +497,33 @@ final class SpeakerRoomSceneCanvas: SCNView {
             scene.rootNode.addChildNode(node)
             speakerNodes[speaker.name] = node
         }
+    }
+
+    private func speakerName(at point: NSPoint) -> String? {
+        for result in hitTest(point, options: [.boundingBoxOnly: false]) {
+            var node: SCNNode? = result.node
+            while let current = node {
+                if let name = current.name, speakerNodes[name] != nil { return name }
+                node = current.parent
+            }
+        }
+        return nil
+    }
+
+    private func updateSpeakerHighlight() {
+        let active = hoveredSpeaker ?? selectedSpeaker
+        SCNTransaction.begin()
+        SCNTransaction.disableActions = true
+        for (name, node) in speakerNodes {
+            guard let marker = node.childNode(withName: "speakerMarker", recursively: false) else { continue }
+            let isHighlighted = name == active && !node.isHidden
+            marker.scale = isHighlighted ? SCNVector3(1.45, 1.45, 1.45) : SCNVector3(1, 1, 1)
+            marker.geometry?.firstMaterial?.emission.contents = isHighlighted
+                ? NSColor(calibratedRed: 1, green: 0.70, blue: 0.16, alpha: 1)
+                : NSColor.clear
+        }
+        SCNTransaction.commit()
+        needsDisplay = true
     }
 
     private func speakerLabel(_ name: String, color: NSColor) -> NSImage {
