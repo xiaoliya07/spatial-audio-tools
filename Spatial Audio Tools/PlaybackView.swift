@@ -32,7 +32,7 @@ struct PlaybackView: View {
             return .handled
         }
     }
-    private let meterHeight: CGFloat = 220
+    private let meterHeight: CGFloat = 170
     private let channelWidth: CGFloat = 32
     private var channelPitch: CGFloat { channelWidth + 4 }
     @State private var layoutHelpPresented = false
@@ -49,7 +49,8 @@ struct PlaybackView: View {
                 }
                 .labelsHidden()
                 .pickerStyle(.menu)
-                .frame(width: 140)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(minWidth: 190)
                 .help("Dolby Reference Player / Cavernize")
             }
             .fixedSize(horizontal: true, vertical: false)
@@ -117,19 +118,21 @@ struct PlaybackView: View {
         35 + 6 + CGFloat(player.names.count) * channelPitch - 4 + 28
     }
     private var deviceMeterWidth: CGFloat { channelWidth * 2 + 4 + 28 }
-    private var surfaceWidth: CGFloat { max(750, speakerMeterWidth + 12 + deviceMeterWidth) }
+    private var surfaceWidth: CGFloat { speakerMeterWidth + deviceMeterWidth }
 
     private var monitor: some View {
         PlaybackSection(title: "电平表", expanded: $meterExpanded) {
             GeometryReader { viewport in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    VStack(spacing: 8) {
-                        configurationBar.frame(width: max(surfaceWidth, viewport.size.width))
+                VStack(spacing: 8) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        configurationBar.frame(minWidth: max(810, viewport.size.width))
+                    }
+                    .frame(height: 28)
+                    ScrollView(.horizontal, showsIndicators: false) {
                         meterSurface(width: max(surfaceWidth, viewport.size.width))
                             .opacity(player.audioOutput == .admBWF ? 0.5 : 1)
                             .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: player.audioOutput)
                     }
-                        .frame(minWidth: viewport.size.width, alignment: .leading)
                 }
             }
             .frame(height: meterHeight + 174)
@@ -152,7 +155,6 @@ struct PlaybackView: View {
                     }
                 }
             }
-            Spacer(minLength: 12)
             meterCard("设备输出电平表", width: deviceMeterWidth) {
                 VStack(spacing: 4) {
                     HStack(spacing: 4) {
@@ -164,7 +166,7 @@ struct PlaybackView: View {
                 }
             }
         }
-        .frame(width: width, alignment: .leading)
+        .frame(width: width, alignment: .center)
     }
 
     private func meterCard<Content: View>(_ title: String, width: CGFloat,

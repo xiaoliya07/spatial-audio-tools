@@ -755,14 +755,16 @@ final class SpeakerRoomSceneCanvas: SCNView {
          SIMD3(Float($0.end.x), Float($0.end.z), Float(-$0.end.y)))
     }
 
-    /// Closest point on each finite line, with an inward fallback at corners.
+    /// Room faces contain the sphere itself. Only actual finite frame/grid lines
+    /// add their cylinder radius; applying that radius to every face creates gaps.
     static func clearanceCenter(_ source: SIMD3<Float>) -> SIMD3<Float> {
-        let clearance = Float(objectRadius) + frameRadius + 0.0005
+        let radius = Float(objectRadius)
+        let clearance = radius + frameRadius + 0.00001
         var center = source
         // Contain the entire sphere, even where perspective exposes a corner.
-        center.x = min(2 - clearance, max(-2 + clearance, center.x))
-        center.z = min(2 - clearance, max(-2 + clearance, center.z))
-        center.y = min(Float(SpeakerRoomGeometry.height) - clearance, max(clearance, center.y))
+        center.x = min(2 - radius, max(-2 + radius, center.x))
+        center.z = min(2 - radius, max(-2 + radius, center.z))
+        center.y = min(Float(SpeakerRoomGeometry.height) - radius, max(radius, center.y))
         for _ in 0..<2 {
             for (a, b) in frameSegments {
                 let axis = b - a
@@ -958,7 +960,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
 
     private func addEdge(from start: SIMD3<Float>, to end: SIMD3<Float>, material: SCNMaterial, in scene: SCNScene) {
         let delta = end - start
-        let edge = SCNCylinder(radius: 0.009, height: CGFloat(simd_length(delta)))
+        let edge = SCNCylinder(radius: CGFloat(Self.frameRadius), height: CGFloat(simd_length(delta)))
         edge.radialSegmentCount = 6
         edge.materials = [material]
         let node = SCNNode(geometry: edge)

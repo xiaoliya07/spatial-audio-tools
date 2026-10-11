@@ -92,8 +92,19 @@ import simd
         try require(sphere.firstMaterial?.readsFromDepthBuffer == true && sphere.firstMaterial?.writesToDepthBuffer == true,
                     "Object spheres must respect listener and other sphere depth")
         let center = object.simdPosition + marker.simdPosition
-        try require(simd_length(center - object.simdPosition) < 0.163,
-                    "Boundary clearance must be minimal while retaining exact metadata on the parent")
+        try require(simd_length(center - object.simdPosition) < 0.145,
+                    "Corner containment must not add the line radius to each room face")
+        let faceContact = SpeakerRoomSceneCanvas.clearanceCenter(SIMD3<Float>(2, 1.25, 0))
+        try require(abs(faceContact.x - (2 - Float(sphere.radius))) < 0.00001 &&
+                    faceContact.y == 1.25 && faceContact.z == 0,
+                    "At a plain wall the sphere must touch the boundary without extra frame padding")
+        let gridContact = SpeakerRoomSceneCanvas.clearanceCenter(SIMD3<Float>(0, 0, 0.5))
+        try require(abs(gridContact.y - Float(sphere.radius) - 0.009) < 0.00002 &&
+                    gridContact.x == 0 && gridContact.z == 0.5,
+                    "The floor grid must be tangent with only its actual cylinder radius")
+        let interior = SIMD3<Float>(0.5, 1.25, 0.5)
+        try require(SpeakerRoomSceneCanvas.clearanceCenter(interior) == interior,
+                    "Interior object positions must remain unchanged")
         for x: Float in [-2, -1.95, 0, 1.95, 2] {
             for y: Float in [0, 0.02, 1.25, 2.48, 2.5] {
                 for z: Float in [-2, -1.95, 0, 1.95, 2] {
