@@ -23,7 +23,6 @@ final class PlaybackPCM: @unchecked Sendable {
     var outputPeaks: [Float] = [0, 0]
     var outputMuted: Set<Int> = []
     var outputSolo: Set<Int> = []
-    var outputHeldPeaks: [Float] = [0, 0]
     var outputAlarms: Set<Int> = []
     var drained: Bool { queued == 0 }
 
@@ -89,8 +88,6 @@ final class PlaybackPCM: @unchecked Sendable {
             right[frame] = max(-1, min(1, r))
             outputPeaks[0] = max(outputPeaks[0], abs(left[frame]))
             outputPeaks[1] = max(outputPeaks[1], abs(right[frame]))
-            outputHeldPeaks[0] = max(outputHeldPeaks[0], abs(left[frame]))
-            outputHeldPeaks[1] = max(outputHeldPeaks[1], abs(right[frame]))
         }
         queued -= available * channels
         frames += Int64(available)

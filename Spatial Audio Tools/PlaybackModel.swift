@@ -205,11 +205,40 @@ final class PlaybackModel: ObservableObject {
     func clearPeaks() {
         heldPeaks = Array(repeating: 0, count: layout.channels)
         outputHeldPeaks = [0, 0]
-        pcm?.lock.withLock { pcm?.outputHeldPeaks = [0, 0] }
     }
     func clearAlarms() {
         alarms = []; outputAlarms = []
         pcm?.lock.withLock { pcm?.outputAlarms = [] }
+    }
+
+    func refreshMeters(from state: PlaybackPCM) -> (frames: Int64, finished: Bool) {
+        let (peaks, outputs, outputAlarms, frames, finished) = state.lock.withLock {
+            let result = (state.peaks, state.outputPeaks, state.outputAlarms, state.frames, state.ended && state.drained)
+            state.peaks = state.peaks.map { $0 * 0.7 }
+            state.outputPeaks = state.outputPeaks.map { $0 * 0.7 }
+            return result
+        }
+        levels = peaks
+        outputLevels = outputs
+        self.outputAlarms = outputAlarms
+        for (index, peak) in peaks.enumerated() where heldPeaks.indices.contains(index) {
+            heldPeaks[index] = decayedPeak(heldPeaks[index], signal: peak)
+            if peak >= 1 { alarms.insert(index) }
+        }
+        for (index, peak) in outputs.enumerated() {
+            outputHeldPeaks[index] = decayedPeak(outputHeldPeaks[index], signal: peak)
+        }
+        if !playing || file == nil ||
+            (peaks.allSatisfy { $0 < 0.001 } && outputs.allSatisfy { $0 < 0.001 }) {
+            clearPeaks()
+        }
+        return (frames, finished)
+    }
+
+    private func decayedPeak(_ held: Float, signal: Float) -> Float {
+        guard signal.isFinite, held.isFinite else { return 0 }
+        let next = signal > 0.001 ? max(held * 0.985, signal) : held * 0.55
+        return next < 0.001 ? 0 : next
     }
 
     func toggleOutput(_ channel: Int, soloMode: Bool) {
@@ -291,6 +320,8 @@ final class PlaybackModel: ObservableObject {
         decodeProgress = 0
         isDecoding = false
         playing = false; paused = false; levels = Array(repeating: 0, count: layout.channels)
+        clearPeaks()
+        clearAlarms()
     }
 
     func play(from position: Double? = nil, initiallyPaused: Bool = false) {
@@ -407,33 +438,9 @@ final class PlaybackModel: ObservableObject {
         let meterTimer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.generation == id else { return }
-                let (peaks, outputs, outputHeld, outputAlarms, frames, finished) = state.lock.withLock {
-                    let result = (state.peaks, state.outputPeaks, state.outputHeldPeaks, state.outputAlarms, state.frames, state.ended && state.drained)
-                    state.peaks = state.peaks.map { $0 * 0.7 }
-                    state.outputPeaks = state.outputPeaks.map { $0 * 0.7 }
-                    return result
-                }
-                self.levels = peaks
-                self.outputLevels = outputs
-                if !self.playing || self.file == nil || frames == 0 {
-                    self.clearPeaks()
-                    self.clearAlarms()
-                    self.outputHeldPeaks = [0, 0]
-                    self.outputAlarms = []
-                }
-                self.outputHeldPeaks = outputHeld
-                self.outputAlarms = outputAlarms
+                let (frames, finished) = self.refreshMeters(from: state)
                 let decoded = session.snapshot
                 self.decodeProgress = self.duration > 0 ? min(1, Double(decoded.frames) / rate / self.duration) : 0
-                for (index, peak) in peaks.enumerated() {
-                    if self.heldPeaks.indices.contains(index) {
-                        self.heldPeaks[index] = peak > 0.001
-                            ? max(self.heldPeaks[index] * 0.985, peak)
-                            : self.heldPeaks[index] * 0.55
-                        if self.heldPeaks[index] < 0.001 { self.heldPeaks[index] = 0 }
-                    }
-                    if peak >= 1 { self.alarms.insert(index) }
-                }
                 self.elapsed = start + Double(frames) / rate
                 if frames > 0, self.startupTimings["firstOutput"] == nil {
                     self.startupTimings["firstOutput"] = Date.timeIntervalSinceReferenceDate

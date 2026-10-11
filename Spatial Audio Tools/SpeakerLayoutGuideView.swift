@@ -51,8 +51,8 @@ struct SpeakerLayoutGuideView: View {
 
             monitorFooter
         }
-        .background(Color(nsColor: SpeakerRoomSceneCanvas.surfaceColor(for: colorScheme)))
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(Color(nsColor: SpeakerRoomSceneCanvas.surfaceColor(for: colorScheme)),
+                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     private var monitorFooter: some View {

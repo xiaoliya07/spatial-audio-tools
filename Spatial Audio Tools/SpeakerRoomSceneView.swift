@@ -14,13 +14,14 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
     var onZoom: (Double) -> Void
     var onInteractionBegan: () -> Void
 
-    func makeNSView(context: Context) -> SpeakerRoomSceneCanvas {
-        let view = SpeakerRoomSceneCanvas(frame: .zero)
-        view.updateSurfaceColor(for: colorScheme)
-        return view
+    func makeNSView(context: Context) -> SpeakerRoomSceneHost {
+        let host = SpeakerRoomSceneHost(frame: .zero)
+        host.canvas.updateSurfaceColor(for: colorScheme)
+        return host
     }
 
-    func updateNSView(_ view: SpeakerRoomSceneCanvas, context: Context) {
+    func updateNSView(_ host: SpeakerRoomSceneHost, context: Context) {
+        let view = host.canvas
         view.updateSurfaceColor(for: colorScheme)
         view.yaw = yaw
         view.pitch = pitch
@@ -30,6 +31,104 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
         view.onInteractionBegan = onInteractionBegan
         view.updateSpeakers(speakers)
         view.updateCamera()
+    }
+}
+
+/// Hold a complete frame while AppKit resizes the Metal drawable. SwiftUI's
+/// offscreen clipping and intermediate drawable sizes must not reach the screen.
+final class SpeakerRoomSceneHost: NSView {
+    let canvas = SpeakerRoomSceneCanvas(frame: .zero)
+    private let resizeImage = NSImageView(frame: .zero)
+    private var resizePending = false
+    private var resizeRevision = 0
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.cornerRadius = 16
+        layer?.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        layer?.masksToBounds = true
+        addSubview(canvas)
+        resizeImage.imageScaling = .scaleProportionallyUpOrDown
+        resizeImage.imageAlignment = .alignCenter
+        resizeImage.isHidden = true
+        addSubview(resizeImage)
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self)
+        guard let window else { return }
+        NotificationCenter.default.addObserver(self, selector: #selector(windowWillResize),
+                                               name: NSWindow.willStartLiveResizeNotification, object: window)
+        NotificationCenter.default.addObserver(self, selector: #selector(windowDidResize),
+                                               name: NSWindow.didEndLiveResizeNotification, object: window)
+    }
+
+    @objc private func windowWillResize(_ notification: Notification) { beginResizePresentation() }
+    @objc private func windowDidResize(_ notification: Notification) { scheduleResizeCompletion() }
+
+    var isShowingResizeFrame: Bool { !resizeImage.isHidden && resizeImage.image != nil }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        if newSize != frame.size { beginResizePresentation() }
+        super.setFrameSize(newSize)
+        layoutScene()
+        scheduleResizeCompletion()
+    }
+
+    override func layout() {
+        super.layout()
+        layoutScene()
+    }
+
+    private func layoutScene() {
+        canvas.frame = bounds
+        resizeImage.frame = bounds
+        layer?.backgroundColor = canvas.backgroundColor.cgColor
+    }
+
+    func beginResizePresentation() {
+        guard !resizePending, canvas.bounds.width > 0, canvas.bounds.height > 0 else { return }
+        canvas.updateCamera()
+        resizeImage.image = canvas.snapshot()
+        resizeImage.isHidden = false
+        canvas.isHidden = true
+        canvas.rendersContinuously = false
+        resizePending = true
+    }
+
+    private func scheduleResizeCompletion() {
+        resizeRevision += 1
+        let revision = resizeRevision
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+            guard let self, self.resizeRevision == revision else { return }
+            if self.window?.inLiveResize == true { return }
+            self.finishResizePresentation()
+        }
+    }
+
+    func finishResizePresentation() {
+        guard resizePending else { return }
+        canvas.updateCamera()
+        SCNTransaction.flush()
+        resizeImage.image = canvas.snapshot()
+        canvas.isHidden = false
+        canvas.needsDisplay = true
+        canvas.displayIfNeeded()
+        let revision = resizeRevision
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            guard let self, self.resizeRevision == revision, self.window?.inLiveResize != true else { return }
+            self.resizeImage.isHidden = true
+            self.resizeImage.image = nil
+            self.resizePending = false
+        }
     }
 }
 
