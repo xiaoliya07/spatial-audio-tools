@@ -329,10 +329,13 @@ final class SpeakerRoomSceneCanvas: SCNView {
         // Cull the near exterior wall to keep the interior and its floor grid visible.
         wallMaterial.cullMode = .front
         let floorMaterial = roomMaterial(columns: 4, height: 4, showGrid: true)
-        floorMaterial.isDoubleSided = true
+        // Render the floor as a solid top surface. Back-face culling prevents it
+        // from covering the head when the camera is below the floor plane.
+        floorMaterial.isDoubleSided = false
+        floorMaterial.cullMode = .back
         let floor = plane(width: 4, height: 4, material: floorMaterial)
         floor.name = "roomFloor"
-        floor.eulerAngles.x = .pi / 2
+        floor.eulerAngles.x = -.pi / 2
         scene.rootNode.addChildNode(floor)
         for (name, x, z, angle) in [("roomRearWall", 0.0, 2.0, 0.0),
                                    ("roomRightWall", 2.0, 0.0, Double.pi / 2),
@@ -388,11 +391,13 @@ final class SpeakerRoomSceneCanvas: SCNView {
 
         let head = SCNNode()
         head.name = "FBHead"
-        head.position = SCNVector3(0, roomHeight * 20 / 100, 0)
+        // Monitor coordinates are -100...100; y = -10 maps to -0.25 in the room.
+        head.position = SCNVector3(0, -roomHeight * 10 / 100, 0)
         head.scale = SCNVector3(0.224, 0.224, 0.224)
         head.eulerAngles.y = .pi
         let material = SCNMaterial()
         material.lightingModel = .lambert
+        material.isDoubleSided = true
         configureAppearance(material,
                             light: Self.lightEdgeColor,
                             dark: Self.darkEdgeColor)
@@ -403,6 +408,23 @@ final class SpeakerRoomSceneCanvas: SCNView {
             }
         }
         for node in imported.rootNode.childNodes { head.addChildNode(node) }
+
+        // The source bust is open at the neck. Seal that opening so an
+        // underside camera cannot see into the model.
+        let capMaterial = SCNMaterial()
+        capMaterial.lightingModel = .lambert
+        capMaterial.isDoubleSided = true
+        configureAppearance(capMaterial,
+                            light: Self.lightEdgeColor,
+                            dark: Self.darkEdgeColor)
+        let cap = SCNCylinder(radius: 0.40, height: 0.025)
+        cap.radialSegmentCount = 32
+        cap.materials = [capMaterial]
+        let capNode = SCNNode(geometry: cap)
+        capNode.name = "FBHeadBottomCap"
+        capNode.position = SCNVector3(0, -1.72, 0.34)
+        capNode.categoryBitMask = 2
+        head.addChildNode(capNode)
         scene.rootNode.addChildNode(head)
 
         // Dedicated lights reveal the head's contours without changing the room materials.
