@@ -24,6 +24,7 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
     var objectFrameProvider: (() -> [ADMObjectPosition])?
     var objectsAnimating = false
     var monitorStyle: ObjectMonitorStyle = .logicPro
+    var showsObjectNumbers = false
     var onAnimationFrame: ((TimeInterval) -> Void)?
     var onRotate: (Double, Double) -> Void
     var onZoom: ((Double) -> Void)?
@@ -42,6 +43,7 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
         let view = host.canvas
         view.updateSurfaceColor(for: colorScheme)
         view.updateMonitorStyle(monitorStyle)
+        view.showsObjectNumbers = showsObjectNumbers
         view.yaw = yaw
         view.pitch = pitch
         view.zoom = zoom
@@ -294,6 +296,16 @@ final class SpeakerRoomSceneCanvas: SCNView {
     private var showsSpeakers = true
     private var objectNodes: [String: SCNNode] = [:]
     private var displayedObjects: [ADMObjectPosition] = []
+    var showsObjectNumbers = false {
+        didSet {
+            guard showsObjectNumbers != oldValue else { return }
+            SCNTransaction.begin()
+            SCNTransaction.disableActions = true
+            updateObjectNumbers()
+            SCNTransaction.commit()
+            needsDisplay = true
+        }
+    }
     private var lastCameraInput: CameraInput?
     private var resizeCameraUpdateScheduled = false
 
@@ -459,6 +471,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
                                        roomHeight / 2 + distance * sin(pitch),
                                        distance * cos(cameraYaw) * cos(pitch))
         cameraNode.look(at: target, up: SCNVector3(0, 1, 0), localFront: SCNVector3(0, 0, -1))
+        updateObjectNumbers()
         SCNTransaction.commit()
         // SceneKit presents the completed transaction on its next render pass.
         if !inLiveResize { needsDisplay = true }
@@ -631,8 +644,10 @@ final class SpeakerRoomSceneCanvas: SCNView {
         // song changes, so repeated playback cannot accumulate scene resources.
         for id in Array(objectNodes.keys) where !ids.contains(id) {
             if let removed = objectNodes.removeValue(forKey: id) {
-                if let material = removed.childNode(withName: "ADMObjectSphere", recursively: false)?.geometry?.firstMaterial {
-                    materialAppearances.removeAll { $0.material === material }
+                for child in removed.childNodes {
+                    if let material = child.geometry?.firstMaterial {
+                        materialAppearances.removeAll { $0.material === material }
+                    }
                 }
                 removed.removeFromParentNode()
             }
@@ -681,12 +696,58 @@ final class SpeakerRoomSceneCanvas: SCNView {
 
             }
         }
+        updateObjectNumbers()
         SCNTransaction.commit()
         if !showsSpeakers { setAccessibilityValue("\(objects.count) 个 ADM 对象，跟随 PCM 播放进度") }
         needsDisplay = true
     }
 
     private static let objectRadius = 0.0836
+
+    /// Place labels in camera space, not along room height: overhead and low
+    /// views must still put each number above its sphere on the screen.
+    private func updateObjectNumbers() {
+        guard bounds.width > 0, bounds.height > 0, lastCameraInput != nil else { return }
+        let cameraTransform = cameraNode.simdWorldTransform
+        let up = SIMD3(cameraTransform.columns.1.x, cameraTransform.columns.1.y, cameraTransform.columns.1.z)
+        let forward = -SIMD3(cameraTransform.columns.2.x, cameraTransform.columns.2.y, cameraTransform.columns.2.z)
+        let pixelAngle = Float(2 * tan(35.0 * .pi / 360)) / Float(bounds.height)
+        for object in displayedObjects {
+            guard let node = objectNodes[object.id],
+                  let marker = node.childNode(withName: "ADMObjectSphere", recursively: false) else { continue }
+            var label = node.childNode(withName: "ADMObjectNumber", recursively: false)
+            if showsObjectNumbers && label == nil {
+                let plane = SCNPlane(width: 0.32, height: 0.16)
+                let material = SCNMaterial()
+                material.lightingModel = .constant
+                configureAppearance(material,
+                                    light: speakerLabel(String(format: "%02d", object.ordinal), color: NSColor(calibratedWhite: 0.14, alpha: 1), fontSize: 32),
+                                    dark: speakerLabel(String(format: "%02d", object.ordinal), color: .white, fontSize: 32))
+                material.isDoubleSided = true
+                material.readsFromDepthBuffer = true
+                material.writesToDepthBuffer = false
+                plane.materials = [material]
+                let number = SCNNode(geometry: plane)
+                number.name = "ADMObjectNumber"
+                number.renderingOrder = 101
+                node.addChildNode(number)
+                label = number
+            }
+            guard let label else { continue }
+            label.isHidden = !showsObjectNumbers || marker.isHidden
+            label.opacity = marker.opacity
+            guard !label.isHidden else { continue }
+            let center = marker.simdWorldPosition
+            // Compute directly from the current camera transform. SceneKit's
+            // projectPoint can still refer to the previous presentation matrix
+            // while an orbit transaction is being committed.
+            let depth = max(0.01, simd_dot(center - cameraNode.simdWorldPosition, forward))
+            let pixelScale = depth * pixelAngle
+            label.simdWorldPosition = center + up * (Float(Self.objectRadius) + pixelScale * 12)
+            label.simdWorldOrientation = cameraNode.simdWorldOrientation
+            label.simdScale = SIMD3(repeating: pixelScale * 100)
+        }
+    }
 
     private static let frameRadius: Float = 0.009
     private static let frameSegments: [(SIMD3<Float>, SIMD3<Float>)] = SpeakerRoomGeometry.segments.map {
@@ -808,12 +869,12 @@ final class SpeakerRoomSceneCanvas: SCNView {
         needsDisplay = true
     }
 
-    private func speakerLabel(_ name: String, color: NSColor) -> NSImage {
+    private func speakerLabel(_ name: String, color: NSColor, fontSize: CGFloat = 26) -> NSImage {
         let size = NSSize(width: 96, height: 48)
         let image = NSImage(size: size)
         image.lockFocus()
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 26, weight: .semibold),
+            .font: NSFont.systemFont(ofSize: fontSize, weight: .semibold),
             .foregroundColor: color
         ]
         let text = name as NSString

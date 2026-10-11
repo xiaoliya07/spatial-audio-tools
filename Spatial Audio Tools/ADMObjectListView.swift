@@ -35,6 +35,8 @@ struct ADMObjectListView: View {
                             objectMeter(state.displayLevels[object.id] ?? 0)
                             Text(displayName(object.name)).font(.system(size: 11)).lineLimit(1)
                                 .frame(maxWidth: .infinity, alignment: .leading).help(object.name)
+                            ADMObjectXYView(object: object, color: Color(nsColor:
+                                ADMObjectColors.color(object.ordinal, dark: colorScheme == .dark)))
                             control(object, solo: false)
                             control(object, solo: true)
                         }

@@ -116,7 +116,8 @@ struct PlaybackView: View {
         // Scale, column spacing and the card's insets are the only margins.
         35 + 6 + CGFloat(player.names.count) * channelPitch - 4 + 28
     }
-    private var surfaceWidth: CGFloat { max(750, speakerMeterWidth + 132) }
+    private var deviceMeterWidth: CGFloat { channelWidth * 2 + 4 + 28 }
+    private var surfaceWidth: CGFloat { max(750, speakerMeterWidth + 12 + deviceMeterWidth) }
 
     private var monitor: some View {
         PlaybackSection(title: "电平表", expanded: $meterExpanded) {
@@ -138,7 +139,7 @@ struct PlaybackView: View {
     }
 
     private func meterSurface(width: CGFloat) -> some View {
-        HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .top, spacing: 0) {
             meterCard("输出电平表", width: speakerMeterWidth) {
                 HStack(alignment: .top, spacing: 6) {
                     meterScale
@@ -151,7 +152,8 @@ struct PlaybackView: View {
                     }
                 }
             }
-            meterCard("设备输出电平表", width: 120) {
+            Spacer(minLength: 12)
+            meterCard("设备输出电平表", width: deviceMeterWidth) {
                 VStack(spacing: 4) {
                     HStack(spacing: 4) {
                         outputChannel(0, "左")
@@ -168,7 +170,7 @@ struct PlaybackView: View {
     private func meterCard<Content: View>(_ title: String, width: CGFloat,
                                          @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.caption.weight(.medium)).fixedSize()
+            Text(title).font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.9)
             content().frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.vertical, 12)

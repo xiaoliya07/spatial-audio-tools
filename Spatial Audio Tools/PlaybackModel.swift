@@ -51,7 +51,7 @@ final class PlaybackModel: ObservableObject {
             if resume { play(from: position, initiallyPaused: wasPaused) }
         }
     }
-    @Published var audioOutput: PlaybackAudioOutput = .admBWF {
+    @Published var audioOutput: PlaybackAudioOutput = .speakerLayout {
         didSet {
             pcm?.lock.withLock { pcm?.followsADM = audioOutput == .admBWF }
         }

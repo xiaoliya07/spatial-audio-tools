@@ -137,6 +137,48 @@ import simd
                     "Motion must reuse scene nodes and preserve handedness")
         scene.updateObjects([])
         try require(root.childNode(withName: "Coordinate", recursively: false) == nil, "Removed objects must leave the scene")
+        let numbered = ADMObjectPosition(id: "numbered", name: "Numbered", x: 0.7, y: -0.8, z: 0.5, ordinal: 7)
+        scene.updateObjects([numbered])
+        scene.updateCamera()
+        let numberedNode = root.childNode(withName: "Numbered", recursively: false)!
+        let numberedSphere = numberedNode.childNode(withName: "ADMObjectSphere", recursively: false)!
+        try require(!scene.showsObjectNumbers && numberedNode.childNode(withName: "ADMObjectNumber", recursively: false) == nil,
+                    "Object numbering must default off without allocating labels")
+        scene.showsObjectNumbers = true
+        let number = numberedNode.childNode(withName: "ADMObjectNumber", recursively: false)!
+        var views: [(Double, Double)] = [
+            (SpeakerMonitorViewpoint.angleYaw, SpeakerMonitorViewpoint.anglePitch),
+            (SpeakerMonitorViewpoint.rearYaw, 0), (SpeakerMonitorViewpoint.leftYaw, 0),
+            (SpeakerMonitorViewpoint.rightYaw, 0), (SpeakerMonitorViewpoint.overheadYaw, .pi / 2),
+            (0.7, SpeakerMonitorViewpoint.minimumPitch)
+        ]
+        for step in 0...12 {
+            let orbit = SpeakerMonitorViewpoint.interpolate(from: .init(yaw: -0.9, pitch: 0.3, zoom: 1),
+                to: .init(yaw: .pi / 2, pitch: .pi / 2, zoom: 1), progress: Double(step) / 12)
+            views.append((orbit.yaw, orbit.pitch))
+        }
+        for (yaw, pitch) in views {
+            scene.yaw = yaw; scene.pitch = pitch; scene.updateCamera()
+            let center = scene.projectPoint(numberedSphere.worldPosition)
+            let caption = scene.projectPoint(number.worldPosition)
+            let top = scene.projectPoint(number.convertPosition(SCNVector3(0, 0.06, 0), to: root))
+            let up = scene.pointOfView!.simdWorldTransform.columns.1
+            let edge = scene.projectPoint(SCNVector3(numberedSphere.simdWorldPosition + SIMD3(up.x, up.y, up.z) * 0.0836))
+            try require(!number.isHidden && abs(caption.x - center.x) < 0.05 &&
+                        caption.y > center.y + abs(edge.y - center.y) + 6 && top.y > caption.y,
+                        "Object number must stay upright and above the ball: yaw \(yaw), pitch \(pitch), center \(center), caption \(caption), top \(top), edge \(edge)")
+        }
+        scene.showsObjectNumbers = false
+        try require(number.isHidden && !numberedSphere.isHidden, "Disabling numbers must preserve visible balls")
+        scene.showsObjectNumbers = true
+        try require(numberedNode.childNode(withName: "ADMObjectNumber", recursively: false) === number,
+                    "Toggling numbering must reuse the label geometry")
+        var silent = numbered; silent.level = 0
+        scene.updateObjects([silent])
+        try require(number.isHidden, "Numbers must follow object mute/fade visibility")
+        scene.showsObjectNumbers = false
+        scene.updateObjects([])
+        print("PASS object numbering: default off, upright above spheres across presets and animation, mute and geometry reuse")
         scene.updateSpeakers(fullLayout)
         try require(root.childNode(withName: "L", recursively: false)?.isHidden == false,
                     "Layout guide must retain fixed speaker balls")
@@ -310,7 +352,7 @@ import simd
 
         let player = PlaybackModel()
         try require(player.objectRenderer == .openJOC, "Default object engine must be OpenJOC")
-        try require(player.audioOutput == .admBWF, "Default audio output must follow ADM BWF")
+        try require(player.audioOutput == .speakerLayout, "Default audio output must follow the speaker layout")
         player.setChannel(0, soloMode: false, enabled: true)
         try require(player.audioOutput == .speakerLayout, "Speaker mute must select speaker-layout output")
         player.audioOutput = .admBWF

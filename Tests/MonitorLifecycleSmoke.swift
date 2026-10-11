@@ -31,6 +31,12 @@ private struct MonitorFixture: View {
     }
 
     @MainActor static func run() async throws {
+        let square = CGSize(width: 24, height: 24)
+        precondition(ADMObjectXYView.point(x: 0, y: 0, in: square) == CGPoint(x: 12, y: 12))
+        precondition(ADMObjectXYView.point(x: -1, y: 1, in: square) == CGPoint(x: 3, y: 3))
+        precondition(ADMObjectXYView.point(x: 1, y: -1, in: square) == CGPoint(x: 21, y: 21))
+        precondition(ADMObjectXYView.point(x: 3, y: -3, in: square) == CGPoint(x: 21, y: 21))
+        print("PASS XY projections: centered origin, X right, front up, bounded marker")
         let state = MonitorVisibility()
         let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 800, height: 470),
                               styleMask: [.titled], backing: .buffered, defer: false)
