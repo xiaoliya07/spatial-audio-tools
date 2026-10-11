@@ -171,7 +171,7 @@ struct PlaybackView: View {
         VStack(spacing: 4) {
             Text("dBFS").font(.caption2).frame(height: 10)
             GeometryReader { geometry in
-                ForEach([0, -5, -10, -15, -20, -30, -40, -50, -60], id: \.self) { db in
+                ForEach([0, -6, -20, -40, -60], id: \.self) { db in
                     Text("\(db)").font(.caption2.monospacedDigit())
                         .frame(width: geometry.size.width, alignment: .trailing)
                         .position(x: geometry.size.width / 2,

@@ -113,8 +113,14 @@ struct PlaybackTransportView: View {
                         }
                         Spacer(minLength: 0)
                         if player.seeking || player.isDecoding {
-                            ProgressView().controlSize(.small)
-                                .accessibilityLabel("正在解码")
+                            HStack(spacing: 5) {
+                                ProgressView().controlSize(.small)
+                                Text("解码中 \(Int((player.decodeProgress * 100).rounded(.down)))%")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            .fixedSize()
+                            .accessibilityLabel("解码中 \(Int(player.decodeProgress * 100))%")
                         }
                     }
                     .help(player.status)

@@ -64,7 +64,8 @@ struct ContentView: View {
             }
             .frame(height: PlaybackTransportView.height)
         }
-        .padding(.vertical, 20)
+        .padding(.top, 6)
+        .padding(.bottom, 20)
         .padding(.horizontal, 24)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
             player.stop()

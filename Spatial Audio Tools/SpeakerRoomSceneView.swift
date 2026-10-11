@@ -466,9 +466,11 @@ final class SpeakerRoomSceneCanvas: SCNView {
 
     private func buildRoom(in scene: SCNScene) {
         let wallMaterial = roomMaterial(columns: 4, height: roomHeight, showGrid: false)
+        wallMaterial.writesToDepthBuffer = false
         // Cull the near exterior wall to keep the interior and its floor grid visible.
         wallMaterial.cullMode = .front
         let floorMaterial = roomMaterial(columns: 4, height: 4, showGrid: true)
+        floorMaterial.writesToDepthBuffer = false
         // Render the floor as a solid top surface. Back-face culling prevents it
         // from covering the head when the camera is below the floor plane.
         floorMaterial.isDoubleSided = false
@@ -509,6 +511,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         // stays translucent so the floor remains visible from the overhead view.
         // Opposite cull modes select one side each, avoiding overlapping coplanar fills.
         let ceilingMaterial = roomMaterial(columns: 4, height: 4, showGrid: false)
+        ceilingMaterial.writesToDepthBuffer = false
         ceilingMaterial.cullMode = .front
         let ceiling = plane(width: 4, height: 4, material: ceilingMaterial)
         ceiling.name = "roomCeiling"
@@ -524,6 +527,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         scene.rootNode.addChildNode(ceiling)
         let edgeMaterial = SCNMaterial()
         edgeMaterial.lightingModel = .constant
+        edgeMaterial.writesToDepthBuffer = false
         configureAppearance(edgeMaterial,
                             light: Self.lightEdgeColor,
                             dark: Self.darkEdgeColor)
@@ -646,12 +650,11 @@ final class SpeakerRoomSceneCanvas: SCNView {
                                     dark: NSColor(calibratedRed: 0.12, green: 0.40, blue: 0.67, alpha: 1))
                 material.specular.contents = NSColor(calibratedWhite: 0.9, alpha: 1)
                 material.shininess = 65
-                // The room is a coordinate reference. Draw shaded, back-face
-                // culled spheres over its lines so foreground edges cannot
-                // cut an object's silhouette or pass through its center.
+                // Room references do not write depth; the opaque listener does.
+                // Keep real depth tests for head and sphere-to-sphere occlusion.
                 material.cullMode = .back
-                material.readsFromDepthBuffer = false
-                material.writesToDepthBuffer = false
+                material.readsFromDepthBuffer = true
+                material.writesToDepthBuffer = true
                 sphere.materials = [material]
                 let marker = SCNNode(geometry: sphere)
                 marker.name = "ADMObjectSphere"
@@ -667,10 +670,10 @@ final class SpeakerRoomSceneCanvas: SCNView {
             node.position = SCNVector3(min(1, max(-1, object.x)) * 2,
                                       min(1, max(0, object.z)) * roomHeight,
                                       -min(1, max(-1, object.y)) * 2)
-            // Keep the sphere exactly on its ADM coordinate, including at the
-            // room boundary. Its surface masks reference lines behind it.
+            // Preserve metadata coordinates on the parent. Only the visible
+            // mesh moves by the minimum clearance needed to avoid frame lines.
             if let marker = node.childNode(withName: "ADMObjectSphere", recursively: false) {
-                marker.simdPosition = .zero
+                marker.simdPosition = Self.clearanceCenter(node.simdPosition) - node.simdPosition
             }
         }
         SCNTransaction.commit()
@@ -679,6 +682,36 @@ final class SpeakerRoomSceneCanvas: SCNView {
     }
 
     private static let objectRadius = 0.088
+
+    private static let frameRadius: Float = 0.009
+    private static let frameSegments: [(SIMD3<Float>, SIMD3<Float>)] = SpeakerRoomGeometry.segments.map {
+        (SIMD3(Float($0.start.x), Float($0.start.z), Float(-$0.start.y)),
+         SIMD3(Float($0.end.x), Float($0.end.z), Float(-$0.end.y)))
+    }
+
+    /// Closest point on each finite line, with an inward fallback at corners.
+    static func clearanceCenter(_ source: SIMD3<Float>) -> SIMD3<Float> {
+        let clearance = Float(objectRadius) + frameRadius + 0.0005
+        var center = source
+        center.y = min(Float(SpeakerRoomGeometry.height) - clearance, max(clearance, center.y))
+        for _ in 0..<2 {
+            for (a, b) in frameSegments {
+                let axis = b - a
+                let t = min(1, max(0, simd_dot(center - a, axis) / simd_length_squared(axis)))
+                let closest = a + axis * t
+                let delta = center - closest
+                let distance = simd_length(delta)
+                guard distance < clearance else { continue }
+                var direction = delta
+                if distance < 0.00001 {
+                    direction = SIMD3<Float>(0, Float(SpeakerRoomGeometry.height) / 2, 0) - closest
+                    direction -= axis * (simd_dot(direction, axis) / simd_length_squared(axis))
+                }
+                center += simd_normalize(direction) * (clearance - distance)
+            }
+        }
+        return center
+    }
 
     private func buildObjectLights(in scene: SCNScene) {
         let ambient = SCNNode()

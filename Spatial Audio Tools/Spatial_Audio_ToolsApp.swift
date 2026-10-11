@@ -9,8 +9,8 @@ import SwiftUI
 import AppKit
 
 private enum MainWindowLayout {
-    // The reference window is 2664 × 1772 pixels on a 2× Retina display.
-    static let size = NSSize(width: 1332, height: 886)
+    // The reference window is 2652 × 1902 pixels on a 2× Retina display.
+    static let size = NSSize(width: 1326, height: 951)
 }
 
 final class DecoderAppDelegate: NSObject, NSApplicationDelegate {

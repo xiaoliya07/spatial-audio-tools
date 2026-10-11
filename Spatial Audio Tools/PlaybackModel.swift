@@ -78,6 +78,7 @@ final class PlaybackModel: ObservableObject {
     private var source: AVAudioSourceNode?
     private var pcm: PlaybackPCM?
     private var timer: Timer?
+    private var preparationTimer: Timer?
     private var generation = UUID()
     private var sampleRate = 48_000.0
     private let resources: URL?
@@ -414,6 +415,7 @@ final class PlaybackModel: ObservableObject {
         pcm?.lock.lock(); pcm?.stopped = true; pcm?.lock.unlock()
         engine?.stop(); engine = nil; source = nil
         timer?.invalidate(); timer = nil; pcm = nil
+        preparationTimer?.invalidate(); preparationTimer = nil
         objectTimer?.invalidate(); objectTimer = nil
         objectSession = nil; objectPositions = []
         objectMonitor.frameProvider = nil
@@ -446,6 +448,7 @@ final class PlaybackModel: ObservableObject {
         pcm = state; playing = true
         objectPlaybackStart = start
         beginObjectVisualization(using: admSession)
+        beginPreparationProgress(session: session, adm: admSession, id: id)
         status = start > 0 ? "正在定位到 \(Int(start)) 秒…" : "正在解码…"
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             var reader: FileHandle?
@@ -551,6 +554,24 @@ final class PlaybackModel: ObservableObject {
         }
     }
 
+    private func beginPreparationProgress(session: PlaybackDecodeSession, adm: ADMVisualizationSession, id: UUID) {
+        let update: @MainActor @Sendable () -> Void = { [weak self] in
+            guard let self, self.generation == id, self.isDecoding, self.duration > 0 else { return }
+            let pcm = session.snapshot
+            let pcmSeconds = pcm.rate > 0 ? Double(pcm.frames) / pcm.rate : 0
+            let metadataSeconds = adm.snapshot(at: self.elapsed).processedUntil
+            // Parsing progress does not imply readiness: XML must still be
+            // committed and validated before the joint playback gate opens.
+            self.decodeProgress = min(0.99, max(0, min(pcmSeconds, metadataSeconds) / self.duration))
+        }
+        update()
+        let progressTimer = Timer(timeInterval: 0.1, repeats: true) { _ in
+            Task { @MainActor in update() }
+        }
+        preparationTimer = progressTimer
+        RunLoop.main.add(progressTimer, forMode: .common)
+    }
+
     private func startAudio(_ state: PlaybackPCM, session: PlaybackDecodeSession, rate: Double, id: UUID, start: Double) {
         guard generation == id else { return }
         startupTimings.merge(session.startupTimings) { _, latest in latest }
@@ -565,6 +586,7 @@ final class PlaybackModel: ObservableObject {
         seeking = false
         // 解码阶段在首个可播放 PCM 到达后结束；后续状态属于播放/缓冲。
         isDecoding = false
+        preparationTimer?.invalidate(); preparationTimer = nil
         status = paused ? "已暂停" : "播放中 · \(decoder.title)"
         let meterTimer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
             Task { @MainActor in

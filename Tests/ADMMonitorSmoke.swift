@@ -3,6 +3,7 @@ import AppKit
 import AVFoundation
 import SceneKit
 import SwiftUI
+import simd
 
 @main struct ADMMonitorSmoke {
     static func require(_ condition: @autoclosure () -> Bool, _ message: String) throws {
@@ -21,6 +22,21 @@ import SwiftUI
             catch { print("FAIL \(error)"); exit(1) }
         }
         NSApplication.shared.run()
+    }
+
+    static func changedPixels(_ a: NSImage, _ b: NSImage) -> Int {
+        let first = NSBitmapImageRep(data: a.tiffRepresentation!)!
+        let second = NSBitmapImageRep(data: b.tiffRepresentation!)!
+        var changed = 0
+        for y in 0..<first.pixelsHigh {
+            for x in 0..<first.pixelsWide {
+                let lhs = first.colorAt(x: x, y: y)!.usingColorSpace(.deviceRGB)!
+                let rhs = second.colorAt(x: x, y: y)!.usingColorSpace(.deviceRGB)!
+                if max(abs(lhs.redComponent - rhs.redComponent), abs(lhs.greenComponent - rhs.greenComponent),
+                       abs(lhs.blueComponent - rhs.blueComponent)) > 0.04 { changed += 1 }
+            }
+        }
+        return changed
     }
 
     @MainActor static func run() async throws {
@@ -73,11 +89,26 @@ import SwiftUI
         let sphere = marker.geometry as! SCNSphere
         try require(abs(sphere.radius - 0.088) < 0.00001 && sphere.segmentCount >= 32 && sphere.firstMaterial?.lightingModel == .blinn,
                     "Objects must use the revised 200% size and shaded 3D sphere meshes")
-        try require(sphere.firstMaterial?.readsFromDepthBuffer == false,
-                    "Room reference lines must not draw across the object surface")
+        try require(sphere.firstMaterial?.readsFromDepthBuffer == true && sphere.firstMaterial?.writesToDepthBuffer == true,
+                    "Object spheres must respect listener and other sphere depth")
         let center = object.simdPosition + marker.simdPosition
-        try require(center == object.simdPosition,
-                    "Visual spheres must touch boundaries at their exact ADM coordinates, without an inset gap")
+        try require(simd_length(center - object.simdPosition) < 0.16,
+                    "Boundary clearance must be minimal while retaining exact metadata on the parent")
+        for x: Float in [-2, -1.95, 0, 1.95, 2] {
+            for y: Float in [0, 0.02, 1.25, 2.48, 2.5] {
+                for z: Float in [-2, -1.95, 0, 1.95, 2] {
+                    let safe = SpeakerRoomSceneCanvas.clearanceCenter(SIMD3(x, y, z))
+                    for segment in SpeakerRoomGeometry.segments {
+                        let a = SIMD3<Float>(Float(segment.start.x), Float(segment.start.z), Float(-segment.start.y))
+                        let b = SIMD3<Float>(Float(segment.end.x), Float(segment.end.z), Float(-segment.end.y))
+                        let axis = b - a
+                        let t = min(1, max(0, simd_dot(safe - a, axis) / simd_length_squared(axis)))
+                        try require(simd_length(safe - a - axis * t) >= 0.0974,
+                                    "Sphere center must clear every finite frame/grid segment")
+                    }
+                }
+            }
+        }
         scene.updateSurfaceColor(for: .light)
         let lightSurface = (scene.scene!.background.contents as! NSColor).usingColorSpace(.deviceRGB)!
         try require(lightSurface.redComponent > 0.8, "Light surface must resolve independently of the system's current dark appearance")
@@ -118,6 +149,34 @@ import SwiftUI
         try require(frameObject.simdPosition == frozenFrame, "Display time must never advance object metadata independently")
         scene.objectFrameProvider = nil
         scene.updateObjects([])
+        // Compare real rendered pixels, not just material flags: an object
+        // behind the skull disappears, and becomes visible when the head hides.
+        scene.updateSpeakers(fullLayout, visible: false)
+        scene.updateSurfaceColor(for: .light)
+        scene.updateMonitorStyle(.logicPro)
+        scene.yaw = 0; scene.pitch = 0; scene.zoom = 1
+        scene.updateCamera()
+        let head = root.childNode(withName: "FBHead", recursively: false)!
+        let skull = head.convertPosition(SCNVector3(0, 0.65, 0), to: root)
+        let behind = ADMObjectPosition(id: "behind", name: "Behind", x: Double(skull.x) / 2,
+                                       y: 0.4, z: Double(skull.y) / SpeakerRoomGeometry.height)
+        let headBaseline = scene.snapshot()
+        scene.updateObjects([behind])
+        let headOccluded = scene.snapshot()
+        scene.updateObjects([])
+        head.isHidden = true
+        let openBaseline = scene.snapshot()
+        scene.updateObjects([behind])
+        let visible = scene.snapshot()
+        let occludedPixels = changedPixels(headBaseline, headOccluded)
+        let visiblePixels = changedPixels(openBaseline, visible)
+        print("Head occlusion pixels: hidden=\(occludedPixels), visible=\(visiblePixels)")
+        try require(occludedPixels < 10 && visiblePixels > 30,
+                    "The listener must occlude an actual rendered sphere")
+        head.isHidden = false
+        scene.updateObjects([])
+        scene.yaw = SpeakerMonitorViewpoint.angleYaw; scene.pitch = SpeakerMonitorViewpoint.anglePitch
+        scene.updateCamera()
         let host = SpeakerRoomSceneHost(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
         FileHandle.standardOutput.write(Data("START host lifecycle checks\n".utf8))
         host.setFrameSize(NSSize(width: 450, height: 360))
@@ -133,9 +192,19 @@ import SwiftUI
             defer { session.cancel() }
             let deadline = Date().addingTimeInterval(60)
             var snapshot = session.snapshot(at: 0.2)
+            var sawParsedProgress = false
+            var previousProgress = 0.0
             while !snapshot.finished, snapshot.error == nil, Date() < deadline {
                 try await Task.sleep(for: .milliseconds(50))
                 snapshot = session.snapshot(at: 0.2)
+                try require(snapshot.processedUntil >= previousProgress, "Actual parsed progress must not go backward")
+                previousProgress = snapshot.processedUntil
+                if !snapshot.finished && snapshot.processedUntil > 0 && snapshot.availableUntil == 0 {
+                    sawParsedProgress = true
+                }
+            }
+            if renderer == .openJOC {
+                try require(sawParsedProgress, "OpenJOC must report actual AU progress before XML publication")
             }
             try require(snapshot.error == nil, "\(renderer): \(snapshot.error ?? "")")
             print("\(renderer) finished=\(snapshot.finished) count=\(snapshot.objectCount) visible=\(snapshot.positions.count) until=\(snapshot.availableUntil)")
@@ -232,7 +301,7 @@ import SwiftUI
                     "Delay fixture must deliver PCM before ADM")
         try await Task.sleep(for: .milliseconds(200))
         try require(delayedPlayer.elapsed == 0 && delayedPlayer.isDecoding && delayedPlayer.outputLevels == [0, 0] &&
-                    !delayedPlayer.objectMonitor.isPlaying && delayedPlayer.startupTimings["engineReady"] == nil,
+                    !delayedPlayer.objectMonitor.isPlaying && delayedPlayer.startupTimings["engineReady"] == nil && delayedPlayer.decodeProgress == 0,
                     "Pending ADM must keep Core Audio silent and clocks frozen")
         while delayedPlayer.elapsed < 0.2, delayedPlayer.playing, Date() < delayedDeadline {
             try await Task.sleep(for: .milliseconds(50))
@@ -244,7 +313,7 @@ import SwiftUI
         delayedPlayer.select(input)
         delayedPlayer.clearPlaylist()
         try await Task.sleep(for: .milliseconds(300))
-        try require(!delayedPlayer.playing && delayedPlayer.startupTimings["engineReady"] == nil && delayedPlayer.objectPositions.isEmpty,
+        try require(!delayedPlayer.playing && delayedPlayer.startupTimings["engineReady"] == nil && delayedPlayer.objectPositions.isEmpty && delayedPlayer.decodeProgress == 0,
                     "Clearing a pending song must not resurrect audio from a stale preparation")
         print("PASS delayed real ADM: PCM ready first stays silent, synchronized start, pending cancellation")
 

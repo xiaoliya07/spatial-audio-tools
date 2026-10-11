@@ -22,6 +22,7 @@ final class ADMVisualizationSession: @unchecked Sendable {
     struct Snapshot {
         let positions: [ADMObjectPosition]
         let availableUntil: Double
+        let processedUntil: Double
         let finished: Bool
         let error: String?
         let objectCount: Int
@@ -38,6 +39,7 @@ final class ADMVisualizationSession: @unchecked Sendable {
     private var tracks: [ADMObjectTrack] = []
     private var trackIndices: [String: Int] = [:]
     private var availableUntil = 0.0
+    private var processedUntil = 0.0
 
     init(file: URL, renderer: ADMVisualizationEngine, resources: URL) {
         self.file = file; self.renderer = renderer; self.resources = resources
@@ -48,7 +50,7 @@ final class ADMVisualizationSession: @unchecked Sendable {
         lock.withLock {
             let ready = failure == nil && !cancelled && time <= availableUntil + 0.00002
             return Snapshot(positions: ready ? tracks.compactMap { $0.position(at: time) } : [],
-                            availableUntil: availableUntil, finished: finished, error: failure, objectCount: tracks.count)
+                            availableUntil: availableUntil, processedUntil: max(processedUntil, availableUntil), finished: finished, error: failure, objectCount: tracks.count)
         }
     }
 
@@ -93,7 +95,7 @@ final class ADMVisualizationSession: @unchecked Sendable {
                 task.arguments = ["-input", file.path, "-output", metadata.path, "-format", "ADM_BWF", "-metadata-only", "true"]
             } else {
                 task.executableURL = resources.appendingPathComponent("OpenJOC/openjoc")
-                task.arguments = ["export-adm", file.path, "-o", metadata.path, "--adm-policy", "strict", "--metadata-only", "--no-progress"]
+                task.arguments = ["export-adm", file.path, "-o", metadata.path, "--adm-policy", "strict", "--metadata-only", "--metadata-progress", "--no-progress"]
                 var environment = ProcessInfo.processInfo.environment
                 environment["PATH"] = resources.appendingPathComponent("OpenJOC").path + ":" + (environment["PATH"] ?? "/usr/bin:/bin")
                 task.environment = environment
@@ -104,7 +106,14 @@ final class ADMVisualizationSession: @unchecked Sendable {
             }
             if renderer == .cavern { try readCavern(metadata, task: task) }
             else {
-                while task.isRunning, !lock.withLock({ cancelled }) { Thread.sleep(forTimeInterval: 0.025) }
+                let progressReader = try FileHandle(forReadingFrom: logURL)
+                defer { try? progressReader.close() }
+                var pending = Data()
+                while task.isRunning, !lock.withLock({ cancelled }) {
+                    try readProgress(progressReader, pending: &pending)
+                    Thread.sleep(forTimeInterval: 0.025)
+                }
+                try readProgress(progressReader, pending: &pending)
                 task.waitUntilExit()
                 if !lock.withLock({ cancelled }), task.terminationStatus == 0 {
                     commit(try ADMObjectTimeline.read(xml: metadata))
@@ -126,6 +135,20 @@ final class ADMVisualizationSession: @unchecked Sendable {
             }
             if task.isRunning { task.waitUntilExit() }
         }
+    }
+
+    private func readProgress(_ reader: FileHandle, pending: inout Data) throws {
+        pending.append(try reader.read(upToCount: 65_536) ?? Data())
+        while let newline = pending.firstIndex(of: 10) {
+            let line = String(decoding: pending[..<newline], as: UTF8.self)
+            pending.removeSubrange(...newline)
+            if line.hasPrefix("metadata_seconds="),
+               let seconds = Double(line.dropFirst("metadata_seconds=".count)), seconds.isFinite, seconds >= 0 {
+                lock.withLock { processedUntil = max(processedUntil, seconds) }
+            }
+        }
+        // Unrelated diagnostic records must not create an unbounded buffer.
+        if pending.count > 4096 { pending.removeAll(keepingCapacity: true) }
     }
 
     private func readCavern(_ url: URL, task: Process) throws {
