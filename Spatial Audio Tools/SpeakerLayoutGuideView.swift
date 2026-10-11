@@ -8,6 +8,7 @@ struct SpeakerLayoutGuideView: View {
     @State private var speakers = SpeakerMonitorLayout()
     @State private var viewTransition: Task<Void, Never>?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -50,7 +51,7 @@ struct SpeakerLayoutGuideView: View {
 
             monitorFooter
         }
-        .background(Color(nsColor: SpeakerRoomSceneCanvas.surfaceColor))
+        .background(Color(nsColor: SpeakerRoomSceneCanvas.surfaceColor(for: colorScheme)))
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
@@ -78,12 +79,13 @@ struct SpeakerLayoutGuideView: View {
             .buttonStyle(.bordered)
         }
         .padding(12)
+        .foregroundStyle(.primary)
     }
 
     private var angleInformation: some View {
         Text("角度：水平 \(horizontalDegrees)° · 仰角 \(Int((pitch * 180 / .pi).rounded()))°")
             .font(.caption.monospacedDigit())
-            .foregroundStyle(.white.opacity(0.75))
+            .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityLabel("当前视角，水平 \(horizontalDegrees) 度，仰角 \(Int((pitch * 180 / .pi).rounded())) 度")
     }
@@ -92,7 +94,7 @@ struct SpeakerLayoutGuideView: View {
         HStack(spacing: 6) {
             Text("缩放 \(Int((zoom * 100).rounded()))%")
                 .font(.caption.monospacedDigit())
-                .foregroundStyle(.white.opacity(0.75))
+                .foregroundStyle(.secondary)
             Button { setZoom(zoom / 1.15) } label: {
                 Image(systemName: "minus.magnifyingglass")
             }

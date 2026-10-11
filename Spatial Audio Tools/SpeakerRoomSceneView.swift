@@ -5,6 +5,7 @@ import simd
 
 /// SwiftUI owns the orbit state; SceneKit owns projection, depth and rendering.
 struct SpeakerRoomSceneView: NSViewRepresentable {
+    @Environment(\.colorScheme) private var colorScheme
     let yaw: Double
     let pitch: Double
     let zoom: Double
@@ -14,10 +15,13 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
     var onInteractionBegan: () -> Void
 
     func makeNSView(context: Context) -> SpeakerRoomSceneCanvas {
-        SpeakerRoomSceneCanvas(frame: .zero)
+        let view = SpeakerRoomSceneCanvas(frame: .zero)
+        view.updateSurfaceColor(for: colorScheme)
+        return view
     }
 
     func updateNSView(_ view: SpeakerRoomSceneCanvas, context: Context) {
+        view.updateSurfaceColor(for: colorScheme)
         view.yaw = yaw
         view.pitch = pitch
         view.zoom = zoom
@@ -31,6 +35,23 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
 
 final class SpeakerRoomSceneCanvas: SCNView {
     static let surfaceColor = NSColor(calibratedRed: 0.09, green: 0.12, blue: 0.16, alpha: 1)
+    private static let lightSurfaceColor = NSColor(calibratedWhite: 0.92, alpha: 1)
+
+    static func surfaceColor(for colorScheme: ColorScheme) -> NSColor {
+        colorScheme == .light ? lightSurfaceColor : surfaceColor
+    }
+
+    func updateSurfaceColor(for colorScheme: ColorScheme) {
+        let color = Self.surfaceColor(for: colorScheme)
+        guard !backgroundColor.isEqual(color) else { return }
+        SCNTransaction.begin()
+        SCNTransaction.disableActions = true
+        scene?.background.contents = color
+        backgroundColor = color
+        layer?.backgroundColor = color.cgColor
+        SCNTransaction.commit()
+        needsDisplay = true
+    }
     var yaw = SpeakerMonitorViewpoint.angleYaw
     var pitch = SpeakerMonitorViewpoint.anglePitch {
         didSet { pitch = SpeakerMonitorViewpoint.boundedPitch(pitch) }
