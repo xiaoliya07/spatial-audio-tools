@@ -113,25 +113,20 @@ struct PlaybackView: View {
     private var surfaceWidth: CGFloat { max(740, CGFloat(player.names.count) * 38 + 176) }
 
     private var monitor: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        DisclosureGroup("电平表", isExpanded: $meterExpanded) {
             GeometryReader { viewport in
                 ScrollView(.horizontal, showsIndicators: false) {
-                    configurationBar.frame(width: surfaceWidth)
+                    VStack(spacing: 14) {
+                        configurationBar.frame(width: surfaceWidth)
+                        meterSurface
+                    }
                         .frame(minWidth: viewport.size.width)
                 }
             }
-            .frame(height: 32)
-            DisclosureGroup("电平表", isExpanded: $meterExpanded) {
-                GeometryReader { viewport in
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        meterSurface
-                            .frame(minWidth: viewport.size.width)
-                    }
-                }
-                .frame(height: meterHeight + 154)
-            }
-            .font(.callout.weight(.medium))
+            .frame(height: meterHeight + 200)
+            .padding(.top, 8)
         }
+        .font(.callout.weight(.medium))
     }
 
     private var meterSurface: some View {
