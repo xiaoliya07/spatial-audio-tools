@@ -35,7 +35,14 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
 
 final class SpeakerRoomSceneCanvas: SCNView {
     static let surfaceColor = NSColor(calibratedRed: 0.09, green: 0.12, blue: 0.16, alpha: 1)
-    private static let lightSurfaceColor = NSColor(calibratedWhite: 0.92, alpha: 1)
+    private static let lightSurfaceColor = NSColor(calibratedRed: 0.94, green: 0.95, blue: 0.96, alpha: 1)
+    private var displayedColorScheme = ColorScheme.dark
+    private struct MaterialAppearance {
+        let material: SCNMaterial
+        let light: Any
+        let dark: Any
+    }
+    private var materialAppearances: [MaterialAppearance] = []
 
     static func surfaceColor(for colorScheme: ColorScheme) -> NSColor {
         colorScheme == .light ? lightSurfaceColor : surfaceColor
@@ -43,14 +50,24 @@ final class SpeakerRoomSceneCanvas: SCNView {
 
     func updateSurfaceColor(for colorScheme: ColorScheme) {
         let color = Self.surfaceColor(for: colorScheme)
-        guard !backgroundColor.isEqual(color) else { return }
+        guard displayedColorScheme != colorScheme else { return }
+        displayedColorScheme = colorScheme
         SCNTransaction.begin()
         SCNTransaction.disableActions = true
         scene?.background.contents = color
         backgroundColor = color
         layer?.backgroundColor = color.cgColor
+        for appearance in materialAppearances {
+            appearance.material.diffuse.contents = colorScheme == .light ? appearance.light : appearance.dark
+        }
         SCNTransaction.commit()
+        SCNTransaction.flush()
         needsDisplay = true
+    }
+
+    private func configureAppearance(_ material: SCNMaterial, light: Any, dark: Any) {
+        materialAppearances.append(.init(material: material, light: light, dark: dark))
+        material.diffuse.contents = dark
     }
     var yaw = SpeakerMonitorViewpoint.angleYaw
     var pitch = SpeakerMonitorViewpoint.anglePitch {
@@ -66,6 +83,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
     private var speakerNodes: [String: SCNNode] = [:]
     private var displayedSpeakers: SpeakerMonitorLayout?
     private var lastCameraInput: CameraInput?
+    private var resizeCameraUpdateScheduled = false
 
     private struct CameraInput: Equatable {
         let size: CGSize
@@ -145,12 +163,12 @@ final class SpeakerRoomSceneCanvas: SCNView {
 
     override func layout() {
         super.layout()
-        updateCamera()
+        scheduleCameraUpdate()
     }
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
-        updateCamera()
+        scheduleCameraUpdate()
     }
 
     override func viewWillStartLiveResize() {
@@ -164,6 +182,17 @@ final class SpeakerRoomSceneCanvas: SCNView {
         updateCamera()
         rendersContinuously = false
         needsDisplay = true
+    }
+
+    private func scheduleCameraUpdate() {
+        guard !resizeCameraUpdateScheduled else { return }
+        resizeCameraUpdateScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.resizeCameraUpdateScheduled = false
+            guard !self.inLiveResize else { return }
+            self.updateCamera()
+        }
     }
 
     func updateCamera() {
@@ -185,9 +214,8 @@ final class SpeakerRoomSceneCanvas: SCNView {
                                        distance * cos(cameraYaw) * cos(pitch))
         cameraNode.look(at: target, up: SCNVector3(0, 1, 0), localFront: SCNVector3(0, 0, -1))
         SCNTransaction.commit()
-        // Commit the fitted camera before presenting a frame at the new size.
-        SCNTransaction.flush()
-        needsDisplay = true
+        // SceneKit presents the completed transaction on its next render pass.
+        if !inLiveResize { needsDisplay = true }
     }
 
     private func buildRoom(in scene: SCNScene) {
@@ -229,7 +257,9 @@ final class SpeakerRoomSceneCanvas: SCNView {
         scene.rootNode.addChildNode(ceiling)
         let edgeMaterial = SCNMaterial()
         edgeMaterial.lightingModel = .constant
-        edgeMaterial.diffuse.contents = NSColor(calibratedRed: 0.32, green: 0.43, blue: 0.55, alpha: 1)
+        configureAppearance(edgeMaterial,
+                            light: NSColor(calibratedRed: 0.48, green: 0.56, blue: 0.63, alpha: 1),
+                            dark: NSColor(calibratedRed: 0.32, green: 0.43, blue: 0.55, alpha: 1))
         for height in [0.0, roomHeight] {
             for index in SpeakerRoomGeometry.corners.indices {
                 let a = SpeakerRoomGeometry.corners[index]
@@ -257,7 +287,9 @@ final class SpeakerRoomSceneCanvas: SCNView {
                                                                  primitiveType: .triangles)])
         let material = SCNMaterial()
         material.lightingModel = .constant
-        material.diffuse.contents = NSColor(calibratedRed: 0.75, green: 0.88, blue: 1, alpha: 1)
+        configureAppearance(material,
+                            light: NSColor(calibratedRed: 0.31, green: 0.44, blue: 0.55, alpha: 1),
+                            dark: NSColor(calibratedRed: 0.75, green: 0.88, blue: 1, alpha: 1))
         material.isDoubleSided = true
         material.readsFromDepthBuffer = false
         material.writesToDepthBuffer = false
@@ -294,7 +326,9 @@ final class SpeakerRoomSceneCanvas: SCNView {
             sphere.segmentCount = 16
             let material = SCNMaterial()
             material.lightingModel = .constant
-            material.diffuse.contents = NSColor(calibratedRed: 0.55, green: 0.80, blue: 1, alpha: 1)
+            configureAppearance(material,
+                                light: NSColor(calibratedRed: 0.30, green: 0.34, blue: 0.38, alpha: 1),
+                                dark: NSColor(calibratedRed: 0.55, green: 0.80, blue: 1, alpha: 1))
             // Boundary markers must stay visible at their exact positions on walls and floor.
             material.readsFromDepthBuffer = false
             material.writesToDepthBuffer = false
@@ -306,7 +340,9 @@ final class SpeakerRoomSceneCanvas: SCNView {
             let label = SCNPlane(width: 0.48, height: 0.24)
             let labelMaterial = SCNMaterial()
             labelMaterial.lightingModel = .constant
-            labelMaterial.diffuse.contents = speakerLabel(speaker.name)
+            configureAppearance(labelMaterial,
+                                light: speakerLabel(speaker.name, color: NSColor(calibratedWhite: 0.14, alpha: 1)),
+                                dark: speakerLabel(speaker.name, color: .white))
             labelMaterial.isDoubleSided = true
             labelMaterial.readsFromDepthBuffer = false
             labelMaterial.writesToDepthBuffer = false
@@ -321,13 +357,13 @@ final class SpeakerRoomSceneCanvas: SCNView {
         }
     }
 
-    private func speakerLabel(_ name: String) -> NSImage {
+    private func speakerLabel(_ name: String, color: NSColor) -> NSImage {
         let size = NSSize(width: 96, height: 48)
         let image = NSImage(size: size)
         image.lockFocus()
         let attributes: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 26, weight: .semibold),
-            .foregroundColor: NSColor.white
+            .foregroundColor: color
         ]
         let text = name as NSString
         let textSize = text.size(withAttributes: attributes)
@@ -344,12 +380,28 @@ final class SpeakerRoomSceneCanvas: SCNView {
     }
 
     private func roomMaterial(columns: Int, height: Double, showGrid: Bool) -> SCNMaterial {
+        let material = SCNMaterial()
+        material.lightingModel = .constant
+        configureAppearance(material,
+                            light: roomTexture(columns: columns, height: height, showGrid: showGrid, isLight: true),
+                            dark: roomTexture(columns: columns, height: height, showGrid: showGrid, isLight: false))
+        material.diffuse.mipFilter = .linear
+        return material
+    }
+
+    private func roomTexture(columns: Int, height: Double, showGrid: Bool, isLight: Bool) -> NSImage {
         let size = NSSize(width: Double(columns) * 64, height: height * 64)
         let image = NSImage(size: size)
         image.lockFocus()
-        NSColor(calibratedRed: 0.14, green: 0.21, blue: 0.29, alpha: 1).setFill()
+        let baseColor = isLight
+            ? NSColor(calibratedRed: 0.82, green: 0.86, blue: 0.89, alpha: 1)
+            : NSColor(calibratedRed: 0.14, green: 0.21, blue: 0.29, alpha: 1)
+        let gridColor = isLight
+            ? NSColor(calibratedRed: 0.65, green: 0.71, blue: 0.76, alpha: 1)
+            : NSColor(calibratedRed: 0.29, green: 0.39, blue: 0.49, alpha: 1)
+        baseColor.setFill()
         NSRect(origin: .zero, size: size).fill()
-        NSColor(calibratedRed: 0.29, green: 0.39, blue: 0.49, alpha: 1).setStroke()
+        gridColor.setStroke()
         let grid = NSBezierPath()
         grid.lineWidth = 0.7
         for column in 0...columns {
@@ -364,11 +416,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         grid.line(to: NSPoint(x: size.width, y: size.height))
         if showGrid { grid.stroke() }
         image.unlockFocus()
-        let material = SCNMaterial()
-        material.lightingModel = .constant
-        material.diffuse.contents = image
-        material.diffuse.mipFilter = .linear
-        return material
+        return image
     }
 
     private func addEdge(from start: SIMD3<Float>, to end: SIMD3<Float>, material: SCNMaterial, in scene: SCNScene) {
