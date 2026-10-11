@@ -5,6 +5,8 @@ import Combine
 final class ADMMonitorState: ObservableObject {
     @Published var positions: [ADMObjectPosition] = []
     @Published var status = "添加音频后显示 ADM 对象运动"
+    @Published var frameProvider: (() -> [ADMObjectPosition])?
+    @Published var isPlaying = false
 }
 
 enum ADMVisualizationEngine: String, CaseIterable, Identifiable, Sendable {

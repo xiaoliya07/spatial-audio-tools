@@ -29,4 +29,4 @@ xcrun swiftc -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
   "$PROJECT_ROOT/Spatial Audio Tools/SpeakerRoomGeometry.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/SpeakerRoomSceneView.swift" \
   "$PROJECT_ROOT/Tests/ADMMonitorSmoke.swift" -o "$TEST_BUNDLE/Contents/MacOS/ADMMonitorSmoke"
-"$TEST_BUNDLE/Contents/MacOS/ADMMonitorSmoke" "$SOURCE" "$TEST_BUNDLE/Contents/Resources" "$TEST_DIR/no-objects.wav"
+"$TEST_BUNDLE/Contents/MacOS/ADMMonitorSmoke" "$SOURCE" "$TEST_BUNDLE/Contents/Resources" "$TEST_DIR/no-objects.wav" "${SPATIAL_MONITOR_SNAPSHOT_DIR:-$TEST_DIR/rendered}"

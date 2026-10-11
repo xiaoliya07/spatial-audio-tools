@@ -31,12 +31,16 @@ final class PlaybackModel: ObservableObject {
     @Published var layout = RenderLayout.supported.first { $0.name == "9.1.6" }! {
         didSet { if layout != oldValue { cancelDecodedSessions() } }
     }
-    @Published var playing = false
-    @Published var paused = false
+    @Published var playing = false {
+        didSet { objectMonitor.isPlaying = playing && !paused }
+    }
+    @Published var paused = false {
+        didSet { objectMonitor.isPlaying = playing && !paused }
+    }
     @Published var status = "导入歌曲，选择声床布局后播放。"
     @Published var decodeProgress = 0.0
     @Published var isDecoding = false
-    @Published var objectRenderer: ADMVisualizationEngine = .cavern {
+    @Published var objectRenderer: ADMVisualizationEngine = .openJOC {
         didSet {
             guard objectRenderer != oldValue else { return }
             cancelObjectSessions()
@@ -56,6 +60,7 @@ final class PlaybackModel: ObservableObject {
     private var objectSessions: [ADMVisualizationSession] = []
     private var objectSession: ADMVisualizationSession?
     private var objectTimer: Timer?
+    private var objectPlaybackStart = 0.0
     @Published var levels: [Float] = []
     @Published var muted: Set<Int> = []
     @Published var solo: Set<Int> = []
@@ -336,6 +341,11 @@ final class PlaybackModel: ObservableObject {
         objectPositions = []
         objectStatus = "正在解析 ADM 对象…"
         objectSession = objectSession(for: url)
+        objectMonitor.frameProvider = { [weak self] in
+            guard let self, let session = self.objectSession, let pcm = self.pcm else { return [] }
+            let frames = pcm.lock.withLock { pcm.frames }
+            return session.snapshot(at: self.objectPlaybackStart + Double(frames) / self.sampleRate).positions
+        }
         refreshObjects(at: elapsed)
     }
 
@@ -355,6 +365,7 @@ final class PlaybackModel: ObservableObject {
     func cancelObjectSessions() {
         objectSessions.forEach { $0.cancel() }
         objectSessions = []; objectSession = nil; objectPositions = []
+        objectMonitor.frameProvider = nil
         objectStatus = "添加音频后显示 ADM 对象运动"
     }
 
@@ -395,6 +406,7 @@ final class PlaybackModel: ObservableObject {
         timer?.invalidate(); timer = nil; pcm = nil
         objectTimer?.invalidate(); objectTimer = nil
         objectSession = nil; objectPositions = []
+        objectMonitor.frameProvider = nil
         objectStatus = "添加音频后显示 ADM 对象运动"
         seeking = false; outputLevels = [0, 0]
         decodeProgress = 0
@@ -420,6 +432,7 @@ final class PlaybackModel: ObservableObject {
         state.outputMuted = outputMuted; state.outputSolo = outputSolo
         state.paused = initiallyPaused
         pcm = state; playing = true
+        objectPlaybackStart = start
         beginObjectVisualization(for: file)
         status = start > 0 ? "正在定位到 \(Int(start)) 秒…" : "正在解码…"
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -542,7 +555,9 @@ final class PlaybackModel: ObservableObject {
         RunLoop.main.add(meterTimer, forMode: .common)
         // Never advance objects on wall-clock time. Pauses and PCM starvation
         // freeze this sample counter; seeking supplies a new sample origin.
-        let visualizationTimer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+        // Observable snapshots serve transport state and tests. The visible
+        // scene independently samples this same PCM clock on each display frame.
+        let visualizationTimer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.generation == id else { return }
                 let frames = state.lock.withLock { state.frames }

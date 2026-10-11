@@ -1,20 +1,29 @@
 import SwiftUI
+import QuartzCore
 
 struct SpeakerObjectMonitorView: View {
     private enum ViewPreset {
         case angle, rear, left, right, overhead, custom
+    }
+    private struct ViewTransition {
+        let start: SpeakerMonitorViewpoint.Orbit
+        let target: SpeakerMonitorViewpoint.Orbit
+        let started: TimeInterval
+        let duration: TimeInterval
     }
 
     let speakers: SpeakerMonitorLayout
     var highlightedSpeaker: String? = nil
     var showsSpeakers = true
     var objects: [ADMObjectPosition] = []
+    var objectFrameProvider: (() -> [ADMObjectPosition])?
+    var objectsAnimating = false
     var zoomEnabled = true
     var verticalControls = false
     @State private var yaw = SpeakerMonitorViewpoint.angleYaw
     @State private var pitch = SpeakerMonitorViewpoint.anglePitch
     @State private var zoom = 1.0
-    @State private var viewTransition: Task<Void, Never>?
+    @State private var viewTransition: ViewTransition?
     @State private var customOrbit = SpeakerMonitorViewpoint.Orbit(yaw: SpeakerMonitorViewpoint.angleYaw,
                                                                     pitch: SpeakerMonitorViewpoint.anglePitch,
                                                                     zoom: 1)
@@ -41,13 +50,24 @@ struct SpeakerObjectMonitorView: View {
         }
         .background(Color(nsColor: SpeakerRoomSceneCanvas.surfaceColor(for: colorScheme)),
                     in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(alignment: .top) {
+            HStack(alignment: .top) {
+                angleInformation
+                Spacer(minLength: 0)
+                zoomInformation
+            }
+            .padding(.horizontal, verticalControls ? 10 : 14)
+            .padding(.top, 12)
+            .allowsHitTesting(false)
+        }
     }
 
     private var sceneViewport: some View {
-        ZStack(alignment: .top) {
-            SpeakerRoomSceneView(yaw: yaw, pitch: pitch, zoom: zoom, speakers: speakers,
+        SpeakerRoomSceneView(yaw: yaw, pitch: pitch, zoom: zoom, speakers: speakers,
                                  highlightedSpeaker: highlightedSpeaker, showsSpeakers: showsSpeakers,
                                  objects: objects, roundsBottomCorners: verticalControls,
+                                 objectFrameProvider: objectFrameProvider, objectsAnimating: objectsAnimating,
+                                 onAnimationFrame: animationFrame,
                                  onRotate: { dx, dy in rotate(dx: dx, dy: dy) },
                                  onZoom: zoomEnabled ? { factor in setZoom(zoom * factor) } : nil,
                                  onInteractionBegan: stopViewTransition)
@@ -59,16 +79,11 @@ struct SpeakerObjectMonitorView: View {
                 .onKeyPress(.downArrow) { rotate(dx: 0, dy: 16.7); return .handled }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            HStack(alignment: .top) {
-                angleInformation
-                Spacer(minLength: 0)
-                zoomInformation
-            }
-            .padding(.horizontal, 14)
-            .padding(.top, 12)
-            .allowsHitTesting(false)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var animationFrame: ((TimeInterval) -> Void)? {
+        guard viewTransition != nil else { return nil }
+        return { timestamp in advanceViewTransition(at: timestamp) }
     }
 
     private var verticalPositionButtons: some View {
@@ -156,7 +171,6 @@ struct SpeakerObjectMonitorView: View {
     }
 
     private func stopViewTransition() {
-        viewTransition?.cancel()
         viewTransition = nil
     }
 
@@ -209,21 +223,15 @@ struct SpeakerObjectMonitorView: View {
         let yawDelta = atan2(sin(targetYaw - yaw), cos(targetYaw - yaw))
         let distance = hypot(yawDelta, target.pitch - pitch)
         let duration = min(0.65, 0.32 + distance / .pi * 0.33)
-        // Updating orbit state each frame uses the same spherical path as manual dragging.
-        // A replacement transition starts from the most recently displayed frame.
-        viewTransition = Task { @MainActor in
-            let started = ProcessInfo.processInfo.systemUptime
-            while !Task.isCancelled {
-                let progress = min(1, (ProcessInfo.processInfo.systemUptime - started) / duration)
-                apply(SpeakerMonitorViewpoint.interpolate(from: start, to: target, progress: progress))
-                if progress >= 1 {
-                    viewTransition = nil
-                    return
-                }
-                do { try await Task.sleep(for: .milliseconds(16)) }
-                catch { return }
-            }
-        }
+        viewTransition = ViewTransition(start: start, target: target,
+                                        started: CACurrentMediaTime(), duration: duration)
+    }
+
+    private func advanceViewTransition(at timestamp: TimeInterval) {
+        guard let transition = viewTransition else { return }
+        let progress = min(1, max(0, (timestamp - transition.started) / transition.duration))
+        apply(SpeakerMonitorViewpoint.interpolate(from: transition.start, to: transition.target, progress: progress))
+        if progress >= 1 { viewTransition = nil }
     }
 
 }

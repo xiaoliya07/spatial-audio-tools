@@ -2,6 +2,7 @@ import AppKit
 import SceneKit
 import SwiftUI
 import simd
+import QuartzCore
 
 /// SwiftUI owns the orbit state; SceneKit owns projection, depth and rendering.
 struct SpeakerRoomSceneView: NSViewRepresentable {
@@ -14,6 +15,9 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
     var showsSpeakers = true
     var objects: [ADMObjectPosition] = []
     var roundsBottomCorners = false
+    var objectFrameProvider: (() -> [ADMObjectPosition])?
+    var objectsAnimating = false
+    var onAnimationFrame: ((TimeInterval) -> Void)?
     var onRotate: (Double, Double) -> Void
     var onZoom: ((Double) -> Void)?
     var onInteractionBegan: () -> Void
@@ -37,9 +41,31 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
         view.onRotate = onRotate
         view.onZoom = onZoom
         view.onInteractionBegan = onInteractionBegan
+        view.objectFrameProvider = objectFrameProvider
+        view.objectsAnimating = objectsAnimating
+        view.onAnimationFrame = onAnimationFrame
         view.updateSpeakers(speakers, visible: showsSpeakers)
-        view.updateObjects(objects)
+        view.updateObjects(objectFrameProvider?() ?? objects)
         view.updateCamera()
+        view.updateDisplayLink()
+    }
+
+    static func dismantleNSView(_ host: SpeakerRoomSceneHost, coordinator: ()) {
+        host.canvas.stopDisplayLink()
+    }
+}
+
+/// CADisplayLink retains its target. Keep the view weak so removing a monitor
+/// cannot leave its scene, playback provider or display link alive.
+@MainActor
+private final class MonitorDisplayLinkTarget: NSObject {
+    weak var canvas: SpeakerRoomSceneCanvas?
+
+    init(canvas: SpeakerRoomSceneCanvas) { self.canvas = canvas }
+
+    @objc func tick(_ link: CADisplayLink) {
+        guard let canvas else { link.invalidate(); return }
+        canvas.displayFrame(at: link.targetTimestamp)
     }
 }
 
@@ -187,9 +213,16 @@ final class SpeakerRoomSceneCanvas: SCNView {
     var onRotate: ((Double, Double) -> Void)?
     var onZoom: ((Double) -> Void)?
     var onInteractionBegan: (() -> Void)?
+    var objectFrameProvider: (() -> [ADMObjectPosition])?
+    var objectsAnimating = false
+    var onAnimationFrame: ((TimeInterval) -> Void)?
+    private var frameLink: CADisplayLink?
+    private lazy var frameTarget = MonitorDisplayLinkTarget(canvas: self)
     private var dragPosition: NSPoint?
     var highlightedSpeaker: String? = nil {
-        didSet { updateSpeakerHighlight() }
+        didSet {
+            if highlightedSpeaker != oldValue { updateSpeakerHighlight() }
+        }
     }
     private let cameraNode = SCNNode()
     private let roomHeight = SpeakerRoomGeometry.height
@@ -230,6 +263,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         allowsCameraControl = false
         buildRoom(in: scene)
         buildHead(in: scene)
+        buildObjectLights(in: scene)
         buildSpeakers(in: scene)
         setAccessibilityLabel("3D 对象监视器，可拖动旋转和缩放")
     }
@@ -239,6 +273,33 @@ final class SpeakerRoomSceneCanvas: SCNView {
     override var isOpaque: Bool { true }
 
     override var acceptsFirstResponder: Bool { true }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateDisplayLink()
+    }
+
+    func updateDisplayLink() {
+        let needed = (objectsAnimating && objectFrameProvider != nil) || onAnimationFrame != nil
+        guard window != nil, needed else { stopDisplayLink(); return }
+        guard frameLink == nil else { return }
+        let rate = Float(min(120, max(60, window?.screen?.maximumFramesPerSecond ?? 60)))
+        preferredFramesPerSecond = Int(rate)
+        let link = displayLink(target: frameTarget, selector: #selector(MonitorDisplayLinkTarget.tick(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: rate, preferred: rate)
+        link.add(to: .main, forMode: .common)
+        frameLink = link
+    }
+
+    func stopDisplayLink() {
+        frameLink?.invalidate()
+        frameLink = nil
+    }
+
+    func displayFrame(at timestamp: TimeInterval) {
+        onAnimationFrame?(timestamp)
+        if let objectFrameProvider { updateObjects(objectFrameProvider()) }
+    }
 
     override func mouseDown(with event: NSEvent) {
         onInteractionBegan?()
@@ -507,15 +568,26 @@ final class SpeakerRoomSceneCanvas: SCNView {
             let node: SCNNode
             if let existing = objectNodes[object.id] { node = existing }
             else {
-                let sphere = SCNSphere(radius: 0.065)
-                sphere.segmentCount = 16
+                let sphere = SCNSphere(radius: Self.objectRadius)
+                sphere.segmentCount = 32
                 let material = SCNMaterial()
-                material.lightingModel = .constant
+                material.lightingModel = .blinn
                 material.diffuse.contents = NSColor(calibratedRed: 0.25, green: 0.66, blue: 0.92, alpha: 1)
+                material.specular.contents = NSColor(calibratedWhite: 0.9, alpha: 1)
+                material.shininess = 65
+                // The room is a coordinate reference. Draw shaded, back-face
+                // culled spheres over its lines so foreground edges cannot
+                // cut an object's silhouette or pass through its center.
+                material.cullMode = .back
                 material.readsFromDepthBuffer = false
                 material.writesToDepthBuffer = false
                 sphere.materials = [material]
-                node = SCNNode(geometry: sphere)
+                let marker = SCNNode(geometry: sphere)
+                marker.name = "ADMObjectSphere"
+                marker.categoryBitMask = 4
+                marker.renderingOrder = 100
+                node = SCNNode()
+                node.addChildNode(marker)
                 node.name = object.name
                 node.renderingOrder = 100
                 scene?.rootNode.addChildNode(node)
@@ -524,10 +596,47 @@ final class SpeakerRoomSceneCanvas: SCNView {
             node.position = SCNVector3(min(1, max(-1, object.x)) * 2,
                                       min(1, max(0, object.z)) * roomHeight,
                                       -min(1, max(-1, object.y)) * 2)
+            // Keep the data node at its exact ADM coordinate. Only the visual
+            // sphere is inset from walls/floor so the frame cannot bisect it.
+            if let marker = node.childNode(withName: "ADMObjectSphere", recursively: false) {
+                let margin = Float(Self.objectRadius + 0.025)
+                let p = node.simdPosition
+                let inset = SIMD3<Float>(min(2 - margin, max(-2 + margin, p.x)),
+                                         min(Float(roomHeight) - margin, max(margin, p.y)),
+                                         min(2 - margin, max(-2 + margin, p.z)))
+                marker.simdPosition = inset - p
+            }
         }
         SCNTransaction.commit()
         if !showsSpeakers { setAccessibilityValue("\(objects.count) 个 ADM 对象，跟随 PCM 播放进度") }
         needsDisplay = true
+    }
+
+    private static let objectRadius = 0.11
+
+    private func buildObjectLights(in scene: SCNScene) {
+        let ambient = SCNNode()
+        ambient.light = SCNLight()
+        ambient.light?.type = .ambient
+        ambient.light?.intensity = 300
+        ambient.light?.categoryBitMask = 4
+        scene.rootNode.addChildNode(ambient)
+
+        let key = SCNNode()
+        key.light = SCNLight()
+        key.light?.type = .directional
+        key.light?.intensity = 850
+        key.light?.categoryBitMask = 4
+        key.eulerAngles = SCNVector3(-0.45, -0.6, 0)
+        cameraNode.addChildNode(key)
+
+        let fill = SCNNode()
+        fill.light = SCNLight()
+        fill.light?.type = .directional
+        fill.light?.intensity = 240
+        fill.light?.categoryBitMask = 4
+        fill.eulerAngles = SCNVector3(0.5, 0.9, 0)
+        cameraNode.addChildNode(fill)
     }
 
     private func buildSpeakers(in scene: SCNScene) {

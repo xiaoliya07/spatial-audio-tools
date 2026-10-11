@@ -2,6 +2,7 @@ import Foundation
 import AppKit
 import AVFoundation
 import SceneKit
+import SwiftUI
 
 @main struct ADMMonitorSmoke {
     static func require(_ condition: @autoclosure () -> Bool, _ message: String) throws {
@@ -62,6 +63,16 @@ import SceneKit
         scene.updateObjects([ADMObjectPosition(id: "coordinate", name: "Coordinate", x: -1, y: 1, z: 1)])
         let object = root.childNode(withName: "Coordinate", recursively: false)!
         try require(object.simdPosition == SIMD3<Float>(-2, 2.5, -2), "ADM axes must map to the defined monitor coordinates")
+        let marker = object.childNode(withName: "ADMObjectSphere", recursively: false)!
+        let sphere = marker.geometry as! SCNSphere
+        try require(sphere.radius > 0.1 && sphere.segmentCount >= 32 && sphere.firstMaterial?.lightingModel == .blinn,
+                    "Objects must be larger, shaded 3D sphere meshes")
+        try require(sphere.firstMaterial?.readsFromDepthBuffer == false,
+                    "Room reference lines must not draw across the object surface")
+        let center = object.simdPosition + marker.simdPosition
+        let radius = Float(sphere.radius)
+        try require(center.x - radius > -2 && center.y + radius < 2.5 && center.z - radius > -2,
+                    "Visual spheres must fit inside the room without changing metadata coordinates")
         scene.updateObjects([ADMObjectPosition(id: "coordinate", name: "Coordinate", x: 1, y: -1, z: 0)])
         try require(root.childNode(withName: "Coordinate", recursively: false) === object && object.simdPosition == SIMD3<Float>(2, 0, 2),
                     "Motion must reuse scene nodes and preserve handedness")
@@ -70,6 +81,18 @@ import SceneKit
         scene.updateSpeakers(fullLayout)
         try require(root.childNode(withName: "L", recursively: false)?.isHidden == false,
                     "Layout guide must retain fixed speaker balls")
+        var framePositions = [ADMObjectPosition(id: "frame", name: "Frame", x: 0, y: 0, z: 0.5)]
+        scene.objectFrameProvider = { framePositions }
+        scene.displayFrame(at: 0)
+        let frameObject = root.childNode(withName: "Frame", recursively: false)!
+        framePositions = [ADMObjectPosition(id: "frame", name: "Frame", x: 0.5, y: 0.5, z: 0.75)]
+        scene.displayFrame(at: 1)
+        try require(frameObject.simdPosition == SIMD3<Float>(1, 1.875, -1), "Each display frame must read the current PCM-clock provider")
+        let frozenFrame = frameObject.simdPosition
+        scene.displayFrame(at: 100)
+        try require(frameObject.simdPosition == frozenFrame, "Display time must never advance object metadata independently")
+        scene.objectFrameProvider = nil
+        scene.updateObjects([])
         print("PASS scene: separate object/speaker modes, coordinate axes, stable nodes, removal")
 
         for renderer in ADMVisualizationEngine.allCases {
@@ -88,6 +111,19 @@ import SceneKit
             let later = session.snapshot(at: min(4, snapshot.availableUntil - 0.1))
             try require(later.positions.count == 15 && later.positions != snapshot.positions,
                         "\(renderer): objects must follow file movement")
+            if arguments.count > 4 {
+                let directory = URL(fileURLWithPath: arguments[4], isDirectory: true)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                scene.updateSpeakers(fullLayout, visible: false)
+                scene.updateObjects(later.positions)
+                scene.updateCamera()
+                for (name, scheme) in [("light", ColorScheme.light), ("dark", .dark)] {
+                    scene.updateSurfaceColor(for: scheme)
+                    let bitmap = NSBitmapImageRep(data: scene.snapshot().tiffRepresentation!)!
+                    try bitmap.representation(using: .png, properties: [:])!.write(to:
+                        directory.appendingPathComponent("\(renderer.rawValue)-\(name).png"))
+                }
+            }
             let repeated = session.snapshot(at: 0.2)
             try require(repeated.positions == snapshot.positions, "\(renderer): metadata must not run on wall time")
             try require(session.snapshot(at: snapshot.availableUntil + 1).positions.isEmpty,
@@ -96,6 +132,7 @@ import SceneKit
         }
 
         let player = PlaybackModel()
+        try require(player.objectRenderer == .openJOC, "Default object engine must be OpenJOC")
         player.volume = 0
         player.files = [input]
         player.select(input)
@@ -110,16 +147,19 @@ import SceneKit
         let frozen = player.objectPositions, frozenTime = player.elapsed
         try await Task.sleep(for: .milliseconds(250))
         try require(player.objectPositions == frozen && player.elapsed == frozenTime, "Pause must freeze both PCM clock and objects")
+        try require(player.objectMonitor.frameProvider?() == frozen, "Visible frame provider must use the same paused PCM clock")
         player.seek(to: 1.5)
         try await Task.sleep(for: .milliseconds(300))
         try require(abs(player.elapsed - 1.5) < 0.1 && player.paused && !player.objectPositions.isEmpty,
                     "Paused seek must select matching ADM time")
-        player.objectRenderer = .openJOC
+        player.objectRenderer = .cavern
         while player.objectPositions.isEmpty, Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
         try require(player.paused && abs(player.elapsed - 1.5) < 0.1 && player.objectPositions.count == 15,
                     "Changing ADM engine must preserve PCM transport")
         player.clearPlaylist()
         try require(player.objectPositions.isEmpty && !player.playing, "Queue removal clears object scene and PCM")
+        try require(player.objectMonitor.frameProvider == nil && !player.objectMonitor.isPlaying,
+                    "Queue removal must release the native frame provider")
         print("PASS PCM playback + ADM monitor: independent audio, pause, seek, engine switch, queue clear")
 
         // A WAV is valid PCM but is rejected by OpenJOC's compressed ADM gate.

@@ -16,16 +16,11 @@ struct PlaybackObjectMonitorView: View {
                     .labelsHidden()
                     .frame(width: 115)
                     Spacer(minLength: 4)
-                    Text(state.status)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .help(state.status)
                 }
                 .controlSize(.small)
                 SpeakerObjectMonitorView(speakers: SpeakerMonitorLayout(), showsSpeakers: false,
-                                         objects: state.positions, zoomEnabled: false, verticalControls: true)
+                                         objectFrameProvider: state.frameProvider, objectsAnimating: state.isPlaying,
+                                         zoomEnabled: false, verticalControls: true)
                     .frame(height: 360)
             }
             .frame(width: viewport.size.width * 2 / 3, alignment: .leading)
