@@ -14,8 +14,8 @@ extension SpeakerMonitorLayout {
     var speakerDescriptions: [SpeakerDescription] {
         var names = Set(configuredSpeakers.map(\.name))
         if lfeCount == 1 { names.insert("LFE") }
-        return Self.speakerCatalog.enumerated().compactMap { index, speaker in
-            guard names.contains(speaker.abbreviation) else { return nil }
+        return Self.speakerCatalog.filter { names.contains($0.abbreviation) }
+            .enumerated().map { index, speaker in
             return SpeakerDescription(number: index + 1, abbreviation: speaker.abbreviation,
                                       englishName: speaker.englishName, chineseName: speaker.chineseName,
                                       isTop: speaker.isTop)
