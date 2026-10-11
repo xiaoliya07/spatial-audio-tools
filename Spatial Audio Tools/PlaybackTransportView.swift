@@ -94,15 +94,7 @@ struct PlaybackTransportView: View {
     private var trackProgress: some View {
         Group {
             Group {
-                if progressHovered || scrubbing {
-                    HStack {
-                        Text(time(scrubbing ? position : player.elapsed))
-                        Spacer()
-                        Text(player.duration > 0 ? "−" + time(max(0, player.duration - (scrubbing ? position : player.elapsed))) : "--:--")
-                    }
-                    .font(.system(size: 12, weight: .medium).monospacedDigit())
-                } else {
-                    HStack(spacing: 7) {
+                HStack(spacing: 7) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(player.file.map { player.title(for: $0) } ?? "未选择歌曲")
                                 .font(.system(size: 14, weight: .semibold))
@@ -114,6 +106,11 @@ struct PlaybackTransportView: View {
                                 .lineLimit(1)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
+                        if progressHovered || scrubbing {
+                            Text(time(scrubbing ? position : player.elapsed))
+                                .font(.system(size: 12, weight: .medium).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
                         Spacer(minLength: 0)
                         if player.seeking || player.isDecoding {
                             ProgressView().controlSize(.small)
@@ -121,7 +118,6 @@ struct PlaybackTransportView: View {
                         }
                     }
                     .help(player.status)
-                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -175,7 +171,7 @@ struct PlaybackTransportView: View {
         VStack(spacing: 14) {
             Text("\(volumePercent)%").monospacedDigit()
             Slider(value: Binding(get: { player.volume }, set: { player.volume = PlaybackSliderValues.snappedVolume($0) }),
-                   in: 0...4)
+                   in: 0...10)
                 .accessibilityLabel("音量百分比")
                 .accessibilityValue("\(volumePercent)%")
         }

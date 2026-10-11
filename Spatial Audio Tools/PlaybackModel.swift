@@ -10,9 +10,9 @@ final class PlaybackModel: ObservableObject {
     @Published private(set) var isImporting = false
     @Published var seeking = false
     @Published var outputLevels: [Float] = [0, 0]
-    @Published var volume = 2.0 {
+    @Published var volume = 5.0 {
         didSet {
-            let boundedVolume = volume.isFinite ? min(4, max(0, volume)) : 1
+            let boundedVolume = volume.isFinite ? min(10, max(0, volume)) : 5
             if volume != boundedVolume {
                 volume = boundedVolume
                 return
@@ -415,6 +415,12 @@ final class PlaybackModel: ObservableObject {
                 }
                 self.levels = peaks
                 self.outputLevels = outputs
+                if !self.playing || self.file == nil || frames == 0 {
+                    self.clearPeaks()
+                    self.clearAlarms()
+                    self.outputHeldPeaks = [0, 0]
+                    self.outputAlarms = []
+                }
                 self.outputHeldPeaks = outputHeld
                 self.outputAlarms = outputAlarms
                 let decoded = session.snapshot
