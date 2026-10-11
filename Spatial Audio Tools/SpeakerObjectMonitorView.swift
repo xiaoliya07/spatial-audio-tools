@@ -7,6 +7,8 @@ struct SpeakerObjectMonitorView: View {
 
     let speakers: SpeakerMonitorLayout
     var highlightedSpeaker: String? = nil
+    var showsSpeakers = true
+    var objects: [ADMObjectPosition] = []
     @State private var yaw = SpeakerMonitorViewpoint.angleYaw
     @State private var pitch = SpeakerMonitorViewpoint.anglePitch
     @State private var zoom = 1.0
@@ -25,7 +27,8 @@ struct SpeakerObjectMonitorView: View {
         VStack(spacing: 0) {
             ZStack(alignment: .top) {
                 SpeakerRoomSceneView(yaw: yaw, pitch: pitch, zoom: zoom, speakers: speakers,
-                                     highlightedSpeaker: highlightedSpeaker, onRotate: { dx, dy in
+                                     highlightedSpeaker: highlightedSpeaker, showsSpeakers: showsSpeakers,
+                                     objects: objects, onRotate: { dx, dy in
                     rotate(dx: dx, dy: dy)
                 }, onZoom: { factor in setZoom(zoom * factor) }, onInteractionBegan: stopViewTransition)
                     .contentShape(Rectangle())

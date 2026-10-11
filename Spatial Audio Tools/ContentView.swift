@@ -66,6 +66,7 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
             player.stop()
             player.cancelDecodedSessions()
+            player.cancelObjectSessions()
         }
         .onAppear {
             player.onFilesAdded = { urls in model.addInputURLs(urls) }

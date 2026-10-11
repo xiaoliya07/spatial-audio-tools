@@ -12,9 +12,7 @@ struct PlaybackView: View {
             VStack(alignment: .leading, spacing: 14) {
                 monitor
                 DisclosureGroup("3D 对象监视器", isExpanded: $objectMonitorExpanded) {
-                    SpeakerObjectMonitorView(speakers: monitorLayout)
-                        .frame(height: 460)
-                        .padding(.top, 8)
+                    PlaybackObjectMonitorView(state: player.objectMonitor, renderer: $player.objectRenderer)
                 }
                 .font(.callout.weight(.medium))
             }
@@ -34,12 +32,6 @@ struct PlaybackView: View {
     @State private var layoutHelpPresented = false
     @State private var meterExpanded = true
     @State private var objectMonitorExpanded = true
-
-    private var monitorLayout: SpeakerMonitorLayout {
-        let counts = player.layout.name.split(separator: ".").compactMap { Int($0) }
-        return SpeakerMonitorLayout(groundCount: counts[0], lfeCount: counts[1],
-                                    topCount: counts.count > 2 ? counts[2] : 0)
-    }
 
     private var configurationBar: some View {
         HStack(spacing: 10) {

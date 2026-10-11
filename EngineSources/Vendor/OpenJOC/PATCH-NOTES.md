@@ -3,7 +3,7 @@
 - Upstream project: https://github.com/chyinan/OpenJOC
 - Upstream release API version: 0.18.0
 - Source revision used for this binary: `52e68addec99b26321cd0c1bba87a2184085ede8` (OpenJOC master snapshot reviewed on 2026-10-07)
-- Binary SHA-256: `8438b6eefad0ab90752d95dbea85a891413ad6c4e42adb025231aa239dbbec14`
+- Binary SHA-256: `f786c156a2807999fd66c92bd9c8a5ea5c868b5348afd973265d37f9ee761dc1`
 
 This binary adds `E_AC_3_JOC_OBSERVED_ORDINARY_COMPAT_WARP0_PROFILE`. It is admitted only when all of the following hold:
 
@@ -17,3 +17,14 @@ This binary adds `E_AC_3_JOC_OBSERVED_ORDINARY_COMPAT_WARP0_PROFILE`. It is admi
   size; the bound remains in place to prevent unbounded allocations.
 
 The source diff is included as `warp0-profile.patch`. The profile is carrier-local. It does not claim recovery of authored Atmos object identity or the original ADM master. Unsupported profiles continue to fail in strict ADM export.
+
+The app's silent object monitor uses `export-adm INPUT -o OUTPUT.xml --adm-policy
+strict --metadata-only`. This opt-in mode reconstructs the identical ADM export
+plan with the same preflight and binding gate, then writes only AXML. It does
+not decode/write object PCM or change ordinary ADM BWF export. Programme metadata
+is scanned before publication; normal PCM playback proceeds independently.
+
+Rebuild from the pinned revision by applying `warp0-profile.patch`, then running
+`cargo build --release --locked -p openjoc-cli`. The patch applies cleanly to the
+pinned source. The bundled executable and `EngineRuntime.sha256.json` must be
+updated together.

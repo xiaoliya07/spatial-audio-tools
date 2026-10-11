@@ -36,6 +36,26 @@ final class PlaybackModel: ObservableObject {
     @Published var status = "导入歌曲，选择声床布局后播放。"
     @Published var decodeProgress = 0.0
     @Published var isDecoding = false
+    @Published var objectRenderer: ADMVisualizationEngine = .cavern {
+        didSet {
+            guard objectRenderer != oldValue else { return }
+            cancelObjectSessions()
+            if playing, let file { beginObjectVisualization(for: file) }
+        }
+    }
+    // Publish 3D frames only to the monitor, not the whole playlist and meters.
+    let objectMonitor = ADMMonitorState()
+    private(set) var objectPositions: [ADMObjectPosition] {
+        get { objectMonitor.positions }
+        set { objectMonitor.positions = newValue }
+    }
+    private(set) var objectStatus: String {
+        get { objectMonitor.status }
+        set { objectMonitor.status = newValue }
+    }
+    private var objectSessions: [ADMVisualizationSession] = []
+    private var objectSession: ADMVisualizationSession?
+    private var objectTimer: Timer?
     @Published var levels: [Float] = []
     @Published var muted: Set<Int> = []
     @Published var solo: Set<Int> = []
@@ -152,6 +172,8 @@ final class PlaybackModel: ObservableObject {
         metadataRequests[url] = nil
         for session in decodedSessions where session.file == url { session.cancel() }
         decodedSessions.removeAll { $0.file == url }
+        objectSessions.filter { $0.file == url }.forEach { $0.cancel() }
+        objectSessions.removeAll { $0.file == url }
         if wasCurrent {
             file = nil
             duration = 0
@@ -169,6 +191,7 @@ final class PlaybackModel: ObservableObject {
         playlistGeneration = UUID()
         stop()
         cancelDecodedSessions()
+        cancelObjectSessions()
         files = []
         metadata = [:]
         artwork = [:]
@@ -286,10 +309,53 @@ final class PlaybackModel: ObservableObject {
         guard !paused, duration > 0, duration - elapsed <= 12,
               let file, let index = files.firstIndex(of: file), index + 1 < files.count else { return }
         let next = files[index + 1]
+        if !objectSessions.contains(where: { $0.file == next && $0.renderer == objectRenderer }) {
+            _ = objectSession(for: next)
+        }
         // A failed speculative decode is retried on explicit playback, never on
         // every meter tick. It must not disturb the current song.
         guard !decodedSessions.contains(where: { $0.file == next && $0.decoder == decoder && $0.layout == layout }) else { return }
         _ = decodedSession(for: next)
+    }
+
+    private func objectSession(for url: URL) -> ADMVisualizationSession? {
+        if let cached = objectSessions.first(where: { $0.file == url && $0.renderer == objectRenderer && $0.snapshot(at: 0).error == nil }) { return cached }
+        objectSessions.filter { $0.file == url }.forEach { $0.cancel() }
+        objectSessions.removeAll { $0.file == url }
+        guard let resources = Bundle.main.resourceURL else { return nil }
+        if objectSessions.count >= 2 {
+            let index = objectSessions.firstIndex { $0.file != file } ?? 0
+            objectSessions.remove(at: index).cancel()
+        }
+        let session = ADMVisualizationSession(file: url, renderer: objectRenderer, resources: resources)
+        objectSessions.append(session)
+        return session
+    }
+
+    private func beginObjectVisualization(for url: URL) {
+        objectPositions = []
+        objectStatus = "正在解析 ADM 对象…"
+        objectSession = objectSession(for: url)
+        refreshObjects(at: elapsed)
+    }
+
+    func refreshObjects(at seconds: Double) {
+        guard let objectSession else { return }
+        let snapshot = objectSession.snapshot(at: seconds)
+        if objectPositions != snapshot.positions { objectPositions = snapshot.positions }
+        let message: String
+        if let error = snapshot.error { message = error }
+        else if seconds > snapshot.availableUntil + 0.00002 || snapshot.availableUntil == 0 {
+            message = snapshot.finished ? "此播放位置没有可用的 ADM 对象数据" : "正在解析当前播放位置的 ADM 对象…"
+        } else if snapshot.objectCount == 0 { message = "此引擎未解析到可显示的 ADM 对象" }
+        else { message = "\(snapshot.objectCount) 个对象 · ADM 可视化 · 声音由 PCM 输出" }
+        if objectStatus != message { objectStatus = message }
+    }
+
+    func cancelObjectSessions() {
+        objectSessions.forEach { $0.cancel() }
+        objectSessions = []; objectSession = nil; objectPositions = []
+        objectStatus = "添加音频后显示 ADM 对象运动"
     }
 
 
@@ -313,7 +379,7 @@ final class PlaybackModel: ObservableObject {
         guard file != nil, duration > 0 else { return }
         let target = min(max(0, seconds), max(0, duration - 0.05))
         if playing { play(from: target, initiallyPaused: paused) }
-        else { elapsed = target }
+        else { elapsed = target; refreshObjects(at: target) }
     }
 
     func pause() {
@@ -327,6 +393,9 @@ final class PlaybackModel: ObservableObject {
         pcm?.lock.lock(); pcm?.stopped = true; pcm?.lock.unlock()
         engine?.stop(); engine = nil; source = nil
         timer?.invalidate(); timer = nil; pcm = nil
+        objectTimer?.invalidate(); objectTimer = nil
+        objectSession = nil; objectPositions = []
+        objectStatus = "添加音频后显示 ADM 对象运动"
         seeking = false; outputLevels = [0, 0]
         decodeProgress = 0
         isDecoding = false
@@ -351,6 +420,7 @@ final class PlaybackModel: ObservableObject {
         state.outputMuted = outputMuted; state.outputSolo = outputSolo
         state.paused = initiallyPaused
         pcm = state; playing = true
+        beginObjectVisualization(for: file)
         status = start > 0 ? "正在定位到 \(Int(start)) 秒…" : "正在解码…"
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             var reader: FileHandle?
@@ -470,6 +540,17 @@ final class PlaybackModel: ObservableObject {
         }
         timer = meterTimer
         RunLoop.main.add(meterTimer, forMode: .common)
+        // Never advance objects on wall-clock time. Pauses and PCM starvation
+        // freeze this sample counter; seeking supplies a new sample origin.
+        let visualizationTimer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.generation == id else { return }
+                let frames = state.lock.withLock { state.frames }
+                self.refreshObjects(at: start + Double(frames) / rate)
+            }
+        }
+        objectTimer = visualizationTimer
+        RunLoop.main.add(visualizationTimer, forMode: .common)
     }
 
     // Core Audio invokes this block on its render thread. Construct it outside

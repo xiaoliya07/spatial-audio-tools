@@ -11,6 +11,8 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
     let zoom: Double
     let speakers: SpeakerMonitorLayout
     let highlightedSpeaker: String?
+    var showsSpeakers = true
+    var objects: [ADMObjectPosition] = []
     var onRotate: (Double, Double) -> Void
     var onZoom: (Double) -> Void
     var onInteractionBegan: () -> Void
@@ -31,7 +33,8 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
         view.onRotate = onRotate
         view.onZoom = onZoom
         view.onInteractionBegan = onInteractionBegan
-        view.updateSpeakers(speakers)
+        view.updateSpeakers(speakers, visible: showsSpeakers)
+        view.updateObjects(objects)
         view.updateCamera()
     }
 }
@@ -188,6 +191,9 @@ final class SpeakerRoomSceneCanvas: SCNView {
     private let roomHeight = SpeakerRoomGeometry.height
     private var speakerNodes: [String: SCNNode] = [:]
     private var displayedSpeakers: SpeakerMonitorLayout?
+    private var showsSpeakers = true
+    private var objectNodes: [String: SCNNode] = [:]
+    private var displayedObjects: [ADMObjectPosition] = []
     private var lastCameraInput: CameraInput?
     private var resizeCameraUpdateScheduled = false
 
@@ -463,16 +469,55 @@ final class SpeakerRoomSceneCanvas: SCNView {
         scene.rootNode.addChildNode(key)
     }
 
-    func updateSpeakers(_ layout: SpeakerMonitorLayout) {
-        guard displayedSpeakers != layout else { return }
+    func updateSpeakers(_ layout: SpeakerMonitorLayout, visible: Bool = true) {
+        guard displayedSpeakers != layout || showsSpeakers != visible else { return }
         displayedSpeakers = layout
+        showsSpeakers = visible
         let names = Set(layout.visibleSpeakers.map(\.name))
         SCNTransaction.begin()
         SCNTransaction.disableActions = true
-        for (name, node) in speakerNodes { node.isHidden = !names.contains(name) }
+        for (name, node) in speakerNodes { node.isHidden = !visible || !names.contains(name) }
         SCNTransaction.commit()
         updateSpeakerHighlight()
         setAccessibilityValue("\(layout.groundCount).\(layout.lfeCount).\(layout.topCount)，显示 \(names.count) 个扬声器")
+        needsDisplay = true
+    }
+
+    func updateObjects(_ objects: [ADMObjectPosition]) {
+        guard displayedObjects != objects else { return }
+        displayedObjects = objects
+        let ids = Set(objects.map(\.id))
+        SCNTransaction.begin()
+        SCNTransaction.disableActions = true
+        // Reuse geometry/materials while playing. Discard departed tracks on
+        // song changes, so repeated playback cannot accumulate scene resources.
+        for id in Array(objectNodes.keys) where !ids.contains(id) {
+            objectNodes.removeValue(forKey: id)?.removeFromParentNode()
+        }
+        for object in objects {
+            let node: SCNNode
+            if let existing = objectNodes[object.id] { node = existing }
+            else {
+                let sphere = SCNSphere(radius: 0.065)
+                sphere.segmentCount = 16
+                let material = SCNMaterial()
+                material.lightingModel = .constant
+                material.diffuse.contents = NSColor(calibratedRed: 0.25, green: 0.66, blue: 0.92, alpha: 1)
+                material.readsFromDepthBuffer = false
+                material.writesToDepthBuffer = false
+                sphere.materials = [material]
+                node = SCNNode(geometry: sphere)
+                node.name = object.name
+                node.renderingOrder = 100
+                scene?.rootNode.addChildNode(node)
+                objectNodes[object.id] = node
+            }
+            node.position = SCNVector3(min(1, max(-1, object.x)) * 2,
+                                      min(1, max(0, object.z)) * roomHeight,
+                                      -min(1, max(-1, object.y)) * 2)
+        }
+        SCNTransaction.commit()
+        if !showsSpeakers { setAccessibilityValue("\(objects.count) 个 ADM 对象，跟随 PCM 播放进度") }
         needsDisplay = true
     }
 

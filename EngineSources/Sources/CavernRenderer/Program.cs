@@ -157,7 +157,12 @@ sealed class RendererApp : ICavernizeApp
             if (!Enum.TryParse(format, true, out Codec codec) || codec is not (Codec.PCM_LE or Codec.ADM_BWF or Codec.ADM_BWF_Atmos))
                 throw new ArgumentException("Supported outputs are PCM_LE, ADM_BWF and ADM_BWF_Atmos.");
             ExportFormat = new ExportFormat(codec, string.Empty, 128, codec.ToString());
-            if (options.GetValueOrDefault("-stream", "false") == "true") StreamToSpeakers();
+            if (options.GetValueOrDefault("-metadata-only", "false") == "true")
+            {
+                environment.AttachToListener(SelectedTrack);
+                ObjectMetadataExporter.Write(SelectedTrack, options["-output"]);
+            }
+            else if (options.GetValueOrDefault("-stream", "false") == "true") StreamToSpeakers();
             else RenderContent(options["-output"]);
             return 0;
         }

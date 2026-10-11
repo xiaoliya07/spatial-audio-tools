@@ -51,15 +51,15 @@ struct PlaylistSmoke {
         }
         try check(PlaybackSliderValues.snappedVolume(1.5) == 1.5, "Volume must remain continuous between detents")
         try check(PlaybackSliderValues.snappedVolume(.nan) == 1, "Invalid slider value must recover")
-        try check(player.volume == 2, "Default volume must be 200%")
-        player.volume = 4
-        try check(player.volume == 4, "400% gain is unavailable")
-        player.volume = 5
-        try check(player.volume == 4, "Volume exceeded 400%")
+        try check(player.volume == 5, "Default volume must be 500%")
+        player.volume = 10
+        try check(player.volume == 10, "1000% gain is unavailable")
+        player.volume = 11
+        try check(player.volume == 10, "Volume exceeded 1000%")
         player.volume = -1
         try check(player.volume == 0, "Volume fell below 0%")
         player.volume = .nan
-        try check(player.volume == 1, "Non-finite volume must recover to 100%")
+        try check(player.volume == 5, "Non-finite volume must recover to default 500%")
         player.volume = 0
         player.addFiles([source, source, duplicate])
         try await wait { !player.isImporting }

@@ -141,3 +141,93 @@ index c5f5e6b..39190cf 100644
      ) {
          return Err(DecodedJocBindingUnavailable::UnsupportedCodecProfile {
              actual: facts.codec_profile,
+diff --git a/crates/openjoc-adm/src/lib.rs b/crates/openjoc-adm/src/lib.rs
+--- a/crates/openjoc-adm/src/lib.rs
++++ b/crates/openjoc-adm/src/lib.rs
+@@ -1054,6 +1054,12 @@
+     #[must_use]
+     pub fn track_count(&self) -> usize {
+         self.tracks.len()
++    }
++
++    /// The same admitted ADM metadata used by the BWF writer, without PCM.
++    #[must_use]
++    pub fn metadata_xml(&self) -> &str {
++        &self.xml
+     }
+ 
+     #[must_use]
+diff --git a/crates/openjoc-cli/src/main.rs b/crates/openjoc-cli/src/main.rs
+--- a/crates/openjoc-cli/src/main.rs
++++ b/crates/openjoc-cli/src/main.rs
+@@ -425,6 +425,7 @@
+     let mut policy = AdmPolicy::BestEffort;
+     let mut overwrite = false;
+     let mut no_progress = false;
++    let mut metadata_only = false;
+     let mut index = 0;
+     while index < arguments.len() {
+         match arguments[index].as_str() {
+@@ -438,6 +439,7 @@
+             }
+             "--overwrite" => overwrite = true,
+             "--no-progress" => no_progress = true,
++            "--metadata-only" => metadata_only = true,
+             value if value.starts_with('-') => return Err(usage_error().into()),
+             value => {
+                 if input.is_some() {
+@@ -477,6 +479,17 @@
+         fs::create_dir_all(parent)?;
+     }
+     let output_stage = unique_adm_sibling(&output, "partial")?;
++    if metadata_only {
++        let result = export_adm_metadata(&input, &output_stage, policy);
++        if result.is_err() {
++            let _ = fs::remove_file(&output_stage);
++            return result;
++        }
++        publish_adm_no_replace(&output_stage, &output, |from, to| fs::hard_link(from, to))?;
++        let _ = fs::remove_file(&output_stage);
++        println!("Reconstructed ADM metadata written to {} (no PCM audio)", output.display());
++        return Ok(());
++    }
+     let report_stage = unique_adm_sibling(&report_path, "partial")?;
+     let progress_enabled = terminal.progress_is_tty() && !no_progress;
+     let result = (|| -> Result<_, Box<dyn Error>> {
+@@ -553,6 +566,36 @@
+     }
+ }
+ 
++// Use the identical preflight and strict binding gate as export-adm. This path
++// writes only the reconstructed AXML; the host owns PCM playback independently.
++fn export_adm_metadata(input: &Path, output: &Path, policy: AdmPolicy) -> Result<(), Box<dyn Error>> {
++    let kind = compressed_input_kind(input)?;
++    let config = PayloadDecoderConfig {
++        reference_screen: None,
++        oamd: OamdDecoderConfig::with_trim_configuration_count(None),
++    };
++    let preflight = eac3_decode::preflight_adm_reader(
++        open_compressed_adm_reader(input, kind)?, DEFAULT_MAX_EAC3_BYTES, config,
++        ValidationProfileRequest::Auto, &deterministic_dither_values(),
++        InternalBasePolicy::CurrentDefault,
++    )?;
++    let mut plan = AdmExportPlan::new(
++        preflight.sample_rate, preflight.duration_samples,
++        preflight.reconstruction_signal_count, preflight.base_lfe_present,
++        preflight.dynamic_object_count, preflight.metadata_object_count,
++        preflight.semantic_binding, policy,
++    )?;
++    if let Some(profile) = &preflight.binding_profile {
++        plan.apply_decoded_joc_binding_metadata(&preflight.metadata_timeline, profile)?;
++    } else {
++        return Err(AdmError::StrictUnresolvedBinding.into());
++    }
++    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(output)?;
++    file.write_all(plan.metadata_xml().as_bytes())?;
++    file.sync_all()?;
++    Ok(())
++}
++
+ fn open_compressed_adm_reader(
+     input: &Path,
+     kind: InputMediaKind,

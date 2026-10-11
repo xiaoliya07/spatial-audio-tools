@@ -25,5 +25,7 @@ xcrun swiftc -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
   "$PROJECT_ROOT/Spatial Audio Tools/PlaybackEngineWarmup.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/PlaybackPCM.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/PlaybackModel.swift" \
+  "$PROJECT_ROOT/Spatial Audio Tools/ADMObjectTimeline.swift" \
+  "$PROJECT_ROOT/Spatial Audio Tools/ADMVisualizationSession.swift" \
   "$PROJECT_ROOT/Tests/PlaylistSmoke.swift" -o "$TEST_BUNDLE/Contents/MacOS/PlaylistSmoke"
 "$TEST_BUNDLE/Contents/MacOS/PlaylistSmoke" "$SOURCE" "$TEST_DIR/filename is not the track title.m4a" "$TEST_DIR/short-a.m4a" "$TEST_DIR/short-b.m4a"
