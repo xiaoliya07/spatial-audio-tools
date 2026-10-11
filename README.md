@@ -28,6 +28,8 @@ python3 script/verify_runtime.py
 - 音轨检查、JOC 文件筛选、批处理、取消、重试、日志、覆盖确认。
 - 多声道 WAV/CAF、单声道拆分、ADM BWF 与原输出验证机制。
 
+OpenJOC 默认优先准备前 15 秒；跳转到尚未解码的位置或切回 OpenJOC 时，优先段覆盖当前播放位置，再与完整解码合并。播放栏在进度条上悬停时显示对应位置的时间，移动鼠标不会触发音频跳转。
+
 `Spatial Audio Tools/` 保存 Swift 应用源码。`EngineRuntime/` 保存完整引擎及动态库、许可证、图标，已纳入 Git。Xcode 的 Stage Audio Engines 阶段通过 `script/stage_runtime.sh` 将它们复制到原模型使用的 bundle 资源位置；关键运行资源缺失会直接导致构建失败。`EngineRuntime.sha256.json` 可用于核对运行资源是否完整。
 
 `EngineSources/` 保存原 CavernRenderer、Dolby helper、Cavern 源码及 OpenJOC 补丁说明。`script/rebuild_engines.sh` 可使用 .NET NativeAOT SDK 重建 CavernRenderer 和 clang 重建 helper，结果放在 `build/engines/`，不自动覆盖已验证运行资源。OpenJOC 和 Dolby 专有核心沿用原项目分发版本及其许可证。

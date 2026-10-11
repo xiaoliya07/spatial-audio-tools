@@ -50,7 +50,7 @@ struct PlaybackView: View {
                 .labelsHidden()
                 .pickerStyle(.menu)
                 .fixedSize(horizontal: true, vertical: false)
-                .frame(minWidth: 190)
+                .frame(minWidth: 190, alignment: .leading)
                 .help("Dolby Reference Player / Cavernize")
             }
             .fixedSize(horizontal: true, vertical: false)
@@ -118,7 +118,8 @@ struct PlaybackView: View {
         35 + 6 + CGFloat(player.names.count) * channelPitch - 4 + 28
     }
     private var deviceMeterWidth: CGFloat { channelWidth * 2 + 4 + 28 }
-    private var surfaceWidth: CGFloat { speakerMeterWidth + deviceMeterWidth }
+    private let meterGap: CGFloat = 10
+    private var surfaceWidth: CGFloat { speakerMeterWidth + meterGap + deviceMeterWidth }
 
     private var monitor: some View {
         PlaybackSection(title: "电平表", expanded: $meterExpanded) {
@@ -142,7 +143,7 @@ struct PlaybackView: View {
     }
 
     private func meterSurface(width: CGFloat) -> some View {
-        HStack(alignment: .top, spacing: 0) {
+        HStack(alignment: .top, spacing: meterGap) {
             meterCard("输出电平表", width: speakerMeterWidth) {
                 HStack(alignment: .top, spacing: 6) {
                     meterScale

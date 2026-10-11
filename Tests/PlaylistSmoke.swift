@@ -45,6 +45,12 @@ struct PlaylistSmoke {
         try validateOutputControls()
         try await validateContinuousPlayback()
         let player = PlaybackModel()
+        try check(PlaybackSliderValues.seekPosition(x: 0, width: 400, duration: 240) == 0, "Hover at the beginning must show 0:00")
+        try check(PlaybackSliderValues.seekPosition(x: 100, width: 400, duration: 240) == 60, "Hover at one quarter must show 1:00")
+        try check(PlaybackSliderValues.seekPosition(x: 200, width: 400, duration: 240) == 120, "Hover at the middle must show 2:00")
+        try check(PlaybackSliderValues.seekPosition(x: 450, width: 400, duration: 240) == 240, "Hover beyond the end must clamp to the duration")
+        try check(PlaybackSliderValues.seekPosition(x: -10, width: 400, duration: 240) == 0, "Hover before the beginning must clamp to zero")
+        try check(PlaybackSliderValues.seekPosition(x: 100, width: 0, duration: 240) == 0, "Collapsed tracks must not produce invalid hover times")
         for detent in PlaybackSliderValues.volumeDetents {
             try check(PlaybackSliderValues.snappedVolume(detent + 0.04) == detent, "Volume should snap just above \(detent)")
             try check(PlaybackSliderValues.snappedVolume(detent - 0.04) == detent, "Volume should snap just below \(detent)")

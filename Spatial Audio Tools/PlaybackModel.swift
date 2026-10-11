@@ -378,8 +378,18 @@ final class PlaybackModel: ObservableObject {
         _ = decodedSession(for: next)
     }
 
-    private func objectSession(for url: URL) -> ADMVisualizationSession? {
-        if let cached = objectSessions.first(where: { $0.file == url && $0.renderer == objectRenderer && $0.snapshot(at: 0).error == nil }) { return cached }
+    private func objectSession(for url: URL, prioritizing time: Double = 0) -> ADMVisualizationSession? {
+        if let cached = objectSessions.first(where: { $0.file == url && $0.renderer == objectRenderer && $0.snapshot(at: 0).error == nil }) {
+            let snapshot = cached.snapshot(at: time)
+            let audio = cached.audio.snapshot
+            let committedSeconds = audio.rate > 0 ? Double(audio.frames) / audio.rate : 0
+            if objectRenderer != .openJOC || snapshot.finished || time < ADMVisualizationSession.priorityDuration ||
+                (snapshot.availableUntil >= time + 0.1 && committedSeconds >= time + 0.1 && !snapshot.positions.isEmpty) {
+                return cached
+            }
+            // A forward seek outside the committed prefix needs a prefix that
+            // covers this new time, rather than waiting for whole-file admission.
+        }
         objectSessions.filter { $0.file == url }.forEach { $0.cancel() }
         objectSessions.removeAll { $0.file == url }
         guard let resources else { return nil }
@@ -387,7 +397,8 @@ final class PlaybackModel: ObservableObject {
             let index = objectSessions.firstIndex { $0.file != file } ?? 0
             objectSessions.remove(at: index).cancel()
         }
-        let session = ADMVisualizationSession(file: url, renderer: objectRenderer, resources: resources)
+        let session = ADMVisualizationSession(file: url, renderer: objectRenderer, resources: resources,
+                                             priorityUntil: max(ADMVisualizationSession.priorityDuration, time + 2))
         objectSessions.append(session)
         return session
     }
@@ -485,7 +496,7 @@ final class PlaybackModel: ObservableObject {
         let start = position ?? (duration > 0 && elapsed >= duration - 0.05 ? 0 : elapsed)
         stop(); elapsed = start; clearPeaks(); clearAlarms()
         startupTimings = ["requested": Date.timeIntervalSinceReferenceDate]
-        guard let session = decodedSession(for: file), let admSession = objectSession(for: file) else {
+        guard let session = decodedSession(for: file), let admSession = objectSession(for: file, prioritizing: start) else {
             status = "无法读取解码引擎资源。"; return
         }
         isDecoding = true
@@ -667,10 +678,16 @@ final class PlaybackModel: ObservableObject {
             guard let self, self.generation == id, self.isDecoding, self.duration > 0 else { return }
             let pcm = session.snapshot
             let pcmSeconds = pcm.rate > 0 ? Double(pcm.frames) / pcm.rate : 0
-            let metadataSeconds = adm.snapshot(at: self.elapsed).processedUntil
-            // Parsing progress does not imply readiness: XML must still be
-            // committed and validated before the joint playback gate opens.
-            self.decodeProgress = min(0.99, max(0, min(pcmSeconds, metadataSeconds) / self.duration))
+            let metadata = adm.snapshot(at: self.elapsed)
+            let objects = adm.audio.snapshot
+            let objectSeconds = objects.rate > 0 ? Double(objects.frames) / objects.rate : 0
+            // Scanned input is not playable ADM. Progress must use validated,
+            // committed metadata and both actual PCM streams, including on seek.
+            if pcm.finished && metadata.finished && pcm.error == nil && metadata.error == nil {
+                self.decodeProgress = 1
+            } else {
+                self.decodeProgress = min(0.99, max(0, min(pcmSeconds, metadata.availableUntil, objectSeconds) / self.duration))
+            }
         }
         update()
         let progressTimer = Timer(timeInterval: 0.1, repeats: true) { _ in
@@ -701,6 +718,7 @@ final class PlaybackModel: ObservableObject {
         seeking = false
         // 解码阶段在首个可播放 PCM 到达后结束；后续状态属于播放/缓冲。
         isDecoding = false
+        decodeProgress = 1
         preparationTimer?.invalidate(); preparationTimer = nil
         status = paused ? "已暂停" : "播放中 · \(decoder.title)"
         let meterTimer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
@@ -708,7 +726,8 @@ final class PlaybackModel: ObservableObject {
                 guard let self, self.generation == id else { return }
                 let (frames, finished) = self.refreshMeters(from: state)
                 let decoded = session.snapshot
-                self.decodeProgress = self.duration > 0 ? min(1, Double(decoded.frames) / rate / self.duration) : 0
+                self.decodeProgress = decoded.finished && decoded.error == nil ? 1 :
+                    (self.duration > 0 ? min(1, Double(decoded.frames) / rate / self.duration) : 0)
                 self.elapsed = start + Double(frames) / rate
                 if frames > 0, self.startupTimings["firstOutput"] == nil {
                     self.startupTimings["firstOutput"] = Date.timeIntervalSinceReferenceDate

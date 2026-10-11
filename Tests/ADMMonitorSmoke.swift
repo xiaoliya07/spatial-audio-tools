@@ -13,8 +13,8 @@ import simd
 
     static func main() {
         NSApplication.shared.setActivationPolicy(.prohibited)
-        DispatchQueue.global().asyncAfter(deadline: .now() + 120) {
-            FileHandle.standardError.write(Data("FAIL test watchdog: 120s timeout\n".utf8))
+        DispatchQueue.global().asyncAfter(deadline: .now() + 240) {
+            FileHandle.standardError.write(Data("FAIL test watchdog: 240s timeout\n".utf8))
             exit(2)
         }
         Task { @MainActor in
@@ -87,12 +87,12 @@ import simd
         try require(object.simdPosition == SIMD3<Float>(-2, 2.5, -2), "ADM axes must map to the defined monitor coordinates")
         let marker = object.childNode(withName: "ADMObjectSphere", recursively: false)!
         let sphere = marker.geometry as! SCNSphere
-        try require(abs(sphere.radius - 0.0836) < 0.00001 && sphere.segmentCount >= 32 && sphere.firstMaterial?.lightingModel == .blinn,
-                    "Objects must use 95% of the previous radius and shaded 3D sphere meshes")
+        try require(abs(sphere.radius - 0.092) < 0.00001 && sphere.segmentCount >= 32 && sphere.firstMaterial?.lightingModel == .blinn,
+                    "Objects must use the slightly enlarged radius and shaded 3D sphere meshes")
         try require(sphere.firstMaterial?.readsFromDepthBuffer == true && sphere.firstMaterial?.writesToDepthBuffer == true,
                     "Object spheres must respect listener and other sphere depth")
         let center = object.simdPosition + marker.simdPosition
-        try require(simd_length(center - object.simdPosition) < 0.145,
+        try require(simd_length(center - object.simdPosition) <= Float(sphere.radius) * sqrt(3) + 0.00001,
                     "Corner containment must not add the line radius to each room face")
         let faceContact = SpeakerRoomSceneCanvas.clearanceCenter(SIMD3<Float>(2, 1.25, 0))
         try require(abs(faceContact.x - (2 - Float(sphere.radius))) < 0.00001 &&
@@ -109,15 +109,16 @@ import simd
             for y: Float in [0, 0.02, 1.25, 2.48, 2.5] {
                 for z: Float in [-2, -1.95, 0, 1.95, 2] {
                     let safe = SpeakerRoomSceneCanvas.clearanceCenter(SIMD3(x, y, z))
-                    try require(abs(safe.x) + 0.0836 <= 2 && abs(safe.z) + 0.0836 <= 2 &&
-                                safe.y - 0.0836 >= 0 && safe.y + 0.0836 <= 2.5,
+                    let radius = Float(sphere.radius)
+                    try require(abs(safe.x) + radius <= 2 && abs(safe.z) + radius <= 2 &&
+                                safe.y - radius >= 0 && safe.y + radius <= 2.5,
                                 "The whole sphere must remain inside every room face at every corner")
                     for segment in SpeakerRoomGeometry.segments {
                         let a = SIMD3<Float>(Float(segment.start.x), Float(segment.start.z), Float(-segment.start.y))
                         let b = SIMD3<Float>(Float(segment.end.x), Float(segment.end.z), Float(-segment.end.y))
                         let axis = b - a
                         let t = min(1, max(0, simd_dot(safe - a, axis) / simd_length_squared(axis)))
-                        try require(simd_length(safe - a - axis * t) >= 0.0925,
+                        try require(simd_length(safe - a - axis * t) >= radius + 0.009 - 0.00001,
                                     "Sphere center must clear every finite frame/grid segment")
                     }
                 }
@@ -174,7 +175,7 @@ import simd
             let caption = scene.projectPoint(number.worldPosition)
             let top = scene.projectPoint(number.convertPosition(SCNVector3(0, 0.06, 0), to: root))
             let up = scene.pointOfView!.simdWorldTransform.columns.1
-            let edge = scene.projectPoint(SCNVector3(numberedSphere.simdWorldPosition + SIMD3(up.x, up.y, up.z) * 0.0836))
+            let edge = scene.projectPoint(SCNVector3(numberedSphere.simdWorldPosition + SIMD3(up.x, up.y, up.z) * Float(sphere.radius)))
             try require(!number.isHidden && abs(caption.x - center.x) < 0.05 &&
                         caption.y > center.y + abs(edge.y - center.y) + 6 && top.y > caption.y,
                         "Object number must stay upright and above the ball: yaw \(yaw), pitch \(pitch), center \(center), caption \(caption), top \(top), edge \(edge)")
@@ -477,6 +478,76 @@ import simd
         }
         let originalExecutable = originalJOC.appendingPathComponent("openjoc").path.replacingOccurrences(of: "'", with: "'\\''")
         let delayedExecutable = delayedJOC.appendingPathComponent("openjoc")
+        // Delay only the whole-file replay. Priority prefixes still execute the
+        // real OpenJOC binary, so a seek beyond 15s must use real targeted data.
+        try "#!/bin/sh\ncase \"$*\" in *--metadata-progress*) /bin/sleep 12 ;; esac\nexec '\(originalExecutable)' \"$@\"\n".write(to: delayedExecutable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: delayedExecutable.path)
+        FileHandle.standardOutput.write(Data("START prioritized seek and engine-switch checks\n".utf8))
+        let forwardPlayer = PlaybackModel(resources: delayedResources)
+        forwardPlayer.volume = 0; forwardPlayer.files = [input]
+        forwardPlayer.select(input, initiallyPaused: true)
+        var forwardDeadline = Date().addingTimeInterval(8)
+        while forwardPlayer.isDecoding, forwardPlayer.playing, Date() < forwardDeadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try require(forwardPlayer.playing && !forwardPlayer.isDecoding && forwardPlayer.paused,
+                    "Initial priority prefix must be playable before delayed full admission")
+        forwardPlayer.seek(to: 20)
+        forwardDeadline = Date().addingTimeInterval(8)
+        while forwardPlayer.isDecoding, forwardPlayer.playing, Date() < forwardDeadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try require(forwardPlayer.playing && !forwardPlayer.isDecoding && forwardPlayer.paused &&
+                    abs(forwardPlayer.elapsed - 20) < 0.05 && forwardPlayer.objectPositions.count == 15 &&
+                    forwardPlayer.startupTimings["engineReady"] != nil,
+                    "Forward seek beyond 15s must prepare matching PCM/ADM before full replay: \(forwardPlayer.status)")
+        forwardPlayer.objectRenderer = .cavern
+        forwardDeadline = Date().addingTimeInterval(8)
+        while forwardPlayer.isDecoding, forwardPlayer.playing, Date() < forwardDeadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try require(forwardPlayer.playing && !forwardPlayer.isDecoding && forwardPlayer.objectPositions.count == 15,
+                    "Cavern must be ready at the same paused time")
+        forwardPlayer.objectRenderer = .openJOC
+        forwardDeadline = Date().addingTimeInterval(8)
+        while forwardPlayer.isDecoding, forwardPlayer.playing, Date() < forwardDeadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try require(forwardPlayer.playing && !forwardPlayer.isDecoding && forwardPlayer.paused &&
+                    abs(forwardPlayer.elapsed - 20) < 0.05 && forwardPlayer.objectPositions.count == 15 &&
+                    forwardPlayer.objectPositions.allSatisfy { $0.name.hasPrefix("OpenJOC") },
+                    "Switching Cavern back to OpenJOC after 15s must use a covering OpenJOC prefix")
+        let beforeReplay = forwardPlayer.objectPositions
+        try await Task.sleep(for: .milliseconds(250))
+        try require(forwardPlayer.objectPositions == beforeReplay, "Prioritized objects must share the paused PCM clock")
+        forwardPlayer.clearPlaylist()
+        FileHandle.standardOutput.write(Data("PASS incomplete forward seek at 20s and Cavern/OpenJOC switching: real covering prefix\n".utf8))
+        let priorityReplay = ADMVisualizationSession(file: input, renderer: .openJOC, resources: delayedResources, priorityUntil: 22)
+        defer { priorityReplay.cancel() }
+        var replaySnapshot = priorityReplay.snapshot(at: 20)
+        var replayDeadline = Date().addingTimeInterval(8)
+        while (replaySnapshot.positions.isEmpty || priorityReplay.audio.snapshot.rate == 0 ||
+               Double(priorityReplay.audio.snapshot.frames) / max(1, priorityReplay.audio.snapshot.rate) < 21),
+              replaySnapshot.error == nil, Date() < replayDeadline {
+            try await Task.sleep(for: .milliseconds(25))
+            replaySnapshot = priorityReplay.snapshot(at: 20)
+        }
+        try require(!replaySnapshot.finished && replaySnapshot.positions.count == 15 &&
+                    Double(priorityReplay.audio.snapshot.frames) / max(1, priorityReplay.audio.snapshot.rate) >= 21,
+                    "A 22s priority prefix must publish real objects at 20s ahead of full admission")
+        let priorityPositions = replaySnapshot.positions
+        replayDeadline = Date().addingTimeInterval(60)
+        while !replaySnapshot.finished, replaySnapshot.error == nil, Date() < replayDeadline {
+            try require(replaySnapshot.positions == priorityPositions,
+                        "Full replay must not erase or change admitted future prefix positions: \(replaySnapshot.positions) vs \(priorityPositions)")
+            try await Task.sleep(for: .milliseconds(25))
+            replaySnapshot = priorityReplay.snapshot(at: 20)
+        }
+        try require(replaySnapshot.finished && replaySnapshot.error == nil &&
+                    replaySnapshot.availableUntil > 160 && replaySnapshot.positions == priorityPositions,
+                    "Full replay must complete with the prioritized 20s objects retained")
+        priorityReplay.cancel()
+        FileHandle.standardOutput.write(Data("PASS covering-prefix metadata remains stable at 20s through completed full replay\n".utf8))
         try "#!/bin/sh\n/bin/sleep 2\nexec '\(originalExecutable)' \"$@\"\n".write(to: delayedExecutable, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: delayedExecutable.path)
         let delayedPlayer = PlaybackModel(resources: delayedResources)

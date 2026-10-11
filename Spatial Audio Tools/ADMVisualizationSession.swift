@@ -72,6 +72,7 @@ final class ADMVisualizationSession: @unchecked Sendable {
     let renderer: ADMVisualizationEngine
     let audio: ADMObjectAudio
     private let resources: URL
+    private let priorityUntil: Double
     private let work = FileManager.default.temporaryDirectory.appendingPathComponent("ADMMonitor-\(UUID().uuidString)")
     private let lock = NSLock()
     private var process: Process?
@@ -84,8 +85,9 @@ final class ADMVisualizationSession: @unchecked Sendable {
     private var availableUntil = 0.0
     private var processedUntil = 0.0
 
-    init(file: URL, renderer: ADMVisualizationEngine, resources: URL) {
+    init(file: URL, renderer: ADMVisualizationEngine, resources: URL, priorityUntil: Double = priorityDuration) {
         self.file = file; self.renderer = renderer; self.resources = resources
+        self.priorityUntil = priorityUntil.isFinite ? max(Self.priorityDuration, priorityUntil) : Self.priorityDuration
         audio = ADMObjectAudio(url: work.appendingPathComponent("objects.pcm"))
         DispatchQueue.global(qos: .userInitiated).async { self.reconstruct() }
     }
@@ -115,13 +117,31 @@ final class ADMVisualizationSession: @unchecked Sendable {
         }
     }
 
-    private func commit(_ timeline: ADMObjectTimeline, replacing: Bool = false) {
+    private func commit(_ timeline: ADMObjectTimeline, mergingReplay: Bool = false) {
         lock.withLock {
             guard !cancelled else { return }
-            if replacing { tracks = []; trackIndices = [:] }
             for incoming in timeline.tracks {
                 if let index = trackIndices[incoming.id] {
-                    tracks[index].blocks.append(contentsOf: incoming.blocks)
+                    if mergingReplay {
+                        // The full replay overlaps a priority prefix. Keep its
+                        // future blocks available during handover and replace
+                        // duplicate timestamps with authoritative full blocks.
+                        for block in incoming.blocks {
+                            if let last = tracks[index].blocks.last, last.start < block.start {
+                                tracks[index].blocks.append(block)
+                                continue
+                            }
+                            var low = 0, high = tracks[index].blocks.count
+                            while low < high {
+                                let mid = (low + high) / 2
+                                if tracks[index].blocks[mid].start < block.start { low = mid + 1 }
+                                else { high = mid }
+                            }
+                            if low < tracks[index].blocks.count, tracks[index].blocks[low].start == block.start {
+                                tracks[index].blocks[low] = block
+                            } else { tracks[index].blocks.insert(block, at: low) }
+                        }
+                    } else { tracks[index].blocks.append(contentsOf: incoming.blocks) }
                 } else {
                     trackIndices[incoming.id] = tracks.count
                     tracks.append(incoming)
@@ -237,7 +257,7 @@ final class ADMVisualizationSession: @unchecked Sendable {
         let extract = Process()
         extract.executableURL = resources.appendingPathComponent("OpenJOC/ffmpeg")
         extract.arguments = ["-v", "error", "-nostdin", "-y", "-i", file.path,
-                             "-t", String(Self.priorityDuration), "-map", "0:a:0", "-c:a", "copy", "-f", "eac3", input.path]
+                             "-t", String(priorityUntil), "-map", "0:a:0", "-c:a", "copy", "-f", "eac3", input.path]
         extract.standardOutput = FileHandle.nullDevice
         extract.standardError = FileHandle.nullDevice
         try lock.withLock {
@@ -295,7 +315,7 @@ final class ADMVisualizationSession: @unchecked Sendable {
                     try audio.append(xml, skippingFrames: Int(min(frames, skip)))
                     if replayFrames >= 0 { replayFrames += frames }
                 } else {
-                    commit(try ADMObjectTimeline.read(data: xml), replacing: replayFrames == 0)
+                    commit(try ADMObjectTimeline.read(data: xml), mergingReplay: replayFrames >= 0)
                 }
                 consumed += 4 + length
             }

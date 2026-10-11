@@ -702,7 +702,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         needsDisplay = true
     }
 
-    private static let objectRadius = 0.0836
+    private static let objectRadius = 0.092
 
     /// Place labels in camera space, not along room height: overhead and low
     /// views must still put each number above its sphere on the screen.

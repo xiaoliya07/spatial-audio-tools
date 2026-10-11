@@ -6,6 +6,7 @@ struct PlaybackSeekTrack: View {
     @Binding var value: Double
     let maximum: Double
     var onEditingChanged: (Bool) -> Void
+    var onHoverPositionChanged: (Double?) -> Void = { _ in }
     @Environment(\.isEnabled) private var isEnabled
     @State private var editing = false
 
@@ -25,6 +26,14 @@ struct PlaybackSeekTrack: View {
             }
             .frame(height: 20)
             .contentShape(Rectangle())
+            .onContinuousHover { phase in
+                switch phase {
+                case .active(let location):
+                    onHoverPositionChanged(isEnabled ? position(location.x, width: width) : nil)
+                case .ended:
+                    onHoverPositionChanged(nil)
+                }
+            }
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { gesture in
                     guard isEnabled else { return }
@@ -39,6 +48,10 @@ struct PlaybackSeekTrack: View {
                 })
         }
         .frame(height: 20)
+        .onDisappear { onHoverPositionChanged(nil) }
+        .onChange(of: isEnabled) { _, enabled in
+            if !enabled { onHoverPositionChanged(nil) }
+        }
         .focusable(isEnabled)
         .focusEffectDisabled()
         .onKeyPress(.leftArrow) { adjust(-5); return .handled }
@@ -54,7 +67,7 @@ struct PlaybackSeekTrack: View {
     }
 
     private func position(_ x: CGFloat, width: CGFloat) -> Double {
-        min(maximum, max(0, Double(x / max(1, width)) * maximum))
+        PlaybackSliderValues.seekPosition(x: Double(x), width: Double(width), duration: maximum)
     }
 
     private func adjust(_ seconds: Double) {
