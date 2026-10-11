@@ -5,7 +5,7 @@ struct SpeakerMonitorControls: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     ForEach(SpeakerMonitorLayout.presets.prefix(2)) { preset in
                         presetButton(preset)
@@ -22,6 +22,9 @@ struct SpeakerMonitorControls: View {
                         }
                     }
                 }
+
+                Divider().padding(.vertical, 8)
+                SpeakerLayoutDescriptionView(layout: layout)
             }
             .padding(.trailing, 2)
         }
