@@ -23,8 +23,6 @@ struct SpeakerLayoutGuideView: View {
             HStack {
                 Button("返回", systemImage: "chevron.left", action: goBack)
                 Spacer()
-                Text("3D 对象监视器").font(.title2.weight(.semibold))
-                Spacer()
             }
 
             GeometryReader { geometry in

@@ -25,6 +25,7 @@ struct PlaybackView: View {
     }
     private let meterHeight: CGFloat = 200
     @State private var layoutHelpPresented = false
+    @State private var meterExpanded = true
 
     private var configurationBar: some View {
         HStack(spacing: 10) {
@@ -102,12 +103,19 @@ struct PlaybackView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 VStack(spacing: 14) {
                     configurationBar.frame(width: surfaceWidth)
-                    meterSurface
+                    DisclosureGroup(isExpanded: $meterExpanded) {
+                        meterSurface
+                    } label: {
+                        Label("电平表", systemImage: meterExpanded ? "chevron.down" : "chevron.right")
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
                 .frame(minWidth: viewport.size.width, alignment: .center)
             }
         }
-        .frame(height: meterHeight + 230)
+        .frame(height: meterExpanded ? meterHeight + 270 : 92)
     }
 
     private var meterSurface: some View {

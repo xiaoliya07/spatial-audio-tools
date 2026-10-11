@@ -29,7 +29,7 @@ struct ContentView: View {
     private var detailContent: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top) {
-                Text(navigation.layoutGuidePresented ? "扬声器布局" : pageTitle)
+                Text(pageTitle)
                     .font(.largeTitle.weight(.semibold))
                     .contentTransition(.opacity)
                 Spacer(minLength: 12)
@@ -42,14 +42,14 @@ struct ContentView: View {
                 .keyboardShortcut("l", modifiers: [.command, .option])
             }
             Group {
-                if navigation.layoutGuidePresented {
-                    SpeakerLayoutGuideView { navigation.layoutGuidePresented = false }
+                if navigation.page == "3D 对象监视器" {
+                    SpeakerLayoutGuideView { navigation.page = "播放 Atmos" }
                 } else if navigation.page != "播放 Atmos" {
                     exportContent
                         .transition(.opacity.combined(with: .move(edge: .trailing)))
                 } else {
                     PlaybackView(player: player, exportCurrentFile: exportPlaybackFile,
-                                 showLayoutGuide: { navigation.layoutGuidePresented = true })
+                                 showLayoutGuide: { navigation.page = "3D 对象监视器" })
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -86,7 +86,6 @@ struct ContentView: View {
     }
 
     private func configurePage(_ page: String) {
-        navigation.layoutGuidePresented = false
         if page == "渲染 Atmos" {
             model.setOutputMode(.speakerLayout)
         } else if page == "重构 ADM" || page == "渲染 ADM" {
@@ -108,11 +107,12 @@ struct ContentView: View {
         switch page {
         case "播放 Atmos": return "play.circle"
         case "渲染 Atmos": return "hifispeaker.2"
+        case "3D 对象监视器": return "cube.transparent"
         default: return "waveform.path.ecg"
         }
     }
 
-    private var navigationTabs: [String] { ["播放 Atmos", "渲染 Atmos", "重构 ADM", "渲染 ADM"] }
+    private var navigationTabs: [String] { ["播放 Atmos", "3D 对象监视器", "渲染 Atmos", "重构 ADM", "渲染 ADM"] }
 
     private var sidebarContent: some View {
         VStack(spacing: 6) {
@@ -434,7 +434,8 @@ struct ContentView: View {
 
     private var pageTitle: String {
         switch navigation.page {
-        case "播放 Atmos": return "Atmos 多声道解码播放"
+        case "播放 Atmos": return "Atmos 多声道解码"
+        case "3D 对象监视器": return "3D 对象监视器"
         case "渲染 Atmos": return "将 Atmos 按照扬声器布局渲染"
         case "重构 ADM": return "将 Atmos 重构到 ADM BWF 主文档"
         case "渲染 ADM": return "将 ADM BWF 编码为 空间音频"
@@ -536,5 +537,4 @@ private final class WorkspaceNavigation: ObservableObject {
     @Published var page = "播放 Atmos"
     @Published var creditTaps = 0
     @Published var playlistPresented = true
-    @Published var layoutGuidePresented = false
 }
