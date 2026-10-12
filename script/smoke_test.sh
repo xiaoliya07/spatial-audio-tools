@@ -26,6 +26,7 @@ xcrun swiftc -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
   "$PROJECT_ROOT/Spatial Audio Tools/PlaybackSliderValues.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/PlaybackEngineWarmup.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/ADMObjectTimeline.swift" \
+  "$PROJECT_ROOT/Spatial Audio Tools/ADMBWFInput.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/ADMVisualizationSession.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/ADMObjectAudio.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/PlaybackTrackMetadata.swift" \

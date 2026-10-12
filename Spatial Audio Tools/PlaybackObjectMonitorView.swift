@@ -4,6 +4,7 @@ import Combine
 struct PlaybackObjectMonitorView: View {
     let state: ADMMonitorState
     @Binding var renderer: ADMVisualizationEngine
+    var directADM = false
     var active = true
     @State private var frameProvider: (() -> [ADMObjectPosition])?
     @State private var isPlaying = false
@@ -55,7 +56,7 @@ struct PlaybackObjectMonitorView: View {
                 Text("渲染引擎").fixedSize()
                 Picker("对象渲染引擎", selection: $renderer) {
                     ForEach(ADMVisualizationEngine.allCases) { Text($0.rawValue).tag($0) }
-                }.labelsHidden().frame(width: 100)
+                }.labelsHidden().frame(width: 100).disabled(directADM)
             }
             HStack(spacing: 8) {
                 Text("监视器样式").fixedSize()

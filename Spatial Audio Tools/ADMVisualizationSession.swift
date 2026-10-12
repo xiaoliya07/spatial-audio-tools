@@ -64,6 +64,7 @@ final class ADMVisualizationSession: @unchecked Sendable {
     static let priorityDuration = 15.0
     struct Snapshot {
         let positions: [ADMObjectPosition]
+        let mixPositions: [ADMObjectPosition]
         let lfe: ADMObjectPosition?
         let availableUntil: Double
         let processedUntil: Double
@@ -84,6 +85,7 @@ final class ADMVisualizationSession: @unchecked Sendable {
     private var finished = false
     private var failure: String?
     private var tracks: [ADMObjectTrack] = []
+    private var bedTracks: [ADMObjectTrack] = []
     private var trackIndices: [String: Int] = [:]
     private var availableUntil = 0.0
     private var processedUntil = 0.0
@@ -109,6 +111,11 @@ final class ADMVisualizationSession: @unchecked Sendable {
                 ADMObjectPosition(id: ADMObjectPosition.lfeID, name: "LFE", x: 0, y: 0, z: 0,
                                   level: audio.peaks(at: time, includingLFE: true).last ?? 0) : nil
             return Snapshot(positions: positions,
+                            mixPositions: positions + (ready ? bedTracks.enumerated().compactMap { index, track in
+                                guard var point = track.position(at: time) else { return nil }
+                                point.ordinal = tracks.count + index + 1
+                                return point
+                            } : []),
                             lfe: lfe,
                             availableUntil: availableUntil, processedUntil: max(processedUntil, availableUntil), finished: finished, error: failure, objectCount: tracks.count)
         }
@@ -167,6 +174,13 @@ final class ADMVisualizationSession: @unchecked Sendable {
         }
         do {
             try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+            if let input = try ADMBWFInput(url: file) {
+                try input.load(cancelled: { self.lock.withLock { self.cancelled } }, commit: { timeline, beds in
+                    self.lock.withLock { self.bedTracks = beds }
+                    self.commit(timeline)
+                }, append: { try self.audio.append($0) })
+                return
+            }
             let metadata = work.appendingPathComponent(renderer == .cavern ? "objects.admstream" : "objects.xml")
             let logURL = work.appendingPathComponent("engine.log")
             FileManager.default.createFile(atPath: logURL.path, contents: nil)

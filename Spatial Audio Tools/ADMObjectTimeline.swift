@@ -54,10 +54,13 @@ struct ADMObjectTimeline: Sendable {
         return try read(parser: XMLParser(stream: stream))
     }
 
-    static func read(data: Data) throws -> Self { try read(parser: XMLParser(data: data)) }
+    static func read(data: Data, includingSpeakers: Bool = false) throws -> Self {
+        try read(parser: XMLParser(data: data), includingSpeakers: includingSpeakers)
+    }
 
-    private static func read(parser: XMLParser) throws -> Self {
+    private static func read(parser: XMLParser, includingSpeakers: Bool = false) throws -> Self {
         let delegate = ADMXMLReader()
+        delegate.includingSpeakers = includingSpeakers
         parser.shouldProcessNamespaces = true
         parser.shouldResolveExternalEntities = false
         parser.delegate = delegate
@@ -69,6 +72,7 @@ struct ADMObjectTimeline: Sendable {
 }
 
 private final class ADMXMLReader: NSObject, XMLParserDelegate {
+    var includingSpeakers = false
     var tracks: [ADMObjectTrack] = []
     var availableUntil = 0.0
     var failure: Error?
@@ -108,7 +112,8 @@ private final class ADMXMLReader: NSObject, XMLParserDelegate {
             if let value = attributes["end"], let time = Self.time(value) { availableUntil = max(availableUntil, time) }
         case "audioChannelFormat":
             let kind = attributes["typeDefinition"] ?? attributes["typeString"] ?? ""
-            trackID = kind == "Objects" || attributes["typeLabel"] == "0003"
+            trackID = kind == "Objects" || attributes["typeLabel"] == "0003" ||
+                (includingSpeakers && (kind == "DirectSpeakers" || attributes["typeLabel"] == "0001"))
                 ? attributes["audioChannelFormatID"] : nil
             trackName = attributes["audioChannelFormatName"] ?? trackID ?? ""
             blocks = []

@@ -1,6 +1,7 @@
 import AVFoundation
 import SwiftUI
 import Combine
+import UniformTypeIdentifiers
 
 @MainActor
 final class PlaybackModel: ObservableObject {
@@ -29,6 +30,7 @@ final class PlaybackModel: ObservableObject {
     @Published var heldPeaks: [Float] = []
     @Published var alarms: Set<Int> = []
     @Published var file: URL?
+    @Published private(set) var isADMBWF = false
     @Published var layout = RenderLayout.supported.first { $0.name == "9.1.6" }! {
         didSet { if layout != oldValue { reconfigureSpeakerPlayback(resetChannels: true) } }
     }
@@ -53,7 +55,7 @@ final class PlaybackModel: ObservableObject {
     }
     @Published var audioOutput: PlaybackAudioOutput = .speakerLayout {
         didSet {
-            pcm?.lock.withLock { pcm?.followsADM = audioOutput == .admBWF }
+            pcm?.lock.withLock { pcm?.followsADM = isADMBWF || audioOutput == .admBWF }
         }
     }
     // Publish 3D frames only to the monitor, not the whole playlist and meters.
@@ -109,7 +111,9 @@ final class PlaybackModel: ObservableObject {
 
     func chooseFile() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.audio, .movie]
+        panel.allowedContentTypes = [.audio, .movie] + ["bwf", "bw64", "rf64"].compactMap {
+            UTType(filenameExtension: $0, conformingTo: .audio)
+        }
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = true
         panel.prompt = "添加"
@@ -124,7 +128,7 @@ final class PlaybackModel: ObservableObject {
             defer { importsInFlight -= 1; isImporting = importsInFlight > 0 }
             let candidates = await Task.detached {
                 var found: [URL] = []
-                let extensions: Set<String> = ["m4a", "mp4", "mov", "eac3", "ec3", "ac3", "wav", "flac", "aiff", "mp3"]
+                let extensions: Set<String> = ["m4a", "mp4", "mov", "eac3", "ec3", "ac3", "wav", "bwf", "bw64", "rf64", "flac", "aiff", "mp3"]
                 for url in urls {
                     if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
                         if let items = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) {
@@ -171,6 +175,7 @@ final class PlaybackModel: ObservableObject {
 
     func select(_ url: URL, autoplay: Bool = true, initiallyPaused: Bool = false) {
         stop(); file = url; elapsed = 0; duration = 0; muted = []; solo = []; outputMuted = []; outputSolo = []
+        isADMBWF = ADMBWFInput.containsADM(url)
         status = "已导入：\(url.lastPathComponent)"
         if let info = metadata[url] {
             duration = info.duration
@@ -206,6 +211,7 @@ final class PlaybackModel: ObservableObject {
         objectSessions.removeAll { $0.file == url }
         if wasCurrent {
             file = nil
+            isADMBWF = false
             duration = 0
             elapsed = 0
             if !files.isEmpty {
@@ -227,6 +233,7 @@ final class PlaybackModel: ObservableObject {
         artwork = [:]
         metadataRequests = [:]
         file = nil
+        isADMBWF = false
         duration = 0
         elapsed = 0
         status = "导入歌曲，选择声床布局后播放。"
@@ -335,6 +342,7 @@ final class PlaybackModel: ObservableObject {
     }
 
     private func reconfigureSpeakerPlayback(resetChannels: Bool) {
+        guard !isADMBWF else { return }
         let resume = playing, position = elapsed, wasPaused = paused
         cancelDecodedSessions()
         if resetChannels { muted = []; solo = [] }
@@ -375,7 +383,7 @@ final class PlaybackModel: ObservableObject {
         // A failed speculative decode is retried on explicit playback, never on
         // every meter tick. It must not disturb the current song.
         guard !decodedSessions.contains(where: { $0.file == next && $0.decoder == decoder && $0.layout == layout }) else { return }
-        _ = decodedSession(for: next)
+        if !ADMBWFInput.containsADM(next) { _ = decodedSession(for: next) }
     }
 
     private func objectSession(for url: URL, prioritizing time: Double = 0) -> ADMVisualizationSession? {
@@ -430,7 +438,7 @@ final class PlaybackModel: ObservableObject {
         } else if snapshot.objectCount == 0 { message = "此引擎未解析到可显示的 ADM 对象" }
         else { message = "\(snapshot.objectCount) 个对象 · ADM 可视化 · 声音由 PCM 输出" }
         if objectStatus != message { objectStatus = message }
-        objectPCM?.lock.withLock { objectPCM?.setObjects(visible, muted: objectMonitor.muted, solo: objectMonitor.solo, rate: sampleRate) }
+        objectPCM?.lock.withLock { objectPCM?.setObjects(snapshot.mixPositions, muted: objectMonitor.muted, solo: objectMonitor.solo, rate: sampleRate) }
     }
 
     func cancelObjectSessions() {
@@ -469,9 +477,14 @@ final class PlaybackModel: ObservableObject {
 
     func pause() {
         paused.toggle()
-        pcm?.lock.lock(); pcm?.paused = paused; pcm?.lock.unlock()
+        let frames = pcm.map { state in state.lock.withLock { state.paused = paused; return state.frames } }
         objectPCM?.lock.withLock { objectPCM?.paused = paused }
-        status = paused ? "已暂停" : "播放中 · \(decoder.title)"
+        if let frames {
+            elapsed = objectPlaybackStart + Double(frames) / sampleRate
+            if duration > 0 { elapsed = min(elapsed, duration) }
+            refreshObjects(at: elapsed)
+        }
+        status = paused ? "已暂停" : "播放中 · \(isADMBWF ? "ADM BWF" : decoder.title)"
     }
 
     func stop() {
@@ -498,7 +511,9 @@ final class PlaybackModel: ObservableObject {
         let start = position ?? (duration > 0 && elapsed >= duration - 0.05 ? 0 : elapsed)
         stop(); elapsed = start; clearPeaks(); clearAlarms()
         startupTimings = ["requested": Date.timeIntervalSinceReferenceDate]
-        guard let session = decodedSession(for: file), let admSession = objectSession(for: file, prioritizing: start) else {
+        let directADM = isADMBWF
+        let session = directADM ? nil : decodedSession(for: file)
+        guard (directADM || session != nil), let admSession = objectSession(for: file, prioritizing: start) else {
             status = "无法读取解码引擎资源。"; return
         }
         isDecoding = true
@@ -512,7 +527,7 @@ final class PlaybackModel: ObservableObject {
         state.outputMuted = outputMuted; state.outputSolo = outputSolo
         state.paused = initiallyPaused
         pcm = state; playing = true
-        state.followsADM = audioOutput == .admBWF
+        state.followsADM = directADM || audioOutput == .admBWF
         objectPlaybackStart = start
         beginObjectVisualization(using: admSession)
         beginPreparationProgress(session: session, adm: admSession, id: id)
@@ -527,7 +542,10 @@ final class PlaybackModel: ObservableObject {
             var positioned = false
             var reportedPCM = false
             while !state.lock.withLock({ state.stopped }) {
-                let snapshot = session.snapshot
+                let adm = admSession.snapshot(at: start)
+                let objectAudio = admSession.audio.snapshot
+                let snapshot = session?.snapshot ?? PlaybackDecodeSession.Snapshot(rate: objectAudio.rate, frames: objectAudio.frames,
+                                                                                   finished: adm.finished, error: adm.error)
                 if let error = snapshot.error {
                     Task { @MainActor in
                         guard let self, self.generation == id else { return }
@@ -545,8 +563,6 @@ final class PlaybackModel: ObservableObject {
                         self.startupTimings["firstPCM"] = readyAt
                     }
                 }
-                let objectAudio = admSession.audio.snapshot
-                let adm = admSession.snapshot(at: start)
                 if let error = adm.error {
                     Task { @MainActor in
                         guard let self, self.generation == id else { return }
@@ -599,18 +615,21 @@ final class PlaybackModel: ObservableObject {
                     Thread.sleep(forTimeInterval: 0.005); continue
                 }
                 do {
-                    if reader == nil { reader = try FileHandle(forReadingFrom: session.pcmURL) }
-                    try reader?.seek(toOffset: UInt64(cursor * Int64(state.channels * 4)))
                     let size = Int(available) * state.channels * 4
-                    let data = try reader?.read(upToCount: size) ?? Data()
-                    guard data.count == size else { throw CocoaError(.fileReadCorruptFile) }
-                    let values: [Float] = data.withUnsafeBytes { raw in
-                        stride(from: 0, to: size, by: 4).map {
-                            session.isIntegerPCM
-                                ? Float(Int32(littleEndian: raw.loadUnaligned(fromByteOffset: $0, as: Int32.self))) / 2_147_483_648
-                                : raw.loadUnaligned(fromByteOffset: $0, as: Float.self)
+                    let values: [Float]
+                    if let session {
+                        if reader == nil { reader = try FileHandle(forReadingFrom: session.pcmURL) }
+                        try reader?.seek(toOffset: UInt64(cursor * Int64(state.channels * 4)))
+                        let data = try reader?.read(upToCount: size) ?? Data()
+                        guard data.count == size else { throw CocoaError(.fileReadCorruptFile) }
+                        values = data.withUnsafeBytes { raw in
+                            stride(from: 0, to: size, by: 4).map {
+                                session.isIntegerPCM
+                                    ? Float(Int32(littleEndian: raw.loadUnaligned(fromByteOffset: $0, as: Int32.self))) / 2_147_483_648
+                                    : raw.loadUnaligned(fromByteOffset: $0, as: Float.self)
+                            }
                         }
-                    }
+                    } else { values = Array(repeating: 0, count: size / 4) }
                     guard let admPCM else { throw CocoaError(.fileReadCorruptFile) }
                     if objectReader == nil { objectReader = try FileHandle(forReadingFrom: admSession.audio.url) }
                     try objectReader?.seek(toOffset: UInt64(cursor * Int64(objectAudio.channels * 4)))
@@ -641,8 +660,8 @@ final class PlaybackModel: ObservableObject {
                         let neededUntil = start + Double(available) / snapshot.rate
                         while !state.lock.withLock({ state.stopped }) {
                             let adm = admSession.snapshot(at: start)
-                            let failure = session.snapshot.error ?? adm.error ?? (adm.finished &&
-                                (adm.positions.isEmpty || adm.availableUntil + 0.00002 < neededUntil)
+                            let failure = session?.snapshot.error ?? adm.error ?? (adm.finished &&
+                                ((!directADM && adm.positions.isEmpty) || adm.availableUntil + 0.00002 < neededUntil)
                                 ? "ADM 在此播放位置没有有效对象数据，播放未开始。" : nil)
                             if let failure {
                                 Task { @MainActor in
@@ -651,7 +670,7 @@ final class PlaybackModel: ObservableObject {
                                 }
                                 return
                             }
-                            if !adm.positions.isEmpty && adm.availableUntil + 0.00002 >= neededUntil { break }
+                            if (!adm.positions.isEmpty || directADM) && adm.availableUntil + 0.00002 >= neededUntil { break }
                             Thread.sleep(forTimeInterval: 0.01)
                         }
                         guard !state.lock.withLock({ state.stopped }) else { return }
@@ -675,12 +694,14 @@ final class PlaybackModel: ObservableObject {
         }
     }
 
-    private func beginPreparationProgress(session: PlaybackDecodeSession, adm: ADMVisualizationSession, id: UUID) {
+    private func beginPreparationProgress(session: PlaybackDecodeSession?, adm: ADMVisualizationSession, id: UUID) {
         let update: @MainActor @Sendable () -> Void = { [weak self] in
             guard let self, self.generation == id, self.isDecoding, self.duration > 0 else { return }
-            let pcm = session.snapshot
-            let pcmSeconds = pcm.rate > 0 ? Double(pcm.frames) / pcm.rate : 0
+            let audio = adm.audio.snapshot
             let metadata = adm.snapshot(at: self.elapsed)
+            let pcm = session?.snapshot ?? PlaybackDecodeSession.Snapshot(rate: audio.rate, frames: audio.frames,
+                                                                          finished: metadata.finished, error: metadata.error)
+            let pcmSeconds = pcm.rate > 0 ? Double(pcm.frames) / pcm.rate : 0
             let objects = adm.audio.snapshot
             let objectSeconds = objects.rate > 0 ? Double(objects.frames) / objects.rate : 0
             // Scanned input is not playable ADM. Progress must use validated,
@@ -699,9 +720,10 @@ final class PlaybackModel: ObservableObject {
         RunLoop.main.add(progressTimer, forMode: .common)
     }
 
-    private func startAudio(_ state: PlaybackPCM, objects: PlaybackPCM, session: PlaybackDecodeSession, rate: Double, id: UUID, start: Double) {
+    private func startAudio(_ state: PlaybackPCM, objects: PlaybackPCM, session: PlaybackDecodeSession?, rate: Double, id: UUID, start: Double) {
         guard generation == id else { return }
-        startupTimings.merge(session.startupTimings) { _, latest in latest }
+        if let session { startupTimings.merge(session.startupTimings) { _, latest in latest } }
+        if isADMBWF, let objectSession { duration = objectSession.snapshot(at: start).availableUntil }
         startupTimings["engineSetup"] = Date.timeIntervalSinceReferenceDate
         let audio = AVAudioEngine()
         let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2)!
@@ -722,12 +744,15 @@ final class PlaybackModel: ObservableObject {
         isDecoding = false
         decodeProgress = 1
         preparationTimer?.invalidate(); preparationTimer = nil
-        status = paused ? "已暂停" : "播放中 · \(decoder.title)"
+        status = paused ? "已暂停" : "播放中 · \(isADMBWF ? "ADM BWF" : decoder.title)"
         let meterTimer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.generation == id else { return }
                 let (frames, finished) = self.refreshMeters(from: state)
-                let decoded = session.snapshot
+                let objects = self.objectSession?.audio.snapshot
+                let metadata = self.objectSession?.snapshot(at: self.elapsed)
+                let decoded = session?.snapshot ?? PlaybackDecodeSession.Snapshot(rate: objects?.rate ?? rate, frames: objects?.frames ?? 0,
+                                                                                  finished: metadata?.finished ?? false, error: metadata?.error)
                 self.decodeProgress = decoded.finished && decoded.error == nil ? 1 :
                     (self.duration > 0 ? min(1, Double(decoded.frames) / rate / self.duration) : 0)
                 self.elapsed = start + Double(frames) / rate

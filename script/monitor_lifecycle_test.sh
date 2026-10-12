@@ -5,6 +5,7 @@ export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Develope
 TEST_DIR="$(mktemp -d /tmp/SpatialMonitorLifecycle.XXXXXX)"
 xcrun swiftc -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
   "$PROJECT_ROOT/Spatial Audio Tools/ADMObjectTimeline.swift" \
+  "$PROJECT_ROOT/Spatial Audio Tools/ADMBWFInput.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/ADMObjectColors.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/SpeakerMonitorLayout.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/SpeakerMonitorViewpoint.swift" \

@@ -361,9 +361,63 @@ import simd
                 }
             }
         }
+        let referenceObjectNames = referenceSession.snapshot(at: 1).positions.map(\.name)
         referenceSession.cancel()
         try require(totalFrames > seam + 4096 && difference < 0.0000003, "Monitor PCM must match real ADM BWF across the 15-second handover within 24-bit quantization: \(difference)")
         print("PASS monitored PCM matches actual ADM BWF object tracks and LFE across 15-second handover")
+
+        let bwfURL = URL(fileURLWithPath: arguments[5])
+        try require(ADMBWFInput.containsADM(bwfURL) && !ADMBWFInput.containsADM(URL(fileURLWithPath: arguments[3])),
+                    "ADM detection must inspect axml/chna, not treat every WAV as ADM")
+        let native = ADMVisualizationSession(file: bwfURL, renderer: .openJOC,
+                                              resources: URL(fileURLWithPath: "/no-decoding-engines"))
+        let nativeDeadline = Date().addingTimeInterval(15)
+        while !native.snapshot(at: 1).finished, Date() < nativeDeadline { try await Task.sleep(for: .milliseconds(25)) }
+        let nativeSnapshot = native.snapshot(at: 1), nativeAudio = native.audio.snapshot
+        try require(nativeSnapshot.finished && nativeSnapshot.error == nil && nativeSnapshot.positions.count == 15 &&
+                    nativeSnapshot.mixPositions.count == 20 && nativeAudio.channels == 21 && nativeAudio.hasLFE,
+                    "Native BWF must read bound objects, all bed PCM and LFE without running OpenJOC or Cavern: \(nativeSnapshot.error ?? "")")
+        let nativeSamples = try Data(contentsOf: native.audio.url)
+        let sourceOrder = Array(6..<21) + [0, 1, 2, 4, 5, 3]
+        var nativeDifference: Float = 0
+        nativeSamples.withUnsafeBytes { raw in
+            reference.withUnsafeBytes { wav in
+                for frame in 0..<8192 {
+                    for (output, track) in sourceOrder.enumerated() {
+                        let byte = dataOffset + (frame * bwfChannels + track) * 3
+                        let word = UInt32(wav[byte]) | UInt32(wav[byte + 1]) << 8 | UInt32(wav[byte + 2]) << 16
+                        let actual = raw.loadUnaligned(fromByteOffset: (frame * 21 + output) * 4, as: Float.self)
+                        nativeDifference = max(nativeDifference, abs(actual - Float(Int32(bitPattern: word << 8) >> 8) / 8_388_608))
+                    }
+                }
+            }
+        }
+        try require(nativeDifference == 0 && nativeSnapshot.positions.map(\.name) == referenceObjectNames,
+                    "Native BWF must preserve original names and every object/bed/LFE sample exactly")
+        let nativePlayer = PlaybackModel(resources: URL(fileURLWithPath: "/no-decoding-engines"))
+        nativePlayer.volume = 0; nativePlayer.files = [bwfURL]; nativePlayer.select(bwfURL)
+        let nativePlayDeadline = Date().addingTimeInterval(15)
+        while nativePlayer.elapsed < 0.25 && Date() < nativePlayDeadline { try await Task.sleep(for: .milliseconds(25)) }
+        try require(nativePlayer.isADMBWF && nativePlayer.playing && !nativePlayer.isDecoding && nativePlayer.objectPositions.count == 15,
+                    "BWF must start actual PCM-clock playback and its object monitor: \(nativePlayer.status)")
+        nativePlayer.pause()
+        let nativeTime = nativePlayer.elapsed, nativePositions = nativePlayer.objectPositions
+        try await Task.sleep(for: .milliseconds(200))
+        try require(nativePlayer.elapsed == nativeTime && nativePlayer.objectPositions == nativePositions,
+                    "Pausing BWF must freeze both the consumed audio clock and object positions")
+        nativePlayer.seek(to: 16)
+        let nativeSeekDeadline = Date().addingTimeInterval(10)
+        while nativePlayer.isDecoding && Date() < nativeSeekDeadline { try await Task.sleep(for: .milliseconds(25)) }
+        try require(nativePlayer.paused && !nativePlayer.isDecoding && abs(nativePlayer.elapsed - 16) < 0.01 &&
+                    nativePlayer.objectPositions.count == 15, "Native BWF forward seek must remain synchronized")
+        nativePlayer.play()
+        let nativeEndDeadline = Date().addingTimeInterval(5)
+        while nativePlayer.playing && Date() < nativeEndDeadline { try await Task.sleep(for: .milliseconds(25)) }
+        try require(!nativePlayer.playing && nativePlayer.status == "播放结束", "Native BWF must drain and end normally")
+        nativePlayer.select(input, autoplay: false)
+        try require(!nativePlayer.isADMBWF, "Changing to compressed Atmos must remove the ADM meter mask")
+        nativePlayer.clearPlaylist(); native.cancel()
+        print("PASS native ADM BWF: exact 21-channel PCM binding, original object names, engine-free playback, pause, seek, end and input transition")
 
         let player = PlaybackModel()
         try require(player.objectRenderer == .openJOC, "Default object engine must be OpenJOC")

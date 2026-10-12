@@ -14,6 +14,7 @@ struct PlaybackView: View {
             VStack(alignment: .leading, spacing: 14) {
                 PlaybackSection(title: "3D 对象监视器", expanded: $objectMonitorExpanded) {
                     PlaybackObjectMonitorView(state: player.objectMonitor, renderer: $player.objectRenderer,
+                                              directADM: player.isADMBWF,
                                               active: active && objectMonitorExpanded)
                 }
                 .font(.callout.weight(.medium))
@@ -138,6 +139,17 @@ struct PlaybackView: View {
                         meterSurface(width: max(surfaceWidth, viewport.size.width))
                             .opacity(player.audioOutput == .admBWF ? 0.5 : 1)
                             .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: player.audioOutput)
+                    }
+                }
+                .disabled(player.isADMBWF)
+                .accessibilityHidden(player.isADMBWF)
+                .overlay {
+                    if player.isADMBWF {
+                        Rectangle().fill(.regularMaterial)
+                            .overlay {
+                                Text("ADM BWF 暂不支持电平表")
+                                    .font(.callout.weight(.medium))
+                            }
                     }
                 }
             }
