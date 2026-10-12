@@ -76,6 +76,16 @@ import simd
         let scene = SpeakerRoomSceneCanvas(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
         FileHandle.standardOutput.write(Data("START scene checks\n".utf8))
         let fullLayout = SpeakerMonitorLayout()
+        for speaker in fullLayout.visibleSpeakers {
+            let point = speaker.position / 100
+            try require(ADMObjectPosition(id: speaker.name, name: speaker.name, x: point.x, y: point.y, z: point.z).matchesSpeakerBed,
+                        "Bed mute must recognize every 9.1.6 position: \(speaker.name)")
+        }
+        try require(!ADMObjectPosition(id: "moving", name: "Moving", x: -1, y: 0.67, z: 0).matchesSpeakerBed &&
+                    !ADMObjectPosition(id: "center", name: "Center", x: 0, y: 0, z: 0).matchesSpeakerBed,
+                    "Bed mute must reject nearby moving objects and the listener origin")
+        try require(["Lss", "Rss", "Lts", "Rts", "RC_Lss", "RC_Rts"].map(ADMObjectPosition.speakerAbbreviation) ==
+                    ["Ls", "Rs", "Ltm", "Rtm", "Ls", "Rtm"], "Speaker aliases must use requested abbreviations")
         scene.updateSpeakers(fullLayout, visible: false)
         let root = scene.scene!.rootNode
         for speaker in fullLayout.visibleSpeakers {
@@ -87,8 +97,26 @@ import simd
         try require(object.simdPosition == SIMD3<Float>(-2, 2.5, -2), "ADM axes must map to the defined monitor coordinates")
         let marker = object.childNode(withName: "ADMObjectSphere", recursively: false)!
         let sphere = marker.geometry as! SCNSphere
-        try require(abs(sphere.radius - 0.092) < 0.00001 && sphere.segmentCount >= 32 && sphere.firstMaterial?.lightingModel == .blinn,
+        try require(abs(sphere.radius - 0.098) < 0.00001 && sphere.segmentCount >= 32 && sphere.firstMaterial?.lightingModel == .blinn,
                     "Objects must use the slightly enlarged radius and shaded 3D sphere meshes")
+        let colored = ADMObjectPosition(id: "coordinate", name: "Coordinate", x: -1, y: 1, z: 1, ordinal: 3)
+        var grey = colored; grey.bedMuted = true
+        scene.updateObjects([grey])
+        for appearance in [ColorScheme.light, .dark] {
+            scene.updateSurfaceColor(for: appearance)
+            let color = (sphere.firstMaterial!.diffuse.contents as! NSColor).usingColorSpace(.deviceRGB)!
+            try require(abs(color.redComponent - color.greenComponent) < 0.001 &&
+                        abs(color.greenComponent - color.blueComponent) < 0.001 && !marker.isHidden,
+                        "Muted bed objects must remain visible and neutral grey in both appearances")
+        }
+        scene.updateObjects([colored])
+        let restored = (sphere.firstMaterial!.diffuse.contents as! NSColor).usingColorSpace(.deviceRGB)!
+        let rainbow = ADMObjectColors.color(3, dark: true).usingColorSpace(.deviceRGB)!
+        try require(abs(restored.redComponent - rainbow.redComponent) < 0.001 &&
+                    abs(restored.greenComponent - rainbow.greenComponent) < 0.001 &&
+                    abs(restored.blueComponent - rainbow.blueComponent) < 0.001,
+                    "Disabling bed mute must restore the original rainbow material without replacing the sphere")
+        scene.updateObjects([ADMObjectPosition(id: "coordinate", name: "Coordinate", x: -1, y: 1, z: 1)])
         try require(sphere.firstMaterial?.readsFromDepthBuffer == true && sphere.firstMaterial?.writesToDepthBuffer == true,
                     "Object spheres must respect listener and other sphere depth")
         let center = object.simdPosition + marker.simdPosition
@@ -177,7 +205,8 @@ import simd
             let up = scene.pointOfView!.simdWorldTransform.columns.1
             let edge = scene.projectPoint(SCNVector3(numberedSphere.simdWorldPosition + SIMD3(up.x, up.y, up.z) * Float(sphere.radius)))
             try require(!number.isHidden && abs(caption.x - center.x) < 0.05 &&
-                        caption.y > center.y + abs(edge.y - center.y) + 6 && top.y > caption.y,
+                        caption.y > center.y + abs(edge.y - center.y) + 5 &&
+                        caption.y < center.y + abs(edge.y - center.y) + 10 && top.y > caption.y,
                         "Object number must stay upright and above the ball: yaw \(yaw), pitch \(pitch), center \(center), caption \(caption), top \(top), edge \(edge)")
         }
         scene.showsObjectNumbers = false
@@ -420,6 +449,8 @@ import simd
                     nativePlayer.meterLayout.name == "5.1" && nativePlayer.meterLayout.channels == 6 &&
                     nativePlayer.layout.name == "9.1.6" && nativePlayer.heldPeaks.count == 6,
                     "ADM meters must match the real bed without overwriting the compressed speaker-layout preference")
+        try require(nativePlayer.objectMonitor.bedRows.map(\.name) == nativePlayer.meterNames,
+                    "Bed group must include LFE and the same abbreviated bound tracks as the ADM meters")
         let bedMeterDeadline = Date().addingTimeInterval(3)
         while !nativePlayer.levels.contains(where: { $0 > 0.0001 }), Date() < bedMeterDeadline {
             try await Task.sleep(for: .milliseconds(25))
@@ -501,9 +532,9 @@ import simd
                     "Core Audio must start after both PCM and ADM are ready")
         try require(player.objectPositions.count == 15, "Monitor must display parsed objects during PCM playback")
         try require(player.objectMonitor.controlRows.count == 16 &&
-                    player.objectMonitor.controlRows.last?.id == ADMObjectPosition.lfeID &&
+                    player.objectMonitor.bedRows.map(\.id) == [ADMObjectPosition.lfeID] &&
                     !player.objectPositions.contains { $0.id == ADMObjectPosition.lfeID },
-                    "LFE must be a control row without becoming a monitored sphere")
+                    "LFE must belong to the bed group without becoming a monitored sphere")
         player.pause()
         try await Task.sleep(for: .milliseconds(100))
         let frozen = player.objectPositions, frozenTime = player.elapsed
@@ -751,6 +782,31 @@ import simd
         try require(abs(mixBuffer.floatChannelData![0][32_767]) < 0.001 && abs(mixBuffer.floatChannelData![1][32_767]) < 0.001,
                     "Object mute must actually silence both device channels")
         print("PASS real ADM PCM object mixer: position panning, solo, mute and smooth ramps")
+        let bedState = ADMMonitorState()
+        let bedPositions = [ADMObjectPosition(id: "bed", name: "Bed", x: -1, y: 1, z: 0, ordinal: 1),
+                            ADMObjectPosition(id: "moving", name: "Moving", x: 0.8, y: 0.2, z: 0.5, ordinal: 2)]
+        bedState.updateLevels(bedPositions)
+        bedState.muteBedObjects = true
+        let visual = bedState.applyingControls(bedPositions)
+        try require(visual[0].bedMuted && !visual[1].bedMuted && visual[0].level > 0,
+                    "Bed toggle must mark matched balls grey without hiding them or muting moving objects")
+        let bedMix = PlaybackPCM(names: ["Object", "Object"])
+        bedMix.lock.withLock { bedMix.setObjects(bedPositions, muted: bedState.effectiveMuted(in: bedPositions), solo: [], rate: 48_000) }
+        try require(bedMix.push((0..<32_768).flatMap { _ in [Float(0.2), Float(0)] }), "Bed mute PCM fixture")
+        bedMix.render(32_768, UnsafeMutableAudioBufferListPointer(mixBuffer.mutableAudioBufferList))
+        try require(abs(mixBuffer.floatChannelData![0][32_767]) < 0.001 && abs(mixBuffer.floatChannelData![1][32_767]) < 0.001,
+                    "Bed toggle must silence matched object PCM after the gain ramp")
+        bedState.muteBedObjects = false
+        bedMix.lock.withLock { bedMix.setObjects(bedPositions, muted: bedState.effectiveMuted(in: bedPositions), solo: [], rate: 48_000) }
+        try require(bedMix.push((0..<32_768).flatMap { _ in [Float(0.2), Float(0)] }), "Bed restoration PCM fixture")
+        bedMix.render(32_768, UnsafeMutableAudioBufferListPointer(mixBuffer.mutableAudioBufferList))
+        try require(mixBuffer.floatChannelData![0][32_767] > 0.19 && !bedState.applyingControls(bedPositions)[0].bedMuted,
+                    "Disabling bed mute must restore the original PCM and colored sphere")
+        bedState.setObject("moving", soloMode: false, enabled: true)
+        bedState.muteBedObjects = true; bedState.muteBedObjects = false
+        try require(bedState.effectiveMuted(in: bedPositions) == ["moving"],
+                    "Bed toggle must preserve manual mute selections")
+        print("PASS coordinate bed mute: full 9.1.6 matching, neutral materials, actual PCM mute and restoration")
         let lfeMix = PlaybackPCM(names: ["Object", "Object", "LFE"])
         let lfeSamples = (0..<32_768).flatMap { _ in [Float(0.2), Float(0.3), Float(0.4)] }
         func renderLFE(solo: Set<String>, muted: Set<String>) throws -> (Float, Float) {

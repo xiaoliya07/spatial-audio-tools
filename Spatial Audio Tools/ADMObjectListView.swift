@@ -12,6 +12,7 @@ private struct ObjectControlFrames: PreferenceKey {
 }
 
 struct ADMObjectListView: View {
+    private enum Group: String, CaseIterable { case bed = "声床", object = "对象" }
     @ObservedObject var state: ADMMonitorState
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -19,27 +20,32 @@ struct ADMObjectListView: View {
     @State private var dragValue: Bool?
     @State private var dragSolo = false
     @State private var visited: Set<String> = []
+    @State private var group = Group.object
+    private var rows: [ADMObjectPosition] { group == .bed ? state.bedRows : state.positions }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("对象").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            Picker("声床和对象", selection: $group) {
+                ForEach(Group.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented).labelsHidden()
             ScrollView {
                 LazyVStack(spacing: 3) {
-                    ForEach(state.controlRows) { object in
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, object in
                         HStack(spacing: 6) {
-                            if object.id != ADMObjectPosition.lfeID {
-                                RoundedRectangle(cornerRadius: 2)
-                                    .fill(Color(nsColor: ADMObjectColors.color(object.ordinal, dark: colorScheme == .dark)))
-                                    .frame(width: 4, height: 24)
-                                Text("\(object.ordinal)").font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary).frame(width: 20, alignment: .trailing)
-                            }
+                            RoundedRectangle(cornerRadius: 2)
+                                .fill(group == .bed ? Color.clear : Color(nsColor: ADMObjectColors.color(object.ordinal, dark: colorScheme == .dark)))
+                                .frame(width: 4, height: 24)
+                            Text("\(group == .bed ? index + 1 : object.ordinal)").font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary).frame(width: 20, alignment: .trailing)
                             objectMeter(state.displayLevels[object.id] ?? 0)
                             Text(displayName(object.name)).font(.system(size: 11)).lineLimit(1)
                                 .frame(maxWidth: .infinity, alignment: .leading).help(object.name)
-                            if object.id != ADMObjectPosition.lfeID {
+                            if group == .object {
                                 ADMObjectXYView(object: object, color: Color(nsColor:
                                     ADMObjectColors.color(object.ordinal, dark: colorScheme == .dark)))
+                            } else {
+                                Color.clear.frame(width: 24, height: 24)
                             }
                             control(object, solo: false)
                             control(object, solo: true)
@@ -50,11 +56,12 @@ struct ADMObjectListView: View {
                 }
                 .padding(.trailing, 3)
             }
+            .id(group)
             .coordinateSpace(name: "objectControls")
             .onPreferenceChange(ObjectControlFrames.self) { frames = $0 }
             .overlay {
-                if state.controlRows.isEmpty {
-                    Text("解码后显示对象").font(.caption).foregroundStyle(.secondary)
+                if rows.isEmpty {
+                    Text(group == .bed ? "没有声床轨道" : "解码后显示对象").font(.caption).foregroundStyle(.secondary)
                 }
             }
         }
@@ -106,7 +113,7 @@ struct ADMObjectListView: View {
                 }
                 guard let dragValue else { return }
                 let y0 = min(value.startLocation.y, value.location.y), y1 = max(value.startLocation.y, value.location.y)
-                for item in state.controlRows {
+                for item in rows {
                     guard let frame = frames[ObjectControlKey(id: item.id, solo: dragSolo)],
                           frame.maxY >= y0, frame.minY <= y1,
                           !visited.contains(item.id) else { continue }

@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Combine
+import SceneKit
 
 @MainActor private final class MonitorVisibility: ObservableObject {
     @Published var expanded = true
@@ -38,6 +39,10 @@ private struct MonitorFixture: View {
         precondition(ADMObjectXYView.point(x: 3, y: -3, in: square) == CGPoint(x: 21, y: 21))
         print("PASS XY projections: centered origin, X right, front up, bounded marker")
         let state = MonitorVisibility()
+        let bed = ADMObjectPosition(id: "bed", name: "Paused bed", x: -1, y: 1, z: 0, ordinal: 3)
+        state.monitor.positions = [bed]
+        state.monitor.updateLevels([bed])
+        state.monitor.frameProvider = { [weak monitor = state.monitor] in monitor?.applyingControls([bed]) ?? [] }
         let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 800, height: 470),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -50,6 +55,21 @@ private struct MonitorFixture: View {
             throw CocoaError(.coderReadCorrupt)
         }
         let nodes = scene.rootNode.childNodes.map(ObjectIdentifier.init)
+        let sphereNode = scene.rootNode.childNode(withName: "Paused bed", recursively: false)!
+        let marker = sphereNode.childNode(withName: "ADMObjectSphere", recursively: false)!
+        state.monitor.muteBedObjects = true
+        try await Task.sleep(for: .milliseconds(100))
+        let grey = (marker.geometry!.firstMaterial!.diffuse.contents as! NSColor).usingColorSpace(.deviceRGB)!
+        precondition(abs(grey.redComponent - grey.greenComponent) < 0.001 &&
+                     abs(grey.greenComponent - grey.blueComponent) < 0.001 && !marker.isHidden,
+                     "Paused bed toggle must immediately grey the existing sphere")
+        state.monitor.muteBedObjects = false
+        try await Task.sleep(for: .milliseconds(100))
+        let colored = (marker.geometry!.firstMaterial!.diffuse.contents as! NSColor).usingColorSpace(.deviceRGB)!
+        precondition(abs(colored.redComponent - colored.blueComponent) > 0.1 &&
+                     scene.rootNode.childNode(withName: "Paused bed", recursively: false) === sphereNode,
+                     "Paused restoration must recolor the same sphere")
+        print("PASS paused bed toggle recolors the existing sphere in its SwiftUI host")
         for cycle in 0..<6 {
             withAnimation(.easeInOut(duration: 0.18)) { state.expanded = false }
             try await Task.sleep(for: .milliseconds(220))

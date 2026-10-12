@@ -10,6 +10,34 @@ struct ADMObjectPosition: Identifiable, Equatable, Sendable {
     let z: Double
     var level: Float = 1
     var ordinal: Int = 0
+    var bedMuted = false
+
+    var matchesSpeakerBed: Bool {
+        Self.bedCoordinates.contains {
+            abs(x - $0.x) < 0.0001 && abs(y - $0.y) < 0.0001 && abs(z - $0.z) < 0.0001
+        }
+    }
+
+    // ADM uses normalized coordinates; speaker positions use -100...100.
+    private static let bedCoordinates: [SIMD3<Double>] = [
+        .init(-1, 1, 0), .init(1, 1, 0), .init(0, 1, 0),
+        .init(-1, 0, 0), .init(1, 0, 0), .init(-1, -1, 0), .init(1, -1, 0),
+        .init(-1, 0.68, 0), .init(1, 0.68, 0),
+        .init(-1, 1, 1), .init(1, 1, 1), .init(-1, 0, 1), .init(1, 0, 1),
+        .init(-1, -1, 1), .init(1, -1, 1)
+    ]
+
+    static func speakerAbbreviation(_ name: String) -> String {
+        let short = name.hasPrefix("RC_") ? String(name.dropFirst(3)) : name
+        let aliases = ["RoomCentricLeft": "L", "RoomCentricRight": "R", "RoomCentricCenter": "C",
+                       "RoomCentricLeftSurround": "Ls", "RoomCentricRightSurround": "Rs",
+                       "FrontLeft": "L", "FrontRight": "R", "FrontCenter": "C", "ScreenLFE": "LFE",
+                       "SideLeft": "Ls", "SideRight": "Rs", "RearLeft": "Lrs", "RearRight": "Rrs",
+                       "TopFrontLeft": "Ltf", "TopFrontRight": "Rtf", "TopSideLeft": "Ltm", "TopSideRight": "Rtm",
+                       "TopRearLeft": "Ltr", "TopRearRight": "Rtr", "WideLeft": "Lw", "WideRight": "Rw",
+                       "Lss": "Ls", "Rss": "Rs", "Lts": "Ltm", "Rts": "Rtm"]
+        return aliases[short] ?? short
+    }
 }
 
 struct ADMObjectBlock: Sendable {

@@ -444,6 +444,7 @@ final class PlaybackModel: ObservableObject {
 
     private func beginObjectVisualization(using session: ADMVisualizationSession) {
         objectPositions = []
+        objectMonitor.beds = []
         objectMonitor.lfe = nil
         objectStatus = "正在解析 ADM 对象…"
         objectSession = session
@@ -462,7 +463,7 @@ final class PlaybackModel: ObservableObject {
         if isADMBWF {
             let objectIDs = Set(visible.map(\.id))
             var beds = snapshot.mixPositions.filter { !objectIDs.contains($0.id) }.map { channel in
-                ADMObjectPosition(id: channel.id, name: Self.bedAbbreviation(channel.name),
+                ADMObjectPosition(id: channel.id, name: ADMObjectPosition.speakerAbbreviation(channel.name),
                                   x: channel.x, y: channel.y, z: channel.z, level: 0, ordinal: channel.ordinal)
             }
             if let lfe = snapshot.lfe {
@@ -475,7 +476,12 @@ final class PlaybackModel: ObservableObject {
             }
             syncADMBedControls()
         }
-        objectMonitor.updateLevels(visible, lfe: snapshot.lfe)
+        let beds = snapshot.beds.map { channel in
+            ADMObjectPosition(id: channel.id, name: ADMObjectPosition.speakerAbbreviation(channel.name),
+                              x: channel.x, y: channel.y, z: channel.z, level: channel.level, ordinal: channel.ordinal)
+        }
+        objectMonitor.updateLevels(visible, beds: beds, lfe: snapshot.lfe)
+        if objectMonitor.beds != beds { objectMonitor.beds = beds }
         if objectMonitor.lfe != snapshot.lfe { objectMonitor.lfe = snapshot.lfe }
         if objectPositions != visible { objectPositions = visible }
         let message: String
@@ -485,7 +491,7 @@ final class PlaybackModel: ObservableObject {
         } else if snapshot.objectCount == 0 { message = "此引擎未解析到可显示的 ADM 对象" }
         else { message = "\(snapshot.objectCount) 个对象 · ADM 可视化 · 声音由 PCM 输出" }
         if objectStatus != message { objectStatus = message }
-        objectPCM?.lock.withLock { objectPCM?.setObjects(snapshot.mixPositions, muted: objectMonitor.muted, solo: objectMonitor.solo, rate: sampleRate) }
+        objectPCM?.lock.withLock { objectPCM?.setObjects(snapshot.mixPositions, muted: objectMonitor.effectiveMuted(in: snapshot.mixPositions), solo: objectMonitor.solo, rate: sampleRate) }
     }
 
     func cancelObjectSessions() {
@@ -544,16 +550,6 @@ final class PlaybackModel: ObservableObject {
         return !muted.contains(index) && (solo.isEmpty || solo.contains(index))
     }
 
-    private static func bedAbbreviation(_ name: String) -> String {
-        let aliases = ["RoomCentricLeft": "L", "RoomCentricRight": "R", "RoomCentricCenter": "C",
-                       "RoomCentricLeftSurround": "Ls", "RoomCentricRightSurround": "Rs",
-                       "FrontLeft": "L", "FrontRight": "R", "FrontCenter": "C", "ScreenLFE": "LFE",
-                       "SideLeft": "Ls", "SideRight": "Rs", "RearLeft": "Lrs", "RearRight": "Rrs",
-                       "TopFrontLeft": "Ltf", "TopFrontRight": "Rtf", "TopSideLeft": "Ltm", "TopSideRight": "Rtm",
-                       "TopRearLeft": "Ltr", "TopRearRight": "Rtr", "WideLeft": "Lw", "WideRight": "Rw"]
-        return name.hasPrefix("RC_") ? String(name.dropFirst(3)) : aliases[name] ?? name
-    }
-
     func seek(to seconds: Double) {
         guard file != nil, duration > 0 else { return }
         let target = min(max(0, seconds), max(0, duration - 0.05))
@@ -581,7 +577,7 @@ final class PlaybackModel: ObservableObject {
         timer?.invalidate(); timer = nil; pcm = nil
         preparationTimer?.invalidate(); preparationTimer = nil
         objectTimer?.invalidate(); objectTimer = nil
-        objectSession = nil; objectPositions = []; objectMonitor.lfe = nil; objectMonitor.updateLevels([])
+        objectSession = nil; objectPositions = []; objectMonitor.beds = []; objectMonitor.lfe = nil; objectMonitor.updateLevels([])
         objectMonitor.frameProvider = nil
         objectStatus = "添加音频后显示 ADM 对象运动"
         seeking = false; outputLevels = [0, 0]

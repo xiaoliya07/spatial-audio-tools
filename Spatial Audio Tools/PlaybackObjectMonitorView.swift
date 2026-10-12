@@ -17,12 +17,12 @@ struct PlaybackObjectMonitorView: View {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 12) {
                     monitorOptions
-                    numberToggle
+                    objectToggles
                     Spacer(minLength: 0)
                 }
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 12) { monitorOptions; Spacer(minLength: 0) }
-                    numberToggle
+                    objectToggles
                 }
             }
             .controlSize(.small)
@@ -48,6 +48,10 @@ struct PlaybackObjectMonitorView: View {
         .padding(.top, 8)
         .onReceive(state.$frameProvider) { frameProvider = $0 }
         .onReceive(state.$isPlaying.removeDuplicates()) { isPlaying = $0 }
+        .onReceive(state.$muteBedObjects.removeDuplicates()) { _ in
+            // Refresh the snapshot even when playback and the display link are paused.
+            frameProvider = state.frameProvider.map { provider in { provider() } }
+        }
     }
 
     private var monitorOptions: some View {
@@ -67,8 +71,19 @@ struct PlaybackObjectMonitorView: View {
         }
     }
 
-    private var numberToggle: some View {
-        Toggle("显示 object 编号", isOn: $showsObjectNumbers)
+    private var objectToggles: some View {
+        HStack(spacing: 12) {
+            Toggle("显示 Object 编号", isOn: $showsObjectNumbers)
+                .toggleStyle(.switch).fixedSize()
+            ObjectBedMuteToggle(state: state)
+        }
+    }
+}
+
+private struct ObjectBedMuteToggle: View {
+    @ObservedObject var state: ADMMonitorState
+    var body: some View {
+        Toggle("静音声床", isOn: $state.muteBedObjects)
             .toggleStyle(.switch).fixedSize()
     }
 }

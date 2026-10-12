@@ -246,6 +246,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         for appearance in materialAppearances {
             appearance.material.diffuse.contents = colorScheme == .light ? appearance.light : appearance.dark
         }
+        updateObjectColors(force: true)
         SCNTransaction.commit()
         SCNTransaction.flush()
         needsDisplay = true
@@ -296,6 +297,11 @@ final class SpeakerRoomSceneCanvas: SCNView {
     private var showsSpeakers = true
     private var objectNodes: [String: SCNNode] = [:]
     private var displayedObjects: [ADMObjectPosition] = []
+    private struct ObjectColorKey: Equatable {
+        let ordinal: Int
+        let muted: Bool
+    }
+    private var objectColorKeys: [String: ObjectColorKey] = [:]
     var showsObjectNumbers = false {
         didSet {
             guard showsObjectNumbers != oldValue else { return }
@@ -644,6 +650,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         // song changes, so repeated playback cannot accumulate scene resources.
         for id in Array(objectNodes.keys) where !ids.contains(id) {
             if let removed = objectNodes.removeValue(forKey: id) {
+                objectColorKeys[id] = nil
                 for child in removed.childNodes {
                     if let material = child.geometry?.firstMaterial {
                         materialAppearances.removeAll { $0.material === material }
@@ -696,13 +703,26 @@ final class SpeakerRoomSceneCanvas: SCNView {
 
             }
         }
+        updateObjectColors()
         updateObjectNumbers()
         SCNTransaction.commit()
         if !showsSpeakers { setAccessibilityValue("\(objects.count) 个 ADM 对象，跟随 PCM 播放进度") }
         needsDisplay = true
     }
 
-    private static let objectRadius = 0.092
+    private static let objectRadius = 0.098
+
+    private func updateObjectColors(force: Bool = false) {
+        for object in displayedObjects {
+            let key = ObjectColorKey(ordinal: object.ordinal, muted: object.bedMuted)
+            guard force || objectColorKeys[object.id] != key else { continue }
+            guard let material = objectNodes[object.id]?.childNode(withName: "ADMObjectSphere", recursively: false)?.geometry?.firstMaterial else { continue }
+            material.diffuse.contents = object.bedMuted
+                ? NSColor(calibratedWhite: displayedColorScheme == .light ? 0.48 : 0.55, alpha: 1)
+                : ADMObjectColors.color(object.ordinal, dark: displayedColorScheme == .dark)
+            objectColorKeys[object.id] = key
+        }
+    }
 
     /// Place labels in camera space, not along room height: overhead and low
     /// views must still put each number above its sphere on the screen.
@@ -743,7 +763,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
             // while an orbit transaction is being committed.
             let depth = max(0.01, simd_dot(center - cameraNode.simdWorldPosition, forward))
             let pixelScale = depth * pixelAngle
-            label.simdWorldPosition = center + up * (Float(Self.objectRadius) + pixelScale * 12)
+            label.simdWorldPosition = center + up * (Float(Self.objectRadius) + pixelScale * 9)
             label.simdWorldOrientation = cameraNode.simdWorldOrientation
             label.simdScale = SIMD3(repeating: pixelScale * 100)
         }
