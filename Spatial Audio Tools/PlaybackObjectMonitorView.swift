@@ -83,7 +83,7 @@ struct PlaybackObjectMonitorView: View {
 private struct ObjectBedMuteToggle: View {
     @ObservedObject var state: ADMMonitorState
     var body: some View {
-        Toggle("静音声床", isOn: $state.muteBedObjects)
+        Toggle("静音声床位置的 Object", isOn: $state.muteBedObjects)
             .toggleStyle(.switch).fixedSize()
     }
 }
