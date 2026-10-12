@@ -225,10 +225,10 @@ final class SpeakerRoomSceneCanvas: SCNView {
     private var roomMaterials: [(SCNMaterial, RoomMaterialRole)] = []
     private var roomTransforms: [(SCNNode, simd_float4x4)] = []
     private var numberKeys: [String: String] = [:]
-    /// Dolby Atmos Renderer room proportions are X:Y:Z = 3:4:2.5.
+    /// Dolby Atmos Renderer room proportions are X:Y:Z = 3:4:2.
     private static let rendererRoomWidth = 3.0
     private static let rendererRoomDepth = 4.0
-    private static let rendererRoomHeight = 2.5
+    private static let rendererRoomHeight = 2.0
     private var roomHalfWidth: Double { monitorStyle == .dolbyAtmosRenderer ? Self.rendererRoomWidth / 2 : 2 }
     private var roomHalfDepth: Double { monitorStyle == .dolbyAtmosRenderer ? Self.rendererRoomDepth / 2 : 2 }
 
@@ -276,16 +276,18 @@ final class SpeakerRoomSceneCanvas: SCNView {
         SCNTransaction.begin()
         SCNTransaction.disableActions = true
         // Keep the native scene and its meshes alive across style changes.
-        // Renderer's axes are 3 wide, 4 deep and 2.5 high; only room geometry
-        // receives the X transform, so object meshes remain true spheres.
+        // Renderer's axes are 3 wide, 4 deep and 2 high; only room geometry
+        // receives the proportion transform, so object meshes remain true spheres.
         var proportion = matrix_identity_float4x4
         proportion.columns.0.x = Float(roomHalfWidth / 2)
+        proportion.columns.1.y = Float(roomHeight / SpeakerRoomGeometry.height)
         for (node, original) in roomTransforms { node.simdTransform = proportion * original }
         for name in ["roomFloorGrid", "FBHead"] {
             scene?.rootNode.childNode(withName: name, recursively: false)?.isHidden = style == .dolbyAtmosRenderer
         }
         for speaker in SpeakerMonitorLayout().configuredSpeakers {
             speakerNodes[speaker.name]?.position.x = CGFloat(speaker.position.x / 100 * roomHalfWidth)
+            speakerNodes[speaker.name]?.position.y = CGFloat(speaker.position.z / 100 * roomHeight)
         }
         updateRoomAppearance()
         objectColorKeys.removeAll()
@@ -872,11 +874,12 @@ final class SpeakerRoomSceneCanvas: SCNView {
         let clearance = radius + frameRadius + 0.00001
         let halfWidth: Float = style == .dolbyAtmosRenderer ? Float(rendererRoomWidth / 2) : 2
         let halfDepth: Float = style == .dolbyAtmosRenderer ? Float(rendererRoomDepth / 2) : 2
+        let height = Float(style == .dolbyAtmosRenderer ? rendererRoomHeight : SpeakerRoomGeometry.height)
         var center = source
         // Contain the entire sphere, even where perspective exposes a corner.
         center.x = min(halfWidth - radius, max(-halfWidth + radius, center.x))
         center.z = min(halfDepth - radius, max(-halfDepth + radius, center.z))
-        center.y = min(Float(SpeakerRoomGeometry.height) - radius, max(radius, center.y))
+        center.y = min(height - radius, max(radius, center.y))
         for _ in 0..<2 {
             for (originalA, originalB) in frameSegments {
                 // Renderer has only the outer frame, without floor subdivisions.
@@ -885,6 +888,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
                      (originalA.z == originalB.z && abs(originalA.z) < 2)) { continue }
                 var a = originalA, b = originalB
                 a.x *= halfWidth / 2; b.x *= halfWidth / 2
+                a.y *= height / Float(SpeakerRoomGeometry.height); b.y *= height / Float(SpeakerRoomGeometry.height)
                 let axis = b - a
                 let t = min(1, max(0, simd_dot(center - a, axis) / simd_length_squared(axis)))
                 let closest = a + axis * t
@@ -893,7 +897,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
                 guard distance < clearance else { continue }
                 var direction = delta
                 if distance < 0.00001 {
-                    direction = SIMD3<Float>(0, Float(SpeakerRoomGeometry.height) / 2, 0) - closest
+                    direction = SIMD3<Float>(0, height / 2, 0) - closest
                     direction -= axis * (simd_dot(direction, axis) / simd_length_squared(axis))
                 }
                 center += simd_normalize(direction) * (clearance - distance)

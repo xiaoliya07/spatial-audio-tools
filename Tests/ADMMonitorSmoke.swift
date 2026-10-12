@@ -231,17 +231,17 @@ import simd
         try require(!frontWall.isHidden && root.childNode(withName: "FBHead", recursively: false)!.isHidden &&
                     root.childNode(withName: "roomFloorGrid", recursively: false)!.isHidden,
                     "Renderer style must show a filled grey room without head or floor subdivisions")
-        try require(object.simdPosition == SIMD3<Float>(-1.5, 2.5, -2) &&
+        try require(object.simdPosition == SIMD3<Float>(-1.5, 2, -2) &&
                     abs(frontWall.convertPosition(SCNVector3(2, 0, 0), to: root).x + 1.5) < 0.00001 &&
                     root.childNode(withName: "roomRearWall", recursively: false)!.position.z - frontWall.position.z == 4 &&
-                    root.childNode(withName: "roomCeiling", recursively: false)!.position.y == 2.5,
-                    "Renderer room must have exact 3 x 4 x 2.5 proportions with unchanged object sphere radius")
+                    root.childNode(withName: "roomCeiling", recursively: false)!.position.y == 2,
+                    "Renderer room must have exact 3 x 4 x 2 proportions with unchanged object sphere radius")
         let rendererFront = frontWall.convertPosition(SCNVector3(0, 0, 0), to: root)
         let rendererRear = root.childNode(withName: "roomRearWall", recursively: false)!.convertPosition(SCNVector3(0, 0, 0), to: root)
         let rendererFloorCenter = root.childNode(withName: "roomFloor", recursively: false)!.convertPosition(SCNVector3(0, 0, 0), to: root)
         let rendererCeiling = root.childNode(withName: "roomCeiling", recursively: false)!.convertPosition(SCNVector3(0, 0, 0), to: root)
-        try require(abs(rendererRear.z - rendererFront.z) == 4 && abs(rendererCeiling.y - rendererFloorCenter.y) == 2.5,
-                    "Renderer dimensions must preserve X:Y = 3:4 and X:Z = 3:2.5")
+        try require(abs(rendererRear.z - rendererFront.z) == 4 && abs(rendererCeiling.y - rendererFloorCenter.y) == 2,
+                    "Renderer dimensions must preserve X:Y = 3:4 and X:Z = 3:2")
         let wallColor = (frontWall.geometry!.firstMaterial!.diffuse.contents as! NSColor).usingColorSpace(.deviceRGB)!
         try require(abs(wallColor.redComponent - wallColor.blueComponent) < 0.00001 &&
                     frontWall.geometry!.firstMaterial!.transparency > 0 && frontWall.geometry!.firstMaterial!.transparency < 1,
@@ -252,11 +252,11 @@ import simd
                     abs(rendererFloor.y - Float(sphere.radius)) < 0.00001,
                     "Renderer containment must use its narrower width and omit hidden grid clearance")
         for x: Float in [-1.5, 0, 1.5] {
-            for y: Float in [0, 1.25, 2.5] {
+            for y: Float in [0, 1, 2] {
                 for z: Float in [-2, 0, 2] {
                     let safe = SpeakerRoomSceneCanvas.clearanceCenter(SIMD3(x, y, z), style: .dolbyAtmosRenderer)
                     try require(abs(safe.x) + Float(sphere.radius) <= 1.5 && abs(safe.z) + Float(sphere.radius) <= 2 &&
-                                safe.y >= Float(sphere.radius) && safe.y + Float(sphere.radius) <= 2.5,
+                                safe.y >= Float(sphere.radius) && safe.y + Float(sphere.radius) <= 2,
                                 "Renderer corner spheres must be completely contained")
                 }
             }
@@ -313,7 +313,8 @@ import simd
         try require(marker.isHidden, "Released Renderer objects must eventually disappear")
         scene.updateMonitorStyle(.logicPro)
         try require(!root.childNode(withName: "roomFrontWall", recursively: false)!.isHidden &&
-                    !root.childNode(withName: "FBHead", recursively: false)!.isHidden,
+                    !root.childNode(withName: "FBHead", recursively: false)!.isHidden &&
+                    root.childNode(withName: "roomCeiling", recursively: false)!.position.y == 2.5,
                     "Logic style must restore the room and listener")
         scene.updateObjects([ADMObjectPosition(id: "coordinate", name: "Coordinate", x: 1, y: -1, z: 0)])
         try require(root.childNode(withName: "Coordinate", recursively: false) === object && object.simdPosition == SIMD3<Float>(2, 0, 2),
