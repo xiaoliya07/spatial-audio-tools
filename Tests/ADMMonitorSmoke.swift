@@ -377,6 +377,10 @@ import simd
         try require(nativeSnapshot.finished && nativeSnapshot.error == nil && nativeSnapshot.positions.count == 15 &&
                     nativeSnapshot.mixPositions.count == 20 && nativeAudio.channels == 21 && nativeAudio.hasLFE,
                     "Native BWF must read bound objects, all bed PCM and LFE without running OpenJOC or Cavern: \(nativeSnapshot.error ?? "")")
+        try require(nativeSnapshot.beds.map(\.name) == ["L", "R", "C", "Ls", "Rs"] &&
+                    nativeSnapshot.beds.map(\.ordinal) == [16, 17, 18, 19, 20] &&
+                    nativeSnapshot.beds.map(\.level) == Array(native.audio.peaks(at: 1).suffix(5)),
+                    "Bed abbreviations and PCM channel indices must preserve original binding and actual levels")
         let nativeSamples = try Data(contentsOf: native.audio.url)
         let sourceOrder = Array(6..<21) + [0, 1, 2, 4, 5, 3]
         var nativeDifference: Float = 0
@@ -400,6 +404,16 @@ import simd
         while nativePlayer.elapsed < 0.25 && Date() < nativePlayDeadline { try await Task.sleep(for: .milliseconds(25)) }
         try require(nativePlayer.isADMBWF && nativePlayer.playing && !nativePlayer.isDecoding && nativePlayer.objectPositions.count == 15,
                     "BWF must start actual PCM-clock playback and its object monitor: \(nativePlayer.status)")
+        try require(nativePlayer.objectMonitor.bedRows.map(\.name) == ["L", "R", "C", "LFE", "Ls", "Rs"],
+                    "Bed group must include LFE in the standard bed order, separately from objects")
+        let bedID = nativePlayer.objectMonitor.beds[0].id
+        nativePlayer.objectMonitor.setObject(bedID, soloMode: true, enabled: true)
+        try require(nativePlayer.objectMonitor.solo == [bedID] && nativePlayer.audioOutput == .admBWF,
+                    "Bed solo must select actual ADM audio")
+        nativePlayer.objectMonitor.setObject(bedID, soloMode: false, enabled: true)
+        try require(nativePlayer.objectMonitor.solo.isEmpty && nativePlayer.objectMonitor.muted.contains(bedID),
+                    "Bed M/S must be mutually exclusive")
+        nativePlayer.objectMonitor.setObject(bedID, soloMode: false, enabled: false)
         nativePlayer.pause()
         let nativeTime = nativePlayer.elapsed, nativePositions = nativePlayer.objectPositions
         try await Task.sleep(for: .milliseconds(200))
@@ -441,7 +455,7 @@ import simd
                     "Core Audio must start after both PCM and ADM are ready")
         try require(player.objectPositions.count == 15, "Monitor must display parsed objects during PCM playback")
         try require(player.objectMonitor.controlRows.count == 16 &&
-                    player.objectMonitor.controlRows.last?.id == ADMObjectPosition.lfeID &&
+                    player.objectMonitor.bedRows.map(\.id) == [ADMObjectPosition.lfeID] &&
                     !player.objectPositions.contains { $0.id == ADMObjectPosition.lfeID },
                     "LFE must be a control row without becoming a monitored sphere")
         player.pause()

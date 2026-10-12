@@ -93,6 +93,8 @@ struct ADMBWFInput {
             }
             if binding.objects.contains(channelID), let name = binding.names[uid] {
                 track = ADMObjectTrack(id: track.id, name: name, blocks: track.blocks)
+            } else if !binding.objects.contains(channelID) {
+                track = ADMObjectTrack(id: track.id, name: Self.bedAbbreviation(track.name, label: binding.labels[channelID]), blocks: track.blocks)
             }
             for block in track.blocks.indices {
                 if !track.blocks[block].duration.isFinite {
@@ -152,6 +154,26 @@ struct ADMBWFInput {
         let data = try reader.read(upToCount: count) ?? Data()
         guard data.count == count else { throw invalid("文件读取不完整") }; return data
     }
+    private static func bedAbbreviation(_ name: String, label: String?) -> String {
+        let aliases = [
+            "RoomCentricLeft": "L", "RoomCentricRight": "R", "RoomCentricCenter": "C", "RoomCentricLFE": "LFE",
+            "RoomCentricLeftSurround": "Ls", "RoomCentricRightSurround": "Rs",
+            "FrontLeft": "L", "FrontRight": "R", "FrontCenter": "C", "SideLeft": "Ls", "SideRight": "Rs",
+            "RearLeft": "Lrs", "RearRight": "Rrs", "WideLeft": "Lw", "WideRight": "Rw",
+            "TopFrontLeft": "Ltf", "TopFrontRight": "Rtf", "TopSideLeft": "Ltm", "TopSideRight": "Rtm",
+            "TopRearLeft": "Ltr", "TopRearRight": "Rtr",
+            "M+030": "L", "M-030": "R", "M+000": "C", "LFE1": "LFE",
+            "M+090": "Ls", "M-090": "Rs", "M+110": "Ls", "M-110": "Rs",
+            "M+135": "Lrs", "M-135": "Rrs", "U+030": "Ltf", "U-030": "Rtf",
+            "U+090": "Ltm", "U-090": "Rtm", "U+135": "Ltr", "U-135": "Rtr"
+        ]
+        if let label {
+            let short = String(label.split(separator: ":").last ?? Substring(label))
+            if short.hasPrefix("RC_") { return String(short.dropFirst(3)) }
+            return aliases[short] ?? short
+        }
+        return aliases[name] ?? name
+    }
     private static func ascii(_ data: Data, _ start: Int, _ count: Int) -> String {
         String(decoding: data[start..<(start + count)].prefix { $0 != 0 }, as: UTF8.self).trimmingCharacters(in: .whitespaces)
     }
@@ -164,7 +186,7 @@ struct ADMBWFInput {
 }
 
 private final class ADMBWFBindings: NSObject, XMLParserDelegate {
-    var objects: Set<String> = [], lfe: Set<String> = [], names: [String: String] = [:]
+    var objects: Set<String> = [], lfe: Set<String> = [], names: [String: String] = [:], labels: [String: String] = [:]
     private var refs: [String: [String]] = [:]
     private var owner: String?, objectName: String?, channelID: String?, text = ""
     func channel(for id: String) -> String? {
@@ -193,7 +215,10 @@ private final class ADMBWFBindings: NSObject, XMLParserDelegate {
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if element.hasSuffix("IDRef"), let owner { refs[owner, default: []].append(value) }
         if element == "audioTrackUIDRef", let objectName { names[value] = objectName }
-        if element == "speakerLabel", let channelID, value.uppercased().contains("LFE") { lfe.insert(channelID) }
+        if element == "speakerLabel", let channelID {
+            labels[channelID] = value
+            if value.uppercased().contains("LFE") { lfe.insert(channelID) }
+        }
         if ["audioTrackUID", "audioTrackFormat", "audioStreamFormat", "audioObject"].contains(element) { owner = nil; objectName = nil }
         if element == "audioChannelFormat" { channelID = nil }
         text = ""

@@ -137,21 +137,19 @@ struct PlaybackView: View {
                     .frame(height: 28)
                     ScrollView(.horizontal, showsIndicators: false) {
                         meterSurface(width: max(surfaceWidth, viewport.size.width))
-                            .opacity(player.audioOutput == .admBWF ? 0.5 : 1)
+                            .accessibilityHidden(player.isADMBWF)
+                            .opacity(player.isADMBWF ? 0.18 : player.audioOutput == .admBWF ? 0.5 : 1)
                             .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: player.audioOutput)
+                    }
+                    .overlay {
+                        if player.isADMBWF {
+                            Text("ADM BWF 暂不支持电平表")
+                                .font(.callout.weight(.medium))
+                                .allowsHitTesting(false)
+                        }
                     }
                 }
                 .disabled(player.isADMBWF)
-                .accessibilityHidden(player.isADMBWF)
-                .overlay {
-                    if player.isADMBWF {
-                        Rectangle().fill(.regularMaterial)
-                            .overlay {
-                                Text("ADM BWF 暂不支持电平表")
-                                    .font(.callout.weight(.medium))
-                            }
-                    }
-                }
             }
             .frame(height: meterHeight + 174)
             .padding(.top, 8)

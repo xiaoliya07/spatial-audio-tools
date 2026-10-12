@@ -413,6 +413,7 @@ final class PlaybackModel: ObservableObject {
 
     private func beginObjectVisualization(using session: ADMVisualizationSession) {
         objectPositions = []
+        objectMonitor.beds = []
         objectMonitor.lfe = nil
         objectStatus = "正在解析 ADM 对象…"
         objectSession = session
@@ -428,7 +429,8 @@ final class PlaybackModel: ObservableObject {
         guard let objectSession else { return }
         let snapshot = objectSession.snapshot(at: seconds)
         let visible = snapshot.positions
-        objectMonitor.updateLevels(visible, lfe: snapshot.lfe)
+        objectMonitor.updateLevels(visible, beds: snapshot.beds, lfe: snapshot.lfe)
+        if objectMonitor.beds != snapshot.beds { objectMonitor.beds = snapshot.beds }
         if objectMonitor.lfe != snapshot.lfe { objectMonitor.lfe = snapshot.lfe }
         if objectPositions != visible { objectPositions = visible }
         let message: String
@@ -495,7 +497,7 @@ final class PlaybackModel: ObservableObject {
         timer?.invalidate(); timer = nil; pcm = nil
         preparationTimer?.invalidate(); preparationTimer = nil
         objectTimer?.invalidate(); objectTimer = nil
-        objectSession = nil; objectPositions = []; objectMonitor.lfe = nil; objectMonitor.updateLevels([])
+        objectSession = nil; objectPositions = []; objectMonitor.beds = []; objectMonitor.lfe = nil; objectMonitor.updateLevels([])
         objectMonitor.frameProvider = nil
         objectStatus = "添加音频后显示 ADM 对象运动"
         seeking = false; outputLevels = [0, 0]
