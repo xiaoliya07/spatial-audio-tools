@@ -221,6 +221,11 @@ final class SpeakerRoomSceneCanvas: SCNView {
         let dark: Any
     }
     private var materialAppearances: [MaterialAppearance] = []
+    private enum RoomMaterialRole { case surface, floor, ceilingExterior, edge }
+    private var roomMaterials: [(SCNMaterial, RoomMaterialRole)] = []
+    private var roomTransforms: [(SCNNode, simd_float4x4)] = []
+    private var numberKeys: [String: String] = [:]
+    private var roomHalfWidth: Double { monitorStyle == .dolbyAtmosRenderer ? 1.5 : 2 }
 
     static func surfaceColor(for colorScheme: ColorScheme) -> NSColor {
         guard colorScheme == .light else { return surfaceColor }
@@ -246,7 +251,10 @@ final class SpeakerRoomSceneCanvas: SCNView {
         for appearance in materialAppearances {
             appearance.material.diffuse.contents = colorScheme == .light ? appearance.light : appearance.dark
         }
+        updateRoomAppearance()
+        numberKeys.removeAll()
         updateObjectColors(force: true)
+        updateObjectNumbers()
         SCNTransaction.commit()
         SCNTransaction.flush()
         needsDisplay = true
@@ -262,14 +270,57 @@ final class SpeakerRoomSceneCanvas: SCNView {
         monitorStyle = style
         SCNTransaction.begin()
         SCNTransaction.disableActions = true
-        // Logic uses a filled room and listener reference. Renderer uses an
-        // open wireframe so object positions are unobstructed from every side.
-        for name in ["roomRearWall", "roomRightWall", "roomFrontWall", "roomLeftWall",
-                     "roomCeiling", "FBHead"] {
+        // Keep the native scene and its meshes alive across style changes.
+        // Renderer's axes are 3 wide, 4 deep and 2.5 high; only room geometry
+        // receives the X transform, so object meshes remain true spheres.
+        var proportion = matrix_identity_float4x4
+        proportion.columns.0.x = Float(roomHalfWidth / 2)
+        for (node, original) in roomTransforms { node.simdTransform = proportion * original }
+        for name in ["roomFloorGrid", "FBHead"] {
             scene?.rootNode.childNode(withName: name, recursively: false)?.isHidden = style == .dolbyAtmosRenderer
         }
+        for speaker in SpeakerMonitorLayout().configuredSpeakers {
+            speakerNodes[speaker.name]?.position.x = CGFloat(speaker.position.x / 100 * roomHalfWidth)
+        }
+        updateRoomAppearance()
+        objectColorKeys.removeAll()
+        numberKeys.removeAll()
+        lastCameraInput = nil
+        let objects = displayedObjects
+        displayedObjects = []
+        updateObjects(objects)
+        updateCamera()
         SCNTransaction.commit()
         needsDisplay = true
+    }
+
+    private func updateRoomAppearance() {
+        let surface = monitorStyle == .dolbyAtmosRenderer && displayedColorScheme == .dark
+            ? NSColor(calibratedWhite: 0.10, alpha: 1) : Self.surfaceColor(for: displayedColorScheme)
+        scene?.background.contents = surface
+        backgroundColor = surface
+        layer?.backgroundColor = surface.cgColor
+        for (material, role) in roomMaterials {
+            if monitorStyle == .logicPro {
+                if let appearance = materialAppearances.first(where: { $0.material === material }) {
+                    material.diffuse.contents = displayedColorScheme == .light ? appearance.light : appearance.dark
+                }
+                material.transparency = role == .ceilingExterior ? 0.20 : 1
+            } else {
+                let light = displayedColorScheme == .light
+                switch role {
+                case .edge:
+                    material.diffuse.contents = NSColor(calibratedWhite: light ? 0.34 : 0.10, alpha: 1)
+                    material.transparency = 1
+                case .floor:
+                    material.diffuse.contents = NSColor(calibratedWhite: light ? 0.78 : 0.30, alpha: 1)
+                    material.transparency = 1
+                case .surface, .ceilingExterior:
+                    material.diffuse.contents = NSColor(calibratedWhite: light ? 0.70 : 0.38, alpha: 1)
+                    material.transparency = role == .ceilingExterior ? 0.16 : 0.60
+                }
+            }
+        }
     }
     var yaw = SpeakerMonitorViewpoint.angleYaw
     var pitch = SpeakerMonitorViewpoint.anglePitch {
@@ -300,6 +351,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
     private struct ObjectColorKey: Equatable {
         let ordinal: Int
         let muted: Bool
+        let signal: Int
     }
     private var objectColorKeys: [String: ObjectColorKey] = [:]
     var showsObjectNumbers = false {
@@ -467,7 +519,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         let aspect = Double(bounds.width / bounds.height)
         let verticalHalfAngle = 35.0 * .pi / 360
         let horizontalHalfAngle = atan(tan(verticalHalfAngle) * aspect)
-        let radius = sqrt(2 * 2 + 2 * 2 + roomHeight * roomHeight / 4)
+        let radius = sqrt(roomHalfWidth * roomHalfWidth + 2 * 2 + roomHeight * roomHeight / 4)
         let distance = max(radius * 1.15, radius / sin(min(verticalHalfAngle, horizontalHalfAngle)) * 1.01 / zoom)
         let target = SCNVector3(0, roomHeight / 2, 0)
         let cameraYaw = SpeakerMonitorViewpoint.cameraYaw(for: yaw)
@@ -484,11 +536,14 @@ final class SpeakerRoomSceneCanvas: SCNView {
     }
 
     private func buildRoom(in scene: SCNScene) {
+        let existingNodes = Set(scene.rootNode.childNodes.map(ObjectIdentifier.init))
         let wallMaterial = roomMaterial(columns: 4, height: roomHeight, showGrid: false)
+        roomMaterials.append((wallMaterial, .surface))
         wallMaterial.writesToDepthBuffer = false
         // Cull the near exterior wall to keep the interior and its floor grid visible.
         wallMaterial.cullMode = .front
         let floorMaterial = roomMaterial(columns: 4, height: 4, showGrid: true)
+        roomMaterials.append((floorMaterial, .floor))
         floorMaterial.writesToDepthBuffer = false
         // Render the floor as a solid top surface. Back-face culling prevents it
         // from covering the head when the camera is below the floor plane.
@@ -496,6 +551,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         floorMaterial.cullMode = .back
         let floor = plane(width: 4, height: 4, material: floorMaterial)
         floor.name = "roomFloor"
+        floor.renderingOrder = -20
         floor.eulerAngles.x = -.pi / 2
         scene.rootNode.addChildNode(floor)
 
@@ -504,7 +560,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         let gridMaterial = SCNMaterial()
         gridMaterial.lightingModel = .constant
         gridMaterial.isDoubleSided = true
-        gridMaterial.readsFromDepthBuffer = false
+        gridMaterial.readsFromDepthBuffer = true
         gridMaterial.writesToDepthBuffer = false
         gridMaterial.transparencyMode = .aOne
         configureAppearance(gridMaterial,
@@ -530,6 +586,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         // stays translucent so the floor remains visible from the overhead view.
         // Opposite cull modes select one side each, avoiding overlapping coplanar fills.
         let ceilingMaterial = roomMaterial(columns: 4, height: 4, showGrid: false)
+        roomMaterials.append((ceilingMaterial, .surface))
         ceilingMaterial.writesToDepthBuffer = false
         ceilingMaterial.cullMode = .front
         let ceiling = plane(width: 4, height: 4, material: ceilingMaterial)
@@ -537,6 +594,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         ceiling.position.y = CGFloat(roomHeight)
         ceiling.eulerAngles.x = -.pi / 2
         let exteriorMaterial = roomMaterial(columns: 4, height: 4, showGrid: false)
+        roomMaterials.append((exteriorMaterial, .ceilingExterior))
         exteriorMaterial.transparency = 0.20
         exteriorMaterial.writesToDepthBuffer = false
         let exterior = plane(width: 4, height: 4, material: exteriorMaterial)
@@ -545,6 +603,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         ceiling.addChildNode(exterior)
         scene.rootNode.addChildNode(ceiling)
         let edgeMaterial = SCNMaterial()
+        roomMaterials.append((edgeMaterial, .edge))
         edgeMaterial.lightingModel = .constant
         edgeMaterial.writesToDepthBuffer = false
         configureAppearance(edgeMaterial,
@@ -562,6 +621,8 @@ final class SpeakerRoomSceneCanvas: SCNView {
             addEdge(from: SIMD3(Float(point.x), 0, Float(point.y)),
                     to: SIMD3(Float(point.x), Float(roomHeight), Float(point.y)), material: edgeMaterial, in: scene)
         }
+        roomTransforms = scene.rootNode.childNodes.filter { !existingNodes.contains(ObjectIdentifier($0)) }
+            .map { ($0, $0.simdTransform) }
     }
 
     private func buildHead(in scene: SCNScene) {
@@ -651,6 +712,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         for id in Array(objectNodes.keys) where !ids.contains(id) {
             if let removed = objectNodes.removeValue(forKey: id) {
                 objectColorKeys[id] = nil
+                numberKeys[id] = nil
                 for child in removed.childNodes {
                     if let material = child.geometry?.firstMaterial {
                         materialAppearances.removeAll { $0.material === material }
@@ -689,15 +751,17 @@ final class SpeakerRoomSceneCanvas: SCNView {
                 scene?.rootNode.addChildNode(node)
                 objectNodes[object.id] = node
             }
-            node.position = SCNVector3(min(1, max(-1, object.x)) * 2,
+            node.position = SCNVector3(min(1, max(-1, object.x)) * roomHalfWidth,
                                       min(1, max(0, object.z)) * roomHeight,
                                       -min(1, max(-1, object.y)) * 2)
             // Preserve metadata coordinates on the parent. Only the visible
             // mesh moves by the minimum clearance needed to avoid frame lines.
             if let marker = node.childNode(withName: "ADMObjectSphere", recursively: false) {
-                marker.simdPosition = Self.clearanceCenter(node.simdPosition) - node.simdPosition
+                marker.simdPosition = Self.clearanceCenter(node.simdPosition, style: monitorStyle) - node.simdPosition
                 let db = object.level > 0 ? Double(20 * log10(object.level)) : -100
-                let opacity = min(1, max(0, (db + 65) / 40))
+                let opacity = monitorStyle == .dolbyAtmosRenderer
+                    ? Double(object.visibility ?? (object.level > 0 ? 1 : 0))
+                    : min(1, max(0, (db + 65) / 40))
                 marker.opacity = CGFloat(opacity)
                 marker.isHidden = opacity <= 0.001
 
@@ -714,18 +778,26 @@ final class SpeakerRoomSceneCanvas: SCNView {
 
     private func updateObjectColors(force: Bool = false) {
         for object in displayedObjects {
-            let key = ObjectColorKey(ordinal: object.ordinal, muted: object.bedMuted)
+            let peak = object.signalLevel ?? object.level
+            let signal = monitorStyle == .dolbyAtmosRenderer ? (peak <= 0 ? 0 : (peak > pow(10, -6.0 / 20) ? 2 : 1)) : -1
+            let key = ObjectColorKey(ordinal: object.ordinal, muted: object.bedMuted, signal: signal)
             guard force || objectColorKeys[object.id] != key else { continue }
             guard let material = objectNodes[object.id]?.childNode(withName: "ADMObjectSphere", recursively: false)?.geometry?.firstMaterial else { continue }
-            material.diffuse.contents = object.bedMuted
-                ? NSColor(calibratedWhite: displayedColorScheme == .light ? 0.48 : 0.55, alpha: 1)
-                : ADMObjectColors.color(object.ordinal, dark: displayedColorScheme == .dark)
+            if object.bedMuted || signal == 0 {
+                material.diffuse.contents = NSColor(calibratedWhite: displayedColorScheme == .light ? 0.48 : 0.55, alpha: 1)
+            } else if signal == 1 {
+                material.diffuse.contents = NSColor(calibratedRed: 0.04, green: 0.66, blue: 0.30, alpha: 1)
+            } else if signal == 2 {
+                material.diffuse.contents = NSColor(calibratedRed: 0.94, green: 0.79, blue: 0.10, alpha: 1)
+            } else {
+                material.diffuse.contents = ADMObjectColors.color(object.ordinal, dark: displayedColorScheme == .dark)
+            }
             objectColorKeys[object.id] = key
         }
     }
 
     /// Place labels in camera space, not along room height: overhead and low
-    /// views must still put each number above its sphere on the screen.
+    /// views keep Logic labels above, Renderer labels below the sphere.
     private func updateObjectNumbers() {
         guard bounds.width > 0, bounds.height > 0, lastCameraInput != nil else { return }
         let cameraTransform = cameraNode.simdWorldTransform
@@ -741,8 +813,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
                 let material = SCNMaterial()
                 material.lightingModel = .constant
                 configureAppearance(material,
-                                    light: speakerLabel(String(format: "%02d", object.ordinal), color: NSColor(calibratedWhite: 0.14, alpha: 1), fontSize: 32),
-                                    dark: speakerLabel(String(format: "%02d", object.ordinal), color: .white, fontSize: 32))
+                                    light: NSColor.clear, dark: NSColor.clear)
                 material.isDoubleSided = true
                 material.readsFromDepthBuffer = true
                 material.writesToDepthBuffer = false
@@ -754,6 +825,13 @@ final class SpeakerRoomSceneCanvas: SCNView {
                 label = number
             }
             guard let label else { continue }
+            let text = Self.objectNumber(object.ordinal, style: monitorStyle)
+            let numberKey = "\(monitorStyle.rawValue):\(displayedColorScheme):\(text)"
+            if numberKeys[object.id] != numberKey {
+                label.geometry?.firstMaterial?.diffuse.contents = speakerLabel(text,
+                    color: displayedColorScheme == .light ? NSColor(calibratedWhite: 0.14, alpha: 1) : .white, fontSize: 32)
+                numberKeys[object.id] = numberKey
+            }
             label.isHidden = !showsObjectNumbers || marker.isHidden
             label.opacity = marker.opacity
             guard !label.isHidden else { continue }
@@ -763,10 +841,17 @@ final class SpeakerRoomSceneCanvas: SCNView {
             // while an orbit transaction is being committed.
             let depth = max(0.01, simd_dot(center - cameraNode.simdWorldPosition, forward))
             let pixelScale = depth * pixelAngle
-            label.simdWorldPosition = center + up * (Float(Self.objectRadius) + pixelScale * 9)
+            let direction: Float = monitorStyle == .dolbyAtmosRenderer ? -1 : 1
+            label.simdWorldPosition = center + up * direction * (Float(Self.objectRadius) + pixelScale * 9)
             label.simdWorldOrientation = cameraNode.simdWorldOrientation
             label.simdScale = SIMD3(repeating: pixelScale * 100)
         }
+    }
+
+    static func objectNumber(_ ordinal: Int, style: ObjectMonitorStyle) -> String {
+        let digits = String(format: "%02d", ordinal)
+        guard style == .dolbyAtmosRenderer else { return digits }
+        return String(digits.unicodeScalars.map { Character(UnicodeScalar($0.value + 0xFEE0)!) })
     }
 
     private static let frameRadius: Float = 0.009
@@ -777,16 +862,23 @@ final class SpeakerRoomSceneCanvas: SCNView {
 
     /// Room faces contain the sphere itself. Only actual finite frame/grid lines
     /// add their cylinder radius; applying that radius to every face creates gaps.
-    static func clearanceCenter(_ source: SIMD3<Float>) -> SIMD3<Float> {
+    static func clearanceCenter(_ source: SIMD3<Float>, style: ObjectMonitorStyle = .logicPro) -> SIMD3<Float> {
         let radius = Float(objectRadius)
         let clearance = radius + frameRadius + 0.00001
+        let halfWidth: Float = style == .dolbyAtmosRenderer ? 1.5 : 2
         var center = source
         // Contain the entire sphere, even where perspective exposes a corner.
-        center.x = min(2 - radius, max(-2 + radius, center.x))
+        center.x = min(halfWidth - radius, max(-halfWidth + radius, center.x))
         center.z = min(2 - radius, max(-2 + radius, center.z))
         center.y = min(Float(SpeakerRoomGeometry.height) - radius, max(radius, center.y))
         for _ in 0..<2 {
-            for (a, b) in frameSegments {
+            for (originalA, originalB) in frameSegments {
+                // Renderer has only the outer frame, without floor subdivisions.
+                if style == .dolbyAtmosRenderer && originalA.y == 0 && originalB.y == 0 &&
+                    ((originalA.x == originalB.x && abs(originalA.x) < 2) ||
+                     (originalA.z == originalB.z && abs(originalA.z) < 2)) { continue }
+                var a = originalA, b = originalB
+                a.x *= halfWidth / 2; b.x *= halfWidth / 2
                 let axis = b - a
                 let t = min(1, max(0, simd_dot(center - a, axis) / simd_length_squared(axis)))
                 let closest = a + axis * t
@@ -984,6 +1076,8 @@ final class SpeakerRoomSceneCanvas: SCNView {
         edge.radialSegmentCount = 6
         edge.materials = [material]
         let node = SCNNode(geometry: edge)
+        node.name = "roomFrameEdge"
+        node.renderingOrder = 20
         node.simdPosition = (start + end) / 2
         node.simdOrientation = simd_quatf(from: SIMD3(0, 1, 0), to: simd_normalize(delta))
         scene.rootNode.addChildNode(node)

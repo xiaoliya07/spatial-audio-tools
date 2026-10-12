@@ -469,12 +469,12 @@ final class PlaybackModel: ObservableObject {
             if let lfe = snapshot.lfe {
                 beds.insert(ADMObjectPosition(id: lfe.id, name: "LFE", x: 0, y: 0, z: 0, level: 0), at: min(3, beds.count))
             }
+            beds = ADMObjectPosition.orderedBedChannels(beds)
             if admBedChannels != beds {
                 admBedChannels = beds
                 levels = Array(repeating: 0, count: beds.count)
                 clearPeaks(); clearAlarms()
             }
-            syncADMBedControls()
         }
         let beds = snapshot.beds.map { channel in
             ADMObjectPosition(id: channel.id, name: ADMObjectPosition.speakerAbbreviation(channel.name),
@@ -484,6 +484,7 @@ final class PlaybackModel: ObservableObject {
         if objectMonitor.beds != beds { objectMonitor.beds = beds }
         if objectMonitor.lfe != snapshot.lfe { objectMonitor.lfe = snapshot.lfe }
         if objectPositions != visible { objectPositions = visible }
+        syncADMBedControls()
         let message: String
         if let error = snapshot.error { message = error }
         else if seconds > snapshot.availableUntil + 0.00002 || snapshot.availableUntil == 0 {
@@ -505,6 +506,7 @@ final class PlaybackModel: ObservableObject {
     func setChannel(_ channel: Int, soloMode: Bool, enabled: Bool) {
         if isADMBWF {
             guard admBedChannels.indices.contains(channel) else { return }
+            guard !objectMonitor.isAutomaticallyMuted(admBedChannels[channel].id) else { return }
             objectMonitor.setObject(admBedChannels[channel].id, soloMode: soloMode, enabled: enabled)
             let selected = soloMode ? objectMonitor.solo : objectMonitor.muted
             if admBedChannels.allSatisfy({ selected.contains($0.id) }) {
@@ -535,8 +537,8 @@ final class PlaybackModel: ObservableObject {
     private func syncADMBedControls() {
         guard isADMBWF else { return }
         if admHasSolo != !objectMonitor.solo.isEmpty { admHasSolo = !objectMonitor.solo.isEmpty }
-        let nextMuted = Set(admBedChannels.indices.filter { objectMonitor.muted.contains(admBedChannels[$0].id) })
-        let nextSolo = Set(admBedChannels.indices.filter { objectMonitor.solo.contains(admBedChannels[$0].id) })
+        let nextMuted = Set(admBedChannels.indices.filter { objectMonitor.controlIsActive(admBedChannels[$0].id, soloMode: false) })
+        let nextSolo = Set(admBedChannels.indices.filter { objectMonitor.controlIsActive(admBedChannels[$0].id, soloMode: true) })
         if muted != nextMuted { muted = nextMuted }
         if solo != nextSolo { solo = nextSolo }
     }
@@ -545,9 +547,15 @@ final class PlaybackModel: ObservableObject {
         if isADMBWF {
             guard admBedChannels.indices.contains(index) else { return false }
             let id = admBedChannels[index].id
-            return !objectMonitor.muted.contains(id) && (!admHasSolo || objectMonitor.solo.contains(id))
+            return !objectMonitor.controlIsActive(id, soloMode: false) && (!admHasSolo || objectMonitor.solo.contains(id))
         }
         return !muted.contains(index) && (solo.isEmpty || solo.contains(index))
+    }
+
+    func channelControlsAvailable(_ index: Int) -> Bool {
+        guard isADMBWF else { return true }
+        guard admBedChannels.indices.contains(index) else { return false }
+        return !objectMonitor.isAutomaticallyMuted(admBedChannels[index].id)
     }
 
     func seek(to seconds: Double) {

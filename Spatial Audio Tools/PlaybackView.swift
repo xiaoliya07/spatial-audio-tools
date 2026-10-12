@@ -232,7 +232,8 @@ struct PlaybackView: View {
     private func selectionRow(soloMode: Bool) -> some View {
         HStack(spacing: 4) {
             ForEach(player.meterNames.indices, id: \.self) { index in
-                channelButton(soloMode ? "S" : "M", active: (soloMode ? player.solo : player.muted).contains(index), color: soloMode ? .yellow : .red) { player.toggle(index, soloMode: soloMode) }.frame(width: channelWidth)
+                channelButton(soloMode ? "S" : "M", active: (soloMode ? player.solo : player.muted).contains(index), color: soloMode ? .yellow : .red) { player.toggle(index, soloMode: soloMode) }
+                    .frame(width: channelWidth).disabled(!player.channelControlsAvailable(index))
             }
         }.contentShape(Rectangle())
         .highPriorityGesture(DragGesture(minimumDistance: 0).onChanged { value in

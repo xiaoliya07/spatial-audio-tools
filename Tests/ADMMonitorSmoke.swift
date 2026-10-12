@@ -39,6 +39,68 @@ import simd
         return changed
     }
 
+    static func changesInsideHead(open: NSImage, head: NSImage, grid: NSImage) -> Int {
+        let images = [open, head, grid].map { NSBitmapImageRep(data: $0.tiffRepresentation!)! }
+        let width = images[0].pixelsWide, height = images[0].pixelsHigh
+        func difference(_ a: Int, _ b: Int, _ x: Int, _ y: Int) -> CGFloat {
+            let lhs = images[a].colorAt(x: x, y: y)!.usingColorSpace(.deviceRGB)!
+            let rhs = images[b].colorAt(x: x, y: y)!.usingColorSpace(.deviceRGB)!
+            return max(abs(lhs.redComponent - rhs.redComponent), abs(lhs.greenComponent - rhs.greenComponent),
+                       abs(lhs.blueComponent - rhs.blueComponent))
+        }
+        var changed = 0
+        // Erode the head silhouette to exclude antialiasing at its outer edge.
+        for y in 2..<(height - 2) {
+            for x in 2..<(width - 2) {
+                guard (-2...2).allSatisfy({ dy in (-2...2).allSatisfy { dx in difference(0, 1, x + dx, y + dy) > 0.04 } }) else { continue }
+                if difference(1, 2, x, y) > 0.02 { changed += 1 }
+            }
+        }
+        return changed
+    }
+
+    static func bed712Fixture() -> Data {
+        func word<T: FixedWidthInteger>(_ value: T) -> Data {
+            var value = value.littleEndian
+            return withUnsafeBytes(of: &value) { Data($0) }
+        }
+        func chunk(_ id: String, _ data: Data) -> Data {
+            Data(id.utf8) + word(UInt32(data.count)) + data + (data.count & 1 == 0 ? Data() : Data([0]))
+        }
+        func padded(_ text: String, _ count: Int) -> Data {
+            Data(text.utf8) + Data(repeating: 0, count: count - text.utf8.count)
+        }
+        // Deliberately shuffled source channels and legacy speaker aliases.
+        let source: [(String, Double, Double, Double)] = [
+            ("Rts", 1, 0, 1), ("Lss", -1, 0, 0), ("C", 0, 1, 0), ("LFE", 0, 0, 0),
+            ("Rss", 1, 0, 0), ("L", -1, 1, 0), ("R", 1, 1, 0),
+            ("Rrs", 1, -1, 0), ("Lrs", -1, -1, 0), ("Lts", -1, 0, 1)
+        ]
+        var xml = "<audioFormatExtended>", chna = word(UInt16(10)) + word(UInt16(10))
+        for (index, speaker) in source.enumerated() {
+            let channel = String(format: "AC_0001%04d", 1001 + index)
+            xml += """
+            <audioChannelFormat audioChannelFormatID="\(channel)" typeDefinition="DirectSpeakers" audioChannelFormatName="RC_\(speaker.0)">
+              <audioBlockFormat><position coordinate="X">\(speaker.1)</position><position coordinate="Y">\(speaker.2)</position><position coordinate="Z">\(speaker.3)</position></audioBlockFormat>
+            </audioChannelFormat>
+            """
+            chna += word(UInt16(index + 1)) + padded(String(format: "ATU_%08d", index + 1), 12) +
+                padded(channel, 14) + padded("AP_00011001", 11) + Data([0])
+        }
+        xml += "</audioFormatExtended>"
+        var pcm = Data(count: 96_000 * 10 * 4)
+        pcm.withUnsafeMutableBytes { bytes in
+            for frame in 0..<96_000 {
+                for channel in source.indices {
+                    bytes.storeBytes(of: Float(channel + 1) * 0.01, toByteOffset: (frame * 10 + channel) * 4, as: Float.self)
+                }
+            }
+        }
+        let format = word(UInt16(3)) + word(UInt16(10)) + word(UInt32(48_000)) + word(UInt32(1_920_000)) + word(UInt16(40)) + word(UInt16(32))
+        let body = chunk("fmt ", format) + chunk("data", pcm) + chunk("axml", Data(xml.utf8)) + chunk("chna", chna)
+        return Data("RIFF".utf8) + word(UInt32(body.count + 4)) + Data("WAVE".utf8) + body
+    }
+
     @MainActor static func run() async throws {
         FileHandle.standardOutput.write(Data("START ADM monitor regression\n".utf8))
         let arguments = CommandLine.arguments
@@ -165,9 +227,69 @@ import simd
         try require(darkColor.blueComponent > darkColor.redComponent && darkColor.blueComponent < 0.8,
                     "Dark mode object spheres must be a deeper blue")
         scene.updateMonitorStyle(.dolbyAtmosRenderer)
-        try require(root.childNode(withName: "roomFrontWall", recursively: false)!.isHidden &&
-                    root.childNode(withName: "FBHead", recursively: false)!.isHidden,
-                    "Renderer style must use the open wireframe presentation")
+        let frontWall = root.childNode(withName: "roomFrontWall", recursively: false)!
+        try require(!frontWall.isHidden && root.childNode(withName: "FBHead", recursively: false)!.isHidden &&
+                    root.childNode(withName: "roomFloorGrid", recursively: false)!.isHidden,
+                    "Renderer style must show a filled grey room without head or floor subdivisions")
+        try require(object.simdPosition == SIMD3<Float>(-1.5, 2.5, -2) &&
+                    abs(frontWall.convertPosition(SCNVector3(2, 0, 0), to: root).x + 1.5) < 0.00001 &&
+                    root.childNode(withName: "roomRearWall", recursively: false)!.position.z - frontWall.position.z == 4 &&
+                    root.childNode(withName: "roomCeiling", recursively: false)!.position.y == 2.5,
+                    "Renderer room must have exact 3 x 4 x 2.5 proportions with unchanged object sphere radius")
+        let wallColor = (frontWall.geometry!.firstMaterial!.diffuse.contents as! NSColor).usingColorSpace(.deviceRGB)!
+        try require(abs(wallColor.redComponent - wallColor.blueComponent) < 0.00001 &&
+                    frontWall.geometry!.firstMaterial!.transparency > 0 && frontWall.geometry!.firstMaterial!.transparency < 1,
+                    "Renderer walls must use translucent neutral grey")
+        let rendererFace = SpeakerRoomSceneCanvas.clearanceCenter(SIMD3<Float>(1.5, 1.25, 0), style: .dolbyAtmosRenderer)
+        let rendererFloor = SpeakerRoomSceneCanvas.clearanceCenter(SIMD3<Float>(0, 0, 0.5), style: .dolbyAtmosRenderer)
+        try require(abs(rendererFace.x - (1.5 - Float(sphere.radius))) < 0.00001 &&
+                    abs(rendererFloor.y - Float(sphere.radius)) < 0.00001,
+                    "Renderer containment must use its narrower width and omit hidden grid clearance")
+        for x: Float in [-1.5, 0, 1.5] {
+            for y: Float in [0, 1.25, 2.5] {
+                for z: Float in [-2, 0, 2] {
+                    let safe = SpeakerRoomSceneCanvas.clearanceCenter(SIMD3(x, y, z), style: .dolbyAtmosRenderer)
+                    try require(abs(safe.x) + Float(sphere.radius) <= 1.5 && abs(safe.z) + Float(sphere.radius) <= 2 &&
+                                safe.y >= Float(sphere.radius) && safe.y + Float(sphere.radius) <= 2.5,
+                                "Renderer corner spheres must be completely contained")
+                }
+            }
+        }
+        for appearance in [ColorScheme.light, .dark] {
+            scene.updateSurfaceColor(for: appearance)
+            for (level, expected) in [(Float(0.2), "green"), (Float(pow(10, -6.0 / 20)), "green"), (Float(0.8), "yellow"), (Float(0), "grey")] {
+                var signalObject = colored
+                signalObject.level = 0.2; signalObject.signalLevel = level; signalObject.visibility = 0.8
+                scene.updateObjects([signalObject])
+                let color = (sphere.firstMaterial!.diffuse.contents as! NSColor).usingColorSpace(.deviceRGB)!
+                try require(expected == "green" ? color.greenComponent > color.redComponent && color.greenComponent > color.blueComponent :
+                            expected == "yellow" ? color.redComponent > 0.8 && color.greenComponent > 0.6 && color.blueComponent < 0.2 :
+                            abs(color.redComponent - color.greenComponent) < 0.001 && abs(color.greenComponent - color.blueComponent) < 0.001,
+                            "Renderer PCM level color must be \(expected), appearance \(appearance)")
+                try require(!marker.isHidden && abs(marker.opacity - 0.8) < 0.001,
+                            "Grey silence must preserve its decaying visibility instead of disappearing immediately")
+            }
+        }
+        let fadeState = ADMMonitorState()
+        var signalObject = colored; signalObject.level = 0.2
+        fadeState.updateLevels([signalObject])
+        let startingVisibility = fadeState.applyingControls([signalObject])[0].visibility!
+        try await Task.sleep(for: .milliseconds(60))
+        fadeState.updateLevels([signalObject])
+        let fullVisibility = fadeState.applyingControls([signalObject])[0].visibility!
+        signalObject.level = 0
+        try await Task.sleep(for: .milliseconds(40))
+        fadeState.updateLevels([signalObject])
+        let release = fadeState.applyingControls([signalObject])[0]
+        try require(fullVisibility > startingVisibility && release.signalLevel == 0 &&
+                    release.visibility! > 0 && release.visibility! < fullVisibility,
+                    "Renderer objects must fade in on signal and fade grey on silence using PCM-gated visibility")
+        for _ in 0..<22 {
+            try await Task.sleep(for: .milliseconds(40))
+            fadeState.updateLevels([signalObject])
+        }
+        scene.updateObjects(fadeState.applyingControls([signalObject]))
+        try require(marker.isHidden, "Released Renderer objects must eventually disappear")
         scene.updateMonitorStyle(.logicPro)
         try require(!root.childNode(withName: "roomFrontWall", recursively: false)!.isHidden &&
                     !root.childNode(withName: "FBHead", recursively: false)!.isHidden,
@@ -209,6 +331,24 @@ import simd
                         caption.y < center.y + abs(edge.y - center.y) + 10 && top.y > caption.y,
                         "Object number must stay upright and above the ball: yaw \(yaw), pitch \(pitch), center \(center), caption \(caption), top \(top), edge \(edge)")
         }
+        scene.updateMonitorStyle(.dolbyAtmosRenderer)
+        try require(SpeakerRoomSceneCanvas.objectNumber(7, style: .dolbyAtmosRenderer) == "０７" &&
+                    SpeakerRoomSceneCanvas.objectNumber(15, style: .dolbyAtmosRenderer) == "１５",
+                    "Renderer numbering must use full-width digits")
+        for (yaw, pitch) in views {
+            scene.yaw = yaw; scene.pitch = pitch; scene.updateCamera()
+            let center = scene.projectPoint(numberedSphere.worldPosition)
+            let caption = scene.projectPoint(number.worldPosition)
+            let top = scene.projectPoint(number.convertPosition(SCNVector3(0, 0.06, 0), to: root))
+            let up = scene.pointOfView!.simdWorldTransform.columns.1
+            let edge = scene.projectPoint(SCNVector3(numberedSphere.simdWorldPosition - SIMD3(up.x, up.y, up.z) * Float(sphere.radius)))
+            try require(!number.isHidden && abs(caption.x - center.x) < 0.05 &&
+                        caption.y < edge.y - 5 && caption.y > edge.y - 10 && top.y > caption.y,
+                        "Renderer number must stay upright and below the ball through every orbit")
+        }
+        try require(numberedNode.childNode(withName: "ADMObjectNumber", recursively: false) === number,
+                    "Style switching must reuse label and sphere geometry")
+        scene.updateMonitorStyle(.logicPro)
         scene.showsObjectNumbers = false
         try require(number.isHidden && !numberedSphere.isHidden, "Disabling numbers must preserve visible balls")
         scene.showsObjectNumbers = true
@@ -261,6 +401,27 @@ import simd
                     "The listener must occlude an actual rendered sphere")
         head.isHidden = false
         scene.updateObjects([])
+        let grid = root.childNode(withName: "roomFloorGrid", recursively: false)!
+        let floorMaterial = root.childNode(withName: "roomFloor", recursively: false)!.geometry!.firstMaterial!
+        let floorTexture = floorMaterial.diffuse.contents
+        floorMaterial.diffuse.contents = NSColor(calibratedRed: 0.92, green: 0.94, blue: 0.96, alpha: 1)
+        scene.yaw = 0; scene.pitch = 20 * .pi / 180; scene.updateCamera()
+        grid.isHidden = true
+        head.isHidden = true
+        let gridOpen = scene.snapshot()
+        head.isHidden = false
+        let gridHead = scene.snapshot()
+        grid.isHidden = false
+        let gridProtected = scene.snapshot()
+        grid.geometry!.firstMaterial!.readsFromDepthBuffer = false
+        let gridPiercing = scene.snapshot()
+        grid.geometry!.firstMaterial!.readsFromDepthBuffer = true
+        let protectedPixels = changesInsideHead(open: gridOpen, head: gridHead, grid: gridProtected)
+        let piercingPixels = changesInsideHead(open: gridOpen, head: gridHead, grid: gridPiercing)
+        print("Floor-grid occlusion pixels: protected=\(protectedPixels), disabled-depth=\(piercingPixels)")
+        try require(protectedPixels < 3 && piercingPixels > protectedPixels + 3,
+                    "Actual floor-grid pixels must be occluded by the listener, and the fixture must expose disabled depth")
+        floorMaterial.diffuse.contents = floorTexture
         scene.yaw = SpeakerMonitorViewpoint.angleYaw; scene.pitch = SpeakerMonitorViewpoint.anglePitch
         scene.updateCamera()
         let host = SpeakerRoomSceneHost(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
@@ -272,6 +433,7 @@ import simd
         try require(host.canvas.scene == nil && host.canvas.objectFrameProvider == nil,
                     "Page removal must release its native scene and pending callbacks")
         print("PASS scene: separate object/speaker modes, coordinate axes, stable nodes, removal")
+        if ProcessInfo.processInfo.environment["SPATIAL_SCENE_ONLY"] == "1" { return }
 
         for renderer in ADMVisualizationEngine.allCases {
             let session = ADMVisualizationSession(file: input, renderer: renderer, resources: resources)
@@ -336,6 +498,7 @@ import simd
                 scene.updateSpeakers(fullLayout, visible: false)
                 scene.updateObjects(later.positions)
                 scene.updateCamera()
+                scene.showsObjectNumbers = true
                 for style in ObjectMonitorStyle.allCases {
                     scene.updateMonitorStyle(style)
                     for (name, scheme) in [("light", ColorScheme.light), ("dark", .dark)] {
@@ -345,6 +508,7 @@ import simd
                             directory.appendingPathComponent("\(renderer.rawValue)-\(style.rawValue)-\(name).png"))
                     }
                 }
+                scene.showsObjectNumbers = false
             }
             let repeated = session.snapshot(at: 1.0)
             try require(repeated.positions == snapshot.positions, "\(renderer): metadata must not run on wall time")
@@ -458,6 +622,28 @@ import simd
         try require(nativePlayer.levels.count == 6 && nativePlayer.levels.enumerated().allSatisfy {
             abs($0.element - Float(($0.offset + 1) * 83_886) / 8_388_608) < 0.000001
         }, "Every ADM bed meter, including LFE, must show its own consumed PCM signal")
+        let bedIDs = Set(nativePlayer.objectMonitor.bedRows.map(\.id))
+        nativePlayer.objectMonitor.setObject(nativePlayer.admBedChannels[0].id, soloMode: false, enabled: true)
+        nativePlayer.objectMonitor.setObject(nativePlayer.admBedChannels[1].id, soloMode: true, enabled: true)
+        let manualMute = nativePlayer.objectMonitor.muted, manualSolo = nativePlayer.objectMonitor.solo
+        nativePlayer.objectMonitor.muteBedObjects = true
+        try require(nativePlayer.muted == Set(0..<6) && nativePlayer.solo.isEmpty &&
+                    nativePlayer.meterNames.indices.allSatisfy { !nativePlayer.channelEnabled($0) && !nativePlayer.channelControlsAvailable($0) } &&
+                    nativePlayer.objectMonitor.bedRows.allSatisfy {
+                        nativePlayer.objectMonitor.controlIsActive($0.id, soloMode: false) &&
+                        !nativePlayer.objectMonitor.controlIsActive($0.id, soloMode: true)
+                    } && nativePlayer.objectMonitor.effectiveMuted(in: nativeSnapshot.mixPositions).isSuperset(of: bedIDs),
+                    "ADM bed mute must include every bound bed and LFE, showing M only in list and meters")
+        nativePlayer.setChannel(3, soloMode: true, enabled: true)
+        nativePlayer.objectMonitor.setObject(ADMObjectPosition.lfeID, soloMode: false, enabled: false)
+        try require(nativePlayer.objectMonitor.muted == manualMute && nativePlayer.objectMonitor.solo == manualSolo && nativePlayer.muted == Set(0..<6),
+                    "Global bed mute must retain its M overlay without changing manual selections")
+        nativePlayer.objectMonitor.muteBedObjects = false
+        try require(nativePlayer.muted == [0] && nativePlayer.solo == [1] &&
+                    nativePlayer.objectMonitor.muted == manualMute && nativePlayer.objectMonitor.solo == manualSolo,
+                    "Disabling global bed mute must restore the prior manual M/S state")
+        nativePlayer.objectMonitor.setObject(nativePlayer.admBedChannels[0].id, soloMode: false, enabled: false)
+        nativePlayer.objectMonitor.setObject(nativePlayer.admBedChannels[1].id, soloMode: true, enabled: false)
         let dynamicObject = nativePlayer.objectPositions[0].id
         nativePlayer.objectMonitor.setObject(dynamicObject, soloMode: true, enabled: true)
         try require(nativePlayer.admHasSolo && nativePlayer.solo.isEmpty &&
@@ -509,6 +695,27 @@ import simd
                     nativePlayer.heldPeaks.count == nativePlayer.names.count && nativePlayer.heldPeaks.allSatisfy { $0 == 0 },
                     "Clearing native ADM must reset the bed layout and peaks")
         print("PASS native ADM BWF: exact 21-channel PCM binding, original object names, engine-free playback, pause, seek, end and input transition")
+
+        let bed712URL = bwfURL.deletingLastPathComponent().appendingPathComponent("bed-7.1.2.wav")
+        try bed712Fixture().write(to: bed712URL)
+        let bedPlayer = PlaybackModel(resources: URL(fileURLWithPath: "/no-decoding-engines"))
+        bedPlayer.volume = 0; bedPlayer.files = [bed712URL]; bedPlayer.select(bed712URL)
+        let bed712Deadline = Date().addingTimeInterval(10)
+        while bedPlayer.elapsed < 0.15, Date() < bed712Deadline { try await Task.sleep(for: .milliseconds(25)) }
+        let expected712 = ["L", "R", "C", "LFE", "Ls", "Rs", "Lrs", "Rrs", "Ltm", "Rtm"]
+        try require(bedPlayer.playing && !bedPlayer.isDecoding && bedPlayer.meterLayout.name == "7.1.2" &&
+                    bedPlayer.meterNames == expected712 && bedPlayer.objectMonitor.bedRows.map(\.name) == expected712,
+                    "Shuffled native 7.1.2 bed must show the requested order in both meters and list")
+        let sourceIndices = [5, 6, 2, 3, 1, 4, 8, 7, 9, 0]
+        try require(bedPlayer.levels.enumerated().allSatisfy {
+            abs($0.element - Float(sourceIndices[$0.offset] + 1) * 0.01) < 0.00001
+        }, "Sorting 7.1.2 labels must preserve each original PCM binding, including LFE and top middle tracks")
+        bedPlayer.objectMonitor.muteBedObjects = true
+        try require(bedPlayer.muted == Set(0..<10) && bedPlayer.solo.isEmpty &&
+                    bedPlayer.objectMonitor.bedRows.allSatisfy { bedPlayer.objectMonitor.controlIsActive($0.id, soloMode: false) },
+                    "Native 7.1.2 global bed mute must illuminate all ten M buttons, including LFE")
+        bedPlayer.clearPlaylist()
+        print("PASS 7.1.2 native ADM: requested order, shuffled exact PCM bindings and all ten bed M controls")
 
         let player = PlaybackModel()
         try require(player.objectRenderer == .openJOC, "Default object engine must be OpenJOC")
@@ -768,7 +975,7 @@ import simd
         try require(state.frames == 128, "Underflow must freeze the sample clock")
         let objectMix = PlaybackPCM(names: ["Object", "Object"])
         let mixPositions = [ADMObjectPosition(id: "left", name: "left", x: -1, y: 0, z: 0, ordinal: 1),
-                            ADMObjectPosition(id: "right", name: "right", x: 1, y: 0, z: 0, ordinal: 2)]
+                            ADMObjectPosition(id: "right", name: "right", x: 1, y: 0.25, z: 0, ordinal: 2)]
         objectMix.lock.withLock { objectMix.setObjects(mixPositions, muted: [], solo: ["left"], rate: 48_000) }
         let mixBuffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 32_768)!
         mixBuffer.frameLength = 32_768
@@ -824,6 +1031,17 @@ import simd
         let objectSolo = try renderLFE(solo: ["left"], muted: [])
         try require(abs(objectSolo.0 - 0.2) < 0.001 && abs(objectSolo.1) < 0.001,
                     "Object solo must also silence LFE")
+        let globalBed = ADMMonitorState()
+        globalBed.lfe = ADMObjectPosition(id: ADMObjectPosition.lfeID, name: "LFE", x: 0, y: 0, z: 0)
+        globalBed.beds = [mixPositions[0]]
+        globalBed.muteBedObjects = true
+        let silentBed = try renderLFE(solo: [], muted: globalBed.effectiveMuted(in: mixPositions))
+        try require(abs(silentBed.0) < 0.001 && abs(silentBed.1 - 0.3) < 0.001,
+                    "Global bed mute must silence actual direct bed and LFE PCM, leaving the moving object audible")
+        globalBed.muteBedObjects = false
+        let restoredBed = try renderLFE(solo: [], muted: globalBed.effectiveMuted(in: mixPositions))
+        try require(abs(restoredBed.0 - 0.4) < 0.001 && abs(restoredBed.1 - 0.5) < 0.001,
+                    "Disabling global bed mute must restore direct bed and LFE samples")
         print("PASS LFE PCM controls: isolated stereo LFE, mute and object solo exclusion")
         print("PASS consumed-sample clock: buffering and underflow freeze visualization time")
     }

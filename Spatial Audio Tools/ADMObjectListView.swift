@@ -88,7 +88,7 @@ struct ADMObjectListView: View {
     }
 
     private func control(_ object: ADMObjectPosition, solo: Bool) -> some View {
-        let active = (solo ? state.solo : state.muted).contains(object.id)
+        let active = state.controlIsActive(object.id, soloMode: solo)
         return Button {
             state.setObject(object.id, soloMode: solo, enabled: !active)
         } label: {
@@ -99,6 +99,7 @@ struct ADMObjectListView: View {
                             in: RoundedRectangle(cornerRadius: 4))
         }
         .buttonStyle(.plain)
+        .disabled(state.isAutomaticallyMuted(object.id))
         .accessibilityLabel("\(object.name) \(solo ? "独奏" : "静音")")
         .accessibilityValue(active ? "已启用" : "未启用")
         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: active)

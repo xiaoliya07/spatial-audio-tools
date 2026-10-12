@@ -9,7 +9,7 @@ final class ADMMonitorState: ObservableObject {
     var bedRows: [ADMObjectPosition] {
         var rows = beds
         if let lfe { rows.insert(lfe, at: min(3, rows.count)) }
-        return rows
+        return ADMObjectPosition.orderedBedChannels(rows)
     }
     var controlRows: [ADMObjectPosition] { bedRows + positions }
     @Published var muteBedObjects = false {
@@ -21,10 +21,12 @@ final class ADMMonitorState: ObservableObject {
     @Published var muted: Set<String> = []
     @Published var solo: Set<String> = []
     @Published private(set) var displayLevels: [String: Float] = [:]
+    private var displayVisibility: [String: Float] = [:]
     private var lastLevelUpdate = Date.timeIntervalSinceReferenceDate
     var onControlsChanged: (() -> Void)?
 
     func setObject(_ id: String, soloMode: Bool, enabled: Bool) {
+        guard !isAutomaticallyMuted(id) else { return }
         if soloMode {
             if enabled { solo.insert(id); muted.remove(id) } else { solo.remove(id) }
         } else {
@@ -36,7 +38,9 @@ final class ADMMonitorState: ObservableObject {
     func applyingControls(_ positions: [ADMObjectPosition]) -> [ADMObjectPosition] {
         positions.map {
             var object = $0
+            object.signalLevel = muted.contains(object.id) || (!solo.isEmpty && !solo.contains(object.id)) ? 0 : object.level
             object.level = displayLevels[object.id] ?? 0
+            object.visibility = displayVisibility[object.id] ?? 0
             object.bedMuted = muteBedObjects && object.matchesSpeakerBed
             return object
         }
@@ -44,25 +48,44 @@ final class ADMMonitorState: ObservableObject {
 
     func effectiveMuted(in positions: [ADMObjectPosition]) -> Set<String> {
         guard muteBedObjects else { return muted }
-        return muted.union(positions.filter(\.matchesSpeakerBed).map(\.id))
+        return muted.union(bedRows.map(\.id)).union([ADMObjectPosition.lfeID])
+            .union(positions.filter(\.matchesSpeakerBed).map(\.id))
+    }
+
+    func isAutomaticallyMuted(_ id: String) -> Bool {
+        muteBedObjects && (id == ADMObjectPosition.lfeID || bedRows.contains { $0.id == id } ||
+                           positions.contains { $0.id == id && $0.matchesSpeakerBed })
+    }
+
+    func controlIsActive(_ id: String, soloMode: Bool) -> Bool {
+        if isAutomaticallyMuted(id) { return !soloMode }
+        return (soloMode ? solo : muted).contains(id)
     }
 
     func updateLevels(_ positions: [ADMObjectPosition], beds: [ADMObjectPosition] = [], lfe: ADMObjectPosition? = nil) {
         let now = Date.timeIntervalSinceReferenceDate
         let dt = min(0.1, max(0.001, now - lastLevelUpdate)); lastLevelUpdate = now
         var next: [String: Float] = [:]
+        var nextVisibility: [String: Float] = [:]
+        let bedIDs = Set(beds.map(\.id) + (lfe.map { [$0.id] } ?? []))
         for object in positions + beds + (lfe.map { [$0] } ?? []) {
-            let target: Float = muted.contains(object.id) || (!solo.isEmpty && !solo.contains(object.id)) ? 0 : object.level
+            let bedMuted = muteBedObjects && bedIDs.contains(object.id)
+            let target: Float = bedMuted || muted.contains(object.id) || (!solo.isEmpty && !solo.contains(object.id)) ? 0 : object.level
             let previous = displayLevels[object.id] ?? 0
             let blend = Float(1 - exp(-dt / (target > previous ? 0.045 : 0.12)))
             let level = previous + (target - previous) * blend
             next[object.id] = level < 0.0001 ? 0 : level
+            let visibleTarget: Float = target > 0 ? 1 : 0
+            let previousVisibility = displayVisibility[object.id] ?? 0
+            let visibilityBlend = Float(1 - exp(-dt / (visibleTarget > previousVisibility ? 0.045 : 0.12)))
+            nextVisibility[object.id] = previousVisibility + (visibleTarget - previousVisibility) * visibilityBlend
         }
+        displayVisibility = nextVisibility
         displayLevels = next
     }
 
     func clear() {
-        positions = []; beds = []; lfe = nil; displayLevels = [:]; muted = []; solo = []
+        positions = []; beds = []; lfe = nil; displayLevels = [:]; displayVisibility = [:]; muted = []; solo = []
     }
 }
 

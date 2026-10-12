@@ -9,6 +9,10 @@ struct ADMObjectPosition: Identifiable, Equatable, Sendable {
     let y: Double
     let z: Double
     var level: Float = 1
+    /// Unsmoothed, control-adjusted PCM peak and its smoothly gated visibility.
+    /// Keeping these separate makes silent Renderer objects grey during release.
+    var signalLevel: Float?
+    var visibility: Float?
     var ordinal: Int = 0
     var bedMuted = false
 
@@ -37,6 +41,16 @@ struct ADMObjectPosition: Identifiable, Equatable, Sendable {
                        "TopRearLeft": "Ltr", "TopRearRight": "Rtr", "WideLeft": "Lw", "WideRight": "Rw",
                        "Lss": "Ls", "Rss": "Rs", "Lts": "Ltm", "Rts": "Rtm"]
         return aliases[short] ?? short
+    }
+
+    static func orderedBedChannels(_ channels: [Self]) -> [Self] {
+        let order = ["L", "R", "C", "LFE", "Ls", "Rs", "Lrs", "Rrs", "Lw", "Rw",
+                     "Ltf", "Rtf", "Ltm", "Rtm", "Ltr", "Rtr"]
+        return channels.enumerated().sorted { a, b in
+            let left = order.firstIndex(of: a.element.name) ?? order.count
+            let right = order.firstIndex(of: b.element.name) ?? order.count
+            return left == right ? a.offset < b.offset : left < right
+        }.map(\.element)
     }
 }
 
