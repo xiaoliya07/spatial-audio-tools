@@ -225,7 +225,12 @@ final class SpeakerRoomSceneCanvas: SCNView {
     private var roomMaterials: [(SCNMaterial, RoomMaterialRole)] = []
     private var roomTransforms: [(SCNNode, simd_float4x4)] = []
     private var numberKeys: [String: String] = [:]
-    private var roomHalfWidth: Double { monitorStyle == .dolbyAtmosRenderer ? 1.5 : 2 }
+    /// Dolby Atmos Renderer room proportions are X:Y:Z = 3:4:2.5.
+    private static let rendererRoomWidth = 3.0
+    private static let rendererRoomDepth = 4.0
+    private static let rendererRoomHeight = 2.5
+    private var roomHalfWidth: Double { monitorStyle == .dolbyAtmosRenderer ? Self.rendererRoomWidth / 2 : 2 }
+    private var roomHalfDepth: Double { monitorStyle == .dolbyAtmosRenderer ? Self.rendererRoomDepth / 2 : 2 }
 
     static func surfaceColor(for colorScheme: ColorScheme) -> NSColor {
         guard colorScheme == .light else { return surfaceColor }
@@ -342,7 +347,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         }
     }
     private let cameraNode = SCNNode()
-    private let roomHeight = SpeakerRoomGeometry.height
+    private var roomHeight: Double { monitorStyle == .dolbyAtmosRenderer ? Self.rendererRoomHeight : SpeakerRoomGeometry.height }
     private var speakerNodes: [String: SCNNode] = [:]
     private var displayedSpeakers: SpeakerMonitorLayout?
     private var showsSpeakers = true
@@ -519,7 +524,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         let aspect = Double(bounds.width / bounds.height)
         let verticalHalfAngle = 35.0 * .pi / 360
         let horizontalHalfAngle = atan(tan(verticalHalfAngle) * aspect)
-        let radius = sqrt(roomHalfWidth * roomHalfWidth + 2 * 2 + roomHeight * roomHeight / 4)
+        let radius = sqrt(roomHalfWidth * roomHalfWidth + roomHalfDepth * roomHalfDepth + roomHeight * roomHeight / 4)
         let distance = max(radius * 1.15, radius / sin(min(verticalHalfAngle, horizontalHalfAngle)) * 1.01 / zoom)
         let target = SCNVector3(0, roomHeight / 2, 0)
         let cameraYaw = SpeakerMonitorViewpoint.cameraYaw(for: yaw)
@@ -753,14 +758,14 @@ final class SpeakerRoomSceneCanvas: SCNView {
             }
             node.position = SCNVector3(min(1, max(-1, object.x)) * roomHalfWidth,
                                       min(1, max(0, object.z)) * roomHeight,
-                                      -min(1, max(-1, object.y)) * 2)
+                                      -min(1, max(-1, object.y)) * roomHalfDepth)
             // Preserve metadata coordinates on the parent. Only the visible
             // mesh moves by the minimum clearance needed to avoid frame lines.
             if let marker = node.childNode(withName: "ADMObjectSphere", recursively: false) {
                 marker.simdPosition = Self.clearanceCenter(node.simdPosition, style: monitorStyle) - node.simdPosition
                 let db = object.level > 0 ? Double(20 * log10(object.level)) : -100
                 let opacity = monitorStyle == .dolbyAtmosRenderer
-                    ? Double(object.visibility ?? (object.level > 0 ? 1 : 0))
+                    ? Double(object.visibility ?? (ADMMonitorState.visibleSignal(object.signalLevel ?? object.level) > 0 ? 1 : 0))
                     : min(1, max(0, (db + 65) / 40))
                 marker.opacity = CGFloat(opacity)
                 marker.isHidden = opacity <= 0.001
@@ -778,7 +783,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
 
     private func updateObjectColors(force: Bool = false) {
         for object in displayedObjects {
-            let peak = object.signalLevel ?? object.level
+            let peak = monitorStyle == .dolbyAtmosRenderer ? ADMMonitorState.visibleSignal(object.signalLevel ?? object.level) : object.level
             let signal = monitorStyle == .dolbyAtmosRenderer ? (peak <= 0 ? 0 : (peak > pow(10, -6.0 / 20) ? 2 : 1)) : -1
             let key = ObjectColorKey(ordinal: object.ordinal, muted: object.bedMuted, signal: signal)
             guard force || objectColorKeys[object.id] != key else { continue }
@@ -865,11 +870,12 @@ final class SpeakerRoomSceneCanvas: SCNView {
     static func clearanceCenter(_ source: SIMD3<Float>, style: ObjectMonitorStyle = .logicPro) -> SIMD3<Float> {
         let radius = Float(objectRadius)
         let clearance = radius + frameRadius + 0.00001
-        let halfWidth: Float = style == .dolbyAtmosRenderer ? 1.5 : 2
+        let halfWidth: Float = style == .dolbyAtmosRenderer ? Float(rendererRoomWidth / 2) : 2
+        let halfDepth: Float = style == .dolbyAtmosRenderer ? Float(rendererRoomDepth / 2) : 2
         var center = source
         // Contain the entire sphere, even where perspective exposes a corner.
         center.x = min(halfWidth - radius, max(-halfWidth + radius, center.x))
-        center.z = min(2 - radius, max(-2 + radius, center.z))
+        center.z = min(halfDepth - radius, max(-halfDepth + radius, center.z))
         center.y = min(Float(SpeakerRoomGeometry.height) - radius, max(radius, center.y))
         for _ in 0..<2 {
             for (originalA, originalB) in frameSegments {

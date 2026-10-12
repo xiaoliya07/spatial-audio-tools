@@ -236,6 +236,12 @@ import simd
                     root.childNode(withName: "roomRearWall", recursively: false)!.position.z - frontWall.position.z == 4 &&
                     root.childNode(withName: "roomCeiling", recursively: false)!.position.y == 2.5,
                     "Renderer room must have exact 3 x 4 x 2.5 proportions with unchanged object sphere radius")
+        let rendererFront = frontWall.convertPosition(SCNVector3(0, 0, 0), to: root)
+        let rendererRear = root.childNode(withName: "roomRearWall", recursively: false)!.convertPosition(SCNVector3(0, 0, 0), to: root)
+        let rendererFloorCenter = root.childNode(withName: "roomFloor", recursively: false)!.convertPosition(SCNVector3(0, 0, 0), to: root)
+        let rendererCeiling = root.childNode(withName: "roomCeiling", recursively: false)!.convertPosition(SCNVector3(0, 0, 0), to: root)
+        try require(abs(rendererRear.z - rendererFront.z) == 4 && abs(rendererCeiling.y - rendererFloorCenter.y) == 2.5,
+                    "Renderer dimensions must preserve X:Y = 3:4 and X:Z = 3:2.5")
         let wallColor = (frontWall.geometry!.firstMaterial!.diffuse.contents as! NSColor).usingColorSpace(.deviceRGB)!
         try require(abs(wallColor.redComponent - wallColor.blueComponent) < 0.00001 &&
                     frontWall.geometry!.firstMaterial!.transparency > 0 && frontWall.geometry!.firstMaterial!.transparency < 1,
@@ -271,6 +277,15 @@ import simd
             }
         }
         let fadeState = ADMMonitorState()
+        var silentObject = colored; silentObject.level = 0
+        for residue: Float in [0, 0.0000001, 0.0009, ADMMonitorState.objectSignalFloor] {
+            silentObject.level = residue
+            fadeState.updateLevels([silentObject])
+            let silentPresentation = fadeState.applyingControls([silentObject])[0]
+            scene.updateObjects([silentPresentation])
+            try require(silentPresentation.visibility == 0 && silentPresentation.signalLevel == 0 && marker.isHidden,
+                        "Initial silence and below-meter-floor residue must never reveal an object")
+        }
         var signalObject = colored; signalObject.level = 0.2
         fadeState.updateLevels([signalObject])
         let startingVisibility = fadeState.applyingControls([signalObject])[0].visibility!
@@ -284,7 +299,13 @@ import simd
         try require(fullVisibility > startingVisibility && release.signalLevel == 0 &&
                     release.visibility! > 0 && release.visibility! < fullVisibility,
                     "Renderer objects must fade in on signal and fade grey on silence using PCM-gated visibility")
-        for _ in 0..<22 {
+        scene.updateObjects([release])
+        let releasedColor = (sphere.firstMaterial!.diffuse.contents as! NSColor).usingColorSpace(.deviceRGB)!
+        try require(!marker.isHidden && marker.opacity > 0 && marker.opacity < CGFloat(fullVisibility) &&
+                    abs(releasedColor.redComponent - releasedColor.greenComponent) < 0.001 &&
+                    abs(releasedColor.greenComponent - releasedColor.blueComponent) < 0.001,
+                    "Previously audible objects must retain a grey sphere during the gradual release")
+        for _ in 0..<44 {
             try await Task.sleep(for: .milliseconds(40))
             fadeState.updateLevels([signalObject])
         }

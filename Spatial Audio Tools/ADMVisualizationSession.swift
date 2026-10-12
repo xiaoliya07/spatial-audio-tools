@@ -22,6 +22,12 @@ final class ADMMonitorState: ObservableObject {
     @Published var solo: Set<String> = []
     @Published private(set) var displayLevels: [String: Float] = [:]
     private var displayVisibility: [String: Float] = [:]
+    /// Match the meter's -60 dBFS display floor; decoder residue is not an
+    /// active object signal. This gate affects Renderer visuals, never PCM.
+    static let objectSignalFloor: Float = 0.001
+    static func visibleSignal(_ level: Float) -> Float {
+        level.isFinite && level > objectSignalFloor ? level : 0
+    }
     private var lastLevelUpdate = Date.timeIntervalSinceReferenceDate
     var onControlsChanged: (() -> Void)?
 
@@ -38,7 +44,7 @@ final class ADMMonitorState: ObservableObject {
     func applyingControls(_ positions: [ADMObjectPosition]) -> [ADMObjectPosition] {
         positions.map {
             var object = $0
-            object.signalLevel = muted.contains(object.id) || (!solo.isEmpty && !solo.contains(object.id)) ? 0 : object.level
+            object.signalLevel = muted.contains(object.id) || (!solo.isEmpty && !solo.contains(object.id)) ? 0 : Self.visibleSignal(object.level)
             object.level = displayLevels[object.id] ?? 0
             object.visibility = displayVisibility[object.id] ?? 0
             object.bedMuted = muteBedObjects && object.matchesSpeakerBed
@@ -75,9 +81,9 @@ final class ADMMonitorState: ObservableObject {
             let blend = Float(1 - exp(-dt / (target > previous ? 0.045 : 0.12)))
             let level = previous + (target - previous) * blend
             next[object.id] = level < 0.0001 ? 0 : level
-            let visibleTarget: Float = target > 0 ? 1 : 0
+            let visibleTarget: Float = Self.visibleSignal(target) > 0 ? 1 : 0
             let previousVisibility = displayVisibility[object.id] ?? 0
-            let visibilityBlend = Float(1 - exp(-dt / (visibleTarget > previousVisibility ? 0.045 : 0.12)))
+            let visibilityBlend = Float(1 - exp(-dt / (visibleTarget > previousVisibility ? 0.045 : 0.24)))
             nextVisibility[object.id] = previousVisibility + (visibleTarget - previousVisibility) * visibilityBlend
         }
         displayVisibility = nextVisibility
