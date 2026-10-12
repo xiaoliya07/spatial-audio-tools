@@ -2,6 +2,7 @@
 
 ## 1.5.4 — 2026-10-12
 
+- 补齐 RoomCentricLeft/RightSideSurround、RoomCentricLeft/RightRearSurround、RoomCentricLeft/RightTopSurround 名称映射，7.1.2 第 5–10 行显示 Ls、Rs、Lrs、Rrs、Ltm、Rtm。ADM 输入回归验证原名称和 RC_ 前缀、排序及原音轨索引保留；Debug/Release 构建通过并同步项目 build 目录。
 - 后续修正：原生 ADM 的“静音声床”包括实际绑定的所有声床及 LFE，列表与电平表显示 M 并屏蔽 S；关闭开关恢复手动选择。7.1.2 显示顺序统一为 L、R、C、LFE、Ls、Rs、Lrs、Rrs、Ltm、Rtm，排序保留原 PCM 通道索引，使用乱序源文件与逐路不同 PCM 验证绑定。
 - 地板网格启用深度检测，边框晚于人头绘制并遵守深度；保留负仰角下的双面地板网格。实际渲染对照测试在人头轮廓内部检测到关闭深度时 97 个覆盖像素，修复后为 0；人头后方对象球仍被正确遮挡。
 - Dolby Atmos Renderer 样式改为 3×4×2.5 的灰色房间，深色背景为中性灰黑色；不显示人头与地板细网格。房间、坐标映射、相机包围半径及球边界检测一起切换，球体不随房间横向变形。切换样式复用原场景和节点。

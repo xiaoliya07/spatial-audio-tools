@@ -52,6 +52,21 @@ import Foundation
         return Data(container.utf8) + word(container == "RIFF" ? UInt32(body.count + 4) : UInt32.max) + Data("WAVE".utf8) + body
     }
     static func main() throws {
+        let bedNames = ["RoomCentricLeft", "RoomCentricRight", "RoomCentricCenter", "LFE",
+                        "RoomCentricLeftSideSurround", "RoomCentricRightSideSurround",
+                        "RoomCentricLeftRearSurround", "RoomCentricRightRearSurround",
+                        "RoomCentricLeftTopSurround", "RoomCentricRightTopSurround"]
+        let abbreviations = ["L", "R", "C", "LFE", "Ls", "Rs", "Lrs", "Rrs", "Ltm", "Rtm"]
+        precondition(bedNames.map(ADMObjectPosition.speakerAbbreviation) == abbreviations)
+        precondition(bedNames.map { ADMObjectPosition.speakerAbbreviation("RC_" + $0) } == abbreviations)
+        let shuffled = bedNames.enumerated().reversed().map { index, name in
+            ADMObjectPosition(id: name, name: ADMObjectPosition.speakerAbbreviation(name),
+                              x: 0, y: 0, z: 0, ordinal: index + 1)
+        }
+        let ordered = ADMObjectPosition.orderedBedChannels(shuffled)
+        precondition(ordered.map(\.name) == abbreviations && ordered.map(\.ordinal) == Array(1...10),
+                     "7.1.2 labels and ordering must retain exact source-channel bindings")
+        print("PASS RoomCentric 7.1.2 bed aliases, order and source-channel bindings")
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ADMBWFInputSmoke-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }

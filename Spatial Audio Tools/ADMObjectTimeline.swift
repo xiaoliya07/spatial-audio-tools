@@ -35,6 +35,9 @@ struct ADMObjectPosition: Identifiable, Equatable, Sendable {
         let short = name.hasPrefix("RC_") ? String(name.dropFirst(3)) : name
         let aliases = ["RoomCentricLeft": "L", "RoomCentricRight": "R", "RoomCentricCenter": "C",
                        "RoomCentricLeftSurround": "Ls", "RoomCentricRightSurround": "Rs",
+                       "RoomCentricLeftSideSurround": "Ls", "RoomCentricRightSideSurround": "Rs",
+                       "RoomCentricLeftRearSurround": "Lrs", "RoomCentricRightRearSurround": "Rrs",
+                       "RoomCentricLeftTopSurround": "Ltm", "RoomCentricRightTopSurround": "Rtm",
                        "FrontLeft": "L", "FrontRight": "R", "FrontCenter": "C", "ScreenLFE": "LFE",
                        "SideLeft": "Ls", "SideRight": "Rs", "RearLeft": "Lrs", "RearRight": "Rrs",
                        "TopFrontLeft": "Ltf", "TopFrontRight": "Rtf", "TopSideLeft": "Ltm", "TopSideRight": "Rtm",
