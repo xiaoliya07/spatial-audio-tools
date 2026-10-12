@@ -53,29 +53,35 @@ struct PlaybackView: View {
                 .fixedSize(horizontal: true, vertical: false)
                 .frame(minWidth: 190, alignment: .leading)
                 .help("Dolby Reference Player / Cavernize")
+                .disabled(player.isADMBWF)
             }
+            .foregroundStyle(player.isADMBWF ? Color.secondary : Color.primary)
             .fixedSize(horizontal: true, vertical: false)
             HStack(spacing: 5) {
                 Text("扬声器布局").fixedSize()
-                Picker("扬声器布局", selection: $player.layout) {
-                    ForEach(RenderLayout.supported) { Text($0.name).tag($0) }
+                Picker("扬声器布局", selection: Binding(get: { player.meterLayout }, set: { player.layout = $0 })) {
+                    ForEach(player.isADMBWF ? [player.meterLayout] : RenderLayout.supported) { Text($0.name).tag($0) }
                 }
                 .labelsHidden()
                 .frame(width: 68)
+                .disabled(player.isADMBWF)
                 layoutHelpButton
             }
+            .foregroundStyle(player.isADMBWF ? Color.secondary : Color.primary)
             .fixedSize(horizontal: true, vertical: false)
             HStack(spacing: 6) {
                 Text("音频输出").fixedSize()
                 Button {
                     player.audioOutput = player.audioOutput == .speakerLayout ? .admBWF : .speakerLayout
                 } label: {
-                    Text(player.audioOutput.rawValue).frame(width: 130)
+                    Text(player.isADMBWF ? PlaybackAudioOutput.admBWF.rawValue : player.audioOutput.rawValue).frame(width: 130)
                 }
                 .accessibilityLabel("音频输出")
-                .accessibilityValue(player.audioOutput.rawValue)
+                .accessibilityValue(player.isADMBWF ? PlaybackAudioOutput.admBWF.rawValue : player.audioOutput.rawValue)
                 .help("跟随 ADM BWF 或跟随扬声器布局")
+                .disabled(player.isADMBWF)
             }
+            .foregroundStyle(player.isADMBWF ? Color.secondary : Color.primary)
             Spacer(minLength: 8)
         }
         .font(.callout)
@@ -115,7 +121,7 @@ struct PlaybackView: View {
 
     private var speakerMeterWidth: CGFloat {
         // Scale, column spacing and the card's insets are the only margins.
-        35 + 6 + CGFloat(player.names.count) * channelPitch - 4 + 28
+        35 + 6 + CGFloat(player.meterNames.count) * channelPitch - 4 + 28
     }
     private var deviceMeterWidth: CGFloat { channelWidth * 2 + 4 + 28 }
     private let meterGap: CGFloat = 10
@@ -137,19 +143,10 @@ struct PlaybackView: View {
                     .frame(height: 28)
                     ScrollView(.horizontal, showsIndicators: false) {
                         meterSurface(width: max(surfaceWidth, viewport.size.width))
-                            .accessibilityHidden(player.isADMBWF)
-                            .opacity(player.isADMBWF ? 0.18 : player.audioOutput == .admBWF ? 0.5 : 1)
+                            .opacity(!player.isADMBWF && player.audioOutput == .admBWF ? 0.5 : 1)
                             .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: player.audioOutput)
                     }
-                    .overlay {
-                        if player.isADMBWF {
-                            Text("ADM BWF 暂不支持电平表")
-                                .font(.callout.weight(.medium))
-                                .allowsHitTesting(false)
-                        }
-                    }
                 }
-                .disabled(player.isADMBWF)
             }
             .frame(height: meterHeight + 174)
             .padding(.top, 8)
@@ -164,7 +161,7 @@ struct PlaybackView: View {
                     meterScale
                     VStack(spacing: 4) {
                         HStack(spacing: 4) {
-                            ForEach(Array(player.names.enumerated()), id: \.offset) { index, name in channel(index, name) }
+                            ForEach(Array(player.meterNames.enumerated()), id: \.offset) { index, name in channel(index, name) }
                         }
                         selectionRow(soloMode: true)
                         selectionRow(soloMode: false)
@@ -216,7 +213,7 @@ struct PlaybackView: View {
         let held = player.heldPeaks.indices.contains(index) ? player.heldPeaks[index] : 0
         let db = peak > 0 ? max(-60, 20 * log10(peak)) : -60
         let heldDB = held > 0 ? max(-60, 20 * log10(held)) : -60
-        let enabled = !player.muted.contains(index) && (player.solo.isEmpty || player.solo.contains(index))
+        let enabled = player.channelEnabled(index)
         return VStack(spacing: 4) {
             RoundedRectangle(cornerRadius: 3).fill(player.alarms.contains(index) ? Color.red : Color.red.opacity(0.2))
                 .frame(width: 16, height: 10).accessibilityLabel("\(name) 过载 \(player.alarms.contains(index) ? "是" : "否")")
@@ -234,15 +231,15 @@ struct PlaybackView: View {
     }
     private func selectionRow(soloMode: Bool) -> some View {
         HStack(spacing: 4) {
-            ForEach(player.names.indices, id: \.self) { index in
+            ForEach(player.meterNames.indices, id: \.self) { index in
                 channelButton(soloMode ? "S" : "M", active: (soloMode ? player.solo : player.muted).contains(index), color: soloMode ? .yellow : .red) { player.toggle(index, soloMode: soloMode) }.frame(width: channelWidth)
             }
         }.contentShape(Rectangle())
         .highPriorityGesture(DragGesture(minimumDistance: 0).onChanged { value in
             let first = Int(value.startLocation.x / channelPitch)
-            guard player.names.indices.contains(first) else { return }
+            guard player.meterNames.indices.contains(first) else { return }
             if interaction.dragEnabled == nil { interaction.dragEnabled = !(soloMode ? player.solo : player.muted).contains(first); interaction.visited = [] }
-            let current = min(max(Int(value.location.x / channelPitch), 0), player.names.count - 1)
+            let current = min(max(Int(value.location.x / channelPitch), 0), player.meterNames.count - 1)
             for index in min(first, current)...max(first, current) where !interaction.visited.contains(index) {
                 player.setChannel(index, soloMode: soloMode, enabled: interaction.dragEnabled!)
                 interaction.visited.insert(index)

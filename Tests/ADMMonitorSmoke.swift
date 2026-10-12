@@ -377,10 +377,6 @@ import simd
         try require(nativeSnapshot.finished && nativeSnapshot.error == nil && nativeSnapshot.positions.count == 15 &&
                     nativeSnapshot.mixPositions.count == 20 && nativeAudio.channels == 21 && nativeAudio.hasLFE,
                     "Native BWF must read bound objects, all bed PCM and LFE without running OpenJOC or Cavern: \(nativeSnapshot.error ?? "")")
-        try require(nativeSnapshot.beds.map(\.name) == ["L", "R", "C", "Ls", "Rs"] &&
-                    nativeSnapshot.beds.map(\.ordinal) == [16, 17, 18, 19, 20] &&
-                    nativeSnapshot.beds.map(\.level) == Array(native.audio.peaks(at: 1).suffix(5)),
-                    "Bed abbreviations and PCM channel indices must preserve original binding and actual levels")
         let nativeSamples = try Data(contentsOf: native.audio.url)
         let sourceOrder = Array(6..<21) + [0, 1, 2, 4, 5, 3]
         var nativeDifference: Float = 0
@@ -398,22 +394,67 @@ import simd
         }
         try require(nativeDifference == 0 && nativeSnapshot.positions.map(\.name) == referenceObjectNames,
                     "Native BWF must preserve original names and every object/bed/LFE sample exactly")
+        // The source has silent bed tracks. Distinct known bed signals prove
+        // that the meters use consumed bed PCM rather than moving object audio.
+        var meterFixture = reference
+        meterFixture.withUnsafeMutableBytes { bytes in
+            for frame in 0..<144_000 {
+                for channel in 0..<6 {
+                    let sample = UInt32((channel + 1) * 83_886)
+                    let byte = dataOffset + (frame * bwfChannels + channel) * 3
+                    bytes[byte] = UInt8(truncatingIfNeeded: sample)
+                    bytes[byte + 1] = UInt8(truncatingIfNeeded: sample >> 8)
+                    bytes[byte + 2] = UInt8(truncatingIfNeeded: sample >> 16)
+                }
+            }
+        }
+        let meterURL = bwfURL.deletingLastPathComponent().appendingPathComponent("bed-meters.wav")
+        try meterFixture.write(to: meterURL)
         let nativePlayer = PlaybackModel(resources: URL(fileURLWithPath: "/no-decoding-engines"))
-        nativePlayer.volume = 0; nativePlayer.files = [bwfURL]; nativePlayer.select(bwfURL)
+        nativePlayer.volume = 0; nativePlayer.files = [meterURL]; nativePlayer.select(meterURL)
         let nativePlayDeadline = Date().addingTimeInterval(15)
         while nativePlayer.elapsed < 0.25 && Date() < nativePlayDeadline { try await Task.sleep(for: .milliseconds(25)) }
         try require(nativePlayer.isADMBWF && nativePlayer.playing && !nativePlayer.isDecoding && nativePlayer.objectPositions.count == 15,
                     "BWF must start actual PCM-clock playback and its object monitor: \(nativePlayer.status)")
-        try require(nativePlayer.objectMonitor.bedRows.map(\.name) == ["L", "R", "C", "LFE", "Ls", "Rs"],
-                    "Bed group must include LFE in the standard bed order, separately from objects")
-        let bedID = nativePlayer.objectMonitor.beds[0].id
-        nativePlayer.objectMonitor.setObject(bedID, soloMode: true, enabled: true)
-        try require(nativePlayer.objectMonitor.solo == [bedID] && nativePlayer.audioOutput == .admBWF,
-                    "Bed solo must select actual ADM audio")
-        nativePlayer.objectMonitor.setObject(bedID, soloMode: false, enabled: true)
-        try require(nativePlayer.objectMonitor.solo.isEmpty && nativePlayer.objectMonitor.muted.contains(bedID),
-                    "Bed M/S must be mutually exclusive")
-        nativePlayer.objectMonitor.setObject(bedID, soloMode: false, enabled: false)
+        try require(nativePlayer.meterNames == ["L", "R", "C", "LFE", "Ls", "Rs"] &&
+                    nativePlayer.meterLayout.name == "5.1" && nativePlayer.meterLayout.channels == 6 &&
+                    nativePlayer.layout.name == "9.1.6" && nativePlayer.heldPeaks.count == 6,
+                    "ADM meters must match the real bed without overwriting the compressed speaker-layout preference")
+        let bedMeterDeadline = Date().addingTimeInterval(3)
+        while !nativePlayer.levels.contains(where: { $0 > 0.0001 }), Date() < bedMeterDeadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        try require(nativePlayer.levels.count == 6 && nativePlayer.levels.enumerated().allSatisfy {
+            abs($0.element - Float(($0.offset + 1) * 83_886) / 8_388_608) < 0.000001
+        }, "Every ADM bed meter, including LFE, must show its own consumed PCM signal")
+        let dynamicObject = nativePlayer.objectPositions[0].id
+        nativePlayer.objectMonitor.setObject(dynamicObject, soloMode: true, enabled: true)
+        try require(nativePlayer.admHasSolo && nativePlayer.solo.isEmpty &&
+                    nativePlayer.meterNames.indices.allSatisfy { !nativePlayer.channelEnabled($0) },
+                    "A dynamic object solo must suppress every bed meter without selecting a bed solo button")
+        nativePlayer.objectMonitor.setObject(dynamicObject, soloMode: true, enabled: false)
+        nativePlayer.setChannel(0, soloMode: false, enabled: true)
+        let firstBed = nativePlayer.admBedChannels[0].id
+        try require(nativePlayer.objectMonitor.muted.contains(firstBed) && nativePlayer.muted == [0] &&
+                    nativePlayer.audioOutput == .admBWF && !nativePlayer.channelEnabled(0),
+                    "ADM meter mute must control the bound bed and keep ADM output")
+        nativePlayer.objectMonitor.setObject(firstBed, soloMode: true, enabled: true)
+        try require(nativePlayer.solo == [0] && nativePlayer.muted.isEmpty && nativePlayer.channelEnabled(0) && !nativePlayer.channelEnabled(1),
+                    "ADM list controls must synchronize meter S/M and solo gating")
+        nativePlayer.setChannel(0, soloMode: true, enabled: false)
+        nativePlayer.setChannel(3, soloMode: true, enabled: true)
+        try require(nativePlayer.objectMonitor.solo == [ADMObjectPosition.lfeID] && nativePlayer.solo == [3],
+                    "ADM LFE meter must map to the real final PCM channel, not the fourth object")
+        nativePlayer.objectMonitor.setObject(ADMObjectPosition.lfeID, soloMode: true, enabled: false)
+        for index in nativePlayer.meterNames.indices { nativePlayer.setChannel(index, soloMode: true, enabled: true) }
+        try require(nativePlayer.solo.isEmpty && nativePlayer.objectMonitor.solo.isEmpty,
+                    "Soloing every ADM bed meter must clear the bed solo selection")
+        for index in nativePlayer.meterNames.indices { nativePlayer.setChannel(index, soloMode: false, enabled: true) }
+        try require(nativePlayer.muted.isEmpty && nativePlayer.objectMonitor.muted.isEmpty,
+                    "Muting every ADM bed meter must clear the bed mute selection")
+        nativePlayer.setOutput(0, soloMode: true, enabled: true)
+        try require(nativePlayer.audioOutput == .admBWF, "Device controls must preserve ADM playback for ADM inputs")
+        nativePlayer.setOutput(0, soloMode: true, enabled: false)
         nativePlayer.pause()
         let nativeTime = nativePlayer.elapsed, nativePositions = nativePlayer.objectPositions
         try await Task.sleep(for: .milliseconds(200))
@@ -429,8 +470,13 @@ import simd
         while nativePlayer.playing && Date() < nativeEndDeadline { try await Task.sleep(for: .milliseconds(25)) }
         try require(!nativePlayer.playing && nativePlayer.status == "播放结束", "Native BWF must drain and end normally")
         nativePlayer.select(input, autoplay: false)
-        try require(!nativePlayer.isADMBWF, "Changing to compressed Atmos must remove the ADM meter mask")
+        try require(!nativePlayer.isADMBWF && nativePlayer.meterNames == nativePlayer.names && nativePlayer.meterLayout == nativePlayer.layout &&
+                    nativePlayer.heldPeaks.count == nativePlayer.names.count && nativePlayer.levels.allSatisfy { $0 == 0 },
+                    "Changing to compressed Atmos must restore rendered meter layout and channels")
         nativePlayer.clearPlaylist(); native.cancel()
+        try require(!nativePlayer.admHasSolo && nativePlayer.admBedChannels.isEmpty &&
+                    nativePlayer.heldPeaks.count == nativePlayer.names.count && nativePlayer.heldPeaks.allSatisfy { $0 == 0 },
+                    "Clearing native ADM must reset the bed layout and peaks")
         print("PASS native ADM BWF: exact 21-channel PCM binding, original object names, engine-free playback, pause, seek, end and input transition")
 
         let player = PlaybackModel()
@@ -455,7 +501,7 @@ import simd
                     "Core Audio must start after both PCM and ADM are ready")
         try require(player.objectPositions.count == 15, "Monitor must display parsed objects during PCM playback")
         try require(player.objectMonitor.controlRows.count == 16 &&
-                    player.objectMonitor.bedRows.map(\.id) == [ADMObjectPosition.lfeID] &&
+                    player.objectMonitor.controlRows.last?.id == ADMObjectPosition.lfeID &&
                     !player.objectPositions.contains { $0.id == ADMObjectPosition.lfeID },
                     "LFE must be a control row without becoming a monitored sphere")
         player.pause()

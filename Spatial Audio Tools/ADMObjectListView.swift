@@ -22,38 +22,25 @@ struct ADMObjectListView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            Text("对象").font(.caption.weight(.medium)).foregroundStyle(.secondary)
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 3) {
-                    Text("声床").font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                        .padding(.bottom, 5)
-                    ForEach(Array(state.bedRows.enumerated()), id: \.element.id) { index, bed in
+                LazyVStack(spacing: 3) {
+                    ForEach(state.controlRows) { object in
                         HStack(spacing: 6) {
-                            Text("\(index + 1)").font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary).frame(width: 20, alignment: .trailing)
-                            objectMeter(state.displayLevels[bed.id] ?? 0)
-                            Text(bed.name).font(.system(size: 11)).lineLimit(1)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            control(bed, solo: false)
-                            control(bed, solo: true)
-                        }
-                        .frame(height: 27)
-                        .accessibilityElement(children: .contain)
-                    }
-                    Divider().padding(.vertical, 5)
-                    Text("对象").font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                        .padding(.bottom, 5)
-                    ForEach(state.positions) { object in
-                        HStack(spacing: 6) {
-                            RoundedRectangle(cornerRadius: 2)
-                                .fill(Color(nsColor: ADMObjectColors.color(object.ordinal, dark: colorScheme == .dark)))
-                                .frame(width: 4, height: 24)
-                            Text("\(object.ordinal)").font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary).frame(width: 20, alignment: .trailing)
+                            if object.id != ADMObjectPosition.lfeID {
+                                RoundedRectangle(cornerRadius: 2)
+                                    .fill(Color(nsColor: ADMObjectColors.color(object.ordinal, dark: colorScheme == .dark)))
+                                    .frame(width: 4, height: 24)
+                                Text("\(object.ordinal)").font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary).frame(width: 20, alignment: .trailing)
+                            }
                             objectMeter(state.displayLevels[object.id] ?? 0)
                             Text(displayName(object.name)).font(.system(size: 11)).lineLimit(1)
                                 .frame(maxWidth: .infinity, alignment: .leading).help(object.name)
-                            ADMObjectXYView(object: object, color: Color(nsColor:
-                                ADMObjectColors.color(object.ordinal, dark: colorScheme == .dark)))
+                            if object.id != ADMObjectPosition.lfeID {
+                                ADMObjectXYView(object: object, color: Color(nsColor:
+                                    ADMObjectColors.color(object.ordinal, dark: colorScheme == .dark)))
+                            }
                             control(object, solo: false)
                             control(object, solo: true)
                         }

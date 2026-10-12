@@ -31,6 +31,8 @@ final class PlaybackModel: ObservableObject {
     @Published var alarms: Set<Int> = []
     @Published var file: URL?
     @Published private(set) var isADMBWF = false
+    @Published private(set) var admBedChannels: [ADMObjectPosition] = []
+    @Published private(set) var admHasSolo = false
     @Published var layout = RenderLayout.supported.first { $0.name == "9.1.6" }! {
         didSet { if layout != oldValue { reconfigureSpeakerPlayback(resetChannels: true) } }
     }
@@ -95,12 +97,23 @@ final class PlaybackModel: ObservableObject {
     private var metadataRequests: [URL: UUID] = [:]
     private var playlistGeneration = UUID()
     var names: [String] { layout.channelOrder.components(separatedBy: ", ") }
+    var meterNames: [String] { isADMBWF ? admBedChannels.map(\.name) : names }
+    var meterLayout: RenderLayout {
+        guard isADMBWF else { return layout }
+        let lfe = admBedChannels.filter { $0.id == ADMObjectPosition.lfeID }.count
+        let height = admBedChannels.filter { $0.id != ADMObjectPosition.lfeID && $0.z > 0.01 }.count
+        let ground = admBedChannels.count - lfe - height
+        let name = admBedChannels.isEmpty ? "读取中" : "\(ground).\(lfe)" + (height > 0 ? ".\(height)" : "")
+        return RenderLayout(name: name, channels: admBedChannels.count,
+                            channelOrder: meterNames.joined(separator: ", "), hasStandardWaveMask: false)
+    }
 
     init(resources: URL? = Bundle.main.resourceURL) {
         self.resources = resources
         objectMonitor.onControlsChanged = { [weak self] in
             guard let self else { return }
             if self.audioOutput != .admBWF { self.audioOutput = .admBWF }
+            self.syncADMBedControls()
             self.refreshObjects(at: self.elapsed)
         }
     }
@@ -176,6 +189,10 @@ final class PlaybackModel: ObservableObject {
     func select(_ url: URL, autoplay: Bool = true, initiallyPaused: Bool = false) {
         stop(); file = url; elapsed = 0; duration = 0; muted = []; solo = []; outputMuted = []; outputSolo = []
         isADMBWF = ADMBWFInput.containsADM(url)
+        admBedChannels = []
+        admHasSolo = false
+        levels = Array(repeating: 0, count: meterNames.count)
+        clearPeaks()
         status = "已导入：\(url.lastPathComponent)"
         if let info = metadata[url] {
             duration = info.duration
@@ -212,6 +229,10 @@ final class PlaybackModel: ObservableObject {
         if wasCurrent {
             file = nil
             isADMBWF = false
+            admBedChannels = []
+            admHasSolo = false
+            levels = Array(repeating: 0, count: meterNames.count)
+            clearPeaks()
             duration = 0
             elapsed = 0
             if !files.isEmpty {
@@ -234,6 +255,10 @@ final class PlaybackModel: ObservableObject {
         metadataRequests = [:]
         file = nil
         isADMBWF = false
+        admBedChannels = []
+        admHasSolo = false
+        levels = Array(repeating: 0, count: meterNames.count)
+        clearPeaks()
         duration = 0
         elapsed = 0
         status = "导入歌曲，选择声床布局后播放。"
@@ -263,7 +288,7 @@ final class PlaybackModel: ObservableObject {
     }
 
     func clearPeaks() {
-        heldPeaks = Array(repeating: 0, count: layout.channels)
+        heldPeaks = Array(repeating: 0, count: meterNames.count)
         outputHeldPeaks = [0, 0]
     }
     func clearAlarms() {
@@ -273,7 +298,7 @@ final class PlaybackModel: ObservableObject {
     }
 
     func refreshMeters(from state: PlaybackPCM) -> (frames: Int64, finished: Bool) {
-        let (peaks, speakerOutputs, speakerAlarms, frames, finished) = state.lock.withLock {
+        var (peaks, speakerOutputs, speakerAlarms, frames, finished) = state.lock.withLock {
             let result = (state.peaks, state.outputPeaks, state.outputAlarms, state.frames, state.ended && state.drained)
             state.peaks = state.peaks.map { $0 * 0.7 }
             state.outputPeaks = state.outputPeaks.map { $0 * 0.7 }
@@ -282,7 +307,13 @@ final class PlaybackModel: ObservableObject {
         var outputs = speakerOutputs, deviceAlarms = speakerAlarms
         if let objectPCM {
             objectPCM.lock.withLock {
-                if audioOutput == .admBWF { outputs = objectPCM.outputPeaks; deviceAlarms = objectPCM.outputAlarms }
+                if isADMBWF || audioOutput == .admBWF { outputs = objectPCM.outputPeaks; deviceAlarms = objectPCM.outputAlarms }
+                if isADMBWF {
+                    peaks = admBedChannels.map { channel in
+                        let index = channel.id == ADMObjectPosition.lfeID ? objectPCM.channels - 1 : channel.ordinal - 1
+                        return objectPCM.peaks.indices.contains(index) ? objectPCM.peaks[index] : 0
+                    }
+                }
                 objectPCM.outputPeaks = objectPCM.outputPeaks.map { $0 * 0.7 }
                 objectPCM.peaks = objectPCM.peaks.map { $0 * 0.7 }
             }
@@ -300,7 +331,7 @@ final class PlaybackModel: ObservableObject {
         }
         if !playing || file == nil ||
             (peaks.allSatisfy { $0 < 0.001 } && outputs.allSatisfy { $0 < 0.001 }) {
-            nextPeaks = Array(repeating: 0, count: layout.channels)
+            nextPeaks = Array(repeating: 0, count: meterNames.count)
             nextOutputPeaks = [0, 0]
         }
         if heldPeaks != nextPeaks { heldPeaks = nextPeaks }
@@ -323,7 +354,7 @@ final class PlaybackModel: ObservableObject {
 
     func setOutput(_ channel: Int, soloMode: Bool, enabled: Bool) {
         guard (0..<2).contains(channel) else { return }
-        if audioOutput != .speakerLayout { audioOutput = .speakerLayout }
+        if !isADMBWF, audioOutput != .speakerLayout { audioOutput = .speakerLayout }
         if soloMode {
             if enabled { outputSolo.insert(channel); outputMuted.remove(channel) }
             else { outputSolo.remove(channel) }
@@ -413,7 +444,6 @@ final class PlaybackModel: ObservableObject {
 
     private func beginObjectVisualization(using session: ADMVisualizationSession) {
         objectPositions = []
-        objectMonitor.beds = []
         objectMonitor.lfe = nil
         objectStatus = "正在解析 ADM 对象…"
         objectSession = session
@@ -429,8 +459,23 @@ final class PlaybackModel: ObservableObject {
         guard let objectSession else { return }
         let snapshot = objectSession.snapshot(at: seconds)
         let visible = snapshot.positions
-        objectMonitor.updateLevels(visible, beds: snapshot.beds, lfe: snapshot.lfe)
-        if objectMonitor.beds != snapshot.beds { objectMonitor.beds = snapshot.beds }
+        if isADMBWF {
+            let objectIDs = Set(visible.map(\.id))
+            var beds = snapshot.mixPositions.filter { !objectIDs.contains($0.id) }.map { channel in
+                ADMObjectPosition(id: channel.id, name: Self.bedAbbreviation(channel.name),
+                                  x: channel.x, y: channel.y, z: channel.z, level: 0, ordinal: channel.ordinal)
+            }
+            if let lfe = snapshot.lfe {
+                beds.insert(ADMObjectPosition(id: lfe.id, name: "LFE", x: 0, y: 0, z: 0, level: 0), at: min(3, beds.count))
+            }
+            if admBedChannels != beds {
+                admBedChannels = beds
+                levels = Array(repeating: 0, count: beds.count)
+                clearPeaks(); clearAlarms()
+            }
+            syncADMBedControls()
+        }
+        objectMonitor.updateLevels(visible, lfe: snapshot.lfe)
         if objectMonitor.lfe != snapshot.lfe { objectMonitor.lfe = snapshot.lfe }
         if objectPositions != visible { objectPositions = visible }
         let message: String
@@ -452,6 +497,17 @@ final class PlaybackModel: ObservableObject {
 
 
     func setChannel(_ channel: Int, soloMode: Bool, enabled: Bool) {
+        if isADMBWF {
+            guard admBedChannels.indices.contains(channel) else { return }
+            objectMonitor.setObject(admBedChannels[channel].id, soloMode: soloMode, enabled: enabled)
+            let selected = soloMode ? objectMonitor.solo : objectMonitor.muted
+            if admBedChannels.allSatisfy({ selected.contains($0.id) }) {
+                for bed in admBedChannels {
+                    objectMonitor.setObject(bed.id, soloMode: soloMode, enabled: false)
+                }
+            }
+            return
+        }
         guard names.indices.contains(channel) else { return }
         // Per-channel controls describe the rendered speaker bed. Selecting
         // either M or S therefore explicitly switches the audible source to it.
@@ -468,6 +524,34 @@ final class PlaybackModel: ObservableObject {
 
     func toggle(_ channel: Int, soloMode: Bool) {
         setChannel(channel, soloMode: soloMode, enabled: !(soloMode ? solo : muted).contains(channel))
+    }
+
+    private func syncADMBedControls() {
+        guard isADMBWF else { return }
+        if admHasSolo != !objectMonitor.solo.isEmpty { admHasSolo = !objectMonitor.solo.isEmpty }
+        let nextMuted = Set(admBedChannels.indices.filter { objectMonitor.muted.contains(admBedChannels[$0].id) })
+        let nextSolo = Set(admBedChannels.indices.filter { objectMonitor.solo.contains(admBedChannels[$0].id) })
+        if muted != nextMuted { muted = nextMuted }
+        if solo != nextSolo { solo = nextSolo }
+    }
+
+    func channelEnabled(_ index: Int) -> Bool {
+        if isADMBWF {
+            guard admBedChannels.indices.contains(index) else { return false }
+            let id = admBedChannels[index].id
+            return !objectMonitor.muted.contains(id) && (!admHasSolo || objectMonitor.solo.contains(id))
+        }
+        return !muted.contains(index) && (solo.isEmpty || solo.contains(index))
+    }
+
+    private static func bedAbbreviation(_ name: String) -> String {
+        let aliases = ["RoomCentricLeft": "L", "RoomCentricRight": "R", "RoomCentricCenter": "C",
+                       "RoomCentricLeftSurround": "Ls", "RoomCentricRightSurround": "Rs",
+                       "FrontLeft": "L", "FrontRight": "R", "FrontCenter": "C", "ScreenLFE": "LFE",
+                       "SideLeft": "Ls", "SideRight": "Rs", "RearLeft": "Lrs", "RearRight": "Rrs",
+                       "TopFrontLeft": "Ltf", "TopFrontRight": "Rtf", "TopSideLeft": "Ltm", "TopSideRight": "Rtm",
+                       "TopRearLeft": "Ltr", "TopRearRight": "Rtr", "WideLeft": "Lw", "WideRight": "Rw"]
+        return name.hasPrefix("RC_") ? String(name.dropFirst(3)) : aliases[name] ?? name
     }
 
     func seek(to seconds: Double) {
@@ -497,13 +581,13 @@ final class PlaybackModel: ObservableObject {
         timer?.invalidate(); timer = nil; pcm = nil
         preparationTimer?.invalidate(); preparationTimer = nil
         objectTimer?.invalidate(); objectTimer = nil
-        objectSession = nil; objectPositions = []; objectMonitor.beds = []; objectMonitor.lfe = nil; objectMonitor.updateLevels([])
+        objectSession = nil; objectPositions = []; objectMonitor.lfe = nil; objectMonitor.updateLevels([])
         objectMonitor.frameProvider = nil
         objectStatus = "添加音频后显示 ADM 对象运动"
         seeking = false; outputLevels = [0, 0]
         decodeProgress = 0
         isDecoding = false
-        playing = false; paused = false; levels = Array(repeating: 0, count: layout.channels)
+        playing = false; paused = false; levels = Array(repeating: 0, count: meterNames.count)
         clearPeaks()
         clearAlarms()
     }
