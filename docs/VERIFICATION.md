@@ -1,4 +1,14 @@
-# 移植验证 — 2026-10-10 至 2026-10-13
+# 移植验证 — 2026-10-10 至 2026-10-14
+
+## 独立公开规范引擎接入 3D 监视器 — 2026-10-14
+
+- 3D 对象渲染引擎新增 Dolby，明确标注公开规范实验实现，并保留 Cavern/OpenJOC。默认严格检查；缺少 codecdatae 时明确报错，用户可开启兼容模式，只允许这一差异。引擎无其他解码器回退；扬声器 PCM 引擎仍是独立选择。
+- Xcode Stage Audio Engines 从 Swift 源码编译并打包 SpecJOC/specjoc，处理第一段 15 秒后继续整曲，ADM XML 与经过增益/24-bit 量化的实际对象 PCM 使用同一时间线。修复短段零输入 QMF 收尾造成约 15 秒处的样本误差：多解码后续上下文，交接时排除短段补零收尾，并跳过完整重放的已提交 PCM。
+- `script/spec_joc_test.sh` 通过：E-AC-3、CRC、OAMD 状态与插值、JOC/QMF、BWF/RF64 与失败清理。
+- `script/spec_monitor_test.sh` 仅提供新引擎可执行文件，使用 EASY 实测 15 个动态对象 + LFE，48 kHz、7,901,184 帧。首批同步内容约 0.72 秒，整曲重放约 55.42 秒；此为本机本次运行，不代表所有输入的固定速度。整条监视器 PCM 与此前独立验证的 ADM BWF 逐字节相同，六个跳转位置的对象身份与坐标一致，LFE 峰值与参考 PCM 一致。严格拒绝、兼容处理、取消及损坏输入通过。
+- `script/spec_playback_test.sh` 不提供外部解码器，直接读取独立生成的 ADM BWF；Core Audio 就绪门控、暂停冻结、40 秒定位、对象 M/S、共享采样时钟与清空队列通过，测试音量为零。
+- Xcode Debug/Release 构建通过，Release 进程启动验证通过。原生界面确认 3D 引擎菜单包含 Cavern、OpenJOC、Dolby。构建入口现在同步并从项目 `build/Spatial Audio Tools.app` 启动，避免再次打开旧副本。
+- 尚无外部杜比一致性测试向量或完整 Dolby ADM profile 认证；支持分支仍受独立引擎 README 中的限制约束，不宣称恢复原始制作主文档。
 
 ## 1.5.4 — 2026-10-13
 

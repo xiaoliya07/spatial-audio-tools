@@ -14,6 +14,7 @@ struct PlaybackView: View {
             VStack(alignment: .leading, spacing: 14) {
                 PlaybackSection(title: "3D 对象监视器", expanded: $objectMonitorExpanded) {
                     PlaybackObjectMonitorView(state: player.objectMonitor, renderer: $player.objectRenderer,
+                                              dolbyResearchCompatibility: $player.dolbyResearchCompatibility,
                                               directADM: player.isADMBWF,
                                               active: active && objectMonitorExpanded)
                 }

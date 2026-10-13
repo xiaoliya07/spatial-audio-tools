@@ -29,6 +29,21 @@ struct SpecEAC3Input {
     }
 
     func frame(_ index: Int) -> Data { Data(data[frames[index]]) }
+
+    private init(data: Data, frames: [Range<Int>], sampleCount: Int64, sampleRate: Int) {
+        self.data = data; self.frames = frames; self.sampleCount = sampleCount; self.sampleRate = sampleRate
+    }
+
+    func prefix(seconds: Double) throws -> Self {
+        guard seconds.isFinite, seconds > 0 else { throw SpecError.invalid("priority duration") }
+        var count: Int64 = 0, end = 0
+        while end < frames.count, Double(count) / Double(sampleRate) < seconds {
+            let header = try EAC3Frame(frame(end))
+            if header.streamType != 1 { count += Int64(header.samples) }
+            end += 1
+        }
+        return Self(data: data, frames: Array(frames.prefix(end)), sampleCount: count, sampleRate: sampleRate)
+    }
 }
 
 struct SpecOAMDRecording: Encodable {

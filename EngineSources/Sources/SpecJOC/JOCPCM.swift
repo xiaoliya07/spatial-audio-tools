@@ -87,6 +87,8 @@ extension JOCSideInfo {
 
 enum SpecADMReconstruction {
     static func write(input: SpecEAC3Input, destination: URL, title: String, research: Bool = false,
+                      onDocument: ((SpecADMDocument) throws -> Void)? = nil,
+                      onPCM24: ((Data) throws -> Void)? = nil,
                       progress: (Int, Int) -> Void = { _, _ in }) throws -> [String: Any] {
         let recording = try SpecOAMDExtraction.extract(input)
         let allowedIssues = ["JOC: codecdatae must be 1", "OAMD: codecdatae must be 1"]
@@ -95,7 +97,8 @@ enum SpecADMReconstruction {
         }
         let document = SpecADMDocument(sampleRate: recording.sampleRate, sampleCount: recording.sampleCount, title: title,
                                       tracks: zip(recording.identities, recording.updates).map { SpecADMTrack(identity: $0.0, updates: $0.1) })
-        let writer = try SpecADMBWFWriter(destination: destination, document: document)
+        let writer = try SpecADMBWFWriter(destination: destination, document: document, onPCM24: onPCM24)
+        try onDocument?(document)
         var pcmDecoder = EAC3PCMDecoder(), metadataDecoder = OAMDStateDecoder(), jocDecoder = JOCPCMDecoder()
         var sample: Int64 = 0, skip = JOCPCMDecoder.delaySamples
         var peaks = Array(repeating: 0.0, count: recording.identities.count)

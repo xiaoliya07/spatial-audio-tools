@@ -12,7 +12,10 @@ case "$MODE" in
 esac
 pkill -x 'Spatial Audio Tools' >/dev/null 2>&1 || true
 xcodebuild -project 'Spatial Audio Tools.xcodeproj' -scheme 'Spatial Audio Tools' -configuration "$CONFIGURATION" -destination 'platform=macOS,arch=arm64' -derivedDataPath "$BUILD_DIR" CODE_SIGNING_ALLOWED=NO build
-APP_BUNDLE="$BUILD_DIR/Build/Products/$CONFIGURATION/Spatial Audio Tools.app"
+BUILD_PRODUCT="$BUILD_DIR/Build/Products/$CONFIGURATION/Spatial Audio Tools.app"
+APP_BUNDLE="$ROOT_DIR/build/Spatial Audio Tools.app"
+mkdir -p "$ROOT_DIR/build"
+/usr/bin/ditto "$BUILD_PRODUCT" "$APP_BUNDLE"
 case "$MODE" in
   run) open -n "$APP_BUNDLE" ;;
   --verify) open -n "$APP_BUNDLE"; sleep 2; pgrep -x 'Spatial Audio Tools' >/dev/null ;;

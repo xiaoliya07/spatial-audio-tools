@@ -143,12 +143,14 @@ final class SpecADMBWFWriter {
     private let dataSizeOffset: UInt64
     private let dataStart: UInt64
     private var finished = false
+    private let onPCM24: ((Data) throws -> Void)?
     private(set) var writtenSamples: Int64 = 0
 
-    init(destination: URL, document: SpecADMDocument) throws {
+    init(destination: URL, document: SpecADMDocument, onPCM24: ((Data) throws -> Void)? = nil) throws {
         try document.validate()
         guard !FileManager.default.fileExists(atPath: destination.path) else { throw SpecError.invalid("output already exists") }
         self.document = document; self.destination = destination
+        self.onPCM24 = onPCM24
         timelines = try document.tracks.map { try OAMDTimeline(updates: $0.updates) }
         temporary = destination.deletingLastPathComponent().appendingPathComponent(".specjoc-\(UUID().uuidString).partial")
         guard FileManager.default.createFile(atPath: temporary.path, contents: nil) else { throw SpecError.invalid("cannot create temporary BWF") }
@@ -191,7 +193,9 @@ final class SpecADMBWFWriter {
                 bytes.append(UInt8(truncatingIfNeeded: raw)); bytes.append(UInt8(truncatingIfNeeded: raw >> 8)); bytes.append(UInt8(truncatingIfNeeded: raw >> 16))
             }
         }
-        try file.write(contentsOf: bytes); writtenSamples += Int64(count)
+        try file.write(contentsOf: bytes)
+        try onPCM24?(bytes)
+        writtenSamples += Int64(count)
     }
 
     func finish(forceRF64: Bool = false) throws {

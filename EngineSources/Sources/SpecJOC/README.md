@@ -5,7 +5,9 @@ property decoding, JOC QMF reconstruction and a streaming 24-bit ADM BWF writer.
 It does not invoke or link OpenJOC, Cavern, Dolby Reference Player, system audio
 codec services, or installed Dolby applications. This is a public-spec research
 implementation, not Dolby's proprietary or certified decoder. It is separate
-from the application's existing playback engines and is not yet enabled in its UI.
+from the application's existing speaker-playback engines. The 3D monitor exposes
+it as `Dolby`, with explicit public-spec/experimental attribution. This label
+does not mean an official Dolby SDK, proprietary implementation or certification.
 
 ## Build and use
 
@@ -38,6 +40,35 @@ python3 script/validate_spec_adm.py '/new/EASY-independent.wav'
 The validator needs NumPy. It independently reads RIFF/RF64, sample count, chunk
 sizes/padding, ADM XML references, CHNA mappings, continuous block timing and
 per-track nonzero audio/peak/RMS statistics. It does not use any decoder app.
+
+## Application monitor integration
+
+Select `Dolby` under the 3D object monitor's rendering engine. Strict admission
+is the default. For EASY, explicitly enable `兼容模式` to allow only the missing
+`codecdatae` discrepancy described above; unsupported codec features still fail
+without invoking Cavern or OpenJOC. The speaker PCM rendering engine remains a
+separate selection, as with the other monitor engines.
+
+Xcode's Stage Audio Engines phase compiles all independent Swift sources with
+`script/build_spec_joc.sh` and bundles `Resources/SpecJOC/specjoc`. No prebuilt
+copy in `build/` or installed decoder app is required for this monitor engine.
+
+The internal `monitor <input> <work-directory> <priority-seconds>` command writes
+priority/full ADM BWFs, diagnostic reports and length-prefixed XML/PCM streams.
+It prepares the first 15 seconds before the full replay. Stream PCM is taken
+after OAMD gain and 24-bit quantization, reordered to dynamic objects then LFE.
+The short pass decodes extra context and excludes its zero-input QMF flush;
+otherwise its final 577 samples would differ from the true song continuation.
+The full replay replaces duplicate metadata and skips already published PCM.
+The app starts playback only when both selected speaker PCM and admitted ADM
+object PCM cover the same consumed-sample clock. M/S and levels use the existing
+real object PCM path. Seeking beyond the priority range waits for that range in
+the full decode; it does not change engines or invent positions.
+
+`script/spec_monitor_test.sh` uses only the new bundled executable and compares
+the entire monitor PCM stream and six timeline positions against the previously
+independently validated EASY BWF. Its default reference is
+`build/SpecJOC/EASY-independent-verified.wav`; a second argument overrides it.
 
 ## Implemented
 
@@ -99,8 +130,8 @@ establish Dolby Atmos ADM profile compliance or recovery of the original master.
   Those properties are retained in the parser, not silently lost in export.
 - EMDF implementation-dependent authentication is unverified. Configuration
   discrepancies stay explicit; `inspect` never equates parsing with conformity.
-- External conformance vectors, full Dolby ADM-profile checks and production
-  app integration remain outstanding.
+- External conformance vectors and full Dolby ADM-profile checks remain
+  outstanding. App integration is experimental, with the limits above.
 
 ## Specification conflicts recorded
 

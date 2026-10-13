@@ -14,3 +14,9 @@ for relative in DRPCore/Contents/Frameworks/GStreamer.framework OpenJOC/lib AppI
     fi
 done
 /usr/bin/ditto "$RUNTIME" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
+SPEC_BUILD="$DERIVED_FILE_DIR/SpecJOC"
+/bin/bash "$SRCROOT/script/build_spec_joc.sh" "$SPEC_BUILD"
+SPEC_RESOURCES="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/SpecJOC"
+/bin/mkdir -p "$SPEC_RESOURCES"
+/bin/cp "$SPEC_BUILD/specjoc" "$SPEC_RESOURCES/specjoc"
+/bin/cp "$SRCROOT/EngineSources/Sources/SpecJOC/README.md" "$SPEC_RESOURCES/README.md"

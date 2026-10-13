@@ -106,7 +106,11 @@ final class ADMMonitorState: ObservableObject {
 enum ADMVisualizationEngine: String, CaseIterable, Identifiable, Sendable {
     case cavern = "Cavern"
     case openJOC = "OpenJOC"
+    case dolby = "Dolby"
     var id: Self { self }
+    var help: String {
+        self == .dolby ? "依据公开 Dolby / ETSI 规范自行实现的实验引擎，非杜比官方 SDK 或认证实现；不调用其他 ADM 引擎。" : rawValue
+    }
 }
 
 /// Independent ADM reconstruction with object PCM sidecar. No audio device output.
@@ -130,6 +134,7 @@ final class ADMVisualizationSession: @unchecked Sendable {
     let audio: ADMObjectAudio
     private let resources: URL
     private let priorityUntil: Double
+    private let researchCompatibility: Bool
     private let work = FileManager.default.temporaryDirectory.appendingPathComponent("ADMMonitor-\(UUID().uuidString)")
     private let lock = NSLock()
     private var process: Process?
@@ -143,9 +148,11 @@ final class ADMVisualizationSession: @unchecked Sendable {
     private var availableUntil = 0.0
     private var processedUntil = 0.0
 
-    init(file: URL, renderer: ADMVisualizationEngine, resources: URL, priorityUntil: Double = priorityDuration) {
+    init(file: URL, renderer: ADMVisualizationEngine, resources: URL, priorityUntil: Double = priorityDuration,
+         researchCompatibility: Bool = false) {
         self.file = file; self.renderer = renderer; self.resources = resources
         self.priorityUntil = priorityUntil.isFinite ? max(Self.priorityDuration, priorityUntil) : Self.priorityDuration
+        self.researchCompatibility = researchCompatibility
         audio = ADMObjectAudio(url: work.appendingPathComponent("objects.pcm"))
         DispatchQueue.global(qos: .userInitiated).async { self.reconstruct() }
     }
@@ -241,7 +248,11 @@ final class ADMVisualizationSession: @unchecked Sendable {
             FileManager.default.createFile(atPath: logURL.path, contents: nil)
             log = try FileHandle(forWritingTo: logURL)
             task.standardOutput = log; task.standardError = log
-            if renderer == .cavern {
+            if renderer == .dolby {
+                task.executableURL = resources.appendingPathComponent("SpecJOC/specjoc")
+                task.arguments = ["monitor", file.path, work.path, String(priorityUntil)]
+                if researchCompatibility { task.arguments?.append("--research-allow-missing-codecdata") }
+            } else if renderer == .cavern {
                 task.executableURL = resources.appendingPathComponent("CavernRenderer/CavernRenderer")
                 task.arguments = ["-input", file.path, "-output", metadata.path, "-format", "ADM_BWF", "-metadata-only", "true", "-object-pcm", "true"]
             } else {
@@ -255,7 +266,8 @@ final class ADMVisualizationSession: @unchecked Sendable {
                 if cancelled { throw CancellationError() }
                 try task.run(); process = task
             }
-            if renderer == .cavern { try readCavern(metadata, task: task) }
+            if renderer == .dolby { try readDolby(task: task, logURL: logURL) }
+            else if renderer == .cavern { try readCavern(metadata, task: task) }
             else {
                 // Full-file admission runs concurrently with a short prefix.
                 // The prefix publishes exact initial samples and positions;
@@ -283,8 +295,10 @@ final class ADMVisualizationSession: @unchecked Sendable {
             task.waitUntilExit()
             if !lock.withLock({ cancelled }), task.terminationStatus != 0 {
                 let diagnostics = String(decoding: (try? Data(contentsOf: logURL).suffix(8192)) ?? Data(), as: UTF8.self)
+                let compatibilityHint = renderer == .dolby && !researchCompatibility && diagnostics.contains("codecdatae")
+                    ? "\n此文件缺少 codecdatae。可明确开启「兼容模式」允许这一特定差异；其余不支持的编码仍会报错。" : ""
                 throw NSError(domain: "ADMMonitor", code: Int(task.terminationStatus), userInfo: [NSLocalizedDescriptionKey:
-                    "\(renderer.rawValue) 无法解析此文件的 ADM 对象：\(diagnostics)"])
+                    "\(renderer.rawValue) 无法解析此文件的 ADM 对象：\(diagnostics)\(compatibilityHint)"])
             }
             if !lock.withLock({ cancelled }), lock.withLock({ availableUntil <= 0 }) {
                 throw NSError(domain: "ADMMonitor", code: -1, userInfo: [NSLocalizedDescriptionKey: "引擎没有输出有效的 ADM 时间线。"])
@@ -295,6 +309,34 @@ final class ADMVisualizationSession: @unchecked Sendable {
                 if !cancelled { failure = error.localizedDescription; tracks = []; trackIndices = [:] }
             }
             if task.isRunning { task.waitUntilExit() }
+        }
+    }
+
+    private func readDolby(task: Process, logURL: URL) throws {
+        let progress = try FileHandle(forReadingFrom: logURL)
+        var prefixReader: FileHandle?, fullReader: FileHandle?
+        var progressPending = Data(), prefixPending = Data(), fullPending = Data()
+        var replayFrames: Int64 = 0
+        defer { try? progress.close(); try? prefixReader?.close(); try? fullReader?.close() }
+        let prefixURL = work.appendingPathComponent("prefix.admstream")
+        let fullURL = work.appendingPathComponent("objects.admstream")
+        while !lock.withLock({ cancelled }) {
+            try readProgress(progress, pending: &progressPending)
+            // Drain the published prefix before processing overlapping full PCM.
+            while try readRecords(prefixURL, reader: &prefixReader, pending: &prefixPending) > 0 { }
+            while try readRecords(fullURL, reader: &fullReader, pending: &fullPending, replayFrames: &replayFrames) > 0 { }
+            if !task.isRunning {
+                // Process completion may race the preceding read. Drain once more.
+                while try readRecords(prefixURL, reader: &prefixReader, pending: &prefixPending) > 0 { }
+                while try readRecords(fullURL, reader: &fullReader, pending: &fullPending, replayFrames: &replayFrames) > 0 { }
+                if task.terminationStatus == 0 {
+                    guard prefixPending.isEmpty, fullPending.isEmpty, audio.snapshot.frames > 0 else {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                }
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.025)
         }
     }
 

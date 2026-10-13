@@ -4,6 +4,7 @@ import Combine
 struct PlaybackObjectMonitorView: View {
     let state: ADMMonitorState
     @Binding var renderer: ADMVisualizationEngine
+    @Binding var dolbyResearchCompatibility: Bool
     var directADM = false
     var active = true
     @State private var frameProvider: (() -> [ADMObjectPosition])?
@@ -29,6 +30,9 @@ struct PlaybackObjectMonitorView: View {
                 }
             }
             .controlSize(.small)
+            if renderer == .dolby && !directADM {
+                DolbyMonitorStatus(state: state)
+            }
             GeometryReader { viewport in
                 HStack(alignment: .top, spacing: 0) {
                     SpeakerObjectMonitorView(speakers: SpeakerMonitorLayout(), showsSpeakers: false,
@@ -77,7 +81,12 @@ struct PlaybackObjectMonitorView: View {
                 Text("渲染引擎").fixedSize()
                 Picker("对象渲染引擎", selection: $renderer) {
                     ForEach(ADMVisualizationEngine.allCases) { Text($0.rawValue).tag($0) }
-                }.labelsHidden().frame(width: 100).disabled(directADM)
+                }.labelsHidden().frame(width: 100).disabled(directADM).help(renderer.help)
+                if renderer == .dolby && !directADM {
+                    Toggle("兼容模式", isOn: $dolbyResearchCompatibility)
+                        .toggleStyle(.switch).fixedSize()
+                        .help("公开规范实验实现，非杜比官方 SDK。允许 JOC/OAMD 缺少 codecdatae 的特定差异；默认严格检查，其余不支持的编码不会回退到其他引擎。")
+                }
             }
             HStack(spacing: 8) {
                 Text("监视器样式").fixedSize()
@@ -94,6 +103,17 @@ struct PlaybackObjectMonitorView: View {
                 .toggleStyle(.switch).fixedSize()
             ObjectBedMuteToggle(state: state)
         }
+    }
+}
+
+private struct DolbyMonitorStatus: View {
+    @ObservedObject var state: ADMMonitorState
+    var body: some View {
+        Text("公开规范实验实现 · \(state.status)")
+            .font(.caption).foregroundStyle(.secondary)
+            .textSelection(.enabled).lineLimit(3)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .help(state.status)
     }
 }
 

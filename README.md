@@ -15,7 +15,7 @@
 python3 script/verify_runtime.py
 ```
 
-要求 Apple Silicon Mac、macOS 14+、Xcode。Dolby helper 和 DRPCore 使用原项目的 x86_64 内核，需要 Rosetta 2；CavernRenderer 和 OpenJOC 为 arm64。普通 Xcode 构建不需要 .NET SDK 或另行下载引擎。构建产物位于 `/tmp/SpatialAudioTools-build/Build/Products/Debug/Spatial Audio Tools.app`。
+要求 Apple Silicon Mac、macOS 14+、Xcode。Dolby helper 和 DRPCore 使用原项目的 x86_64 内核，需要 Rosetta 2；CavernRenderer 和 OpenJOC 为 arm64。普通 Xcode 构建不需要 .NET SDK 或另行下载引擎。脚本会将最新构建同步到项目的 `build/Spatial Audio Tools.app` 并从这里启动；Xcode 中间产物仍保存在 `/tmp/SpatialAudioTools-build/Build/Products/`。
 
 ## 移植范围
 
@@ -29,6 +29,8 @@ python3 script/verify_runtime.py
 - 多声道 WAV/CAF、单声道拆分、ADM BWF 与原输出验证机制。
 
 OpenJOC 默认优先准备前 15 秒；跳转到尚未解码的位置或切回 OpenJOC 时，优先段覆盖当前播放位置，再与完整解码合并。播放栏在进度条上悬停时显示对应位置的时间，移动鼠标不会触发音频跳转。
+
+3D 对象监视器新增 `Dolby` 选项，使用 `EngineSources/Sources/SpecJOC` 的独立 Swift E-AC-3/JOC/OAMD → ADM BWF 实现，不调用其他 ADM 引擎。它依据公开规范编写，属于实验实现，并非杜比官方 SDK 或认证解码器。默认严格检查；EASY 文件需明确开启旁边的“兼容模式”，仅允许缺失 `codecdatae` 的特定差异。先提供前 15 秒的真实 ADM 与对象 PCM，随后合并整曲，保留对象电平、LFE、M/S 和同一消费采样时钟。扬声器 PCM 渲染引擎仍单独选择。Xcode 构建时自动从 Swift 源码编译并打包此引擎。独立链路验证使用 `script/spec_joc_test.sh`、`script/spec_monitor_test.sh` 和 `script/spec_playback_test.sh`；支持范围与限制见 `EngineSources/Sources/SpecJOC/README.md`。
 
 `Spatial Audio Tools/` 保存 Swift 应用源码。`EngineRuntime/` 保存完整引擎及动态库、许可证、图标，已纳入 Git。Xcode 的 Stage Audio Engines 阶段通过 `script/stage_runtime.sh` 将它们复制到原模型使用的 bundle 资源位置；关键运行资源缺失会直接导致构建失败。`EngineRuntime.sha256.json` 可用于核对运行资源是否完整。
 
