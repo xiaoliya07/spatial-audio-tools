@@ -527,6 +527,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         let verticalHalfAngle = 35.0 * .pi / 360
         let horizontalHalfAngle = atan(tan(verticalHalfAngle) * aspect)
         let radius = sqrt(roomHalfWidth * roomHalfWidth + roomHalfDepth * roomHalfDepth + roomHeight * roomHeight / 4)
+            + (monitorStyle == .dolbyAtmosRenderer ? Self.objectRadius : 0)
         let distance = max(radius * 1.15, radius / sin(min(verticalHalfAngle, horizontalHalfAngle)) * 1.01 / zoom)
         let target = SCNVector3(0, roomHeight / 2, 0)
         let cameraYaw = SpeakerMonitorViewpoint.cameraYaw(for: yaw)
@@ -549,7 +550,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         wallMaterial.writesToDepthBuffer = false
         // Cull the near exterior wall to keep the interior and its floor grid visible.
         wallMaterial.cullMode = .front
-        let floorMaterial = roomMaterial(columns: 4, height: 4, showGrid: true)
+        let floorMaterial = roomMaterial(columns: 4, height: 4, showGrid: false)
         roomMaterials.append((floorMaterial, .floor))
         floorMaterial.writesToDepthBuffer = false
         // Render the floor as a solid top surface. Back-face culling prevents it
@@ -562,22 +563,24 @@ final class SpeakerRoomSceneCanvas: SCNView {
         floor.eulerAngles.x = -.pi / 2
         scene.rootNode.addChildNode(floor)
 
-        // Keep the grid visible from both sides without adding an opaque
-        // underside that would hide the head at negative pitch angles.
+        // Real cylinders retain their thickness at grazing angles. A thin
+        // transparent texture was filtered away when viewed from above.
         let gridMaterial = SCNMaterial()
         gridMaterial.lightingModel = .constant
-        gridMaterial.isDoubleSided = true
         gridMaterial.readsFromDepthBuffer = true
         gridMaterial.writesToDepthBuffer = false
-        gridMaterial.transparencyMode = .aOne
         configureAppearance(gridMaterial,
-                            light: floorGridTexture(columns: 4, height: 4, isLight: true),
-                            dark: floorGridTexture(columns: 4, height: 4, isLight: false))
-        let grid = plane(width: 4, height: 4, material: gridMaterial)
+                            light: NSColor(calibratedRed: 0.53, green: 0.61, blue: 0.68, alpha: 1),
+                            dark: NSColor(calibratedRed: 0.40, green: 0.51, blue: 0.62, alpha: 1))
+        let grid = SCNNode()
         grid.name = "roomFloorGrid"
-        grid.eulerAngles.x = -.pi / 2
-        grid.position.y = 0.002
-        grid.renderingOrder = 20
+        for boundary in SpeakerRoomGeometry.horizontalBoundaries where abs(boundary) < 2 {
+            let coordinate = Float(boundary)
+            addEdge(from: SIMD3(coordinate, 0, -2), to: SIMD3(coordinate, 0, 2),
+                    material: gridMaterial, in: scene, parent: grid)
+            addEdge(from: SIMD3(-2, 0, coordinate), to: SIMD3(2, 0, coordinate),
+                    material: gridMaterial, in: scene, parent: grid)
+        }
         scene.rootNode.addChildNode(grid)
         for (name, x, z, angle) in [("roomRearWall", 0.0, 2.0, 0.0),
                                    ("roomRightWall", 2.0, 0.0, Double.pi / 2),
@@ -761,8 +764,8 @@ final class SpeakerRoomSceneCanvas: SCNView {
             node.position = SCNVector3(min(1, max(-1, object.x)) * roomHalfWidth,
                                       min(1, max(0, object.z)) * roomHeight,
                                       -min(1, max(-1, object.y)) * roomHalfDepth)
-            // Preserve metadata coordinates on the parent. Only the visible
-            // mesh moves by the minimum clearance needed to avoid frame lines.
+            // Logic avoids its frame/grid. Renderer keeps the exact object
+            // center, including boundary coordinates that overlap the frame.
             if let marker = node.childNode(withName: "ADMObjectSphere", recursively: false) {
                 marker.simdPosition = Self.clearanceCenter(node.simdPosition, style: monitorStyle) - node.simdPosition
                 let db = object.level > 0 ? Double(20 * log10(object.level)) : -100
@@ -870,25 +873,17 @@ final class SpeakerRoomSceneCanvas: SCNView {
     /// Room faces contain the sphere itself. Only actual finite frame/grid lines
     /// add their cylinder radius; applying that radius to every face creates gaps.
     static func clearanceCenter(_ source: SIMD3<Float>, style: ObjectMonitorStyle = .logicPro) -> SIMD3<Float> {
+        guard style == .logicPro else { return source }
         let radius = Float(objectRadius)
         let clearance = radius + frameRadius + 0.00001
-        let halfWidth: Float = style == .dolbyAtmosRenderer ? Float(rendererRoomWidth / 2) : 2
-        let halfDepth: Float = style == .dolbyAtmosRenderer ? Float(rendererRoomDepth / 2) : 2
-        let height = Float(style == .dolbyAtmosRenderer ? rendererRoomHeight : SpeakerRoomGeometry.height)
+        let height = Float(SpeakerRoomGeometry.height)
         var center = source
         // Contain the entire sphere, even where perspective exposes a corner.
-        center.x = min(halfWidth - radius, max(-halfWidth + radius, center.x))
-        center.z = min(halfDepth - radius, max(-halfDepth + radius, center.z))
+        center.x = min(2 - radius, max(-2 + radius, center.x))
+        center.z = min(2 - radius, max(-2 + radius, center.z))
         center.y = min(height - radius, max(radius, center.y))
         for _ in 0..<2 {
-            for (originalA, originalB) in frameSegments {
-                // Renderer has only the outer frame, without floor subdivisions.
-                if style == .dolbyAtmosRenderer && originalA.y == 0 && originalB.y == 0 &&
-                    ((originalA.x == originalB.x && abs(originalA.x) < 2) ||
-                     (originalA.z == originalB.z && abs(originalA.z) < 2)) { continue }
-                var a = originalA, b = originalB
-                a.x *= halfWidth / 2; b.x *= halfWidth / 2
-                a.y *= height / Float(SpeakerRoomGeometry.height); b.y *= height / Float(SpeakerRoomGeometry.height)
+            for (a, b) in frameSegments {
                 let axis = b - a
                 let t = min(1, max(0, simd_dot(center - a, axis) / simd_length_squared(axis)))
                 let closest = a + axis * t
@@ -1055,32 +1050,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         return image
     }
 
-    private func floorGridTexture(columns: Int, height: Double, isLight: Bool) -> NSImage {
-        let size = NSSize(width: Double(columns) * 64, height: height * 64)
-        let image = NSImage(size: size)
-        image.lockFocus()
-        NSColor.clear.setFill()
-        NSRect(origin: .zero, size: size).fill()
-        let gridColor = isLight
-            ? NSColor(calibratedRed: 0.74, green: 0.79, blue: 0.83, alpha: 1)
-            : NSColor(calibratedRed: 0.29, green: 0.39, blue: 0.49, alpha: 1)
-        gridColor.setStroke()
-        let grid = NSBezierPath()
-        grid.lineWidth = 0.7
-        for column in 0...columns {
-            grid.move(to: NSPoint(x: column * 64, y: 0))
-            grid.line(to: NSPoint(x: CGFloat(column * 64), y: size.height))
-        }
-        for row in 0...Int(height) {
-            grid.move(to: NSPoint(x: 0, y: row * 64))
-            grid.line(to: NSPoint(x: columns * 64, y: row * 64))
-        }
-        grid.stroke()
-        image.unlockFocus()
-        return image
-    }
-
-    private func addEdge(from start: SIMD3<Float>, to end: SIMD3<Float>, material: SCNMaterial, in scene: SCNScene) {
+    private func addEdge(from start: SIMD3<Float>, to end: SIMD3<Float>, material: SCNMaterial, in scene: SCNScene, parent: SCNNode? = nil) {
         let delta = end - start
         let edge = SCNCylinder(radius: CGFloat(Self.frameRadius), height: CGFloat(simd_length(delta)))
         edge.radialSegmentCount = 6
@@ -1090,6 +1060,6 @@ final class SpeakerRoomSceneCanvas: SCNView {
         node.renderingOrder = 20
         node.simdPosition = (start + end) / 2
         node.simdOrientation = simd_quatf(from: SIMD3(0, 1, 0), to: simd_normalize(delta))
-        scene.rootNode.addChildNode(node)
+        (parent ?? scene.rootNode).addChildNode(node)
     }
 }

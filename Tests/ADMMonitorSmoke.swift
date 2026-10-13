@@ -248,16 +248,15 @@ import simd
                     "Renderer walls must use translucent neutral grey")
         let rendererFace = SpeakerRoomSceneCanvas.clearanceCenter(SIMD3<Float>(1.5, 1.25, 0), style: .dolbyAtmosRenderer)
         let rendererFloor = SpeakerRoomSceneCanvas.clearanceCenter(SIMD3<Float>(0, 0, 0.5), style: .dolbyAtmosRenderer)
-        try require(abs(rendererFace.x - (1.5 - Float(sphere.radius))) < 0.00001 &&
-                    abs(rendererFloor.y - Float(sphere.radius)) < 0.00001,
-                    "Renderer containment must use its narrower width and omit hidden grid clearance")
+        try require(rendererFace == SIMD3<Float>(1.5, 1.25, 0) && rendererFloor == SIMD3<Float>(0, 0, 0.5) &&
+                    marker.simdPosition == .zero,
+                    "Renderer must preserve exact boundary coordinates, allowing spheres to overlap the frame")
         for x: Float in [-1.5, 0, 1.5] {
             for y: Float in [0, 1, 2] {
                 for z: Float in [-2, 0, 2] {
                     let safe = SpeakerRoomSceneCanvas.clearanceCenter(SIMD3(x, y, z), style: .dolbyAtmosRenderer)
-                    try require(abs(safe.x) + Float(sphere.radius) <= 1.5 && abs(safe.z) + Float(sphere.radius) <= 2 &&
-                                safe.y >= Float(sphere.radius) && safe.y + Float(sphere.radius) <= 2,
-                                "Renderer corner spheres must be completely contained")
+                    try require(safe == SIMD3(x, y, z),
+                                "Renderer must never move an object away from its original boundary center")
                 }
             }
         }
@@ -424,6 +423,7 @@ import simd
         head.isHidden = false
         scene.updateObjects([])
         let grid = root.childNode(withName: "roomFloorGrid", recursively: false)!
+        let gridMaterial = grid.childNodes.first!.geometry!.firstMaterial!
         let floorMaterial = root.childNode(withName: "roomFloor", recursively: false)!.geometry!.firstMaterial!
         let floorTexture = floorMaterial.diffuse.contents
         floorMaterial.diffuse.contents = NSColor(calibratedRed: 0.92, green: 0.94, blue: 0.96, alpha: 1)
@@ -435,15 +435,38 @@ import simd
         let gridHead = scene.snapshot()
         grid.isHidden = false
         let gridProtected = scene.snapshot()
-        grid.geometry!.firstMaterial!.readsFromDepthBuffer = false
+        gridMaterial.readsFromDepthBuffer = false
         let gridPiercing = scene.snapshot()
-        grid.geometry!.firstMaterial!.readsFromDepthBuffer = true
+        gridMaterial.readsFromDepthBuffer = true
         let protectedPixels = changesInsideHead(open: gridOpen, head: gridHead, grid: gridProtected)
         let piercingPixels = changesInsideHead(open: gridOpen, head: gridHead, grid: gridPiercing)
         print("Floor-grid occlusion pixels: protected=\(protectedPixels), disabled-depth=\(piercingPixels)")
         try require(protectedPixels < 3 && piercingPixels > protectedPixels + 3,
                     "Actual floor-grid pixels must be occluded by the listener, and the fixture must expose disabled depth")
         floorMaterial.diffuse.contents = floorTexture
+        for appearance in [ColorScheme.light, .dark] {
+            scene.updateSurfaceColor(for: appearance)
+            for degrees in [-20.0, 1, 20, 60, 90] {
+                scene.yaw = SpeakerMonitorViewpoint.angleYaw; scene.pitch = degrees * .pi / 180
+                scene.updateCamera()
+                grid.isHidden = false
+                let withLines = scene.snapshot()
+                grid.isHidden = true
+                let withoutLines = scene.snapshot()
+                grid.isHidden = false
+                let visiblePixels = changedPixels(withLines, withoutLines)
+                try require(visiblePixels > 30,
+                            "Logic grid must remain visible at pitch \(degrees), appearance \(appearance): \(visiblePixels) pixels")
+                if let path = ProcessInfo.processInfo.environment["SPATIAL_GRID_SNAPSHOT_DIR"] {
+                    let directory = URL(fileURLWithPath: path, isDirectory: true)
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                    let bitmap = NSBitmapImageRep(data: withLines.tiffRepresentation!)!
+                    try bitmap.representation(using: .png, properties: [:])!.write(to:
+                        directory.appendingPathComponent("logic-\(appearance)-\(Int(degrees)).png"))
+                }
+            }
+        }
+        print("PASS Logic floor-grid visibility: light/dark at -20, 1, 20, 60 and 90 degrees; depth occlusion retained")
         scene.yaw = SpeakerMonitorViewpoint.angleYaw; scene.pitch = SpeakerMonitorViewpoint.anglePitch
         scene.updateCamera()
         let host = SpeakerRoomSceneHost(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
