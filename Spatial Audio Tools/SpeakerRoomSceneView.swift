@@ -229,6 +229,8 @@ final class SpeakerRoomSceneCanvas: SCNView {
     static let surfaceColor = NSColor(calibratedRed: 0.09, green: 0.12, blue: 0.16, alpha: 1)
     private static let rendererSurfaceColor = NSColor(srgbRed: 26.0 / 255, green: 25.0 / 255,
                                                      blue: 29.0 / 255, alpha: 1)
+    private static let rendererLightSurfaceColor = NSColor(srgbRed: 236.0 / 255, green: 236.0 / 255,
+                                                          blue: 238.0 / 255, alpha: 1)
     private static let lightSurfaceColor = NSColor.controlBackgroundColor
     private var displayedColorScheme = ColorScheme.dark
     private var monitorStyle = ObjectMonitorStyle.logicPro
@@ -257,7 +259,9 @@ final class SpeakerRoomSceneCanvas: SCNView {
     private var roomHalfDepth: Double { monitorStyle.usesRendererRoom ? Self.rendererRoomDepth / 2 : 2 }
 
     static func surfaceColor(for colorScheme: ColorScheme, style: ObjectMonitorStyle = .logicPro) -> NSColor {
-        if style.usesRendererRoom { return rendererSurfaceColor }
+        if style.usesRendererRoom {
+            return colorScheme == .light ? rendererLightSurfaceColor : rendererSurfaceColor
+        }
         guard colorScheme == .light else { return surfaceColor }
         // Resolve the semantic surface for this viewport's appearance. Offscreen
         // scenes and newly inserted pages may precede the window's appearance
