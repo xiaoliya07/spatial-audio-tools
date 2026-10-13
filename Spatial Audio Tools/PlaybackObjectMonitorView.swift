@@ -37,11 +37,12 @@ struct PlaybackObjectMonitorView: View {
                     ADMObjectListView(state: state)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .background(Color(nsColor: SpeakerRoomSceneCanvas.surfaceColor(for: colorScheme)),
+                .background(Color(nsColor: SpeakerRoomSceneCanvas.surfaceColor(for: colorScheme, style: monitorStyle)),
                             in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.18), lineWidth: 1)
                     .allowsHitTesting(false))
+                .environment(\.colorScheme, monitorStyle == .dolbyAtmosRenderer ? .dark : colorScheme)
             }
             .frame(height: 360)
         }

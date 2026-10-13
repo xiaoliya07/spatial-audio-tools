@@ -51,7 +51,7 @@ struct SpeakerObjectMonitorView: View {
                 }
             }
         }
-        .background(drawsChrome ? Color(nsColor: SpeakerRoomSceneCanvas.surfaceColor(for: colorScheme)) : .clear,
+        .background(drawsChrome ? Color(nsColor: SpeakerRoomSceneCanvas.surfaceColor(for: colorScheme, style: monitorStyle)) : .clear,
                     in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 16, style: .continuous)

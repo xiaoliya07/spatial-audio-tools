@@ -32,6 +32,7 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> SpeakerRoomSceneHost {
         let host = SpeakerRoomSceneHost(frame: .zero)
+        host.canvas.updateMonitorStyle(monitorStyle)
         host.canvas.updateSurfaceColor(for: colorScheme)
         return host
     }
@@ -212,6 +213,8 @@ final class SpeakerRoomSceneCanvas: SCNView {
     private static let lightEdgeColor = NSColor(calibratedRed: 0.48, green: 0.56, blue: 0.63, alpha: 1)
     private static let darkEdgeColor = NSColor(calibratedRed: 0.32, green: 0.43, blue: 0.55, alpha: 1)
     static let surfaceColor = NSColor(calibratedRed: 0.09, green: 0.12, blue: 0.16, alpha: 1)
+    private static let rendererSurfaceColor = NSColor(srgbRed: 26.0 / 255, green: 25.0 / 255,
+                                                     blue: 29.0 / 255, alpha: 1)
     private static let lightSurfaceColor = NSColor.controlBackgroundColor
     private var displayedColorScheme = ColorScheme.dark
     private var monitorStyle = ObjectMonitorStyle.logicPro
@@ -232,7 +235,8 @@ final class SpeakerRoomSceneCanvas: SCNView {
     private var roomHalfWidth: Double { monitorStyle == .dolbyAtmosRenderer ? Self.rendererRoomWidth / 2 : 2 }
     private var roomHalfDepth: Double { monitorStyle == .dolbyAtmosRenderer ? Self.rendererRoomDepth / 2 : 2 }
 
-    static func surfaceColor(for colorScheme: ColorScheme) -> NSColor {
+    static func surfaceColor(for colorScheme: ColorScheme, style: ObjectMonitorStyle = .logicPro) -> NSColor {
+        if style == .dolbyAtmosRenderer { return rendererSurfaceColor }
         guard colorScheme == .light else { return surfaceColor }
         // Resolve the semantic surface for this viewport's appearance. Offscreen
         // scenes and newly inserted pages may precede the window's appearance
@@ -245,7 +249,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
     }
 
     func updateSurfaceColor(for colorScheme: ColorScheme) {
-        let color = Self.surfaceColor(for: colorScheme)
+        let color = Self.surfaceColor(for: colorScheme, style: monitorStyle)
         guard displayedColorScheme != colorScheme else { return }
         displayedColorScheme = colorScheme
         SCNTransaction.begin()
@@ -302,11 +306,11 @@ final class SpeakerRoomSceneCanvas: SCNView {
     }
 
     private func updateRoomAppearance() {
-        let surface = monitorStyle == .dolbyAtmosRenderer && displayedColorScheme == .dark
-            ? NSColor(calibratedWhite: 0.10, alpha: 1) : Self.surfaceColor(for: displayedColorScheme)
+        let surface = Self.surfaceColor(for: displayedColorScheme, style: monitorStyle)
         scene?.background.contents = surface
         backgroundColor = surface
         layer?.backgroundColor = surface.cgColor
+        superview?.layer?.backgroundColor = surface.cgColor
         for (material, role) in roomMaterials {
             if monitorStyle == .logicPro {
                 if let appearance = materialAppearances.first(where: { $0.material === material }) {
