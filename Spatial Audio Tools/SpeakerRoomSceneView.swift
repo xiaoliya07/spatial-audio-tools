@@ -607,11 +607,30 @@ final class SpeakerRoomSceneCanvas: SCNView {
         var projection = simd_float4x4(projectionCamera.projectionTransform(withViewportSize: bounds.size))
         projection.columns.1.y *= Float(verticalScale)
         cameraNode.camera?.fieldOfView = 2 * atan(tan(fieldOfView * .pi / 360) / verticalScale) * 180 / .pi
-        cameraNode.camera?.projectionTransform = SCNMatrix4(projection)
         cameraNode.position = SCNVector3(distance * sin(cameraYaw) * cos(pitch),
                                        targetHeight + distance * sin(pitch),
                                        distance * cos(cameraYaw) * cos(pitch))
         cameraNode.look(at: target, up: SCNVector3(0, 1, 0), localFront: SCNVector3(0, 0, -1))
+        // Center the projected silhouette, rather than the room-space midpoint.
+        // An off-axis lens shift translates the image without changing the
+        // calibrated perspective, edge slopes, or relative edge lengths.
+        let worldToClip = projection * simd_inverse(cameraNode.simdWorldTransform)
+        var minimum = SIMD2<Float>(repeating: .greatestFiniteMagnitude)
+        var maximum = SIMD2<Float>(repeating: -.greatestFiniteMagnitude)
+        for x in [-roomHalfWidth, roomHalfWidth] {
+            for y in [0.0, roomHeight] {
+                for z in [-roomHalfDepth, roomHalfDepth] {
+                    let clip = worldToClip * SIMD4<Float>(Float(x), Float(y), Float(z), 1)
+                    let point = SIMD2(clip.x, clip.y) / clip.w
+                    minimum = simd_min(minimum, point)
+                    maximum = simd_max(maximum, point)
+                }
+            }
+        }
+        let center = (minimum + maximum) / 2
+        projection.columns.2.x += center.x
+        projection.columns.2.y += center.y
+        cameraNode.camera?.projectionTransform = SCNMatrix4(projection)
         updateRoomEdgeVisibility()
         updateObjectLayers()
         updateObjectNumbers()

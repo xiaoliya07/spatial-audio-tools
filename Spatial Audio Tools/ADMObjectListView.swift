@@ -25,17 +25,31 @@ struct ADMObjectListView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Picker("声床和对象", selection: $group) {
-                ForEach(Group.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            HStack {
+                Spacer(minLength: 0)
+                HStack(spacing: 0) {
+                    ForEach(Group.allCases, id: \.self) { item in
+                        Button { group = item } label: {
+                            Text(item.rawValue)
+                                .frame(maxWidth: .infinity, minHeight: 24)
+                                .foregroundStyle(group == item ? Color.white : Color.primary)
+                                .background(group == item ? Color.accentColor : .clear,
+                                            in: RoundedRectangle(cornerRadius: 6))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityValue(group == item ? "已选择" : "未选择")
+                    }
+                }
+                .padding(2)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+                .accessibilityLabel("声床和对象")
+                .frame(width: 180)
+                Spacer(minLength: 0)
             }
-            .pickerStyle(.segmented).labelsHidden()
             ScrollView {
                 LazyVStack(spacing: 3) {
                     ForEach(Array(rows.enumerated()), id: \.element.id) { index, object in
                         HStack(spacing: 6) {
-                            RoundedRectangle(cornerRadius: 2)
-                                .fill(group == .bed ? Color.clear : Color(nsColor: ADMObjectColors.color(object.ordinal, dark: colorScheme == .dark)))
-                                .frame(width: 4, height: 24)
                             Text("\(group == .bed ? index + 1 : object.ordinal)").font(.caption.monospacedDigit())
                                 .foregroundStyle(.secondary).frame(width: 20, alignment: .trailing)
                             objectMeter(state.displayLevels[object.id] ?? 0)

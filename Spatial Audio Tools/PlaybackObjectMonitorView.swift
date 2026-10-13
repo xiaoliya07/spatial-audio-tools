@@ -11,8 +11,9 @@ struct PlaybackObjectMonitorView: View {
     @State private var objectSeekRevision = 0
     @State private var objectsPreparingSeek = false
     @Environment(\.colorScheme) private var colorScheme
-    @AppStorage("playbackObjectMonitorStyle") private var monitorStyle: ObjectMonitorStyle = .logicPro
-    @AppStorage("playbackObjectMonitorShowsNumbers") private var showsObjectNumbers = false
+    @AppStorage("playbackObjectMonitorStyle") private var monitorStyle: ObjectMonitorStyle = .dolbyAtmosRenderer
+    @AppStorage("playbackObjectMonitorShowsNumbers") private var showsObjectNumbers = true
+    @AppStorage("playbackObjectMonitorDefaultsRevision") private var defaultsRevision = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -29,26 +30,37 @@ struct PlaybackObjectMonitorView: View {
             }
             .controlSize(.small)
             GeometryReader { viewport in
-                HStack(spacing: 0) {
+                HStack(alignment: .top, spacing: 0) {
                     SpeakerObjectMonitorView(speakers: SpeakerMonitorLayout(), showsSpeakers: false,
                                              objectFrameProvider: frameProvider, objectsAnimating: isPlaying && active,
                                              zoomEnabled: false, verticalControls: true, monitorStyle: monitorStyle,
                                              drawsChrome: false, showsObjectNumbers: showsObjectNumbers,
                                              objectSeekRevision: objectSeekRevision, objectsPreparingSeek: objectsPreparingSeek)
                         .frame(width: max(280, viewport.size.width * 0.68))
+                        .frame(height: 320)
                     Divider().padding(.vertical, 12)
                     ADMObjectListView(state: state)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .background(Color(nsColor: SpeakerRoomSceneCanvas.surfaceColor(for: colorScheme, style: monitorStyle)),
                             in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.18), lineWidth: 1)
                     .allowsHitTesting(false))
             }
-            .frame(height: 360)
+            .frame(height: 320)
         }
         .padding(.top, 8)
+        .onAppear {
+            guard defaultsRevision < 1 else { return }
+            monitorStyle = .dolbyAtmosRenderer
+            showsObjectNumbers = true
+            defaultsRevision = 1
+        }
+        .onChange(of: monitorStyle) { _, style in
+            showsObjectNumbers = style.usesRendererRoom
+        }
         .onReceive(state.$frameProvider) { frameProvider = $0 }
         .onReceive(state.$isPlaying.removeDuplicates()) { isPlaying = $0 }
         .onReceive(state.$seekRevision.removeDuplicates()) { objectSeekRevision = $0 }
