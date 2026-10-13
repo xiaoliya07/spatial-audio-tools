@@ -243,6 +243,15 @@ import simd
         scene.updateMonitorStyle(person)
         try require(!head.isHidden && head.simdPosition == SIMD3<Float>(0, 1, 0) && screen.isHidden && grid.isHidden,
                     "Person must center the listener and remove the screen without restoring Logic's floor grid")
+        try require(head.childNode(withName: "FBHeadBottomCap", recursively: true) == nil,
+                    "Listener must not have the extra circular cylinder below its neck")
+        for appearance in [ColorScheme.light, .dark] {
+            scene.updateSurfaceColor(for: appearance)
+            let color = head.childNodes.first!.geometry!.firstMaterial!.diffuse.contents as! NSColor
+            let rgb = color.usingColorSpace(.deviceRGB)!
+            try require(abs(rgb.redComponent - rgb.greenComponent) < 0.001 && abs(rgb.greenComponent - rgb.blueComponent) < 0.001,
+                        "Person listener must stay neutral grey in both appearances")
+        }
         try require(floor.geometry!.firstMaterial!.diffuse.contents as! NSImage === illumination,
                     "Person must retain the Room's cached screen illumination")
         let preset = SpeakerMonitorViewpoint.anglePreset(for: person)

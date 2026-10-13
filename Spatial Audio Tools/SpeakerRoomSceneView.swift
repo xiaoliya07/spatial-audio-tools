@@ -243,6 +243,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
     private var roomTransforms: [(SCNNode, simd_float4x4)] = []
     private var roomFrameEdges: [SCNNode] = []
     private var rendererScreen: SCNNode?
+    private var headMaterial: SCNMaterial?
     private var rendererIlluminationTextures: [ObjectIdentifier: NSImage] = [:]
     private var numberKeys: [String: String] = [:]
     /// Dolby Atmos Renderer room proportions are X:Y:Z = 3:4:2.
@@ -363,6 +364,9 @@ final class SpeakerRoomSceneCanvas: SCNView {
                 }
             }
         }
+        headMaterial?.diffuse.contents = monitorStyle == .dolbyReferencePlayerPerson
+            ? NSColor(calibratedWhite: 0.55, alpha: 1)
+            : (displayedColorScheme == .light ? Self.lightEdgeColor : Self.darkEdgeColor)
         rendererScreen?.isHidden = monitorStyle != .dolbyAtmosRenderer
         updateRoomEdgeVisibility()
     }
@@ -826,23 +830,8 @@ final class SpeakerRoomSceneCanvas: SCNView {
             }
         }
         for node in imported.rootNode.childNodes { head.addChildNode(node) }
+        headMaterial = material
 
-        // The source bust is open at the neck. Seal that opening so an
-        // underside camera cannot see into the model.
-        let capMaterial = SCNMaterial()
-        capMaterial.lightingModel = .lambert
-        capMaterial.isDoubleSided = true
-        configureAppearance(capMaterial,
-                            light: Self.lightEdgeColor,
-                            dark: Self.darkEdgeColor)
-        let cap = SCNCylinder(radius: 0.40, height: 0.025)
-        cap.radialSegmentCount = 32
-        cap.materials = [capMaterial]
-        let capNode = SCNNode(geometry: cap)
-        capNode.name = "FBHeadBottomCap"
-        capNode.position = SCNVector3(0, -1.72, 0.34)
-        capNode.categoryBitMask = 2
-        head.addChildNode(capNode)
         scene.rootNode.addChildNode(head)
 
         // Dedicated lights reveal the head's contours without changing the room materials.
