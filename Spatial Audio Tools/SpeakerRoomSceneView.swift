@@ -241,6 +241,9 @@ final class SpeakerRoomSceneCanvas: SCNView {
     private static let rendererRoomWidth = 3.0
     private static let rendererRoomDepth = 4.0
     private static let rendererRoomHeight = 2.0
+    // Calibrated against the measured 315° / 15° room edges. Keep the orbit
+    // distance fixed when resizing; fit the lens instead of changing perspective.
+    private static let rendererRoomCameraDistance = 7.174354374645166
     private var roomHalfWidth: Double { monitorStyle == .dolbyAtmosRenderer ? Self.rendererRoomWidth / 2 : 2 }
     private var roomHalfDepth: Double { monitorStyle == .dolbyAtmosRenderer ? Self.rendererRoomDepth / 2 : 2 }
 
@@ -560,11 +563,21 @@ final class SpeakerRoomSceneCanvas: SCNView {
         let horizontalHalfAngle = atan(tan(verticalHalfAngle) * aspect)
         let radius = sqrt(roomHalfWidth * roomHalfWidth + roomHalfDepth * roomHalfDepth + roomHeight * roomHeight / 4)
             + (monitorStyle == .dolbyAtmosRenderer ? Self.objectRadius : 0)
-        let distance = max(radius * 1.15, radius / sin(min(verticalHalfAngle, horizontalHalfAngle)) * 1.01 / zoom)
+        let distance: Double
+        let fieldOfView: Double
+        if monitorStyle == .dolbyAtmosRenderer {
+            distance = Self.rendererRoomCameraDistance
+            let fitHalfAngle = asin(min(0.95, radius * 1.01 / (distance * zoom)))
+            fieldOfView = 2 * atan(tan(fitHalfAngle) / min(1, aspect)) * 180 / .pi
+        } else {
+            distance = max(radius * 1.15, radius / sin(min(verticalHalfAngle, horizontalHalfAngle)) * 1.01 / zoom)
+            fieldOfView = 35
+        }
         let target = SCNVector3(0, roomHeight / 2, 0)
         let cameraYaw = SpeakerMonitorViewpoint.cameraYaw(for: yaw)
         SCNTransaction.begin()
         SCNTransaction.disableActions = true
+        cameraNode.camera?.fieldOfView = fieldOfView
         cameraNode.position = SCNVector3(distance * sin(cameraYaw) * cos(pitch),
                                        roomHeight / 2 + distance * sin(pitch),
                                        distance * cos(cameraYaw) * cos(pitch))
@@ -684,30 +697,25 @@ final class SpeakerRoomSceneCanvas: SCNView {
     }
 
     private func addRendererScreen(to frontWall: SCNNode) {
-        let bezelMaterial = SCNMaterial()
-        bezelMaterial.lightingModel = .constant
-        bezelMaterial.diffuse.contents = NSColor(calibratedWhite: 0.025, alpha: 1)
-        let bezel = plane(width: 1.98, height: 1.16, material: bezelMaterial)
-        bezel.name = "rendererScreenBezel"
-        bezel.renderingOrder = 11
-        bezel.position = SCNVector3(0, 0.24, -0.012)
-        bezelMaterial.cullMode = .front
-        bezel.categoryBitMask = 8
-        frontWall.addChildNode(bezel)
+        let screenGroup = SCNNode()
+        screenGroup.name = "rendererScreenGroup"
+        screenGroup.position = SCNVector3(0, 0, -0.02)
+        frontWall.addChildNode(screenGroup)
 
         let screenMaterial = SCNMaterial()
         screenMaterial.lightingModel = .constant
         screenMaterial.cullMode = .front
-        screenMaterial.diffuse.contents = NSColor(calibratedWhite: 0.53, alpha: 1)
-        screenMaterial.emission.contents = NSColor(calibratedWhite: 0.18, alpha: 1)
-        let screen = plane(width: 1.92, height: 1.10, material: screenMaterial)
+        screenMaterial.diffuse.contents = NSColor.white
+        screenMaterial.emission.contents = NSColor(calibratedWhite: 0.1, alpha: 1)
+        // The room transform scales X by 3/4 and height by 2/2.5. These local
+        // dimensions give a centered 1.48 × 0.873 screen in the 3 × 4 × 2 room.
+        let screen = plane(width: 1.48 / 0.75, height: 0.873 / 0.8, material: screenMaterial)
         screen.name = "rendererScreen"
         screen.renderingOrder = 12
-        screen.position = SCNVector3(0, 0, -0.008)
         screen.categoryBitMask = 8
-        bezel.addChildNode(screen)
-        rendererScreen = bezel
-        bezel.isHidden = true
+        screenGroup.addChildNode(screen)
+        rendererScreen = screenGroup
+        screenGroup.isHidden = true
     }
 
     /// Bake a soft rectangular emitter once, in room coordinates. Reusing these
@@ -730,7 +738,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
                 var illumination: Float = 0
                 for sx: Float in [-0.6, 0, 0.6] {
                     for sy: Float in [-0.32, 0, 0.32] {
-                        let delta = SIMD3<Float>(sx, 1.192 + sy, -1.94) - point
+                        let delta = SIMD3<Float>(sx, 1 + sy, -1.94) - point
                         let distanceSquared = max(0.01, simd_length_squared(delta))
                         illumination += max(0, simd_dot(inwardNormal, delta / sqrt(distanceSquared))) /
                             (1 + distanceSquared * 0.5)
@@ -968,7 +976,8 @@ final class SpeakerRoomSceneCanvas: SCNView {
         let cameraTransform = cameraNode.simdWorldTransform
         let up = SIMD3(cameraTransform.columns.1.x, cameraTransform.columns.1.y, cameraTransform.columns.1.z)
         let forward = -SIMD3(cameraTransform.columns.2.x, cameraTransform.columns.2.y, cameraTransform.columns.2.z)
-        let pixelAngle = Float(2 * tan(35.0 * .pi / 360)) / Float(bounds.height)
+        let fieldOfView = cameraNode.camera?.fieldOfView ?? 35
+        let pixelAngle = Float(2 * tan(fieldOfView * .pi / 360)) / Float(bounds.height)
         for object in displayedObjects {
             guard let node = objectNodes[object.id],
                   let marker = node.childNode(withName: "ADMObjectSphere", recursively: false) else { continue }

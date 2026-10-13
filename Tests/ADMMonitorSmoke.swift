@@ -59,6 +59,59 @@ import simd
         return changed
     }
 
+    @MainActor static func checkRoomMeasurements(_ scene: SpeakerRoomSceneCanvas, screen: SCNNode) throws {
+        let points: [String: SCNVector3] = [
+            "L": SCNVector3(-1.5, 0, -2), "R": SCNVector3(1.5, 0, -2),
+            "Lrs": SCNVector3(-1.5, 0, 2), "Rrs": SCNVector3(1.5, 0, 2),
+            "Ltf": SCNVector3(-1.5, 2, -2), "Rtf": SCNVector3(1.5, 2, -2),
+            "Ltr": SCNVector3(-1.5, 2, 2), "Rtr": SCNVector3(1.5, 2, 2)
+        ]
+        // Reference's Ltm→Ltr measurement follows the complete upper-left
+        // longitudinal edge (Ltf→Ltr); Ltm's actual midpoint is unchanged.
+        let edges: [(String, String, Double, Double)] = [
+            ("R", "Rrs", 669.71, 16.84), ("R", "L", 487.22, 164.28),
+            ("R", "Rtf", 343.01, -90.50), ("L", "Lrs", 731.41, 27.97),
+            ("Lrs", "Rrs", 541.6, -31.25), ("Ltf", "Ltr", 710.09, 10.14),
+            ("Ltr", "Lrs", 651.13, 91.14), ("Rtr", "Ltr", 505.98, 168.60),
+            ("Ltf", "L", 431.76, 84.82), ("Rtr", "Rrs", 470.26, 95.61),
+            ("Ltf", "Rtf", 506, -5.10), ("Rtf", "Rtr", 693.25, 5.55)
+        ]
+        let originalSize = scene.frame.size
+        defer { scene.setFrameSize(originalSize); scene.updateCamera() }
+        var maximumAngleError = 0.0, maximumLengthError = 0.0
+        for size in [NSSize(width: 600, height: 400), NSSize(width: 900, height: 400), NSSize(width: 420, height: 500)] {
+            scene.setFrameSize(size); scene.updateCamera()
+            func measure(_ a: SCNVector3, _ b: SCNVector3) -> (length: Double, angle: Double) {
+                let first = scene.projectPoint(a), second = scene.projectPoint(b)
+                let dx = Double(second.x - first.x), dy = Double(first.y - second.y)
+                return (hypot(dx, dy), atan2(dy, dx) * 180 / .pi)
+            }
+            let scale = 669.71 / measure(points["R"]!, points["Rrs"]!).length
+            for (a, b, length, angle) in edges {
+                let actual = measure(points[a]!, points[b]!)
+                let difference = (actual.angle - angle) * .pi / 180
+                let angleError = abs(atan2(sin(difference), cos(difference))) * 180 / .pi
+                let lengthError = abs(actual.length * scale / length - 1)
+                maximumAngleError = max(maximumAngleError, angleError)
+                maximumLengthError = max(maximumLengthError, lengthError)
+                try require(angleError < 0.35 && lengthError < 0.008,
+                            "Measured room edge \(a)→\(b) must match after resizing: \(angleError)°, \(lengthError * 100)%")
+            }
+            let plane = screen.geometry as! SCNPlane
+            func corner(_ x: Double, _ y: Double) -> SCNVector3 {
+                screen.convertPosition(SCNVector3(x * Double(plane.width), y * Double(plane.height), 0), to: scene.scene!.rootNode)
+            }
+            // Front-wall local X points toward room-left after its π rotation.
+            let tl = corner(0.5, 0.5), tr = corner(-0.5, 0.5)
+            let bl = corner(0.5, -0.5), br = corner(-0.5, -0.5)
+            for (a, b, expected) in [(tl, tr, 243.39), (bl, br, 240.15), (tl, bl, 177.34), (tr, br, 157.05)] {
+                try require(abs(measure(a, b).length * scale / expected - 1) < 0.012,
+                            "Centered screen's projected lengths must match the measured reference")
+            }
+        }
+        print("PASS measured Room projection in three viewport sizes: maximum angle error \(maximumAngleError)°, length error \(maximumLengthError * 100)%")
+    }
+
     static func bed712Fixture() -> Data {
         func word<T: FixedWidthInteger>(_ value: T) -> Data {
             var value = value.littleEndian
@@ -256,10 +309,15 @@ import simd
         object.isHidden = true
         scene.yaw = roomPreset.yaw; scene.pitch = roomPreset.pitch; scene.updateCamera()
         let screen = frontWall.childNode(withName: "rendererScreen", recursively: true)!
-        let screenBezel = frontWall.childNode(withName: "rendererScreenBezel", recursively: false)!
+        let screenGroup = frontWall.childNode(withName: "rendererScreenGroup", recursively: false)!
         try require(screen.convertPosition(SCNVector3(0, 0, 0), to: root).z > frontWall.position.z &&
-                    screenBezel.isHidden == false,
+                    screenGroup.isHidden == false,
                     "The emissive screen must face into the room on the front wall; illumination is room-only")
+        let screenCenter = screen.convertPosition(SCNVector3(0, 0, 0), to: root)
+        try require(abs(screenCenter.x) < 0.00001 && abs(screenCenter.y - 1) < 0.00001 &&
+                    frontWall.childNode(withName: "rendererScreenBezel", recursively: true) == nil,
+                    "The white screen must be centered on the front wall without a black bezel")
+        try checkRoomMeasurements(scene, screen: screen)
         let roomLit = scene.snapshot()
         let rendered = NSBitmapImageRep(data: roomLit.tiffRepresentation!)!
         func luminance(at position: SCNVector3) -> CGFloat {
@@ -280,7 +338,7 @@ import simd
             try bitmap.representation(using: .png, properties: [:])!.write(to: directory.appendingPathComponent("renderer-room.png"))
         }
         scene.updateMonitorStyle(.logicPro)
-        try require(screenBezel.isHidden && frameEdges.allSatisfy { $0.opacity == 1 },
+        try require(screenGroup.isHidden && frameEdges.allSatisfy { $0.opacity == 1 },
                     "Switching to Logic must remove the screen and illumination and restore frame opacity")
         scene.updateMonitorStyle(.dolbyAtmosRenderer)
         object.isHidden = false
