@@ -229,6 +229,67 @@ import simd
         return Data("RIFF".utf8) + word(UInt32(body.count + 4)) + Data("WAVE".utf8) + body
     }
 
+    @MainActor static func checkLogicRoomMeasurements(_ scene: SpeakerRoomSceneCanvas) throws {
+        let originalSize = scene.frame.size
+        defer { scene.setFrameSize(originalSize); scene.updateCamera() }
+        scene.updateMonitorStyle(.logicPro)
+        let preset = SpeakerMonitorViewpoint.anglePreset(for: .logicPro)
+        scene.yaw = preset.yaw; scene.pitch = preset.pitch
+        let points: [String: SCNVector3] = [
+            "L": SCNVector3(-2, 0, -2), "R": SCNVector3(2, 0, -2),
+            "Lrs": SCNVector3(-2, 0, 2), "Rrs": SCNVector3(2, 0, 2),
+            "Ltf": SCNVector3(-2, 2.5, -2), "Rtf": SCNVector3(2, 2.5, -2),
+            "Ltr": SCNVector3(-2, 2.5, 2), "Rtr": SCNVector3(2, 2.5, 2)
+        ]
+        // Centerlines of the user's red frame in the 1590×1306 Logic reference.
+        let reference: [String: CGPoint] = [
+            "L": CGPoint(x: 92.08990165, y: 921.16639788),
+            "R": CGPoint(x: 719.38297588, y: 620.80778534),
+            "Lrs": CGPoint(x: 963.16983364, y: 1200.70427888),
+            "Rrs": CGPoint(x: 1527.39644907, y: 826.12500065),
+            "Ltf": CGPoint(x: 57.47855469, y: 269.18070004),
+            "Rtf": CGPoint(x: 716.02229912, y: 45.27542014),
+            "Ltr": CGPoint(x: 971.63203766, y: 475.47536295),
+            "Rtr": CGPoint(x: 1557.48690978, y: 197.31096848),
+        ]
+        var maximumError = 0.0
+        for size in [NSSize(width: 600, height: 400), NSSize(width: 900, height: 400), NSSize(width: 420, height: 500)] {
+            scene.setFrameSize(size); scene.updateCamera()
+            let projected = points.mapValues { position in
+                let p = scene.projectPoint(position)
+                return CGPoint(x: p.x, y: scene.bounds.height - p.y)
+            }
+            let count = CGFloat(points.count)
+            let center = projected.values.reduce(CGPoint.zero) { CGPoint(x: $0.x + $1.x / count, y: $0.y + $1.y / count) }
+            let referenceCenter = reference.values.reduce(CGPoint.zero) { CGPoint(x: $0.x + $1.x / count, y: $0.y + $1.y / count) }
+            var numerator = 0.0, denominator = 0.0
+            for (key, expected) in reference {
+                let p = projected[key]!
+                numerator += (p.x - center.x) * (expected.x - referenceCenter.x) + (p.y - center.y) * (expected.y - referenceCenter.y)
+                denominator += pow(p.x - center.x, 2) + pow(p.y - center.y, 2)
+            }
+            let scale = numerator / denominator
+            let aligned = projected.mapValues { CGPoint(x: ($0.x - center.x) * scale + referenceCenter.x,
+                                                        y: ($0.y - center.y) * scale + referenceCenter.y) }
+            for (key, expected) in reference {
+                let actual = aligned[key]!
+                maximumError = max(maximumError, hypot(actual.x - expected.x, actual.y - expected.y))
+            }
+            if size == originalSize, let path = ProcessInfo.processInfo.environment["SPATIAL_MONITOR_SNAPSHOT_DIR"] {
+                let directory = URL(fileURLWithPath: path, isDirectory: true)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                let data: [String: Any] = ["corners": aligned.mapValues { [$0.x, $0.y] }, "scale": scale,
+                                          "translation": [referenceCenter.x - center.x * scale, referenceCenter.y - center.y * scale]]
+                try JSONSerialization.data(withJSONObject: data, options: [.prettyPrinted, .sortedKeys])
+                    .write(to: directory.appendingPathComponent("logic-aligned-points.json"))
+                let bitmap = NSBitmapImageRep(data: scene.snapshot().tiffRepresentation!)!
+                try bitmap.representation(using: .png, properties: [:])!.write(to: directory.appendingPathComponent("logic-perspective.png"))
+            }
+        }
+        try require(maximumError < 2, "Logic reference corners must remain within 2 px at all viewport aspect ratios: \(maximumError)")
+        print("PASS Logic red-frame perspective in three viewport sizes: maximum corner error \(maximumError) px at 1590×1306")
+    }
+
     @MainActor static func checkPersonStyle(_ scene: SpeakerRoomSceneCanvas) throws {
         scene.updateMonitorStyle(.dolbyAtmosRenderer)
         let root = scene.scene!.rootNode
@@ -765,6 +826,7 @@ import simd
         try require(host.canvas.scene == nil && host.canvas.objectFrameProvider == nil,
                     "Page removal must release its native scene and pending callbacks")
         print("PASS scene: separate object/speaker modes, coordinate axes, stable nodes, removal")
+        try checkLogicRoomMeasurements(scene)
         try checkPersonStyle(scene)
         if ProcessInfo.processInfo.environment["SPATIAL_SCENE_ONLY"] == "1" { return }
 

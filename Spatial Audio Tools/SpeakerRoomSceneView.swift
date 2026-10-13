@@ -259,6 +259,10 @@ final class SpeakerRoomSceneCanvas: SCNView {
     // Calibrated against the reference room silhouette at 315° / 15°. Keep the orbit
     // distance fixed when resizing; fit the lens instead of changing perspective.
     private static let rendererRoomCameraDistance = 7.170842588323703
+    // Fit to the Logic reference's eight red frame corners. The room remains 4×4×2.5.
+    private static let logicCameraDistance = 19.790741835458689
+    private static let logicCameraTargetHeight = 0.834989027320764
+    private static let logicProjectionVerticalScale = 1.032792130846545
     private var roomHalfWidth: Double { monitorStyle.usesRendererRoom ? Self.rendererRoomWidth / 2 : 2 }
     private var roomHalfDepth: Double { monitorStyle.usesRendererRoom ? Self.rendererRoomDepth / 2 : 2 }
 
@@ -398,6 +402,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         }
     }
     private let cameraNode = SCNNode()
+    private let projectionCamera = SCNCamera()
     private var roomHeight: Double { monitorStyle.usesRendererRoom ? Self.rendererRoomHeight : SpeakerRoomGeometry.height }
     private var speakerNodes: [String: SCNNode] = [:]
     private var displayedSpeakers: SpeakerMonitorLayout?
@@ -581,27 +586,30 @@ final class SpeakerRoomSceneCanvas: SCNView {
         guard input != lastCameraInput else { return }
         lastCameraInput = input
         let aspect = Double(bounds.width / bounds.height)
-        let verticalHalfAngle = 35.0 * .pi / 360
-        let horizontalHalfAngle = atan(tan(verticalHalfAngle) * aspect)
-        let radius = sqrt(roomHalfWidth * roomHalfWidth + roomHalfDepth * roomHalfDepth + roomHeight * roomHeight / 4)
+        let targetHeight = monitorStyle.usesRendererRoom ? roomHeight / 2 : Self.logicCameraTargetHeight
+        let verticalScale = monitorStyle.usesRendererRoom ? 1 : Self.logicProjectionVerticalScale
+        let verticalExtent = max(targetHeight, roomHeight - targetHeight)
+        let radius = sqrt(roomHalfWidth * roomHalfWidth + roomHalfDepth * roomHalfDepth + verticalExtent * verticalExtent)
             + (monitorStyle.usesRendererRoom ? Self.objectRadius : 0)
-        let distance: Double
-        let fieldOfView: Double
-        if monitorStyle.usesRendererRoom {
-            distance = Self.rendererRoomCameraDistance
-            let fitHalfAngle = asin(min(0.95, radius * 1.01 / (distance * zoom)))
-            fieldOfView = 2 * atan(tan(fitHalfAngle) / min(1, aspect)) * 180 / .pi
-        } else {
-            distance = max(radius * 1.15, radius / sin(min(verticalHalfAngle, horizontalHalfAngle)) * 1.01 / zoom)
-            fieldOfView = 35
-        }
-        let target = SCNVector3(0, roomHeight / 2, 0)
+        // Resize the lens, keeping the camera orbit and perspective fixed.
+        let distance = monitorStyle.usesRendererRoom ? Self.rendererRoomCameraDistance : Self.logicCameraDistance
+        let fitHalfAngle = asin(min(0.95, radius * 1.01 / (distance * zoom)))
+        let fieldOfView = 2 * atan(tan(fitHalfAngle) / min(1, aspect)) * 180 / .pi
+        let target = SCNVector3(0, targetHeight, 0)
         let cameraYaw = SpeakerMonitorViewpoint.cameraYaw(for: yaw)
         SCNTransaction.begin()
         SCNTransaction.disableActions = true
-        cameraNode.camera?.fieldOfView = fieldOfView
+        // Generate a fresh native perspective matrix so a style switch cannot
+        // reuse the previous style's custom lens. Correction applies only to Logic.
+        projectionCamera.fieldOfView = fieldOfView
+        projectionCamera.zNear = cameraNode.camera?.zNear ?? 0.01
+        projectionCamera.zFar = cameraNode.camera?.zFar ?? 200
+        var projection = simd_float4x4(projectionCamera.projectionTransform(withViewportSize: bounds.size))
+        projection.columns.1.y *= Float(verticalScale)
+        cameraNode.camera?.fieldOfView = 2 * atan(tan(fieldOfView * .pi / 360) / verticalScale) * 180 / .pi
+        cameraNode.camera?.projectionTransform = SCNMatrix4(projection)
         cameraNode.position = SCNVector3(distance * sin(cameraYaw) * cos(pitch),
-                                       roomHeight / 2 + distance * sin(pitch),
+                                       targetHeight + distance * sin(pitch),
                                        distance * cos(cameraYaw) * cos(pitch))
         cameraNode.look(at: target, up: SCNVector3(0, 1, 0), localFront: SCNVector3(0, 0, -1))
         updateRoomEdgeVisibility()

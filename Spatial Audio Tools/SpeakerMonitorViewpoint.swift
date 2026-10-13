@@ -2,8 +2,8 @@ import Foundation
 
 /// The monitor uses SceneKit -Z as the room's front direction.
 enum SpeakerMonitorViewpoint {
-    static let angleYaw = -55.0 * .pi / 180
-    static let anglePitch = 20.0 * .pi / 180
+    static let angleYaw = -54.50446670363903 * .pi / 180
+    static let anglePitch = 20.39847402900042 * .pi / 180
     static let rendererRoomYaw = -45.0 * .pi / 180
     static let rendererRoomPitch = 15.0 * .pi / 180
     // Camera yaw 0 looks from +Z toward the room. The room front is -Z,
