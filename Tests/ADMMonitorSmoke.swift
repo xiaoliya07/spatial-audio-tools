@@ -66,50 +66,75 @@ import simd
             "Ltf": SCNVector3(-1.5, 2, -2), "Rtf": SCNVector3(1.5, 2, -2),
             "Ltr": SCNVector3(-1.5, 2, 2), "Rtr": SCNVector3(1.5, 2, 2)
         ]
-        // Reference's Ltm→Ltr measurement follows the complete upper-left
-        // longitudinal edge (Ltf→Ltr); Ltm's actual midpoint is unchanged.
-        let edges: [(String, String, Double, Double)] = [
-            ("R", "Rrs", 669.71, 16.84), ("R", "L", 487.22, 164.28),
-            ("R", "Rtf", 343.01, -90.50), ("L", "Lrs", 731.41, 27.97),
-            ("Lrs", "Rrs", 541.6, -31.25), ("Ltf", "Ltr", 710.09, 10.14),
-            ("Ltr", "Lrs", 651.13, 91.14), ("Rtr", "Ltr", 505.98, 168.60),
-            ("Ltf", "L", 431.76, 84.82), ("Rtr", "Rrs", 470.26, 95.61),
-            ("Ltf", "Rtf", 506, -5.10), ("Rtf", "Rtr", 693.25, 5.55)
+        // Visible silhouette beneath the red annotation, normalized to the
+        // 1888×1342 comparison image. The occluded near upper corner is inferred
+        // from the physical cuboid; visible corners and screen are measured.
+        let reference: [String: CGPoint] = [
+            "L": CGPoint(x: 94, y: 809), "R": CGPoint(x: 776, y: 622),
+            "Lrs": CGPoint(x: 1018, y: 1226), "Rrs": CGPoint(x: 1693, y: 895),
+            "Ltf": CGPoint(x: 51, y: 186), "Rtf": CGPoint(x: 772, y: 100),
+            "Rtr": CGPoint(x: 1759, y: 224)
         ]
         let originalSize = scene.frame.size
         defer { scene.setFrameSize(originalSize); scene.updateCamera() }
-        var maximumAngleError = 0.0, maximumLengthError = 0.0
+        var maximumError = 0.0
         for size in [NSSize(width: 600, height: 400), NSSize(width: 900, height: 400), NSSize(width: 420, height: 500)] {
             scene.setFrameSize(size); scene.updateCamera()
-            func measure(_ a: SCNVector3, _ b: SCNVector3) -> (length: Double, angle: Double) {
-                let first = scene.projectPoint(a), second = scene.projectPoint(b)
-                let dx = Double(second.x - first.x), dy = Double(first.y - second.y)
-                return (hypot(dx, dy), atan2(dy, dx) * 180 / .pi)
+            func project(_ position: SCNVector3) -> CGPoint {
+                let p = scene.projectPoint(position)
+                return CGPoint(x: p.x, y: scene.bounds.height - p.y)
             }
-            let scale = 669.71 / measure(points["R"]!, points["Rrs"]!).length
-            for (a, b, length, angle) in edges {
-                let actual = measure(points[a]!, points[b]!)
-                let difference = (actual.angle - angle) * .pi / 180
-                let angleError = abs(atan2(sin(difference), cos(difference))) * 180 / .pi
-                let lengthError = abs(actual.length * scale / length - 1)
-                maximumAngleError = max(maximumAngleError, angleError)
-                maximumLengthError = max(maximumLengthError, lengthError)
-                try require(angleError < 0.35 && lengthError < 0.008,
-                            "Measured room edge \(a)→\(b) must match after resizing: \(angleError)°, \(lengthError * 100)%")
+            let projected = points.mapValues(project)
+            let count = CGFloat(reference.count)
+            let center = reference.keys.reduce(CGPoint.zero) { total, key in
+                CGPoint(x: total.x + projected[key]!.x / count, y: total.y + projected[key]!.y / count)
+            }
+            let referenceCenter = reference.values.reduce(CGPoint.zero) { total, p in
+                CGPoint(x: total.x + p.x / count, y: total.y + p.y / count)
+            }
+            var numerator = 0.0, denominator = 0.0
+            for (key, expected) in reference {
+                let actual = projected[key]!
+                numerator += (actual.x - center.x) * (expected.x - referenceCenter.x) +
+                    (actual.y - center.y) * (expected.y - referenceCenter.y)
+                denominator += pow(actual.x - center.x, 2) + pow(actual.y - center.y, 2)
+            }
+            let scale = numerator / denominator
+            func aligned(_ p: CGPoint) -> CGPoint {
+                CGPoint(x: (p.x - center.x) * scale + referenceCenter.x,
+                        y: (p.y - center.y) * scale + referenceCenter.y)
+            }
+            let alignedPoints = projected.mapValues(aligned)
+            for (key, expected) in reference {
+                let actual = alignedPoints[key]!
+                let error = hypot(actual.x - expected.x, actual.y - expected.y)
+                maximumError = max(maximumError, error)
+                try require(error < 12, "Reference silhouette corner \(key) differs by \(error) px")
             }
             let plane = screen.geometry as! SCNPlane
-            func corner(_ x: Double, _ y: Double) -> SCNVector3 {
-                screen.convertPosition(SCNVector3(x * Double(plane.width), y * Double(plane.height), 0), to: scene.scene!.rootNode)
+            func corner(_ x: Double, _ y: Double) -> CGPoint {
+                aligned(project(screen.convertPosition(SCNVector3(x * Double(plane.width), y * Double(plane.height), 0),
+                                                       to: scene.scene!.rootNode)))
             }
-            // Front-wall local X points toward room-left after its π rotation.
-            let tl = corner(0.5, 0.5), tr = corner(-0.5, 0.5)
-            let bl = corner(0.5, -0.5), br = corner(-0.5, -0.5)
-            for (a, b, expected) in [(tl, tr, 243.39), (bl, br, 240.15), (tl, bl, 177.34), (tr, br, 157.05)] {
-                try require(abs(measure(a, b).length * scale / expected - 1) < 0.012,
-                            "Centered screen's projected lengths must match the measured reference")
+            let screenCorners = [corner(0.5, 0.5), corner(-0.5, 0.5), corner(0.5, -0.5), corner(-0.5, -0.5)]
+            let expectedScreen = [CGPoint(x: 272, y: 272), CGPoint(x: 616, y: 222),
+                                  CGPoint(x: 284, y: 539), CGPoint(x: 622, y: 466)]
+            for (actual, expected) in zip(screenCorners, expectedScreen) {
+                try require(hypot(actual.x - expected.x, actual.y - expected.y) < 5,
+                            "Reference screen corner must align with the underlying image")
+            }
+            if size == originalSize, let path = ProcessInfo.processInfo.environment["SPATIAL_MONITOR_SNAPSHOT_DIR"] {
+                let directory = URL(fileURLWithPath: path, isDirectory: true)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                let data: [String: Any] = [
+                    "corners": alignedPoints.mapValues { [$0.x, $0.y] },
+                    "screen": screenCorners.map { [$0.x, $0.y] }
+                ]
+                try JSONSerialization.data(withJSONObject: data, options: [.prettyPrinted, .sortedKeys])
+                    .write(to: directory.appendingPathComponent("room-aligned-points.json"))
             }
         }
-        print("PASS measured Room projection in three viewport sizes: maximum angle error \(maximumAngleError)°, length error \(maximumLengthError * 100)%")
+        print("PASS reference Room silhouette and screen in three viewport sizes: maximum corner error \(maximumError) px at 1888×1342")
     }
 
     static func bed712Fixture() -> Data {
@@ -314,9 +339,9 @@ import simd
                     screenGroup.isHidden == false,
                     "The emissive screen must face into the room on the front wall; illumination is room-only")
         let screenCenter = screen.convertPosition(SCNVector3(0, 0, 0), to: root)
-        try require(abs(screenCenter.x) < 0.00001 && abs(screenCenter.y - 1) < 0.00001 &&
+        try require(abs(screenCenter.x) < 0.00001 && abs(screenCenter.y - 1.2) < 0.00001 &&
                     frontWall.childNode(withName: "rendererScreenBezel", recursively: true) == nil,
-                    "The white screen must be centered on the front wall without a black bezel")
+                    "The borderless white screen must match the raised reference placement")
         try checkRoomMeasurements(scene, screen: screen)
         let roomLit = scene.snapshot()
         let rendered = NSBitmapImageRep(data: roomLit.tiffRepresentation!)!
