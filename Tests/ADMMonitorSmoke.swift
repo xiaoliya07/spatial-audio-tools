@@ -393,11 +393,11 @@ import simd
         let screenExterior = screenGroup.childNode(withName: "rendererScreenExterior", recursively: false)!
         let exteriorMaterial = screenExterior.geometry!.firstMaterial!
         try require(screenMaterial.cullMode == .front && screenMaterial.transparency == 1 &&
-                    exteriorMaterial.cullMode == .back && abs(exteriorMaterial.transparency - 0.6) < 0.0001 &&
+                    exteriorMaterial.cullMode == .back && abs(exteriorMaterial.transparency - 0.25) < 0.0001 &&
                     abs(screenColor.redComponent - 0x8D / 255.0) < 0.0001 &&
                     abs(screenColor.greenComponent - 0x8E / 255.0) < 0.0001 &&
                     abs(screenColor.blueComponent - 0x91 / 255.0) < 0.0001,
-                    "The screen must use #8D8E91 inside and 40% transparency on the exterior")
+                    "The screen must use #8D8E91 inside and 25% opacity on the exterior")
         let screenCenter = screen.convertPosition(SCNVector3(0, 0, 0), to: root)
         try require(abs(screenCenter.x + 0.0122) < 0.0001 && abs(screenCenter.y - 1.00987) < 0.0001 &&
                     frontWall.childNode(withName: "rendererScreenBezel", recursively: true) == nil,
