@@ -31,7 +31,7 @@ struct PlaybackObjectMonitorView: View {
             }
             .controlSize(.small)
             if renderer == .dolby && !directADM {
-                DolbyMonitorStatus(state: state)
+                DolbyMonitorStatus(state: state) { dolbyResearchCompatibility = true }
             }
             GeometryReader { viewport in
                 HStack(alignment: .top, spacing: 0) {
@@ -108,12 +108,20 @@ struct PlaybackObjectMonitorView: View {
 
 private struct DolbyMonitorStatus: View {
     @ObservedObject var state: ADMMonitorState
+    var enableCompatibility: () -> Void
     var body: some View {
-        Text("公开规范实验实现 · \(state.status)")
-            .font(.caption).foregroundStyle(.secondary)
-            .textSelection(.enabled).lineLimit(3)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .help(state.status)
+        VStack(alignment: .leading, spacing: 5) {
+            Text("公开规范实验实现 · \(state.status)")
+                .font(.caption).foregroundStyle(.secondary)
+                .textSelection(.enabled).lineLimit(3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .help(state.status)
+            if state.requiresDolbyCompatibility {
+                Button("开启兼容模式并重试", action: enableCompatibility)
+                    .controlSize(.small)
+                    .help("仅允许缺少 codecdatae 的已知差异，然后重新解码当前歌曲。")
+            }
+        }
     }
 }
 

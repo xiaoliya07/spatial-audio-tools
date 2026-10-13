@@ -16,6 +16,21 @@ import Foundation
         let work = FileManager.default.temporaryDirectory.appendingPathComponent("SpecPlaybackSync-\(UUID())")
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: work) }
+        // A stopped compatibility rejection must restart only after the user
+        // enables its explicit switch. Empty resources prevent actual decoders
+        // from launching in this state-transition regression check.
+        let retry = PlaybackModel(resources: work)
+        retry.objectRenderer = .dolby; retry.file = work.appendingPathComponent("requires-compatibility.ec3")
+        retry.dolbyResearchCompatibility = true
+        try require(!retry.playing && !retry.isDecoding, "Enabling compatibility without a rejection cannot start audio")
+        retry.dolbyResearchCompatibility = false
+        retry.objectMonitor.requiresDolbyCompatibility = true
+        retry.dolbyResearchCompatibility = true
+        try require(retry.playing && retry.isDecoding && !retry.objectMonitor.requiresDolbyCompatibility,
+                    "Explicit compatibility enable after rejection must retry the selected source")
+        retry.clearPlaylist()
+        try require(!retry.playing && !retry.objectMonitor.requiresDolbyCompatibility, "Clear removes compatibility retry state")
+        print("PASS explicit compatibility retry, no unsolicited playback, clear stale error state")
         // No decoder executables are provided. Actual PCM is read directly
         // from the independently reconstructed ADM, then consumed by Core Audio.
         let player = PlaybackModel(resources: work)

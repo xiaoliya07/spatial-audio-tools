@@ -20,7 +20,7 @@ import Foundation
 
     static func run() throws {
         let args = CommandLine.arguments
-        guard args.count == 4 else { fatalError("input, resources, independently verified ADM required") }
+        guard args.count == 4 || (args.count == 5 && args[4] == "--admission-only") else { fatalError("input, resources, independently verified ADM required") }
         let input = URL(fileURLWithPath: args[1]), resources = URL(fileURLWithPath: args[2])
         // Deliberately supply only the new executable: fallback cannot pass.
         let work = FileManager.default.temporaryDirectory.appendingPathComponent("SpecMonitorTest-\(UUID())")
@@ -33,9 +33,16 @@ import Foundation
         let strict = ADMVisualizationSession(file: input, renderer: .dolby, resources: work)
         defer { strict.cancel() }
         try awaitFinished(strict)
-        try require(strict.snapshot(at: 0).error?.contains("codecdatae") == true && strict.audio.snapshot.frames == 0 &&
+        try require(strict.snapshot(at: 0).error?.contains("codecdatae") == true && strict.snapshot(at: 0).requiresResearchCompatibility && strict.audio.snapshot.frames == 0 &&
                     strict.snapshot(at: 0).positions.isEmpty, "Strict mode must reject missing codecdatae before publishing PCM")
+        let prefix = "Unsupported: EMDF configuration does not meet TS 103 420 Table 56: "
+        let suffix = ". Research mode is explicit; production export is refused."
+        try require(ADMVisualizationSession.onlyMissingCodecData(prefix + "OAMD: codecdatae must be 1" + suffix), "Single missing field is compatible")
+        try require(!ADMVisualizationSession.onlyMissingCodecData(prefix + "JOC: codecdatae must be 1; JOC: groupide must be 1" + suffix),
+                    "Other configuration errors cannot offer compatibility retry")
+        try require(!ADMVisualizationSession.onlyMissingCodecData("Unsupported: enhanced coupling"), "Other codec features cannot offer compatibility retry")
         report("PASS strict admission, visible compatibility diagnostic, no decoder fallback")
+        if args.count == 5 { return }
 
         let started = Date()
         let session = ADMVisualizationSession(file: input, renderer: .dolby, resources: work, researchCompatibility: true)

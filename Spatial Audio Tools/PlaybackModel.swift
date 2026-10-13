@@ -58,7 +58,8 @@ final class PlaybackModel: ObservableObject {
     @Published var dolbyResearchCompatibility = false {
         didSet {
             guard dolbyResearchCompatibility != oldValue, objectRenderer == .dolby else { return }
-            let resume = playing, position = elapsed, wasPaused = paused
+            let retry = dolbyResearchCompatibility && objectMonitor.requiresDolbyCompatibility && file != nil && !isADMBWF
+            let resume = playing || retry, position = elapsed, wasPaused = retry ? compatibilityRetryPaused : paused
             cancelObjectSessions()
             if resume { play(from: position, initiallyPaused: wasPaused) }
         }
@@ -82,6 +83,7 @@ final class PlaybackModel: ObservableObject {
     private var objectSession: ADMVisualizationSession?
     private var objectTimer: Timer?
     private var objectPlaybackStart = 0.0
+    private var compatibilityRetryPaused = false
     @Published var levels: [Float] = []
     @Published var muted: Set<Int> = []
     @Published var solo: Set<Int> = []
@@ -597,6 +599,7 @@ final class PlaybackModel: ObservableObject {
     }
 
     func stop(preservingObjects: Bool = false) {
+        objectMonitor.requiresDolbyCompatibility = false
         generation = UUID()
         pcm?.lock.lock(); pcm?.stopped = true; pcm?.lock.unlock()
         objectPCM?.lock.withLock { objectPCM?.stopped = true }; objectPCM = nil
@@ -617,6 +620,14 @@ final class PlaybackModel: ObservableObject {
         playing = false; paused = false; levels = Array(repeating: 0, count: meterNames.count)
         clearPeaks()
         clearAlarms()
+    }
+
+    private func failObjectPreparation(_ message: String, requiresCompatibility: Bool) {
+        let wasPaused = paused
+        stop()
+        status = message; objectStatus = message
+        compatibilityRetryPaused = wasPaused
+        objectMonitor.requiresDolbyCompatibility = requiresCompatibility
     }
 
     func play(from position: Double? = nil, initiallyPaused: Bool = false, preservingObjects: Bool = false) {
@@ -660,6 +671,13 @@ final class PlaybackModel: ObservableObject {
                 let objectAudio = admSession.audio.snapshot
                 let snapshot = session?.snapshot ?? PlaybackDecodeSession.Snapshot(rate: objectAudio.rate, frames: objectAudio.frames,
                                                                                    finished: adm.finished, error: adm.error)
+                if let error = adm.error {
+                    Task { @MainActor in
+                        guard let self, self.generation == id else { return }
+                        self.failObjectPreparation(error, requiresCompatibility: adm.requiresResearchCompatibility)
+                    }
+                    return
+                }
                 if let error = snapshot.error {
                     Task { @MainActor in
                         guard let self, self.generation == id else { return }
@@ -676,13 +694,6 @@ final class PlaybackModel: ObservableObject {
                         guard let self, self.generation == id else { return }
                         self.startupTimings["firstPCM"] = readyAt
                     }
-                }
-                if let error = adm.error {
-                    Task { @MainActor in
-                        guard let self, self.generation == id else { return }
-                        self.stop(); self.status = error; self.objectStatus = error
-                    }
-                    return
                 }
                 guard objectAudio.rate > 0 else {
                     if adm.finished {
@@ -780,7 +791,7 @@ final class PlaybackModel: ObservableObject {
                             if let failure {
                                 Task { @MainActor in
                                     guard let self, self.generation == id else { return }
-                                    self.stop(); self.status = failure; self.objectStatus = failure
+                                    self.failObjectPreparation(failure, requiresCompatibility: adm.requiresResearchCompatibility)
                                 }
                                 return
                             }

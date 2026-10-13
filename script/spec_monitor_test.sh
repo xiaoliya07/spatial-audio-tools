@@ -13,4 +13,4 @@ xcrun swiftc -O -parse-as-library -swift-version 6 -target arm64-apple-macosx14.
     "$PROJECT_ROOT/Spatial Audio Tools/ADMVisualizationSession.swift" \
     "$PROJECT_ROOT/Tests/SpecMonitorIntegration.swift" \
     -o "$PROJECT_ROOT/build/SpecJOC/spec-monitor-tests"
-"$PROJECT_ROOT/build/SpecJOC/spec-monitor-tests" "$SOURCE" "$APP_BUNDLE/Contents/Resources" "$REFERENCE"
+"$PROJECT_ROOT/build/SpecJOC/spec-monitor-tests" "$SOURCE" "$APP_BUNDLE/Contents/Resources" "$REFERENCE" "${@:3}"

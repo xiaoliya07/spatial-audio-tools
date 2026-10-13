@@ -49,6 +49,13 @@ is the default. For EASY, explicitly enable `兼容模式` to allow only the mis
 without invoking Cavern or OpenJOC. The speaker PCM rendering engine remains a
 separate selection, as with the other monitor engines.
 
+A strict rejection caused only by missing `codecdatae` shows a concise Chinese
+message and `开启兼容模式并重试`. Explicitly enabling compatibility retries the
+stopped source at its existing position/pause state; enabling it without this
+rejection does not start playback. Other configuration errors do not offer this
+compatibility retry. `script/spec_monitor_test.sh <input> <reference> --admission-only`
+checks strict admission and classification without repeating the full replay.
+
 Xcode's Stage Audio Engines phase compiles all independent Swift sources with
 `script/build_spec_joc.sh` and bundles `Resources/SpecJOC/specjoc`. No prebuilt
 copy in `build/` or installed decoder app is required for this monitor engine.

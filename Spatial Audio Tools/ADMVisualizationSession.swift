@@ -16,6 +16,7 @@ final class ADMMonitorState: ObservableObject {
         didSet { if muteBedObjects != oldValue { onControlsChanged?() } }
     }
     @Published var status = "添加音频后显示 ADM 对象运动"
+    @Published var requiresDolbyCompatibility = false
     @Published var frameProvider: (() -> [ADMObjectPosition])?
     @Published var isPlaying = false
     @Published private(set) var seekRevision = 0
@@ -98,6 +99,7 @@ final class ADMMonitorState: ObservableObject {
     }
 
     func clear() {
+        requiresDolbyCompatibility = false
         isPreparingSeek = false
         positions = []; beds = []; lfe = nil; displayLevels = [:]; displayVisibility = [:]; muted = []; solo = []
     }
@@ -127,6 +129,7 @@ final class ADMVisualizationSession: @unchecked Sendable {
         let processedUntil: Double
         let finished: Bool
         let error: String?
+        let requiresResearchCompatibility: Bool
         let objectCount: Int
     }
     let file: URL
@@ -142,6 +145,7 @@ final class ADMVisualizationSession: @unchecked Sendable {
     private var cancelled = false
     private var finished = false
     private var failure: String?
+    private var needsResearchCompatibility = false
     private var tracks: [ADMObjectTrack] = []
     private var bedTracks: [ADMObjectTrack] = []
     private var trackIndices: [String: Int] = [:]
@@ -179,7 +183,8 @@ final class ADMVisualizationSession: @unchecked Sendable {
             return Snapshot(positions: positions,
                             mixPositions: positions + beds, beds: beds,
                             lfe: lfe,
-                            availableUntil: availableUntil, processedUntil: max(processedUntil, availableUntil), finished: finished, error: failure, objectCount: tracks.count)
+                            availableUntil: availableUntil, processedUntil: max(processedUntil, availableUntil), finished: finished,
+                            error: failure, requiresResearchCompatibility: needsResearchCompatibility, objectCount: tracks.count)
         }
     }
 
@@ -295,10 +300,13 @@ final class ADMVisualizationSession: @unchecked Sendable {
             task.waitUntilExit()
             if !lock.withLock({ cancelled }), task.terminationStatus != 0 {
                 let diagnostics = String(decoding: (try? Data(contentsOf: logURL).suffix(8192)) ?? Data(), as: UTF8.self)
-                let compatibilityHint = renderer == .dolby && !researchCompatibility && diagnostics.contains("codecdatae")
-                    ? "\n此文件缺少 codecdatae。可明确开启「兼容模式」允许这一特定差异；其余不支持的编码仍会报错。" : ""
+                let compatible = renderer == .dolby && !researchCompatibility && Self.onlyMissingCodecData(diagnostics)
+                lock.withLock { needsResearchCompatibility = compatible }
+                let message = compatible
+                    ? "此文件的 JOC/OAMD 缺少 codecdatae。请开启兼容模式并重试；此模式仅允许这一已知差异。"
+                    : "\(renderer.rawValue) 无法解析此文件的 ADM 对象：\(diagnostics)"
                 throw NSError(domain: "ADMMonitor", code: Int(task.terminationStatus), userInfo: [NSLocalizedDescriptionKey:
-                    "\(renderer.rawValue) 无法解析此文件的 ADM 对象：\(diagnostics)\(compatibilityHint)"])
+                    message])
             }
             if !lock.withLock({ cancelled }), lock.withLock({ availableUntil <= 0 }) {
                 throw NSError(domain: "ADMMonitor", code: -1, userInfo: [NSLocalizedDescriptionKey: "引擎没有输出有效的 ADM 时间线。"])
@@ -310,6 +318,16 @@ final class ADMVisualizationSession: @unchecked Sendable {
             }
             if task.isRunning { task.waitUntilExit() }
         }
+    }
+
+    static func onlyMissingCodecData(_ diagnostics: String) -> Bool {
+        let prefix = "EMDF configuration does not meet TS 103 420 Table 56: "
+        guard let start = diagnostics.range(of: prefix),
+              let end = diagnostics.range(of: ". Research mode is explicit", range: start.upperBound..<diagnostics.endIndex) else { return false }
+        let issues = diagnostics[start.upperBound..<end.lowerBound].split(separator: ";").map {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return !issues.isEmpty && issues.allSatisfy { ["JOC: codecdatae must be 1", "OAMD: codecdatae must be 1"].contains($0) }
     }
 
     private func readDolby(task: Process, logURL: URL) throws {
