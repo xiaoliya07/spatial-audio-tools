@@ -137,6 +137,56 @@ import simd
         print("PASS reference Room silhouette and screen in three viewport sizes: maximum corner error \(maximumError) px at 1888×1342")
     }
 
+    static func checkObjectLayering(_ scene: SpeakerRoomSceneCanvas) throws {
+        let root = scene.scene!.rootNode
+        scene.yaw = 0; scene.pitch = 0; scene.updateCamera()
+        var quiet = ADMObjectPosition(id: "quiet", name: "QuietLayer", x: 0.6, y: 0.18, z: 0.5, level: 0.1, ordinal: 1)
+        var loud = ADMObjectPosition(id: "loud", name: "LoudLayer", x: 0.6, y: 0.2, z: 0.5, level: 0.8, ordinal: 7)
+        let far = ADMObjectPosition(id: "far", name: "FarLayer", x: 0.6, y: 0.8, z: 0.5, level: 1, ordinal: 9)
+        scene.updateObjects([quiet, loud, far])
+        func sphere(_ name: String) -> SCNNode {
+            root.childNode(withName: name, recursively: false)!.childNode(withName: "ADMObjectSphere", recursively: false)!
+        }
+        let quietSphere = sphere(quiet.name), loudSphere = sphere(loud.name), farSphere = sphere(far.name)
+        try require(farSphere.renderingOrder < quietSphere.renderingOrder && quietSphere.renderingOrder < loudSphere.renderingOrder,
+                    "Nearby objects stack by level while distant objects retain perspective")
+        let positions = [quietSphere.simdWorldPosition, loudSphere.simdWorldPosition]
+        // Use distinct constant colors to measure actual overlap compositing,
+        // including the case where the louder sphere is geometrically farther.
+        for (node, color) in [(quietSphere, NSColor.red), (loudSphere, NSColor.green)] {
+            let material = node.geometry!.firstMaterial!
+            material.lightingModel = .constant
+            material.diffuse.contents = color
+            material.specular.contents = NSColor.clear
+        }
+        func centerColor() -> NSColor {
+            let projected = scene.projectPoint(loudSphere.worldPosition)
+            let bitmap = NSBitmapImageRep(data: scene.snapshot().tiffRepresentation!)!
+            let x = Int(projected.x / scene.bounds.width * CGFloat(bitmap.pixelsWide))
+            let y = bitmap.pixelsHigh - 1 - Int(projected.y / scene.bounds.height * CGFloat(bitmap.pixelsHigh))
+            return bitmap.colorAt(x: x, y: y)!.usingColorSpace(.deviceRGB)!
+        }
+        let green = centerColor()
+        try require(green.greenComponent > 0.8 && green.redComponent < 0.2,
+                    "Rendered overlap must show the louder rear sphere instead of the quieter foreground sphere")
+        let stableOrder = [quietSphere.renderingOrder, loudSphere.renderingOrder, farSphere.renderingOrder]
+        scene.updateObjects([far, loud, quiet])
+        try require(stableOrder == [quietSphere.renderingOrder, loudSphere.renderingOrder, farSphere.renderingOrder],
+                    "Overlap order must not depend on metadata array order")
+        quiet.signalLevel = 0.9; loud.signalLevel = 0.01
+        scene.updateObjects([far, quiet, loud])
+        let red = centerColor()
+        try require(quietSphere.renderingOrder > loudSphere.renderingOrder && red.redComponent > 0.8 && red.greenComponent < 0.2,
+                    "Control-adjusted level changes must update both the layer and actual rendered pixel")
+        try require(positions == [quietSphere.simdWorldPosition, loudSphere.simdWorldPosition],
+                    "Layering must not change ADM coordinates or sphere clearance")
+        scene.yaw = .pi; scene.updateCamera()
+        try require(farSphere.renderingOrder > quietSphere.renderingOrder,
+                    "Camera rotation must reorder separate groups even when metadata is unchanged")
+        scene.updateObjects([])
+        print("PASS nearby object layers: rendered louder priority, PCM controls, stable ties, unchanged coordinates, camera depth")
+    }
+
     static func bed712Fixture() -> Data {
         func word<T: FixedWidthInteger>(_ value: T) -> Data {
             var value = value.littleEndian
@@ -257,8 +307,8 @@ import simd
                     abs(restored.blueComponent - rainbow.blueComponent) < 0.001,
                     "Disabling bed mute must restore the original rainbow material without replacing the sphere")
         scene.updateObjects([ADMObjectPosition(id: "coordinate", name: "Coordinate", x: -1, y: 1, z: 1)])
-        try require(sphere.firstMaterial?.readsFromDepthBuffer == true && sphere.firstMaterial?.writesToDepthBuffer == true,
-                    "Object spheres must respect listener and other sphere depth")
+        try require(sphere.firstMaterial?.readsFromDepthBuffer == true && sphere.firstMaterial?.writesToDepthBuffer == false,
+                    "Object spheres must respect listener depth while their own overlap uses explicit draw ordering")
         let center = object.simdPosition + marker.simdPosition
         try require(simd_length(center - object.simdPosition) <= Float(sphere.radius) * sqrt(3) + 0.00001,
                     "Corner containment must not add the line radius to each room face")
@@ -446,6 +496,7 @@ import simd
                     "Motion must reuse scene nodes and preserve handedness")
         scene.updateObjects([])
         try require(root.childNode(withName: "Coordinate", recursively: false) == nil, "Removed objects must leave the scene")
+        try checkObjectLayering(scene)
         let numbered = ADMObjectPosition(id: "numbered", name: "Numbered", x: 0.7, y: -0.8, z: 0.5, ordinal: 7)
         scene.updateObjects([numbered])
         scene.updateCamera()

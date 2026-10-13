@@ -583,6 +583,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
                                        distance * cos(cameraYaw) * cos(pitch))
         cameraNode.look(at: target, up: SCNVector3(0, 1, 0), localFront: SCNVector3(0, 0, -1))
         updateRoomEdgeVisibility()
+        updateObjectLayers()
         updateObjectNumbers()
         SCNTransaction.commit()
         // SceneKit presents the completed transaction on its next render pass.
@@ -903,11 +904,11 @@ final class SpeakerRoomSceneCanvas: SCNView {
                                     dark: ADMObjectColors.color(object.ordinal, dark: true))
                 material.specular.contents = NSColor(calibratedWhite: 0.9, alpha: 1)
                 material.shininess = 65
-                // Room references do not write depth; the opaque listener does.
-                // Keep real depth tests for head and sphere-to-sphere occlusion.
+                // Read the opaque listener's depth, while sphere-to-sphere
+                // overlap follows our depth/level ordering below.
                 material.cullMode = .back
                 material.readsFromDepthBuffer = true
-                material.writesToDepthBuffer = true
+                material.writesToDepthBuffer = false
                 sphere.materials = [material]
                 let marker = SCNNode(geometry: sphere)
                 marker.name = "ADMObjectSphere"
@@ -941,6 +942,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
             }
         }
         updateObjectColors()
+        updateObjectLayers()
         updateObjectNumbers()
         SCNTransaction.commit()
         if progress >= 1 { seekOrigins.removeAll(); seekStartedAt = nil }
@@ -949,6 +951,66 @@ final class SpeakerRoomSceneCanvas: SCNView {
     }
 
     private static let objectRadius = 0.098
+
+    /// Nearby objects form a local stack with louder spheres on top. Elsewhere
+    /// draw back to front, preserving perspective without moving ADM positions.
+    private func updateObjectLayers() {
+        let forward = -cameraNode.simdWorldTransform.columns.2
+        let cameraForward = SIMD3<Float>(forward.x, forward.y, forward.z)
+        let objects = displayedObjects.compactMap { object -> (id: String, ordinal: Int, level: Float, center: SIMD3<Float>, marker: SCNNode)? in
+            guard let node = objectNodes[object.id],
+                  let marker = node.childNode(withName: "ADMObjectSphere", recursively: false),
+                  !marker.isHidden else { return nil }
+            let audibleLevel = object.signalLevel ?? object.level
+            return (object.id, object.ordinal, audibleLevel.isFinite ? max(0, audibleLevel) : 0,
+                    marker.simdWorldPosition, marker)
+        }
+        guard !objects.isEmpty else { return }
+        var parents = Array(objects.indices)
+        func root(_ index: Int) -> Int {
+            var result = index
+            while parents[result] != result { result = parents[result] }
+            return result
+        }
+        let proximity = Float(Self.objectRadius * 2)
+        for i in objects.indices {
+            for j in objects.indices where j > i {
+                if simd_length(objects[i].center - objects[j].center) <= proximity {
+                    parents[root(j)] = root(i)
+                }
+            }
+        }
+        var groups: [Int: [Int]] = [:]
+        for index in objects.indices { groups[root(index), default: []].append(index) }
+        struct Stack { let indices: [Int]; let depth: Float; let id: String }
+        var stacks: [Stack] = []
+        for indices in groups.values {
+            let depthTotal = indices.reduce(Float(0)) { partial, index in
+                partial + simd_dot(objects[index].center, cameraForward)
+            }
+            let depth = depthTotal / Float(indices.count)
+            let ordered = indices.sorted { first, second in
+                let a = objects[first], b = objects[second]
+                if a.level != b.level { return a.level < b.level }
+                if a.ordinal != b.ordinal { return a.ordinal < b.ordinal }
+                return a.id < b.id
+            }
+            let stableID = indices.map { objects[$0].id }.min() ?? ""
+            stacks.append(Stack(indices: ordered, depth: depth, id: stableID))
+        }
+        stacks.sort { first, second in
+            if first.depth != second.depth { return first.depth > second.depth }
+            return first.id < second.id
+        }
+        var order = 100
+        for stack in stacks {
+            for index in stack.indices {
+                let marker = objects[index].marker
+                if marker.renderingOrder != order { marker.renderingOrder = order }
+                order += 2
+            }
+        }
+    }
 
     private func updateObjectColors(force: Bool = false) {
         for object in displayedObjects {
@@ -1000,6 +1062,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
                 label = number
             }
             guard let label else { continue }
+            label.renderingOrder = marker.renderingOrder + 1
             let text = Self.objectNumber(object.ordinal, style: monitorStyle)
             let numberKey = "\(monitorStyle.rawValue):\(displayedColorScheme):\(text)"
             if numberKeys[object.id] != numberKey {
