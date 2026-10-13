@@ -129,6 +129,7 @@ final class ADMVisualizationSession: @unchecked Sendable {
         let processedUntil: Double
         let finished: Bool
         let error: String?
+        let trimNotice: String?
         let requiresResearchCompatibility: Bool
         let objectCount: Int
     }
@@ -145,6 +146,7 @@ final class ADMVisualizationSession: @unchecked Sendable {
     private var cancelled = false
     private var finished = false
     private var failure: String?
+    private var trimNotice: String?
     private var needsResearchCompatibility = false
     private var tracks: [ADMObjectTrack] = []
     private var bedTracks: [ADMObjectTrack] = []
@@ -184,7 +186,7 @@ final class ADMVisualizationSession: @unchecked Sendable {
                             mixPositions: positions + beds, beds: beds,
                             lfe: lfe,
                             availableUntil: availableUntil, processedUntil: max(processedUntil, availableUntil), finished: finished,
-                            error: failure, requiresResearchCompatibility: needsResearchCompatibility, objectCount: tracks.count)
+                            error: failure, trimNotice: trimNotice, requiresResearchCompatibility: needsResearchCompatibility, objectCount: tracks.count)
         }
     }
 
@@ -366,6 +368,9 @@ final class ADMVisualizationSession: @unchecked Sendable {
             if line.hasPrefix("metadata_seconds="),
                let seconds = Double(line.dropFirst("metadata_seconds=".count)), seconds.isFinite, seconds >= 0 {
                 lock.withLock { processedUntil = max(processedUntil, seconds) }
+            } else if line.hasPrefix("monitor_trim_notice=") {
+                let notice = String(line.dropFirst("monitor_trim_notice=".count))
+                lock.withLock { trimNotice = notice }
             }
         }
         // Unrelated diagnostic records must not create an unbounded buffer.

@@ -48,6 +48,36 @@ The missing-`codecdatae` compatibility option does not admit other unsupported
 properties. The original generic error alone cannot identify the file's actual
 trim mode, so no claim is made that its particular configuration now succeeds.
 
+### Object-monitor admission correction
+
+Re-reading 5.6.5.4 confirms that `b_disable_trim` disables **trim**, not object
+audio. Strict ADM export still refuses to discard this renderer state. The app's
+temporary object transport now has a separate admission purpose: it accepts
+default/disabled trim, preserves the complete timestamped trim state in a JSON
+sidecar, and reports in the UI that layout trim is not applied. Object PCM is
+unchanged and never muted because trim is disabled. Custom trim and warp remain
+rejected. No equivalent ADM mapping or Dolby renderer behavior is claimed.
+
+The reported `configuration[1]=disabled; configuration[2]=disabled` is covered
+by synthetic admission checks. The user's failing file is unidentified, so its
+remaining properties and actual playback are not verified. Reserved warp codes
+2/3 now report their raw value and frame sample; both remain rejected.
+
+### Audio-quality investigation
+
+TS 102 366 6.9.4 long/short synthesis equations were rechecked. New tests evaluate
+long blocks using the defining cosine sum and short blocks using direct complex
+DFT sums, including overlap through mixed block transitions. They agree with the
+production implementation within 1e-12 for the tested vectors. Eight-tone QMF
+analysis/synthesis checks from 100 Hz through 23 kHz show maximum gain error
+0.0014 dB and worst reconstruction residual −75.27 dB. The suspected E-AC-3 fast
+gain reset matches the explicit defaults in E.1.2.4; it was not changed.
+
+These findings do not establish the cause or correction of the reported muffled
+audio. They exclude gross high-frequency attenuation in the tested QMF identity
+path and the tested inverse-transform equations only. Complete coefficient,
+mantissa and renderer output still lack an independent conformance reference.
+
 ## Dolby Master ADM Profile is a different output contract
 
 The current writer follows selected mappings in TS 103 420 Annex B and produces

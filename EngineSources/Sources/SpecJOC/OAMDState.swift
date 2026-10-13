@@ -83,6 +83,22 @@ struct OAMDTrim: Codable, Equatable {
     var configurations: [Configuration] = []
     var disabledObjects: [Bool] = []
 
+    /// TS 103 420 5.6.5.4 disables renderer trim, not object audio. The
+    /// monitor can consume untrimmed object essence with default/disabled
+    /// modes while keeping the original state outside its ADM transport.
+    /// This does not make a lossless ADM export possible.
+    func validateObjectMonitor(sample: Int64) throws {
+        guard warp == 0,
+              mode != 2 || configurations.allSatisfy({ $0.mode != 2 }) else {
+            try validateADMConversion(sample: sample)
+            return
+        }
+    }
+
+    var hasDisabledTrim: Bool {
+        mode == 1 || (mode == 2 && configurations.contains { $0.disabled }) || disabledObjects.contains(true)
+    }
+
     /// Annex B does not define an ADM mapping for layout-dependent custom trims.
     /// A custom global mode with every configuration overriding it to default
     /// is still default trim; the mere presence of nine entries is not a failure.
@@ -203,7 +219,7 @@ struct OAMDStateDecoder {
         try Self.padding(&r)
         let trims = structure.elements.filter { $0.id == 2 }
         guard trims.count <= 1 else { throw SpecError.unsupported("multiple trim elements") }
-        if let element = trims.first { previousTrim = try Self.trim(element.body, objects: structure.objectCount) }
+        if let element = trims.first { previousTrim = try Self.trim(element.body, objects: structure.objectCount, sample: frameSample) }
         let extensions = structure.elements.filter { $0.id == 5 }
         guard extensions.count <= 1 else { throw SpecError.unsupported("multiple extended object elements") }
         if let element = extensions.first { try Self.extended(element.body, coded: &coded, previous: previous, identities: identities) }
@@ -317,10 +333,10 @@ struct OAMDStateDecoder {
         0.968195,0.974729,0.979923,0.984050,0.987330,0.989935,0.992874,0.994955,0.996817,0.998210,0.998993,1
     ]
 
-    private static func trim(_ body: BitReader, objects: Int) throws -> OAMDTrim {
+    private static func trim(_ body: BitReader, objects: Int, sample: Int64) throws -> OAMDTrim {
         var r = body, trim = OAMDTrim()
         trim.warp = try r.read(2)
-        guard trim.warp < 2 else { throw SpecError.unsupported("reserved trim warp") }
+        guard trim.warp < 2 else { throw SpecError.unsupported("reserved trim warp code \(trim.warp) at sample \(sample) (TS 103 420 Table 32 reserves 2 and 3)") }
         try r.skip(2)
         trim.mode = try r.read(2)
         guard trim.mode < 3 else { throw SpecError.unsupported("reserved global trim mode") }

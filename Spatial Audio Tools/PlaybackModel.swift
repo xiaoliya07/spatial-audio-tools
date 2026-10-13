@@ -506,7 +506,8 @@ final class PlaybackModel: ObservableObject {
         else {
             let implementation = objectSession.renderer == .dolby
                 ? " · 公开规范实验实现" + (dolbyResearchCompatibility ? " · 兼容模式" : "") : ""
-            message = "\(snapshot.objectCount) 个对象 · ADM 可视化 · 声音由 PCM 输出\(implementation)"
+            message = "\(snapshot.objectCount) 个对象 · ADM 可视化 · 声音由 PCM 输出\(implementation)" +
+                (snapshot.trimNotice.map { " · \($0)" } ?? "")
         }
         if objectStatus != message { objectStatus = message }
         objectPCM?.lock.withLock { objectPCM?.setObjects(snapshot.mixPositions, muted: objectMonitor.effectiveMuted(in: snapshot.mixPositions), solo: objectMonitor.solo, rate: sampleRate) }

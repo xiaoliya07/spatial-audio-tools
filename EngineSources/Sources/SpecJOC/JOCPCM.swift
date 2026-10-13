@@ -86,7 +86,10 @@ extension JOCSideInfo {
 }
 
 enum SpecADMReconstruction {
+    enum Purpose { case admExport, objectMonitor }
+
     static func write(input: SpecEAC3Input, destination: URL, title: String, research: Bool = false,
+                      purpose: Purpose = .admExport,
                       onDocument: ((SpecADMDocument) throws -> Void)? = nil,
                       onPCM24: ((Data) throws -> Void)? = nil,
                       progress: (Int, Int) -> Void = { _, _ in }) throws -> [String: Any] {
@@ -95,7 +98,23 @@ enum SpecADMReconstruction {
         guard recording.payloadRestrictionIssues.isEmpty || (research && recording.payloadRestrictionIssues.allSatisfy({ allowedIssues.contains($0) })) else {
             throw SpecError.unsupported("EMDF configuration does not meet TS 103 420 Table 56: \(recording.payloadRestrictionIssues.joined(separator: "; ")). Research mode is explicit; production export is refused.")
         }
-        for update in recording.trimUpdates { try update.trim.validateADMConversion(sample: update.sample) }
+        for update in recording.trimUpdates {
+            switch purpose {
+            case .admExport: try update.trim.validateADMConversion(sample: update.sample)
+            case .objectMonitor: try update.trim.validateObjectMonitor(sample: update.sample)
+            }
+        }
+        if purpose == .objectMonitor {
+            // Keep every trim change, including absent-element state reuse,
+            // alongside the temporary object transport. Never bake renderer
+            // trim into object PCM or label this as a complete ADM conversion.
+            let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try SpecOutput.writeNew(encoder.encode(recording.trimUpdates),
+                                    to: destination.appendingPathExtension("trim.json"))
+            if recording.trimUpdates.contains(where: { $0.trim.hasDisabledTrim }) {
+                FileHandle.standardError.write(Data("monitor_trim_notice=布局 trim 已保留；当前监听未应用布局 trim，禁用 trim 不等于对象静音\n".utf8))
+            }
+        }
         let document = SpecADMDocument(sampleRate: recording.sampleRate, sampleCount: recording.sampleCount, title: title,
                                       tracks: zip(recording.identities, recording.updates).map { SpecADMTrack(identity: $0.0, updates: $0.1) })
         let writer = try SpecADMBWFWriter(destination: destination, document: document, onPCM24: onPCM24)
@@ -130,6 +149,10 @@ enum SpecADMReconstruction {
                 "qmf_delay_removed_samples": JOCPCMDecoder.delaySamples,
                 "raw_track_peak_amplitudes": peaks, "payload_restriction_issues": recording.payloadRestrictionIssues,
                 "oamd_trim_state_changes": recording.trimUpdates.count,
+                "purpose": purpose == .admExport ? "adm_export" : "object_monitor",
+                "renderer_trim_applied": false,
+                "renderer_trim_preserved_in_sidecar": purpose == .objectMonitor,
+                "disabled_renderer_trim_present": recording.trimUpdates.contains(where: { $0.trim.hasDisabledTrim }),
                 "research_mode": research, "emdf_authentication_verified": false,
                 "dolby_certified": false, "dolby_adm_profile_compliant": false, "original_master_recovered": false,
                 "existing_decoders_used": [], "installed_apps_used": []]

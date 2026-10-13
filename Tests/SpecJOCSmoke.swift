@@ -69,6 +69,7 @@ import Foundation
     }
     static func main() throws {
         try SpecPipelineChecks.run()
+        try SpecAudioChecks.run()
         var reader = try BitReader(Data([0xa5, 0x5a]), start: 3, length: 10)
         check(try reader.read(5) == 5)
         check(try reader.read(5) == 11)

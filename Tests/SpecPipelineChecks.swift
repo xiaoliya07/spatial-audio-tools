@@ -65,6 +65,7 @@ enum SpecPipelineChecks {
         close(Double(config.listenerBalance!) / 16, 1)
         precondition(decoded.disabledObjects == [true])
         reject { try decoded.validateADMConversion(sample: 1536) }
+        reject { try decoded.validateObjectMonitor(sample: 1536) }
         let reused = try state.decode(OAMDStructure(payload(object: object)), frameSample: 3072).trim
         precondition(reused == decoded) // absent trim element retains the last state
 
@@ -72,27 +73,54 @@ enum SpecPipelineChecks {
         let off = try state.decode(OAMDStructure(payload(object: object, trimData: disabled)), frameSample: 4608).trim!
         precondition(off.mode == 1 && off.configurations.isEmpty && off.disabledObjects == [false])
         reject { try off.validateADMConversion(sample: 4608) } // not accidentally treated as default
+        try off.validateObjectMonitor(sample: 4608) // disabled renderer trim is not object mute
+
+        var mixedDisabled = global(2)
+        mixedDisabled.put(0, 1); mixedDisabled.put(1, 1) // configuration 0: disabled
+        mixedDisabled.put(0, 1); mixedDisabled.put(1, 1) // configuration 1: disabled
+        for _ in 2..<9 { mixedDisabled.put(1, 1) }
+        mixedDisabled.put(0, 1)
+        let disabledConfigurations = try state.decode(
+            OAMDStructure(payload(object: object, trimData: mixedDisabled)), frameSample: 6144).trim!
+        precondition(disabledConfigurations.configurations[0].disabled && disabledConfigurations.configurations[1].disabled)
+        try disabledConfigurations.validateObjectMonitor(sample: 6144)
+        reject { try disabledConfigurations.validateADMConversion(sample: 6144) }
+        var individual = OAMDTrim(); individual.disabledObjects = [true]
+        try individual.validateObjectMonitor(sample: 0)
+        reject { try individual.validateADMConversion(sample: 0) }
+
         var reset = global(0); reset.put(0, 1)
-        let normal = try state.decode(OAMDStructure(payload(object: object, trimData: reset)), frameSample: 6144).trim!
-        try normal.validateADMConversion(sample: 6144)
+        let normal = try state.decode(OAMDStructure(payload(object: object, trimData: reset)), frameSample: 7680).trim!
+        try normal.validateADMConversion(sample: 7680)
 
         var emptyCustom = global(2)
         emptyCustom.put(0, 1); emptyCustom.put(0, 1); emptyCustom.put(0, 5)
         for _ in 1..<9 { emptyCustom.put(1, 1) }; emptyCustom.put(0, 1)
-        let empty = try state.decode(OAMDStructure(payload(object: object, trimData: emptyCustom)), frameSample: 7680).trim!
+        let empty = try state.decode(OAMDStructure(payload(object: object, trimData: emptyCustom)), frameSample: 9216).trim!
         precondition(empty.configurations[0].mode == 2)
-        reject { try empty.validateADMConversion(sample: 7680) } // no invented default flag
+        reject { try empty.validateADMConversion(sample: 9216) } // no invented default flag
+        reject { try empty.validateObjectMonitor(sample: 9216) }
         for (mask, code) in [(8, 3), (4, 0)] {
             var invalid = global(2); invalid.put(0, 1); invalid.put(0, 1); invalid.put(mask, 5); invalid.put(code, 4)
             for _ in 1..<9 { invalid.put(1, 1) }; invalid.put(0, 1)
-            reject { _ = try state.decode(OAMDStructure(payload(object: object, trimData: invalid)), frameSample: 9216) }
+            reject { _ = try state.decode(OAMDStructure(payload(object: object, trimData: invalid)), frameSample: 10752) }
         }
         // Reserved-code failures must leave the complete trim state unchanged.
-        let retained = try state.decode(OAMDStructure(payload(object: object)), frameSample: 9216).trim
+        let retained = try state.decode(OAMDStructure(payload(object: object)), frameSample: 10752).trim
         precondition(retained == empty)
         var warped = global(0, warp: 1); warped.put(0, 1)
-        let warp = try state.decode(OAMDStructure(payload(object: object, trimData: warped)), frameSample: 10752).trim!
-        reject { try warp.validateADMConversion(sample: 10752) }
+        let warp = try state.decode(OAMDStructure(payload(object: object, trimData: warped)), frameSample: 12288).trim!
+        reject { try warp.validateADMConversion(sample: 12288) }
+        reject { try warp.validateObjectMonitor(sample: 12288) }
+        for code in [2, 3] {
+            let invalid = global(0, warp: code)
+            do {
+                _ = try state.decode(OAMDStructure(payload(object: object, trimData: invalid)), frameSample: 13824)
+                fatalError("Reserved warp was accepted")
+            } catch let error as SpecError {
+                precondition(error.description.contains("code \(code) at sample 13824"))
+            }
+        }
         print("PASS OAMD trim defaults/overrides/reuse/reset, dB tables, signed balance, reserved codes and explicit ADM limits")
     }
 

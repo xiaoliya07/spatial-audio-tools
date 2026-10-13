@@ -88,6 +88,7 @@ final class SpecMonitorStream {
             let stream = try SpecMonitorStream(url: directory.appendingPathComponent(name + ".admstream"), sampleLimit: limit)
             let destination = directory.appendingPathComponent(name + ".wav")
             let report = try SpecADMReconstruction.write(input: source, destination: destination, title: title, research: research,
+                purpose: .objectMonitor,
                 onDocument: { try stream.commit($0) }, onPCM24: { try stream.append($0) }, progress: { done, _ in
                     FileHandle.standardError.write(Data("metadata_seconds=\(Double(done * 1536) / Double(source.sampleRate))\n".utf8))
                 })

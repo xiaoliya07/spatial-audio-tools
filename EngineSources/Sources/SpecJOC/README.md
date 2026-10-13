@@ -101,6 +101,13 @@ independently validated EASY BWF. Its default reference is
   `positions` retains all changed trim states with sample timestamps, even when
   ADM conversion cannot represent them. `inspect` shows the first 20 states,
   their decoded configuration descriptions and conversion admission reasons.
+- The app's object-monitor transport admits default/disabled trim modes as
+  **untrimmed object essence**. It keeps all timestamped trim changes in
+  `*.wav.trim.json` beside the temporary transport and displays a notice when
+  disabled trim is present. Disabled trim does not mute object PCM. Custom trim
+  and warp still fail; strict `reconstruct` export remains unchanged. The
+  temporary ADM transport does not encode renderer trim and is not a lossless
+  substitute for a strict export.
 - Sample-addressed ramps interpolate from the preceding ramp's evaluated value,
   including when ramps overlap. Random lookup uses binary search.
 - Local ADM graph with room Cartesian positions, size, channel lock, zone
@@ -126,6 +133,10 @@ Synthetic tests cover complete nonzero E-AC-3 input, CRC corruption, mantissa
 packing, inverse FFT versus its defining DFT, QMF impulse identity/latency, LFE
 alignment, OAMD differential/default/reuse/precision and interrupted ramps,
 RIFF/RF64 PCM bytes, XML/CHNA references and incomplete-write cleanup.
+Additional tests compare long/short IMDCT and mixed block overlap with direct
+equations. QMF identity on eight tones from 100 Hz to 23 kHz has maximum gain
+error below 0.002 dB and reconstruction residual below −74 dB. These narrow
+transform checks do not validate the complete JOC output's perceived quality.
 
 These tests are not an external Dolby golden-vector comparison and do not
 establish Dolby Atmos ADM profile compliance or recovery of the original master.
