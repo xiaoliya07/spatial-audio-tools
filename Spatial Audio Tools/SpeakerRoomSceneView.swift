@@ -246,7 +246,11 @@ final class SpeakerRoomSceneCanvas: SCNView {
     private var roomFrameEdges: [SCNNode] = []
     private var rendererScreen: SCNNode?
     private var headMaterial: SCNMaterial?
-    private var rendererIlluminationTextures: [ObjectIdentifier: NSImage] = [:]
+    private struct RoomIllumination {
+        let light: NSImage
+        let dark: NSImage
+    }
+    private var rendererIlluminationTextures: [ObjectIdentifier: RoomIllumination] = [:]
     private var numberKeys: [String: String] = [:]
     /// Dolby Atmos Renderer room proportions are X:Y:Z = 3:4:2.
     private static let rendererRoomWidth = 3.0
@@ -358,11 +362,11 @@ final class SpeakerRoomSceneCanvas: SCNView {
                     material.transparency = 1
                     material.lightingModel = .constant
                 case .floor:
-                    material.diffuse.contents = rendererIlluminationTextures[ObjectIdentifier(material)]
+                    material.diffuse.contents = rendererIlluminationTextures[ObjectIdentifier(material)].map { light ? $0.light : $0.dark }
                     material.transparency = 1
                     material.lightingModel = .constant
                 case .surface, .ceilingExterior:
-                    material.diffuse.contents = rendererIlluminationTextures[ObjectIdentifier(material)]
+                    material.diffuse.contents = rendererIlluminationTextures[ObjectIdentifier(material)].map { light ? $0.light : $0.dark }
                     material.transparency = role == .ceilingExterior ? 0.16 : 1
                     material.lightingModel = .constant
                 }
@@ -756,12 +760,15 @@ final class SpeakerRoomSceneCanvas: SCNView {
     /// without per-frame lighting/shadow passes or changes to object materials.
     private func cacheRendererIllumination(for node: SCNNode, width: Double, height: Double,
                                            inwardNormal: SIMD3<Float>) {
+        func makeBitmap() -> NSBitmapImageRep? {
+            NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 128, pixelsHigh: 128,
+                             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                             isPlanar: false, colorSpaceName: .deviceRGB,
+                             bytesPerRow: 0, bitsPerPixel: 0)
+        }
         guard let material = node.geometry?.firstMaterial,
-              let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 128, pixelsHigh: 128,
-                                            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
-                                            isPlanar: false, colorSpaceName: .deviceRGB,
-                                            bytesPerRow: 0, bitsPerPixel: 0),
-              let bytes = bitmap.bitmapData else { return }
+              let bitmap = makeBitmap(), let lightBitmap = makeBitmap(),
+              let bytes = bitmap.bitmapData, let lightBytes = lightBitmap.bitmapData else { return }
         for row in 0..<128 {
             for column in 0..<128 {
                 let local = SIMD4<Float>((Float(column) / 127 - 0.5) * Float(width),
@@ -783,11 +790,20 @@ final class SpeakerRoomSceneCanvas: SCNView {
                 bytes[offset + 1] = UInt8(brightness * 255)
                 bytes[offset + 2] = UInt8(min(1, brightness * 1.025) * 255)
                 bytes[offset + 3] = 255
+                // Retain the same emitter and falloff, with a pale grey base in light mode.
+                let lightBrightness = min(0.94, 0.73 + illumination / 9 * 0.26)
+                let lightOffset = row * lightBitmap.bytesPerRow + column * 4
+                lightBytes[lightOffset] = UInt8(lightBrightness * 255)
+                lightBytes[lightOffset + 1] = UInt8(lightBrightness * 255)
+                lightBytes[lightOffset + 2] = UInt8(min(1, lightBrightness * 1.015) * 255)
+                lightBytes[lightOffset + 3] = 255
             }
         }
         let image = NSImage(size: NSSize(width: 128, height: 128))
         image.addRepresentation(bitmap)
-        rendererIlluminationTextures[ObjectIdentifier(material)] = image
+        let lightImage = NSImage(size: NSSize(width: 128, height: 128))
+        lightImage.addRepresentation(lightBitmap)
+        rendererIlluminationTextures[ObjectIdentifier(material)] = RoomIllumination(light: lightImage, dark: image)
     }
 
     private func updateRoomEdgeVisibility() {
