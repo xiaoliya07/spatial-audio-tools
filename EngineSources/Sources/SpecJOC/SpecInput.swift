@@ -46,6 +46,11 @@ struct SpecEAC3Input {
     }
 }
 
+struct OAMDTrimUpdate: Encodable {
+    let sample: Int64
+    let trim: OAMDTrim
+}
+
 struct SpecOAMDRecording: Encodable {
     let implementation = "Independent Swift public-spec implementation"
     let carrier = "E-AC-3 audio-block skip fields, CRC verified"
@@ -53,6 +58,7 @@ struct SpecOAMDRecording: Encodable {
     let sampleCount: Int64
     let identities: [OAMDIdentity]
     let updates: [[OAMDUpdate]]
+    let trimUpdates: [OAMDTrimUpdate]
     let payloadRestrictionIssues: [String]
     let emdfAuthenticationVerified = false
 }
@@ -61,6 +67,7 @@ enum SpecOAMDExtraction {
     static func extract(_ input: SpecEAC3Input) throws -> SpecOAMDRecording {
         var pcmDecoder = EAC3PCMDecoder(), metadataDecoder = OAMDStateDecoder()
         var sample: Int64 = 0, identities: [OAMDIdentity] = [], updates: [[OAMDUpdate]] = [], issues: Set<String> = []
+        var trimUpdates: [OAMDTrimUpdate] = []
         for index in input.frames.indices {
             let raw = input.frame(index), header = try EAC3Frame(raw), pcm = try pcmDecoder.decode(raw)
             guard header.samples == 1536 else { throw SpecError.unsupported("JOC/OAMD requires six-block frames") }
@@ -70,13 +77,16 @@ enum SpecOAMDExtraction {
             let frame = try metadataDecoder.decode(OAMDStructure(pair.oamd.data), frameSample: sample)
             if identities.isEmpty { identities = frame.identities; updates = identities.map { _ in [] } }
             guard identities == frame.identities else { throw SpecError.unsupported("changing OAMD topology") }
-            // Non-default trims must never be silently dropped by the ADM path.
-            if let trim = frame.trim, trim.warp != 0 || !trim.configurations.isEmpty { throw SpecError.unsupported("non-default OAMD trim conversion") }
+            // Extraction retains renderer metadata even when ADM conversion cannot
+            // represent it. Admission belongs to the conversion stage, not parsing.
+            if let trim = frame.trim, trimUpdates.last?.trim != trim {
+                trimUpdates.append(OAMDTrimUpdate(sample: sample, trim: trim))
+            }
             for track in updates.indices { updates[track] += frame.updates[track] }
             sample += Int64(header.samples)
         }
         guard sample == input.sampleCount else { throw SpecError.invalid("OAMD/audio sample count mismatch") }
         for track in updates { _ = try OAMDTimeline(updates: track) }
-        return SpecOAMDRecording(sampleRate: input.sampleRate, sampleCount: sample, identities: identities, updates: updates, payloadRestrictionIssues: issues.sorted())
+        return SpecOAMDRecording(sampleRate: input.sampleRate, sampleCount: sample, identities: identities, updates: updates, trimUpdates: trimUpdates, payloadRestrictionIssues: issues.sorted())
     }
 }

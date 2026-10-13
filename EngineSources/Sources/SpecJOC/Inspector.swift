@@ -35,6 +35,7 @@ struct SpecInspector {
         var dynamicCounts: Set<Int> = [], bedSets: Set<String> = [], oamdElementIDs: Set<Int> = []
         var stateDecoder = OAMDStateDecoder(), positionFrames = 0, positionUpdates = 0
         var positionFailures: [[String: Any]] = [], positionSample: Int64 = 0
+        var lastTrim: OAMDTrim?, trimChanges = 0, trimStates: [[String: Any]] = []
         var pcmDecoder = EAC3PCMDecoder(), pcmFrames = 0, pcmSamples = 0, anchoredFrames = 0
         var pcmFailures: [[String: Any]] = [], pcmPeaks: [String: Double] = [:]
         for (index, sample) in ranges.enumerated() {
@@ -70,6 +71,17 @@ struct SpecInspector {
                             do {
                                 let state = try stateDecoder.decode(structure, frameSample: positionSample)
                                 positionFrames += 1; positionUpdates += state.updates.reduce(0) { $0 + $1.count }
+                                if let trim = state.trim, trim != lastTrim {
+                                    trimChanges += 1; lastTrim = trim
+                                    if trimStates.count < 20 {
+                                        var entry: [String: Any] = ["sample": positionSample,
+                                            "state": try JSONSerialization.jsonObject(with: JSONEncoder().encode(trim)),
+                                            "configuration_descriptions": trim.configurations.map(\.description)]
+                                        do { try trim.validateADMConversion(sample: positionSample); entry["adm_mapping_admitted"] = true }
+                                        catch { entry["adm_mapping_admitted"] = false; entry["reason"] = String(describing: error) }
+                                        trimStates.append(entry)
+                                    }
+                                }
                             } catch {
                                 if positionFailures.count < 20 { positionFailures.append(["frame": frames - 1, "reason": String(describing: error)]) }
                             }
@@ -122,6 +134,7 @@ struct SpecInspector {
             "oamd_element_ids": oamdElementIDs.sorted(),
             "oamd_property_frames_decoded": positionFrames, "oamd_property_updates": positionUpdates,
             "oamd_property_failures": positionFailures,
+            "oamd_trim_state_changes": trimChanges, "oamd_first_20_trim_states": trimStates,
             "eac3_pcm_frames_decoded": pcmFrames, "eac3_pcm_samples_decoded": pcmSamples,
             "eac3_pcm_failures": pcmFailures, "eac3_pcm_peak_amplitudes": pcmPeaks,
             "eac3_pcm_decoded": pcmFrames == frames && frames > 0,

@@ -95,6 +95,7 @@ enum SpecADMReconstruction {
         guard recording.payloadRestrictionIssues.isEmpty || (research && recording.payloadRestrictionIssues.allSatisfy({ allowedIssues.contains($0) })) else {
             throw SpecError.unsupported("EMDF configuration does not meet TS 103 420 Table 56: \(recording.payloadRestrictionIssues.joined(separator: "; ")). Research mode is explicit; production export is refused.")
         }
+        for update in recording.trimUpdates { try update.trim.validateADMConversion(sample: update.sample) }
         let document = SpecADMDocument(sampleRate: recording.sampleRate, sampleCount: recording.sampleCount, title: title,
                                       tracks: zip(recording.identities, recording.updates).map { SpecADMTrack(identity: $0.0, updates: $0.1) })
         let writer = try SpecADMBWFWriter(destination: destination, document: document, onPCM24: onPCM24)
@@ -128,8 +129,9 @@ enum SpecADMReconstruction {
                 "frame_crc_verified": true, "carrier_anchored_to_audio_blocks": true,
                 "qmf_delay_removed_samples": JOCPCMDecoder.delaySamples,
                 "raw_track_peak_amplitudes": peaks, "payload_restriction_issues": recording.payloadRestrictionIssues,
+                "oamd_trim_state_changes": recording.trimUpdates.count,
                 "research_mode": research, "emdf_authentication_verified": false,
-                "dolby_certified": false, "original_master_recovered": false,
+                "dolby_certified": false, "dolby_adm_profile_compliant": false, "original_master_recovered": false,
                 "existing_decoders_used": [], "installed_apps_used": []]
     }
 }

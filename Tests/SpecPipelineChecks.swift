@@ -17,11 +17,11 @@ enum SpecPipelineChecks {
         if value < 16 { bits.put(value, 4); bits.put(0, 1) }
         else { precondition(value < 272); bits.put((value - 16) >> 4, 4); bits.put(1, 1); bits.put((value - 16) & 15, 4); bits.put(0, 1) }
     }
-    static func payload(objects: Int = 1, object: Bits, extensionData: Bits? = nil) -> Data {
+    static func payload(objects: Int = 1, object: Bits, extensionData: Bits? = nil, trimData: Bits? = nil) -> Data {
         var bits = Bits()
         bits.put(0, 2); bits.put(objects - 1, 5); bits.put(1, 1); bits.put(0, 1)
-        bits.put(0, 1); bits.put(extensionData == nil ? 1 : 2, 4)
-        for (id, content) in [(1, Optional(object)), (5, extensionData)] {
+        bits.put(0, 1); bits.put(1 + (extensionData == nil ? 0 : 1) + (trimData == nil ? 0 : 1), 4)
+        for (id, content) in [(1, Optional(object)), (2, trimData), (5, extensionData)] {
             guard var body = content else { continue }
             // The element's discard bit is included in its declared byte size.
             body.values.insert(0, at: 0)
@@ -33,6 +33,67 @@ enum SpecPipelineChecks {
         bits.put(0, 2); bits.put(blocks - 1, 3)
         for block in 0..<blocks { bits.put(block * 16, 6); bits.put(block == 0 ? 0 : 1, 2) }
         bits.put(1, 1) // no reserved field
+    }
+
+    static func trimChecks() throws {
+        var object = Bits(); timing(&object); fullProperties(&object, x: 31)
+        func global(_ mode: Int, warp: Int = 0) -> Bits {
+            var bits = Bits(); bits.put(warp, 2); bits.put(0, 2); bits.put(mode, 2); return bits
+        }
+        var defaults = global(2)
+        for _ in 0..<9 { defaults.put(1, 1) } // b_default_trim overrides global custom
+        defaults.put(0, 1)
+        var state = OAMDStateDecoder()
+        let allDefault = try state.decode(OAMDStructure(payload(object: object, trimData: defaults)), frameSample: 0).trim!
+        precondition(allDefault.configurations.count == 9 && allDefault.configurations.allSatisfy { $0.defaultTrim })
+        try allDefault.validateADMConversion(sample: 0) // formerly falsely rejected
+
+        var custom = global(2)
+        custom.put(0, 1); custom.put(0, 1); custom.put(31, 5)
+        custom.put(0, 4); custom.put(8, 4); custom.put(15, 4)
+        custom.put(0, 1); custom.put(0, 4) // front, 1/16
+        custom.put(1, 1); custom.put(15, 4) // back, 16/16
+        for _ in 1..<9 { custom.put(1, 1) }
+        custom.put(1, 1); custom.put(1, 1) // per-object override
+        let decoded = try state.decode(OAMDStructure(payload(object: object, trimData: custom)), frameSample: 1536).trim!
+        let config = decoded.configurations[0]
+        precondition(config.mode == 2 && config.centre == 0 && config.surround == 8 && config.height == 15)
+        close(OAMDTrim.Configuration.decibels[config.centre!], 6)
+        close(OAMDTrim.Configuration.decibels[config.surround!], -6)
+        close(OAMDTrim.Configuration.decibels[config.height!], -36)
+        close(Double(config.topBottomBalance!) / 16, -0.0625)
+        close(Double(config.listenerBalance!) / 16, 1)
+        precondition(decoded.disabledObjects == [true])
+        reject { try decoded.validateADMConversion(sample: 1536) }
+        let reused = try state.decode(OAMDStructure(payload(object: object)), frameSample: 3072).trim
+        precondition(reused == decoded) // absent trim element retains the last state
+
+        var disabled = global(1); disabled.put(0, 1)
+        let off = try state.decode(OAMDStructure(payload(object: object, trimData: disabled)), frameSample: 4608).trim!
+        precondition(off.mode == 1 && off.configurations.isEmpty && off.disabledObjects == [false])
+        reject { try off.validateADMConversion(sample: 4608) } // not accidentally treated as default
+        var reset = global(0); reset.put(0, 1)
+        let normal = try state.decode(OAMDStructure(payload(object: object, trimData: reset)), frameSample: 6144).trim!
+        try normal.validateADMConversion(sample: 6144)
+
+        var emptyCustom = global(2)
+        emptyCustom.put(0, 1); emptyCustom.put(0, 1); emptyCustom.put(0, 5)
+        for _ in 1..<9 { emptyCustom.put(1, 1) }; emptyCustom.put(0, 1)
+        let empty = try state.decode(OAMDStructure(payload(object: object, trimData: emptyCustom)), frameSample: 7680).trim!
+        precondition(empty.configurations[0].mode == 2)
+        reject { try empty.validateADMConversion(sample: 7680) } // no invented default flag
+        for (mask, code) in [(8, 3), (4, 0)] {
+            var invalid = global(2); invalid.put(0, 1); invalid.put(0, 1); invalid.put(mask, 5); invalid.put(code, 4)
+            for _ in 1..<9 { invalid.put(1, 1) }; invalid.put(0, 1)
+            reject { _ = try state.decode(OAMDStructure(payload(object: object, trimData: invalid)), frameSample: 9216) }
+        }
+        // Reserved-code failures must leave the complete trim state unchanged.
+        let retained = try state.decode(OAMDStructure(payload(object: object)), frameSample: 9216).trim
+        precondition(retained == empty)
+        var warped = global(0, warp: 1); warped.put(0, 1)
+        let warp = try state.decode(OAMDStructure(payload(object: object, trimData: warped)), frameSample: 10752).trim!
+        reject { try warp.validateADMConversion(sample: 10752) }
+        print("PASS OAMD trim defaults/overrides/reuse/reset, dB tables, signed balance, reserved codes and explicit ADM limits")
     }
 
     /// A complete mono E-AC-3 frame, independently constructed from the syntax.
@@ -69,6 +130,7 @@ enum SpecPipelineChecks {
     }
 
     static func run() throws {
+        try trimChecks()
         var body = Bits(); timing(&body, blocks: 3)
         fullProperties(&body, x: 10)
         // Second block: full basic reuse; mixed render update of position only.

@@ -94,6 +94,13 @@ independently validated EASY BWF. Its default reference is
 - OAMD identity ordering (bed, ISF, dynamic), sample timestamps, full/differential/
   reused/default/mixed properties, copied gains, precision/divergence and trim
   fields. Parsing is transactional; seeking requires reset and preroll.
+- Trim configuration default/custom/disabled modes remain distinct. The global
+  custom mode is admitted for ADM only when all configurations override it to
+  default, without warp or per-object disabling. Reserved surround/height codes
+  fail explicitly. Signed balance numerators decode to values divided by 16.
+  `positions` retains all changed trim states with sample timestamps, even when
+  ADM conversion cannot represent them. `inspect` shows the first 20 states,
+  their decoded configuration descriptions and conversion admission reasons.
 - Sample-addressed ramps interpolate from the preceding ramp's evaluated value,
   including when ramps overlap. Random lookup uses binary search.
 - Local ADM graph with room Cartesian positions, size, channel lock, zone
@@ -133,8 +140,10 @@ establish Dolby Atmos ADM profile compliance or recovery of the original master.
   only for inactive OAMD entities. Splices beyond the coefficient reset need further
   filter-history validation. No invented Hilbert phase correction is applied.
 - ADM writing rejects ISF, screen coordinates, non-unit/infinite distance,
-  nonzero divergence, non-default trims and time-varying active pack importance.
-  Those properties are retained in the parser, not silently lost in export.
+  nonzero divergence, effective non-default trims and time-varying active pack
+  importance. These properties remain in metadata extraction, not silently lost
+  in export. Trim diagnostics identify the sample, configuration, dB/balance
+  values and overrides; missing-codecdata compatibility never bypasses them.
 - EMDF implementation-dependent authentication is unverified. Configuration
   discrepancies stay explicit; `inspect` never equates parsing with conformity.
 - External conformance vectors and full Dolby ADM-profile checks remain
@@ -159,6 +168,10 @@ establish Dolby Atmos ADM profile compliance or recovery of the original master.
 - [ETSI TS 103 420 V1.2.1](https://www.etsi.org/deliver/etsi_ts/103400_103499/103420/01.02.01_60/ts_103420v010201p.pdf):
   clauses 5–8, Annex B ADM conversion and Annex C BMFF.
 - ITU-R BS.2076 ADM graph and BWF `axml`/`chna` representation.
+- [Dolby Atmos Master ADM Profile v1.1](https://professionalsupport.dolby.com/s/article/Dolby-Atmos-ADM-Profile-specification?language=en_US):
+  independently audited; the current writer does **not** conform to this profile.
+  See [the source audit](../../../Docs/DOLBY-SPEC-AUDIT.md) for exact differences
+  and the limits of public trim conversion guidance.
 
 PDF/ZIP documents are fetched and read in memory, not retained. Only published
 numerical tables are generated into Swift by `script/generate_spec_joc_tables.py`

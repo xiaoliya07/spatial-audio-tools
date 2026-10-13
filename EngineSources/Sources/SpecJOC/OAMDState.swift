@@ -57,14 +57,50 @@ struct OAMDFrameState {
 
 struct OAMDTrim: Codable, Equatable {
     struct Configuration: Codable, Equatable {
+        var defaultTrim = true
         var disabled = false
         var centre: Int?, surround: Int?, height: Int?
+        // Signed numerators; the decoded balance is numerator / 16 (5.6.5.10/12).
         var topBottomBalance: Int?, listenerBalance: Int?
+
+        var mode: Int { defaultTrim ? 0 : disabled ? 1 : 2 }
+        static let decibels: [Double] = [6,3,1.5,0.75,-0.75,-1.5,-3,-4.5,-6,-7.5,-9,-10.5,-12,-13.5,-16,-36]
+        var description: String {
+            if mode == 0 { return "default" }
+            if mode == 1 { return "disabled" }
+            var fields: [String] = []
+            for (name, code) in [("centre", centre), ("surround", surround), ("height", height)] {
+                if let code { fields.append("\(name)=\(Self.decibels[code]) dB") }
+            }
+            for (name, value) in [("top/bottom balance", topBottomBalance), ("listener balance", listenerBalance)] {
+                if let value { fields.append("\(name)=\(Double(value) / 16)") }
+            }
+            return "custom" + (fields.isEmpty ? " (no transmitted values)" : " (\(fields.joined(separator: ", ")))")
+        }
     }
     var warp = 0
     var mode = 0
     var configurations: [Configuration] = []
     var disabledObjects: [Bool] = []
+
+    /// Annex B does not define an ADM mapping for layout-dependent custom trims.
+    /// A custom global mode with every configuration overriding it to default
+    /// is still default trim; the mere presence of nine entries is not a failure.
+    func validateADMConversion(sample: Int64) throws {
+        var reasons: [String] = []
+        if warp != 0 { reasons.append("warp_mode=\(warp) (OAMD Y position must be multiplied by 2 before rendering)") }
+        if mode == 1 { reasons.append("global trim disabled") }
+        if mode == 2 {
+            for (index, config) in configurations.enumerated() where config.mode != 0 {
+                reasons.append("configuration[\(index)]=\(config.description)")
+            }
+        }
+        let disabled = disabledObjects.indices.filter { disabledObjects[$0] }.map { String($0 + 1) }
+        if !disabled.isEmpty { reasons.append("trim disabled for OAMD entities \(disabled.joined(separator: ","))") }
+        guard reasons.isEmpty else {
+            throw SpecError.unsupported("OAMD trim at sample \(sample): \(reasons.joined(separator: "; ")). TS 103 420 Annex B does not specify an equivalent ADM mapping; these renderer controls cannot be replaced with object gain. Object PCM reconstruction is a separate stage.")
+        }
+    }
 }
 
 /// Stateful bounded parser. A rejected frame leaves all previous state intact.
@@ -167,7 +203,7 @@ struct OAMDStateDecoder {
         try Self.padding(&r)
         let trims = structure.elements.filter { $0.id == 2 }
         guard trims.count <= 1 else { throw SpecError.unsupported("multiple trim elements") }
-        if let element = trims.first { previousTrim = try Self.trim(element.body, objects: structure.objectCount, previous: previousTrim) }
+        if let element = trims.first { previousTrim = try Self.trim(element.body, objects: structure.objectCount) }
         let extensions = structure.elements.filter { $0.id == 5 }
         guard extensions.count <= 1 else { throw SpecError.unsupported("multiple extended object elements") }
         if let element = extensions.first { try Self.extended(element.body, coded: &coded, previous: previous, identities: identities) }
@@ -281,24 +317,32 @@ struct OAMDStateDecoder {
         0.968195,0.974729,0.979923,0.984050,0.987330,0.989935,0.992874,0.994955,0.996817,0.998210,0.998993,1
     ]
 
-    private static func trim(_ body: BitReader, objects: Int, previous: OAMDTrim?) throws -> OAMDTrim {
+    private static func trim(_ body: BitReader, objects: Int) throws -> OAMDTrim {
         var r = body, trim = OAMDTrim()
         trim.warp = try r.read(2)
         guard trim.warp < 2 else { throw SpecError.unsupported("reserved trim warp") }
         try r.skip(2)
         trim.mode = try r.read(2)
         guard trim.mode < 3 else { throw SpecError.unsupported("reserved global trim mode") }
-        if trim.mode == 1 { trim.configurations = previous?.configurations ?? [] }
         if trim.mode == 2 {
             for _ in 0..<9 {
                 var config = OAMDTrim.Configuration()
                 if try !r.flag() {
+                    config.defaultTrim = false
                     config.disabled = try r.flag()
                     if !config.disabled {
                         let mask = try r.read(5)
                         if mask & 16 != 0 { config.centre = try r.read(4) }
-                        if mask & 8 != 0 { config.surround = try r.read(4) }
-                        if mask & 4 != 0 { config.height = try r.read(4) }
+                        if mask & 8 != 0 {
+                            let code = try r.read(4)
+                            guard code >= 4 else { throw SpecError.unsupported("reserved trim_surround code \(code)") }
+                            config.surround = code
+                        }
+                        if mask & 4 != 0 {
+                            let code = try r.read(4)
+                            guard code >= 4 else { throw SpecError.unsupported("reserved trim_height code \(code)") }
+                            config.height = code
+                        }
                         if mask & 2 != 0 { let sign = try r.flag() ? 1 : -1; config.topBottomBalance = try (r.read(4) + 1) * sign }
                         if mask & 1 != 0 { let sign = try r.flag() ? 1 : -1; config.listenerBalance = try (r.read(4) + 1) * sign }
                     }
