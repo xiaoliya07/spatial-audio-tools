@@ -339,7 +339,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
                 let light = displayedColorScheme == .light
                 switch role {
                 case .edge:
-                    material.diffuse.contents = NSColor(calibratedWhite: light ? 0.34 : 0.10, alpha: 1)
+                    material.diffuse.contents = NSColor(calibratedWhite: light ? 0.27 : 0.065, alpha: 1)
                     material.transparency = 1
                     material.lightingModel = .constant
                 case .floor:
@@ -708,8 +708,10 @@ final class SpeakerRoomSceneCanvas: SCNView {
         let screenMaterial = SCNMaterial()
         screenMaterial.lightingModel = .constant
         screenMaterial.cullMode = .front
-        screenMaterial.diffuse.contents = NSColor.white
-        screenMaterial.emission.contents = NSColor(calibratedWhite: 0.1, alpha: 1)
+        screenMaterial.diffuse.contents = NSColor(srgbRed: 0x8D / 255, green: 0x8E / 255,
+                                                  blue: 0x91 / 255, alpha: 1)
+        screenMaterial.emission.contents = NSColor.black
+        screenMaterial.transparency = 1
         // The room transform scales X by 3/4 and height by 2/2.5. These local
         // Match the red reference rectangle's 1.475 × 0.873 room-space bounds.
         let screen = plane(width: 1.47462 / 0.75, height: 0.87293 / 0.8, material: screenMaterial)
@@ -717,6 +719,16 @@ final class SpeakerRoomSceneCanvas: SCNView {
         screen.renderingOrder = 12
         screen.categoryBitMask = 8
         screenGroup.addChildNode(screen)
+        // Render the exterior independently: 40% transparent when viewed from
+        // the front, while the room-facing side keeps the specified gray.
+        let exteriorMaterial = screenMaterial.copy() as! SCNMaterial
+        exteriorMaterial.cullMode = .back
+        exteriorMaterial.transparency = 0.6
+        let exterior = plane(width: 1.47462 / 0.75, height: 0.87293 / 0.8, material: exteriorMaterial)
+        exterior.name = "rendererScreenExterior"
+        exterior.renderingOrder = 12
+        exterior.categoryBitMask = 8
+        screenGroup.addChildNode(exterior)
         rendererScreen = screenGroup
         screenGroup.isHidden = true
     }
@@ -775,7 +787,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         let span = max(0.001, maximumDepth - minimumDepth)
         for (edge, depth) in zip(roomFrameEdges, depths) {
             let normalizedDepth = min(1, max(0, (depth - minimumDepth) / span))
-            edge.opacity = CGFloat(0.035 + pow(1 - normalizedDepth, 1.5) * 0.965)
+            edge.opacity = CGFloat(0.025 + pow(1 - normalizedDepth, 1.5) * 0.975)
         }
     }
 

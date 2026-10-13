@@ -387,11 +387,21 @@ import simd
         let screenGroup = frontWall.childNode(withName: "rendererScreenGroup", recursively: false)!
         try require(screen.convertPosition(SCNVector3(0, 0, 0), to: root).z > frontWall.position.z &&
                     screenGroup.isHidden == false,
-                    "The emissive screen must face into the room on the front wall; illumination is room-only")
+                    "The screen must remain visible from inside the room; illumination is room-only")
+        let screenMaterial = screen.geometry!.firstMaterial!
+        let screenColor = (screenMaterial.diffuse.contents as! NSColor).usingColorSpace(.sRGB)!
+        let screenExterior = screenGroup.childNode(withName: "rendererScreenExterior", recursively: false)!
+        let exteriorMaterial = screenExterior.geometry!.firstMaterial!
+        try require(screenMaterial.cullMode == .front && screenMaterial.transparency == 1 &&
+                    exteriorMaterial.cullMode == .back && abs(exteriorMaterial.transparency - 0.6) < 0.0001 &&
+                    abs(screenColor.redComponent - 0x8D / 255.0) < 0.0001 &&
+                    abs(screenColor.greenComponent - 0x8E / 255.0) < 0.0001 &&
+                    abs(screenColor.blueComponent - 0x91 / 255.0) < 0.0001,
+                    "The screen must use #8D8E91 inside and 40% transparency on the exterior")
         let screenCenter = screen.convertPosition(SCNVector3(0, 0, 0), to: root)
         try require(abs(screenCenter.x + 0.0122) < 0.0001 && abs(screenCenter.y - 1.00987) < 0.0001 &&
                     frontWall.childNode(withName: "rendererScreenBezel", recursively: true) == nil,
-                    "The borderless white screen must match the red reference placement")
+                    "The borderless gray screen must match the red reference placement")
         try checkRoomMeasurements(scene, screen: screen)
         let roomLit = scene.snapshot()
         let rendered = NSBitmapImageRep(data: roomLit.tiffRepresentation!)!
@@ -404,14 +414,32 @@ import simd
         }
         try require(luminance(at: SCNVector3(-0.0122, 0, -1.3)) > luminance(at: SCNVector3(-0.0122, 0, 1.3)) + 0.04,
                     "Actual floor pixels must be brighter near the front screen than the room rear")
-        try require(frameEdges.map(\.opacity).min()! < 0.05 && frameEdges.map(\.opacity).max()! > 0.95,
-                    "Camera-facing frame edges must fade while the interior retains its original color")
+        try require(frameEdges.map(\.opacity).min()! >= 0.024 && frameEdges.map(\.opacity).min()! < 0.03 &&
+                    frameEdges.map(\.opacity).max()! > 0.95 &&
+                    ((frameEdges.first!.geometry as! SCNCylinder).firstMaterial!.diffuse.contents as! NSColor).whiteComponent < 0.07,
+                    "Renderer interior lines must darken and exterior lines must become slightly more transparent")
+        scene.yaw = SpeakerMonitorViewpoint.frontYaw
+        scene.pitch = 0
+        scene.updateCamera()
+        let frontSnapshot = NSBitmapImageRep(data: scene.snapshot().tiffRepresentation!)!
+        let screenPoint = scene.projectPoint(screen.convertPosition(SCNVector3(0, 0, 0), to: root))
+        let screenX = Int(screenPoint.x / scene.bounds.width * CGFloat(frontSnapshot.pixelsWide))
+        let screenY = frontSnapshot.pixelsHigh - 1 - Int(screenPoint.y / scene.bounds.height * CGFloat(frontSnapshot.pixelsHigh))
+        let frontPixel = frontSnapshot.colorAt(x: screenX, y: screenY)!.usingColorSpace(.deviceRGB)!
+        screenGroup.isHidden = true
+        let hiddenSnapshot = NSBitmapImageRep(data: scene.snapshot().tiffRepresentation!)!
+        let hiddenPixel = hiddenSnapshot.colorAt(x: screenX, y: screenY)!.usingColorSpace(.deviceRGB)!
+        screenGroup.isHidden = false
+        try require(frontPixel.redComponent > hiddenPixel.redComponent + 0.03,
+                    "The semi-transparent screen must visibly affect actual front-view pixels")
         if let path = ProcessInfo.processInfo.environment["SPATIAL_MONITOR_SNAPSHOT_DIR"] {
             let directory = URL(fileURLWithPath: path, isDirectory: true)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try frontSnapshot.representation(using: .png, properties: [:])!.write(to: directory.appendingPathComponent("renderer-room-front.png"))
             let bitmap = NSBitmapImageRep(data: roomLit.tiffRepresentation!)!
             try bitmap.representation(using: .png, properties: [:])!.write(to: directory.appendingPathComponent("renderer-room.png"))
         }
+        scene.yaw = roomPreset.yaw; scene.pitch = roomPreset.pitch; scene.updateCamera()
         scene.updateMonitorStyle(.logicPro)
         try require(screenGroup.isHidden && frameEdges.allSatisfy { $0.opacity == 1 },
                     "Switching to Logic must remove the screen and illumination and restore frame opacity")
