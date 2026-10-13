@@ -229,6 +229,48 @@ import simd
         return Data("RIFF".utf8) + word(UInt32(body.count + 4)) + Data("WAVE".utf8) + body
     }
 
+    @MainActor static func checkPersonStyle(_ scene: SpeakerRoomSceneCanvas) throws {
+        scene.updateMonitorStyle(.dolbyAtmosRenderer)
+        let root = scene.scene!.rootNode
+        let head = root.childNode(withName: "FBHead", recursively: false)!
+        let grid = root.childNode(withName: "roomFloorGrid", recursively: false)!
+        let screen = root.childNode(withName: "rendererScreenGroup", recursively: true)!
+        let floor = root.childNode(withName: "roomFloor", recursively: false)!
+        let illumination = floor.geometry!.firstMaterial!.diffuse.contents as! NSImage
+        let person = ObjectMonitorStyle.dolbyReferencePlayerPerson
+        try require(ObjectMonitorStyle.allCases.contains(person) && person.displayName == "Dolby Reference Player - Person",
+                    "Person must be a selectable, persistent monitor style")
+        scene.updateMonitorStyle(person)
+        try require(!head.isHidden && head.simdPosition == SIMD3<Float>(0, 1, 0) && screen.isHidden && grid.isHidden,
+                    "Person must center the listener and remove the screen without restoring Logic's floor grid")
+        try require(floor.geometry!.firstMaterial!.diffuse.contents as! NSImage === illumination,
+                    "Person must retain the Room's cached screen illumination")
+        let preset = SpeakerMonitorViewpoint.anglePreset(for: person)
+        scene.yaw = preset.yaw; scene.pitch = preset.pitch; scene.updateCamera()
+        let positions = [0.0, 0.5, 1.0].enumerated().map { index, z in
+            ADMObjectPosition(id: "person-\(index)", name: "PersonHeight\(index)", x: 0.7, y: 0, z: z, level: 0.1, ordinal: index + 1)
+        }
+        scene.updateObjects(positions)
+        let nodes = positions.map { root.childNode(withName: $0.name, recursively: false)! }
+        try require(nodes.map { $0.simdPosition.y } == [1, 1.5, 2] && nodes.allSatisfy { $0.simdPosition.x == 1.05 && $0.simdPosition.z == 0 },
+                    "Person must map Z 0/50/100 to 50/75/100 while preserving X/Y")
+        if let path = ProcessInfo.processInfo.environment["SPATIAL_MONITOR_SNAPSHOT_DIR"] {
+            let data = NSBitmapImageRep(data: scene.snapshot().tiffRepresentation!)!.representation(using: .png, properties: [:])!
+            try data.write(to: URL(fileURLWithPath: path).appendingPathComponent("reference-player-person.png"))
+        }
+        scene.updateMonitorStyle(.dolbyAtmosRenderer)
+        try require(head.isHidden && !screen.isHidden && nodes.map { $0.simdPosition.y } == [0, 1, 2],
+                    "Room must restore the screen and full-height coordinates")
+        scene.updateMonitorStyle(person)
+        try require(nodes.enumerated().allSatisfy { root.childNode(withName: positions[$0.offset].name, recursively: false) === $0.element },
+                    "Style switching must reuse the object meshes")
+        scene.updateMonitorStyle(.logicPro)
+        try require(!head.isHidden && !grid.isHidden && screen.isHidden && abs(head.position.y - 0.375) < 0.00001,
+                    "Logic must restore its original listener position and grid")
+        scene.updateMonitorStyle(.dolbyAtmosRenderer)
+        print("PASS Person style: centered head, screen removed, lighting retained, upper-half coordinates, stable meshes and restoration")
+    }
+
     @MainActor static func run() async throws {
         FileHandle.standardOutput.write(Data("START ADM monitor regression\n".utf8))
         let arguments = CommandLine.arguments
@@ -714,6 +756,7 @@ import simd
         try require(host.canvas.scene == nil && host.canvas.objectFrameProvider == nil,
                     "Page removal must release its native scene and pending callbacks")
         print("PASS scene: separate object/speaker modes, coordinate axes, stable nodes, removal")
+        try checkPersonStyle(scene)
         if ProcessInfo.processInfo.environment["SPATIAL_SCENE_ONLY"] == "1" { return }
 
         for renderer in ADMVisualizationEngine.allCases {

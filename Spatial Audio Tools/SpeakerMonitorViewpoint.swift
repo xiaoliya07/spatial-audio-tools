@@ -32,7 +32,7 @@ enum SpeakerMonitorViewpoint {
     }
 
     static func anglePreset(for style: ObjectMonitorStyle) -> Orbit {
-        style == .dolbyAtmosRenderer
+        style.usesRendererRoom
             ? Orbit(yaw: rendererRoomYaw, pitch: rendererRoomPitch, zoom: 1)
             : Orbit(yaw: angleYaw, pitch: anglePitch, zoom: 1)
     }

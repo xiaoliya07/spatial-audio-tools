@@ -45,7 +45,7 @@ struct PlaybackObjectMonitorView: View {
                 .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.18), lineWidth: 1)
                     .allowsHitTesting(false))
-                .environment(\.colorScheme, monitorStyle == .dolbyAtmosRenderer ? .dark : colorScheme)
+                .environment(\.colorScheme, monitorStyle.usesRendererRoom ? .dark : colorScheme)
             }
             .frame(height: 360)
         }

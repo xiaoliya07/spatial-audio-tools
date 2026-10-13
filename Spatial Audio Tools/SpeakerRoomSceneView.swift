@@ -7,7 +7,15 @@ import QuartzCore
 enum ObjectMonitorStyle: String, CaseIterable, Identifiable {
     case logicPro = "Logic Pro"
     case dolbyAtmosRenderer = "Dolby Atmos Renderer"
+    case dolbyReferencePlayerPerson = "Dolby Reference Player - Person"
     var id: Self { self }
+    var usesRendererRoom: Bool { self != .logicPro }
+
+    /// Input object Z is normalized to 0...1; Person uses only the upper half.
+    func roomZ(_ z: Double) -> Double {
+        let bounded = min(1, max(0, z))
+        return self == .dolbyReferencePlayerPerson ? 0.5 + bounded * 0.5 : bounded
+    }
     var displayName: String {
         self == .dolbyAtmosRenderer ? "Dolby Atmos Renderer - Room" : rawValue
     }
@@ -244,11 +252,11 @@ final class SpeakerRoomSceneCanvas: SCNView {
     // Calibrated against the reference room silhouette at 315° / 15°. Keep the orbit
     // distance fixed when resizing; fit the lens instead of changing perspective.
     private static let rendererRoomCameraDistance = 7.170842588323703
-    private var roomHalfWidth: Double { monitorStyle == .dolbyAtmosRenderer ? Self.rendererRoomWidth / 2 : 2 }
-    private var roomHalfDepth: Double { monitorStyle == .dolbyAtmosRenderer ? Self.rendererRoomDepth / 2 : 2 }
+    private var roomHalfWidth: Double { monitorStyle.usesRendererRoom ? Self.rendererRoomWidth / 2 : 2 }
+    private var roomHalfDepth: Double { monitorStyle.usesRendererRoom ? Self.rendererRoomDepth / 2 : 2 }
 
     static func surfaceColor(for colorScheme: ColorScheme, style: ObjectMonitorStyle = .logicPro) -> NSColor {
-        if style == .dolbyAtmosRenderer { return rendererSurfaceColor }
+        if style.usesRendererRoom { return rendererSurfaceColor }
         guard colorScheme == .light else { return surfaceColor }
         // Resolve the semantic surface for this viewport's appearance. Offscreen
         // scenes and newly inserted pages may precede the window's appearance
@@ -299,16 +307,18 @@ final class SpeakerRoomSceneCanvas: SCNView {
         proportion.columns.1.y = Float(roomHeight / SpeakerRoomGeometry.height)
         for (node, original) in roomTransforms { node.simdTransform = proportion * original }
         for (node, _) in roomTransforms where node.name == "roomFrameEdge" {
-            (node.geometry as? SCNCylinder)?.radius = CGFloat(style == .dolbyAtmosRenderer ? Self.rendererFrameRadius : Self.frameRadius)
+            (node.geometry as? SCNCylinder)?.radius = CGFloat(style.usesRendererRoom ? Self.rendererFrameRadius : Self.frameRadius)
         }
         seekOrigins.removeAll()
         seekStartedAt = nil
-        for name in ["roomFloorGrid", "FBHead"] {
-            scene?.rootNode.childNode(withName: name, recursively: false)?.isHidden = style == .dolbyAtmosRenderer
+        scene?.rootNode.childNode(withName: "roomFloorGrid", recursively: false)?.isHidden = style.usesRendererRoom
+        if let head = scene?.rootNode.childNode(withName: "FBHead", recursively: false) {
+            head.isHidden = style == .dolbyAtmosRenderer
+            head.position = SCNVector3(0, style == .dolbyReferencePlayerPerson ? roomHeight / 2 : SpeakerRoomGeometry.height * 0.15, 0)
         }
         for speaker in SpeakerMonitorLayout().configuredSpeakers {
             speakerNodes[speaker.name]?.position.x = CGFloat(speaker.position.x / 100 * roomHalfWidth)
-            speakerNodes[speaker.name]?.position.y = CGFloat(speaker.position.z / 100 * roomHeight)
+            speakerNodes[speaker.name]?.position.y = CGFloat(style.roomZ(speaker.position.z / 100) * roomHeight)
         }
         updateRoomAppearance()
         objectColorKeys.removeAll()
@@ -376,7 +386,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         }
     }
     private let cameraNode = SCNNode()
-    private var roomHeight: Double { monitorStyle == .dolbyAtmosRenderer ? Self.rendererRoomHeight : SpeakerRoomGeometry.height }
+    private var roomHeight: Double { monitorStyle.usesRendererRoom ? Self.rendererRoomHeight : SpeakerRoomGeometry.height }
     private var speakerNodes: [String: SCNNode] = [:]
     private var displayedSpeakers: SpeakerMonitorLayout?
     private var showsSpeakers = true
@@ -562,10 +572,10 @@ final class SpeakerRoomSceneCanvas: SCNView {
         let verticalHalfAngle = 35.0 * .pi / 360
         let horizontalHalfAngle = atan(tan(verticalHalfAngle) * aspect)
         let radius = sqrt(roomHalfWidth * roomHalfWidth + roomHalfDepth * roomHalfDepth + roomHeight * roomHeight / 4)
-            + (monitorStyle == .dolbyAtmosRenderer ? Self.objectRadius : 0)
+            + (monitorStyle.usesRendererRoom ? Self.objectRadius : 0)
         let distance: Double
         let fieldOfView: Double
-        if monitorStyle == .dolbyAtmosRenderer {
+        if monitorStyle.usesRendererRoom {
             distance = Self.rendererRoomCameraDistance
             let fitHalfAngle = asin(min(0.95, radius * 1.01 / (distance * zoom)))
             fieldOfView = 2 * atan(tan(fitHalfAngle) / min(1, aspect)) * 180 / .pi
@@ -774,7 +784,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
 
     private func updateRoomEdgeVisibility() {
         guard !roomFrameEdges.isEmpty else { return }
-        guard monitorStyle == .dolbyAtmosRenderer else {
+        guard monitorStyle.usesRendererRoom else {
             for edge in roomFrameEdges { edge.opacity = 1 }
             return
         }
@@ -935,7 +945,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
                 objectNodes[object.id] = node
             }
             let target = SIMD3<Float>(Float(min(1, max(-1, object.x)) * roomHalfWidth),
-                                      Float(min(1, max(0, object.z)) * roomHeight),
+                                      Float(monitorStyle.roomZ(object.z) * roomHeight),
                                       Float(-min(1, max(-1, object.y)) * roomHalfDepth))
             let origin = seekOrigins[object.id] ?? target
             // Interpolate only explicit seeks; normal metadata motion stays
@@ -946,7 +956,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
             if let marker = node.childNode(withName: "ADMObjectSphere", recursively: false) {
                 marker.simdPosition = Self.clearanceCenter(node.simdPosition, style: monitorStyle) - node.simdPosition
                 let db = object.level > 0 ? Double(20 * log10(object.level)) : -100
-                let opacity = monitorStyle == .dolbyAtmosRenderer
+                let opacity = monitorStyle.usesRendererRoom
                     ? Double(object.visibility ?? (ADMMonitorState.visibleSignal(object.signalLevel ?? object.level) > 0 ? 1 : 0))
                     : min(1, max(0, (db + 65) / 40))
                 marker.opacity = CGFloat(opacity)
@@ -1027,8 +1037,8 @@ final class SpeakerRoomSceneCanvas: SCNView {
 
     private func updateObjectColors(force: Bool = false) {
         for object in displayedObjects {
-            let peak = monitorStyle == .dolbyAtmosRenderer ? ADMMonitorState.visibleSignal(object.signalLevel ?? object.level) : object.level
-            let signal = monitorStyle == .dolbyAtmosRenderer ? (peak <= 0 ? 0 : (peak > pow(10, -12.0 / 20) ? 2 : 1)) : -1
+            let peak = monitorStyle.usesRendererRoom ? ADMMonitorState.visibleSignal(object.signalLevel ?? object.level) : object.level
+            let signal = monitorStyle.usesRendererRoom ? (peak <= 0 ? 0 : (peak > pow(10, -12.0 / 20) ? 2 : 1)) : -1
             let key = ObjectColorKey(ordinal: object.ordinal, muted: object.bedMuted, signal: signal)
             guard force || objectColorKeys[object.id] != key else { continue }
             guard let material = objectNodes[object.id]?.childNode(withName: "ADMObjectSphere", recursively: false)?.geometry?.firstMaterial else { continue }
@@ -1092,7 +1102,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
             // while an orbit transaction is being committed.
             let depth = max(0.01, simd_dot(center - cameraNode.simdWorldPosition, forward))
             let pixelScale = depth * pixelAngle
-            let direction: Float = monitorStyle == .dolbyAtmosRenderer ? -1 : 1
+            let direction: Float = monitorStyle.usesRendererRoom ? -1 : 1
             label.simdWorldPosition = center + up * direction * (Float(Self.objectRadius) + pixelScale * 9)
             label.simdWorldOrientation = cameraNode.simdWorldOrientation
             label.simdScale = SIMD3(repeating: pixelScale * 100)
@@ -1101,7 +1111,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
 
     static func objectNumber(_ ordinal: Int, style: ObjectMonitorStyle) -> String {
         let digits = String(format: "%02d", ordinal)
-        guard style == .dolbyAtmosRenderer else { return digits }
+        guard style.usesRendererRoom else { return digits }
         return String(digits.unicodeScalars.map { Character(UnicodeScalar($0.value + 0xFEE0)!) })
     }
 
