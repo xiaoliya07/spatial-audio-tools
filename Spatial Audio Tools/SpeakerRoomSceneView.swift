@@ -719,11 +719,11 @@ final class SpeakerRoomSceneCanvas: SCNView {
         screen.renderingOrder = 12
         screen.categoryBitMask = 8
         screenGroup.addChildNode(screen)
-        // Render the exterior independently: 25% opaque when viewed from
+        // Render the exterior independently: 10% opaque when viewed from
         // the front, while the room-facing side keeps the specified gray.
         let exteriorMaterial = screenMaterial.copy() as! SCNMaterial
         exteriorMaterial.cullMode = .back
-        exteriorMaterial.transparency = 0.25
+        exteriorMaterial.transparency = 0.10
         let exterior = plane(width: 1.47462 / 0.75, height: 0.87293 / 0.8, material: exteriorMaterial)
         exterior.name = "rendererScreenExterior"
         exterior.renderingOrder = 12
