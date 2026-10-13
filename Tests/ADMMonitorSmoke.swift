@@ -66,14 +66,13 @@ import simd
             "Ltf": SCNVector3(-1.5, 2, -2), "Rtf": SCNVector3(1.5, 2, -2),
             "Ltr": SCNVector3(-1.5, 2, 2), "Rtr": SCNVector3(1.5, 2, 2)
         ]
-        // Visible silhouette beneath the red annotation, normalized to the
-        // 1888×1342 comparison image. The occluded near upper corner is inferred
-        // from the physical cuboid; visible corners and screen are measured.
+        // Centerlines of the user's red overlay, extracted at the 1888×1342
+        // comparison size. Test every room corner so no edge group gets ignored.
         let reference: [String: CGPoint] = [
-            "L": CGPoint(x: 94, y: 809), "R": CGPoint(x: 776, y: 622),
-            "Lrs": CGPoint(x: 1018, y: 1226), "Rrs": CGPoint(x: 1693, y: 895),
-            "Ltf": CGPoint(x: 51, y: 186), "Rtf": CGPoint(x: 772, y: 100),
-            "Rtr": CGPoint(x: 1759, y: 224)
+            "L": CGPoint(x: 100.75, y: 811.57), "R": CGPoint(x: 774.45, y: 622.29),
+            "Lrs": CGPoint(x: 1029.38, y: 1304.12), "Rrs": CGPoint(x: 1695.33, y: 899.92),
+            "Ltf": CGPoint(x: 45.15, y: 193.66), "Rtf": CGPoint(x: 770.12, y: 129.74),
+            "Ltr": CGPoint(x: 1048.15, y: 370.90), "Rtr": CGPoint(x: 1761.97, y: 226.05)
         ]
         let originalSize = scene.frame.size
         defer { scene.setFrameSize(originalSize); scene.updateCamera() }
@@ -117,10 +116,10 @@ import simd
                                                        to: scene.scene!.rootNode)))
             }
             let screenCorners = [corner(0.5, 0.5), corner(-0.5, 0.5), corner(0.5, -0.5), corner(-0.5, -0.5)]
-            let expectedScreen = [CGPoint(x: 272, y: 272), CGPoint(x: 616, y: 222),
-                                  CGPoint(x: 284, y: 539), CGPoint(x: 622, y: 466)]
+            let expectedScreen = [CGPoint(x: 278.15, y: 343.73), CGPoint(x: 622.85, y: 294.66),
+                                  CGPoint(x: 292.05, y: 598.34), CGPoint(x: 628.97, y: 520.66)]
             for (actual, expected) in zip(screenCorners, expectedScreen) {
-                try require(hypot(actual.x - expected.x, actual.y - expected.y) < 5,
+                try require(hypot(actual.x - expected.x, actual.y - expected.y) < 2,
                             "Reference screen corner must align with the underlying image")
             }
             if size == originalSize, let path = ProcessInfo.processInfo.environment["SPATIAL_MONITOR_SNAPSHOT_DIR"] {
@@ -134,7 +133,8 @@ import simd
                     .write(to: directory.appendingPathComponent("room-aligned-points.json"))
             }
         }
-        print("PASS reference Room silhouette and screen in three viewport sizes: maximum corner error \(maximumError) px at 1888×1342")
+        try require(maximumError < 2.5, "All Room corners must closely match the red overlay, maximum error \(maximumError) px")
+        print("PASS red-overlay Room silhouette and screen in three viewport sizes: maximum corner error \(maximumError) px at 1888×1342")
     }
 
     static func checkObjectLayering(_ scene: SpeakerRoomSceneCanvas) throws {
@@ -389,9 +389,9 @@ import simd
                     screenGroup.isHidden == false,
                     "The emissive screen must face into the room on the front wall; illumination is room-only")
         let screenCenter = screen.convertPosition(SCNVector3(0, 0, 0), to: root)
-        try require(abs(screenCenter.x) < 0.00001 && abs(screenCenter.y - 1.2) < 0.00001 &&
+        try require(abs(screenCenter.x + 0.0122) < 0.0001 && abs(screenCenter.y - 1.00987) < 0.0001 &&
                     frontWall.childNode(withName: "rendererScreenBezel", recursively: true) == nil,
-                    "The borderless white screen must match the raised reference placement")
+                    "The borderless white screen must match the red reference placement")
         try checkRoomMeasurements(scene, screen: screen)
         let roomLit = scene.snapshot()
         let rendered = NSBitmapImageRep(data: roomLit.tiffRepresentation!)!
@@ -402,7 +402,7 @@ import simd
             let color = rendered.colorAt(x: x, y: y)!.usingColorSpace(.deviceRGB)!
             return (color.redComponent + color.greenComponent + color.blueComponent) / 3
         }
-        try require(luminance(at: SCNVector3(0, 0, -1.3)) > luminance(at: SCNVector3(0, 0, 1.3)) + 0.04,
+        try require(luminance(at: SCNVector3(-0.0122, 0, -1.3)) > luminance(at: SCNVector3(-0.0122, 0, 1.3)) + 0.04,
                     "Actual floor pixels must be brighter near the front screen than the room rear")
         try require(frameEdges.map(\.opacity).min()! < 0.05 && frameEdges.map(\.opacity).max()! > 0.95,
                     "Camera-facing frame edges must fade while the interior retains its original color")

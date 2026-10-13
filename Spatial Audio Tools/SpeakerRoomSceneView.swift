@@ -243,7 +243,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
     private static let rendererRoomHeight = 2.0
     // Calibrated against the reference room silhouette at 315° / 15°. Keep the orbit
     // distance fixed when resizing; fit the lens instead of changing perspective.
-    private static let rendererRoomCameraDistance = 9.410706972402835
+    private static let rendererRoomCameraDistance = 7.170842588323703
     private var roomHalfWidth: Double { monitorStyle == .dolbyAtmosRenderer ? Self.rendererRoomWidth / 2 : 2 }
     private var roomHalfDepth: Double { monitorStyle == .dolbyAtmosRenderer ? Self.rendererRoomDepth / 2 : 2 }
 
@@ -700,7 +700,9 @@ final class SpeakerRoomSceneCanvas: SCNView {
     private func addRendererScreen(to frontWall: SCNNode) {
         let screenGroup = SCNNode()
         screenGroup.name = "rendererScreenGroup"
-        screenGroup.position = SCNVector3(0, 0.25, -0.02)
+        // Screen center is matched to the red overlay: slightly left of center
+        // and almost at the room's mid-height, viewed from the room interior.
+        screenGroup.position = SCNVector3(0.01626, 0.01234, -0.02)
         frontWall.addChildNode(screenGroup)
 
         let screenMaterial = SCNMaterial()
@@ -709,9 +711,8 @@ final class SpeakerRoomSceneCanvas: SCNView {
         screenMaterial.diffuse.contents = NSColor.white
         screenMaterial.emission.contents = NSColor(calibratedWhite: 0.1, alpha: 1)
         // The room transform scales X by 3/4 and height by 2/2.5. These local
-        // Match the reference screen's centered horizontal placement and slightly
-        // raised center (room height 1.2), with no bezel or outline geometry.
-        let screen = plane(width: 1.456 / 0.75, height: 0.889 / 0.8, material: screenMaterial)
+        // Match the red reference rectangle's 1.475 × 0.873 room-space bounds.
+        let screen = plane(width: 1.47462 / 0.75, height: 0.87293 / 0.8, material: screenMaterial)
         screen.name = "rendererScreen"
         screen.renderingOrder = 12
         screen.categoryBitMask = 8
@@ -740,7 +741,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
                 var illumination: Float = 0
                 for sx: Float in [-0.6, 0, 0.6] {
                     for sy: Float in [-0.32, 0, 0.32] {
-                        let delta = SIMD3<Float>(sx, 1.2 + sy, -1.94) - point
+                        let delta = SIMD3<Float>(sx - 0.0122, 1.00987 + sy, -1.94) - point
                         let distanceSquared = max(0.01, simd_length_squared(delta))
                         illumination += max(0, simd_dot(inwardNormal, delta / sqrt(distanceSquared))) /
                             (1 + distanceSquared * 0.5)
