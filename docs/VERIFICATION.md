@@ -2,6 +2,9 @@
 
 ## 1.5.4 — 2026-10-13
 
+- 监视器样式显示名称改为 `Dolby Atmos Renderer - Room`，保留原持久化值。Room 的“角度”预设为水平 315°、仰角 15°，切换样式沿原有轨道平滑转动、缩放保持 100%；Logic Pro 的角度预设保留 305°/20°。
+- Room 保持宽 3、长 4、高 2，前墙新增面向室内的矩形发光显示屏。每个房间面一次性缓存矩形光源的距离与入射角衰减，呈现前侧明亮、后侧渐暗的侧墙、顶部与地面光影，不增加逐帧灯光或阴影计算，也不改变对象材质。线框半径进一步收细到 0.0025，按镜头方向连续衰减近处边线，内部远侧线条保留原色。
+- Room 实际渲染截图已检查；`SPATIAL_SCENE_ONLY=1 script/adm_monitor_test.sh` 通过，覆盖前墙屏幕朝向、实际地面前后像素亮度差、近边线淡化、Logic 恢复、人头/网格遮挡和跳转过渡。`script/monitor_lifecycle_test.sh` 通过，六轮折叠/页面隐藏仍复用同一原生场景。Debug/Release 构建通过，Release 同步到 `build/Spatial Audio Tools.app`。
 - Dolby Atmos Renderer 小球变黄阈值改为控制后的实际 PCM 峰值大于 −12 dBFS，等于 −12 dBFS 时仍为绿色；外框圆柱半径由 0.009 缩为 0.004，Logic Pro 保持原线宽，样式来回切换恢复对应线宽。
 - 显式进度跳转在 ADM/PCM 准备期间保留原对象节点与位置，就绪后按 300 ms smoothstep 插值移动到目标位置，结束帧精确落点。暂停跳转也临时运行帧循环，连续跳转从当前显示位置重新起步；普通播放仍跟随实际采样时钟，不额外延迟，减少动态效果设置下直接定位。
 - `script/adm_monitor_test.sh` 与 `script/monitor_lifecycle_test.sh` 通过：阈值边界、细线样式恢复、准备保留、插值中点、连续跳转、精确落点、清空及原生暂停宿主复用；真实 OpenJOC/Cavern、未完成解码跨 15 秒定位、引擎切换、原生 ADM 与 PCM 同步回归通过。连续未缓存播放超过 17 秒，最长观测帧钟停顿约 63 ms。Debug/Release 构建通过，Release 同步到项目 build 目录，保留当前运行实例。

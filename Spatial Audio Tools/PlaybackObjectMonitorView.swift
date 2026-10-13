@@ -71,8 +71,8 @@ struct PlaybackObjectMonitorView: View {
             HStack(spacing: 8) {
                 Text("监视器样式").fixedSize()
                 Picker("监视器样式", selection: $monitorStyle) {
-                    ForEach(ObjectMonitorStyle.allCases) { Text($0.rawValue).tag($0) }
-                }.labelsHidden().frame(width: 170)
+                    ForEach(ObjectMonitorStyle.allCases) { Text($0.displayName).tag($0) }
+                }.labelsHidden().fixedSize()
             }
         }
     }

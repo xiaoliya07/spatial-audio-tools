@@ -29,6 +29,7 @@ struct SpeakerObjectMonitorView: View {
     @State private var pitch = SpeakerMonitorViewpoint.anglePitch
     @State private var zoom = 1.0
     @State private var viewTransition: ViewTransition?
+    @State private var initializedView = false
     @State private var customOrbit = SpeakerMonitorViewpoint.Orbit(yaw: SpeakerMonitorViewpoint.angleYaw,
                                                                     pitch: SpeakerMonitorViewpoint.anglePitch,
                                                                     zoom: 1)
@@ -36,7 +37,19 @@ struct SpeakerObjectMonitorView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        monitor.onDisappear { stopViewTransition() }
+        monitor
+            .onAppear {
+                guard !initializedView else { return }
+                initializedView = true
+                let initial = SpeakerMonitorViewpoint.anglePreset(for: monitorStyle)
+                apply(initial)
+                customOrbit = initial
+            }
+            .onChange(of: monitorStyle) { _, _ in
+                let target = SpeakerMonitorViewpoint.anglePreset(for: monitorStyle)
+                setView(yaw: target.yaw, pitch: target.pitch)
+            }
+            .onDisappear { stopViewTransition() }
     }
 
     private var monitor: some View {
@@ -194,7 +207,8 @@ struct SpeakerObjectMonitorView: View {
 
     private var activePreset: ViewPreset? {
         guard viewTransition == nil else { return nil }
-        if isNear(yaw, SpeakerMonitorViewpoint.angleYaw) && isNear(pitch, SpeakerMonitorViewpoint.anglePitch) { return .angle }
+        let angle = SpeakerMonitorViewpoint.anglePreset(for: monitorStyle)
+        if isNear(yaw, angle.yaw) && isNear(pitch, angle.pitch) { return .angle }
         if isNear(yaw, SpeakerMonitorViewpoint.rearYaw) && isNear(pitch, 0) { return .rear }
         if isNear(yaw, SpeakerMonitorViewpoint.leftYaw) && isNear(pitch, 0) { return .left }
         if isNear(yaw, SpeakerMonitorViewpoint.rightYaw) && isNear(pitch, 0) { return .right }
@@ -209,7 +223,8 @@ struct SpeakerObjectMonitorView: View {
     private func select(_ preset: ViewPreset) {
         switch preset {
         case .angle:
-            setView(yaw: SpeakerMonitorViewpoint.angleYaw, pitch: SpeakerMonitorViewpoint.anglePitch)
+            let angle = SpeakerMonitorViewpoint.anglePreset(for: monitorStyle)
+            setView(yaw: angle.yaw, pitch: angle.pitch)
         case .rear:
             setView(yaw: SpeakerMonitorViewpoint.rearYaw, pitch: 0)
         case .left:

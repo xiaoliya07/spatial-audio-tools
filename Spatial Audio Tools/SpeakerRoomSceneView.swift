@@ -8,6 +8,9 @@ enum ObjectMonitorStyle: String, CaseIterable, Identifiable {
     case logicPro = "Logic Pro"
     case dolbyAtmosRenderer = "Dolby Atmos Renderer"
     var id: Self { self }
+    var displayName: String {
+        self == .dolbyAtmosRenderer ? "Dolby Atmos Renderer - Room" : rawValue
+    }
 }
 
 /// SwiftUI owns the orbit state; SceneKit owns projection, depth and rendering.
@@ -230,6 +233,9 @@ final class SpeakerRoomSceneCanvas: SCNView {
     private enum RoomMaterialRole { case surface, floor, ceilingExterior, edge }
     private var roomMaterials: [(SCNMaterial, RoomMaterialRole)] = []
     private var roomTransforms: [(SCNNode, simd_float4x4)] = []
+    private var roomFrameEdges: [SCNNode] = []
+    private var rendererScreen: SCNNode?
+    private var rendererIlluminationTextures: [ObjectIdentifier: NSImage] = [:]
     private var numberKeys: [String: String] = [:]
     /// Dolby Atmos Renderer room proportions are X:Y:Z = 3:4:2.
     private static let rendererRoomWidth = 3.0
@@ -321,6 +327,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         superview?.layer?.backgroundColor = surface.cgColor
         for (material, role) in roomMaterials {
             if monitorStyle == .logicPro {
+                material.lightingModel = .constant
                 if let appearance = materialAppearances.first(where: { $0.material === material }) {
                     material.diffuse.contents = displayedColorScheme == .light ? appearance.light : appearance.dark
                 }
@@ -331,15 +338,20 @@ final class SpeakerRoomSceneCanvas: SCNView {
                 case .edge:
                     material.diffuse.contents = NSColor(calibratedWhite: light ? 0.34 : 0.10, alpha: 1)
                     material.transparency = 1
+                    material.lightingModel = .constant
                 case .floor:
-                    material.diffuse.contents = NSColor(calibratedWhite: light ? 0.78 : 0.30, alpha: 1)
+                    material.diffuse.contents = rendererIlluminationTextures[ObjectIdentifier(material)]
                     material.transparency = 1
+                    material.lightingModel = .constant
                 case .surface, .ceilingExterior:
-                    material.diffuse.contents = NSColor(calibratedWhite: light ? 0.70 : 0.38, alpha: 1)
-                    material.transparency = role == .ceilingExterior ? 0.16 : 0.60
+                    material.diffuse.contents = rendererIlluminationTextures[ObjectIdentifier(material)]
+                    material.transparency = role == .ceilingExterior ? 0.16 : 1
+                    material.lightingModel = .constant
                 }
             }
         }
+        rendererScreen?.isHidden = monitorStyle != .dolbyAtmosRenderer
+        updateRoomEdgeVisibility()
     }
     var yaw = SpeakerMonitorViewpoint.angleYaw
     var pitch = SpeakerMonitorViewpoint.anglePitch {
@@ -557,6 +569,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
                                        roomHeight / 2 + distance * sin(pitch),
                                        distance * cos(cameraYaw) * cos(pitch))
         cameraNode.look(at: target, up: SCNVector3(0, 1, 0), localFront: SCNVector3(0, 0, -1))
+        updateRoomEdgeVisibility()
         updateObjectNumbers()
         SCNTransaction.commit()
         // SceneKit presents the completed transaction on its next render pass.
@@ -565,11 +578,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
 
     private func buildRoom(in scene: SCNScene) {
         let existingNodes = Set(scene.rootNode.childNodes.map(ObjectIdentifier.init))
-        let wallMaterial = roomMaterial(columns: 4, height: roomHeight, showGrid: false)
-        roomMaterials.append((wallMaterial, .surface))
-        wallMaterial.writesToDepthBuffer = false
-        // Cull the near exterior wall to keep the interior and its floor grid visible.
-        wallMaterial.cullMode = .front
+        // Keep independent, cached screen illumination on each interior face.
         let floorMaterial = roomMaterial(columns: 4, height: 4, showGrid: false)
         roomMaterials.append((floorMaterial, .floor))
         floorMaterial.writesToDepthBuffer = false
@@ -578,10 +587,12 @@ final class SpeakerRoomSceneCanvas: SCNView {
         floorMaterial.isDoubleSided = false
         floorMaterial.cullMode = .back
         let floor = plane(width: 4, height: 4, material: floorMaterial)
+        floor.categoryBitMask = 8
         floor.name = "roomFloor"
         floor.renderingOrder = -20
         floor.eulerAngles.x = -.pi / 2
         scene.rootNode.addChildNode(floor)
+        cacheRendererIllumination(for: floor, width: 4, height: 4, inwardNormal: SIMD3(0, 1, 0))
 
         // Real cylinders retain their thickness at grazing angles. A thin
         // transparent texture was filtered away when viewed from above.
@@ -602,16 +613,29 @@ final class SpeakerRoomSceneCanvas: SCNView {
                     material: gridMaterial, in: scene, parent: grid)
         }
         scene.rootNode.addChildNode(grid)
-        for (name, x, z, angle) in [("roomRearWall", 0.0, 2.0, 0.0),
-                                   ("roomRightWall", 2.0, 0.0, Double.pi / 2),
-                                   ("roomFrontWall", 0.0, -2.0, Double.pi),
-                                   ("roomLeftWall", -2.0, 0.0, -Double.pi / 2)] {
+        let wallSpecifications: [(String, Double, Double, Double)] = [
+            ("roomRearWall", 0, 2, 0), ("roomRightWall", 2, 0, .pi / 2),
+            ("roomFrontWall", 0, -2, .pi), ("roomLeftWall", -2, 0, -.pi / 2)
+        ]
+        var frontWall: SCNNode?
+        for (name, x, z, angle) in wallSpecifications {
+            let wallMaterial = roomMaterial(columns: 4, height: roomHeight, showGrid: false)
+            roomMaterials.append((wallMaterial, .surface))
+            wallMaterial.writesToDepthBuffer = false
+            // Cull the near exterior wall to keep the room interior visible.
+            wallMaterial.cullMode = .front
             let wall = plane(width: 4, height: roomHeight, material: wallMaterial)
             wall.name = name
+            wall.categoryBitMask = 8
             wall.position = SCNVector3(x, roomHeight / 2, z)
             wall.eulerAngles.y = CGFloat(angle)
             scene.rootNode.addChildNode(wall)
+            let normal = wall.simdTransform.columns.2
+            let inward = -simd_normalize(SIMD3<Float>(normal.x, normal.y, normal.z))
+            cacheRendererIllumination(for: wall, width: 4, height: roomHeight, inwardNormal: inward)
+            if name == "roomFrontWall" { frontWall = wall }
         }
+        if let frontWall { addRendererScreen(to: frontWall) }
         // The underside matches the solid interior walls at eye level. The exterior
         // stays translucent so the floor remains visible from the overhead view.
         // Opposite cull modes select one side each, avoiding overlapping coplanar fills.
@@ -620,6 +644,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         ceilingMaterial.writesToDepthBuffer = false
         ceilingMaterial.cullMode = .front
         let ceiling = plane(width: 4, height: 4, material: ceilingMaterial)
+        ceiling.categoryBitMask = 8
         ceiling.name = "roomCeiling"
         ceiling.position.y = CGFloat(roomHeight)
         ceiling.eulerAngles.x = -.pi / 2
@@ -628,10 +653,13 @@ final class SpeakerRoomSceneCanvas: SCNView {
         exteriorMaterial.transparency = 0.20
         exteriorMaterial.writesToDepthBuffer = false
         let exterior = plane(width: 4, height: 4, material: exteriorMaterial)
+        exterior.categoryBitMask = 8
         exterior.name = "roomCeilingExterior"
         exterior.renderingOrder = 10
         ceiling.addChildNode(exterior)
         scene.rootNode.addChildNode(ceiling)
+        cacheRendererIllumination(for: ceiling, width: 4, height: 4, inwardNormal: SIMD3(0, -1, 0))
+        rendererIlluminationTextures[ObjectIdentifier(exteriorMaterial)] = rendererIlluminationTextures[ObjectIdentifier(ceilingMaterial)]
         let edgeMaterial = SCNMaterial()
         roomMaterials.append((edgeMaterial, .edge))
         edgeMaterial.lightingModel = .constant
@@ -653,6 +681,91 @@ final class SpeakerRoomSceneCanvas: SCNView {
         }
         roomTransforms = scene.rootNode.childNodes.filter { !existingNodes.contains(ObjectIdentifier($0)) }
             .map { ($0, $0.simdTransform) }
+    }
+
+    private func addRendererScreen(to frontWall: SCNNode) {
+        let bezelMaterial = SCNMaterial()
+        bezelMaterial.lightingModel = .constant
+        bezelMaterial.diffuse.contents = NSColor(calibratedWhite: 0.025, alpha: 1)
+        let bezel = plane(width: 1.98, height: 1.16, material: bezelMaterial)
+        bezel.name = "rendererScreenBezel"
+        bezel.renderingOrder = 11
+        bezel.position = SCNVector3(0, 0.24, -0.012)
+        bezelMaterial.cullMode = .front
+        bezel.categoryBitMask = 8
+        frontWall.addChildNode(bezel)
+
+        let screenMaterial = SCNMaterial()
+        screenMaterial.lightingModel = .constant
+        screenMaterial.cullMode = .front
+        screenMaterial.diffuse.contents = NSColor(calibratedWhite: 0.53, alpha: 1)
+        screenMaterial.emission.contents = NSColor(calibratedWhite: 0.18, alpha: 1)
+        let screen = plane(width: 1.92, height: 1.10, material: screenMaterial)
+        screen.name = "rendererScreen"
+        screen.renderingOrder = 12
+        screen.position = SCNVector3(0, 0, -0.008)
+        screen.categoryBitMask = 8
+        bezel.addChildNode(screen)
+        rendererScreen = bezel
+        bezel.isHidden = true
+    }
+
+    /// Bake a soft rectangular emitter once, in room coordinates. Reusing these
+    /// small textures gives every view the same front-to-rear light falloff,
+    /// without per-frame lighting/shadow passes or changes to object materials.
+    private func cacheRendererIllumination(for node: SCNNode, width: Double, height: Double,
+                                           inwardNormal: SIMD3<Float>) {
+        guard let material = node.geometry?.firstMaterial,
+              let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 128, pixelsHigh: 128,
+                                            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                            isPlanar: false, colorSpaceName: .deviceRGB,
+                                            bytesPerRow: 0, bitsPerPixel: 0),
+              let bytes = bitmap.bitmapData else { return }
+        for row in 0..<128 {
+            for column in 0..<128 {
+                let local = SIMD4<Float>((Float(column) / 127 - 0.5) * Float(width),
+                                         (0.5 - Float(row) / 127) * Float(height), 0, 1)
+                let original = node.simdWorldTransform * local
+                let point = SIMD3<Float>(original.x * 0.75, original.y * 0.8, original.z)
+                var illumination: Float = 0
+                for sx: Float in [-0.6, 0, 0.6] {
+                    for sy: Float in [-0.32, 0, 0.32] {
+                        let delta = SIMD3<Float>(sx, 1.192 + sy, -1.94) - point
+                        let distanceSquared = max(0.01, simd_length_squared(delta))
+                        illumination += max(0, simd_dot(inwardNormal, delta / sqrt(distanceSquared))) /
+                            (1 + distanceSquared * 0.5)
+                    }
+                }
+                let brightness = min(0.62, 0.235 + illumination / 9 * 0.46)
+                let offset = row * bitmap.bytesPerRow + column * 4
+                bytes[offset] = UInt8(brightness * 255)
+                bytes[offset + 1] = UInt8(brightness * 255)
+                bytes[offset + 2] = UInt8(min(1, brightness * 1.025) * 255)
+                bytes[offset + 3] = 255
+            }
+        }
+        let image = NSImage(size: NSSize(width: 128, height: 128))
+        image.addRepresentation(bitmap)
+        rendererIlluminationTextures[ObjectIdentifier(material)] = image
+    }
+
+    private func updateRoomEdgeVisibility() {
+        guard !roomFrameEdges.isEmpty else { return }
+        guard monitorStyle == .dolbyAtmosRenderer else {
+            for edge in roomFrameEdges { edge.opacity = 1 }
+            return
+        }
+        let cameraPosition = cameraNode.simdWorldPosition
+        let roomCenter = SIMD3<Float>(0, Float(roomHeight / 2), 0)
+        let viewOutward = simd_normalize(cameraPosition - roomCenter)
+        let depths = roomFrameEdges.map { simd_dot($0.simdWorldPosition - roomCenter, viewOutward) }
+        let minimumDepth = depths.min() ?? 0
+        let maximumDepth = depths.max() ?? 1
+        let span = max(0.001, maximumDepth - minimumDepth)
+        for (edge, depth) in zip(roomFrameEdges, depths) {
+            let normalizedDepth = min(1, max(0, (depth - minimumDepth) / span))
+            edge.opacity = CGFloat(0.035 + pow(1 - normalizedDepth, 1.5) * 0.965)
+        }
     }
 
     private func buildHead(in scene: SCNScene) {
@@ -907,7 +1020,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
     }
 
     private static let frameRadius: Float = 0.009
-    private static let rendererFrameRadius: Float = 0.004
+    private static let rendererFrameRadius: Float = 0.0025
     private static let frameSegments: [(SIMD3<Float>, SIMD3<Float>)] = SpeakerRoomGeometry.segments.map {
         (SIMD3(Float($0.start.x), Float($0.start.z), Float(-$0.start.y)),
          SIMD3(Float($0.end.x), Float($0.end.z), Float(-$0.end.y)))
@@ -1100,6 +1213,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         edge.materials = [material]
         let node = SCNNode(geometry: edge)
         node.name = "roomFrameEdge"
+        if parent == nil { roomFrameEdges.append(node) }
         node.renderingOrder = 20
         node.simdPosition = (start + end) / 2
         node.simdOrientation = simd_quatf(from: SIMD3(0, 1, 0), to: simd_normalize(delta))

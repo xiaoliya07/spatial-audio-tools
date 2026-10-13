@@ -4,6 +4,8 @@ import Foundation
 enum SpeakerMonitorViewpoint {
     static let angleYaw = -55.0 * .pi / 180
     static let anglePitch = 20.0 * .pi / 180
+    static let rendererRoomYaw = -45.0 * .pi / 180
+    static let rendererRoomPitch = 15.0 * .pi / 180
     // Camera yaw 0 looks from +Z toward the room. The room front is -Z,
     // therefore the front preset is π and the rear preset is 0.
     static let frontYaw = Double.pi
@@ -27,6 +29,12 @@ enum SpeakerMonitorViewpoint {
 
     static func cameraYaw(for horizontalAngle: Double) -> Double {
         horizontalAngle
+    }
+
+    static func anglePreset(for style: ObjectMonitorStyle) -> Orbit {
+        style == .dolbyAtmosRenderer
+            ? Orbit(yaw: rendererRoomYaw, pitch: rendererRoomPitch, zoom: 1)
+            : Orbit(yaw: angleYaw, pitch: anglePitch, zoom: 1)
     }
 
     /// Interpolate orbit angles, not camera positions, to stay on the drag orbit.

@@ -229,7 +229,7 @@ import simd
         scene.updateMonitorStyle(.dolbyAtmosRenderer)
         let frameEdges = root.childNodes.filter { $0.name == "roomFrameEdge" }
         try require(frameEdges.count == 12 && frameEdges.allSatisfy {
-            abs(($0.geometry as! SCNCylinder).radius - 0.004) < 0.000001
+            abs(($0.geometry as! SCNCylinder).radius - 0.0025) < 0.000001
         }, "Renderer must use thin frame edges")
         let frontWall = root.childNode(withName: "roomFrontWall", recursively: false)!
         try require(!frontWall.isHidden && root.childNode(withName: "FBHead", recursively: false)!.isHidden &&
@@ -246,10 +246,46 @@ import simd
         let rendererCeiling = root.childNode(withName: "roomCeiling", recursively: false)!.convertPosition(SCNVector3(0, 0, 0), to: root)
         try require(abs(rendererRear.z - rendererFront.z) == 4 && abs(rendererCeiling.y - rendererFloorCenter.y) == 2,
                     "Renderer dimensions must preserve X:Y = 3:4 and X:Z = 3:2")
-        let wallColor = (frontWall.geometry!.firstMaterial!.diffuse.contents as! NSColor).usingColorSpace(.deviceRGB)!
-        try require(abs(wallColor.redComponent - wallColor.blueComponent) < 0.00001 &&
-                    frontWall.geometry!.firstMaterial!.transparency > 0 && frontWall.geometry!.firstMaterial!.transparency < 1,
-                    "Renderer walls must use translucent neutral grey")
+        try require(frontWall.geometry!.firstMaterial!.diffuse.contents is NSImage,
+                    "Renderer surfaces must use cached screen illumination")
+        let roomPreset = SpeakerMonitorViewpoint.anglePreset(for: .dolbyAtmosRenderer)
+        try require(SpeakerMonitorViewpoint.degrees(for: roomPreset.yaw) == 315 &&
+                    abs(roomPreset.pitch * 180 / .pi - 15) < 0.00001 && roomPreset.zoom == 1,
+                    "Room angle must be 315 degrees / 15 degrees without zooming")
+        scene.updateSpeakers(fullLayout, visible: false)
+        object.isHidden = true
+        scene.yaw = roomPreset.yaw; scene.pitch = roomPreset.pitch; scene.updateCamera()
+        let screen = frontWall.childNode(withName: "rendererScreen", recursively: true)!
+        let screenBezel = frontWall.childNode(withName: "rendererScreenBezel", recursively: false)!
+        try require(screen.convertPosition(SCNVector3(0, 0, 0), to: root).z > frontWall.position.z &&
+                    screenBezel.isHidden == false,
+                    "The emissive screen must face into the room on the front wall; illumination is room-only")
+        let roomLit = scene.snapshot()
+        let rendered = NSBitmapImageRep(data: roomLit.tiffRepresentation!)!
+        func luminance(at position: SCNVector3) -> CGFloat {
+            let projected = scene.projectPoint(position)
+            let x = Int(projected.x / scene.bounds.width * CGFloat(rendered.pixelsWide))
+            let y = rendered.pixelsHigh - 1 - Int(projected.y / scene.bounds.height * CGFloat(rendered.pixelsHigh))
+            let color = rendered.colorAt(x: x, y: y)!.usingColorSpace(.deviceRGB)!
+            return (color.redComponent + color.greenComponent + color.blueComponent) / 3
+        }
+        try require(luminance(at: SCNVector3(0, 0, -1.3)) > luminance(at: SCNVector3(0, 0, 1.3)) + 0.04,
+                    "Actual floor pixels must be brighter near the front screen than the room rear")
+        try require(frameEdges.map(\.opacity).min()! < 0.05 && frameEdges.map(\.opacity).max()! > 0.95,
+                    "Camera-facing frame edges must fade while the interior retains its original color")
+        if let path = ProcessInfo.processInfo.environment["SPATIAL_MONITOR_SNAPSHOT_DIR"] {
+            let directory = URL(fileURLWithPath: path, isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let bitmap = NSBitmapImageRep(data: roomLit.tiffRepresentation!)!
+            try bitmap.representation(using: .png, properties: [:])!.write(to: directory.appendingPathComponent("renderer-room.png"))
+        }
+        scene.updateMonitorStyle(.logicPro)
+        try require(screenBezel.isHidden && frameEdges.allSatisfy { $0.opacity == 1 },
+                    "Switching to Logic must remove the screen and illumination and restore frame opacity")
+        scene.updateMonitorStyle(.dolbyAtmosRenderer)
+        object.isHidden = false
+        scene.updateObjects([colored])
+        print("PASS Room: 315/15 preset, front screen, rendered light falloff, near-edge fade, Logic restoration")
         let rendererFace = SpeakerRoomSceneCanvas.clearanceCenter(SIMD3<Float>(1.5, 1.25, 0), style: .dolbyAtmosRenderer)
         let rendererFloor = SpeakerRoomSceneCanvas.clearanceCenter(SIMD3<Float>(0, 0, 0.5), style: .dolbyAtmosRenderer)
         try require(rendererFace == SIMD3<Float>(1.5, 1.25, 0) && rendererFloor == SIMD3<Float>(0, 0, 0.5) &&
