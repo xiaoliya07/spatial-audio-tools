@@ -25,6 +25,8 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
     var objectsAnimating = false
     var monitorStyle: ObjectMonitorStyle = .logicPro
     var showsObjectNumbers = false
+    var objectSeekRevision = 0
+    var objectsPreparingSeek = false
     var onAnimationFrame: ((TimeInterval) -> Void)?
     var onRotate: (Double, Double) -> Void
     var onZoom: ((Double) -> Void)?
@@ -44,6 +46,7 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
         let view = host.canvas
         view.updateSurfaceColor(for: colorScheme)
         view.updateMonitorStyle(monitorStyle)
+        view.updateObjectSeek(revision: objectSeekRevision, preparing: objectsPreparingSeek)
         view.showsObjectNumbers = showsObjectNumbers
         view.yaw = yaw
         view.pitch = pitch
@@ -286,6 +289,11 @@ final class SpeakerRoomSceneCanvas: SCNView {
         proportion.columns.0.x = Float(roomHalfWidth / 2)
         proportion.columns.1.y = Float(roomHeight / SpeakerRoomGeometry.height)
         for (node, original) in roomTransforms { node.simdTransform = proportion * original }
+        for (node, _) in roomTransforms where node.name == "roomFrameEdge" {
+            (node.geometry as? SCNCylinder)?.radius = CGFloat(style == .dolbyAtmosRenderer ? Self.rendererFrameRadius : Self.frameRadius)
+        }
+        seekOrigins.removeAll()
+        seekStartedAt = nil
         for name in ["roomFloorGrid", "FBHead"] {
             scene?.rootNode.childNode(withName: name, recursively: false)?.isHidden = style == .dolbyAtmosRenderer
         }
@@ -359,6 +367,11 @@ final class SpeakerRoomSceneCanvas: SCNView {
     private var showsSpeakers = true
     private var objectNodes: [String: SCNNode] = [:]
     private var displayedObjects: [ADMObjectPosition] = []
+    private var objectSeekRevision = 0
+    private var objectsPreparingSeek = false
+    private var seekOrigins: [String: SIMD3<Float>] = [:]
+    private var seekStartedAt: TimeInterval?
+    private static let seekAnimationDuration = 0.30
     private struct ObjectColorKey: Equatable {
         let ordinal: Int
         let muted: Bool
@@ -425,7 +438,8 @@ final class SpeakerRoomSceneCanvas: SCNView {
     }
 
     func updateDisplayLink() {
-        let needed = (objectsAnimating && objectFrameProvider != nil) || onAnimationFrame != nil
+        let needed = (objectsAnimating && objectFrameProvider != nil) || onAnimationFrame != nil ||
+            (!objectsPreparingSeek && !seekOrigins.isEmpty)
         guard window != nil, needed else { stopDisplayLink(); return }
         guard frameLink == nil else { return }
         let rate = Float(min(60, max(30, window?.screen?.maximumFramesPerSecond ?? 60)))
@@ -443,7 +457,9 @@ final class SpeakerRoomSceneCanvas: SCNView {
 
     func displayFrame(at timestamp: TimeInterval) {
         onAnimationFrame?(timestamp)
-        if let objectFrameProvider { updateObjects(objectFrameProvider()) }
+        if let objectFrameProvider { updateObjects(objectFrameProvider(), at: timestamp) }
+        else if !seekOrigins.isEmpty { updateObjects(displayedObjects, at: timestamp) }
+        updateDisplayLink()
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -715,8 +731,25 @@ final class SpeakerRoomSceneCanvas: SCNView {
         needsDisplay = true
     }
 
-    func updateObjects(_ objects: [ADMObjectPosition]) {
-        guard displayedObjects != objects else { return }
+    func updateObjectSeek(revision: Int, preparing: Bool) {
+        if revision != objectSeekRevision {
+            objectSeekRevision = revision
+            seekOrigins = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? [:] :
+                objectNodes.mapValues(\.simdPosition)
+            seekStartedAt = nil
+        }
+        objectsPreparingSeek = preparing
+    }
+
+    func updateObjects(_ objects: [ADMObjectPosition], at timestamp: TimeInterval = CACurrentMediaTime()) {
+        // Seeking may need more ADM/PCM before admission. Retain the complete
+        // pre-seek frame instead of removing and recreating its sphere meshes.
+        guard !objectsPreparingSeek else { return }
+        guard displayedObjects != objects || !seekOrigins.isEmpty else { return }
+        if objects.isEmpty { seekOrigins.removeAll(); seekStartedAt = nil }
+        if !seekOrigins.isEmpty && seekStartedAt == nil { seekStartedAt = timestamp }
+        let progress = seekStartedAt.map { min(1, max(0, (timestamp - $0) / Self.seekAnimationDuration)) } ?? 1
+        let blend = Float(progress * progress * (3 - 2 * progress))
         displayedObjects = objects
         let ids = Set(objects.map(\.id))
         SCNTransaction.begin()
@@ -765,9 +798,13 @@ final class SpeakerRoomSceneCanvas: SCNView {
                 scene?.rootNode.addChildNode(node)
                 objectNodes[object.id] = node
             }
-            node.position = SCNVector3(min(1, max(-1, object.x)) * roomHalfWidth,
-                                      min(1, max(0, object.z)) * roomHeight,
-                                      -min(1, max(-1, object.y)) * roomHalfDepth)
+            let target = SIMD3<Float>(Float(min(1, max(-1, object.x)) * roomHalfWidth),
+                                      Float(min(1, max(0, object.z)) * roomHeight),
+                                      Float(-min(1, max(-1, object.y)) * roomHalfDepth))
+            let origin = seekOrigins[object.id] ?? target
+            // Interpolate only explicit seeks; normal metadata motion stays
+            // sample-clock driven. New targets can keep advancing during playback.
+            node.simdPosition = progress >= 1 ? target : origin + (target - origin) * blend
             // Logic avoids its frame/grid. Renderer keeps the exact object
             // center, including boundary coordinates that overlap the frame.
             if let marker = node.childNode(withName: "ADMObjectSphere", recursively: false) {
@@ -784,6 +821,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         updateObjectColors()
         updateObjectNumbers()
         SCNTransaction.commit()
+        if progress >= 1 { seekOrigins.removeAll(); seekStartedAt = nil }
         if !showsSpeakers { setAccessibilityValue("\(objects.count) 个 ADM 对象，跟随 PCM 播放进度") }
         needsDisplay = true
     }
@@ -793,7 +831,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
     private func updateObjectColors(force: Bool = false) {
         for object in displayedObjects {
             let peak = monitorStyle == .dolbyAtmosRenderer ? ADMMonitorState.visibleSignal(object.signalLevel ?? object.level) : object.level
-            let signal = monitorStyle == .dolbyAtmosRenderer ? (peak <= 0 ? 0 : (peak > pow(10, -6.0 / 20) ? 2 : 1)) : -1
+            let signal = monitorStyle == .dolbyAtmosRenderer ? (peak <= 0 ? 0 : (peak > pow(10, -12.0 / 20) ? 2 : 1)) : -1
             let key = ObjectColorKey(ordinal: object.ordinal, muted: object.bedMuted, signal: signal)
             guard force || objectColorKeys[object.id] != key else { continue }
             guard let material = objectNodes[object.id]?.childNode(withName: "ADMObjectSphere", recursively: false)?.geometry?.firstMaterial else { continue }
@@ -869,6 +907,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
     }
 
     private static let frameRadius: Float = 0.009
+    private static let rendererFrameRadius: Float = 0.004
     private static let frameSegments: [(SIMD3<Float>, SIMD3<Float>)] = SpeakerRoomGeometry.segments.map {
         (SIMD3(Float($0.start.x), Float($0.start.z), Float(-$0.start.y)),
          SIMD3(Float($0.end.x), Float($0.end.z), Float(-$0.end.y)))

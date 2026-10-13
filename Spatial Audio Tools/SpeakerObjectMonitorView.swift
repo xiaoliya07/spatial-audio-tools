@@ -23,6 +23,8 @@ struct SpeakerObjectMonitorView: View {
     var monitorStyle: ObjectMonitorStyle = .logicPro
     var drawsChrome = true
     var showsObjectNumbers = false
+    var objectSeekRevision = 0
+    var objectsPreparingSeek = false
     @State private var yaw = SpeakerMonitorViewpoint.angleYaw
     @State private var pitch = SpeakerMonitorViewpoint.anglePitch
     @State private var zoom = 1.0
@@ -76,6 +78,7 @@ struct SpeakerObjectMonitorView: View {
                                  objects: objects, roundsBottomCorners: verticalControls,
                                  objectFrameProvider: objectFrameProvider, objectsAnimating: objectsAnimating,
                                  monitorStyle: monitorStyle, showsObjectNumbers: showsObjectNumbers,
+                                 objectSeekRevision: objectSeekRevision, objectsPreparingSeek: objectsPreparingSeek,
                                  onAnimationFrame: animationFrame,
                                  onRotate: { dx, dy in rotate(dx: dx, dy: dy) },
                                  onZoom: zoomEnabled ? { factor in setZoom(zoom * factor) } : nil,

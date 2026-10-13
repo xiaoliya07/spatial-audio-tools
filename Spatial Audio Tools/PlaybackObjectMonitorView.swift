@@ -8,6 +8,8 @@ struct PlaybackObjectMonitorView: View {
     var active = true
     @State private var frameProvider: (() -> [ADMObjectPosition])?
     @State private var isPlaying = false
+    @State private var objectSeekRevision = 0
+    @State private var objectsPreparingSeek = false
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("playbackObjectMonitorStyle") private var monitorStyle: ObjectMonitorStyle = .logicPro
     @AppStorage("playbackObjectMonitorShowsNumbers") private var showsObjectNumbers = false
@@ -31,7 +33,8 @@ struct PlaybackObjectMonitorView: View {
                     SpeakerObjectMonitorView(speakers: SpeakerMonitorLayout(), showsSpeakers: false,
                                              objectFrameProvider: frameProvider, objectsAnimating: isPlaying && active,
                                              zoomEnabled: false, verticalControls: true, monitorStyle: monitorStyle,
-                                             drawsChrome: false, showsObjectNumbers: showsObjectNumbers)
+                                             drawsChrome: false, showsObjectNumbers: showsObjectNumbers,
+                                             objectSeekRevision: objectSeekRevision, objectsPreparingSeek: objectsPreparingSeek)
                         .frame(width: max(280, viewport.size.width * 0.68))
                     Divider().padding(.vertical, 12)
                     ADMObjectListView(state: state)
@@ -49,6 +52,8 @@ struct PlaybackObjectMonitorView: View {
         .padding(.top, 8)
         .onReceive(state.$frameProvider) { frameProvider = $0 }
         .onReceive(state.$isPlaying.removeDuplicates()) { isPlaying = $0 }
+        .onReceive(state.$seekRevision.removeDuplicates()) { objectSeekRevision = $0 }
+        .onReceive(state.$isPreparingSeek.removeDuplicates()) { objectsPreparingSeek = $0 }
         .onReceive(state.$muteBedObjects.removeDuplicates()) { _ in
             // Refresh the snapshot even when playback and the display link are paused.
             frameProvider = state.frameProvider.map { provider in { provider() } }

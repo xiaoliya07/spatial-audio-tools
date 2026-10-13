@@ -443,9 +443,11 @@ final class PlaybackModel: ObservableObject {
     }
 
     private func beginObjectVisualization(using session: ADMVisualizationSession) {
-        objectPositions = []
-        objectMonitor.beds = []
-        objectMonitor.lfe = nil
+        if !objectMonitor.isPreparingSeek {
+            objectPositions = []
+            objectMonitor.beds = []
+            objectMonitor.lfe = nil
+        }
         objectStatus = "正在解析 ADM 对象…"
         objectSession = session
         objectMonitor.frameProvider = { [weak self] in
@@ -453,7 +455,7 @@ final class PlaybackModel: ObservableObject {
             let frames = pcm.lock.withLock { pcm.frames }
             return self.objectMonitor.applyingControls(session.snapshot(at: self.objectPlaybackStart + Double(frames) / self.sampleRate).positions)
         }
-        refreshObjects(at: elapsed)
+        if !objectMonitor.isPreparingSeek { refreshObjects(at: elapsed) }
     }
 
     func refreshObjects(at seconds: Double) {
@@ -561,8 +563,12 @@ final class PlaybackModel: ObservableObject {
     func seek(to seconds: Double) {
         guard file != nil, duration > 0 else { return }
         let target = min(max(0, seconds), max(0, duration - 0.05))
-        if playing { play(from: target, initiallyPaused: paused) }
-        else { elapsed = target; refreshObjects(at: target) }
+        objectMonitor.beginSeek()
+        if playing { play(from: target, initiallyPaused: paused, preservingObjects: true) }
+        else {
+            elapsed = target; refreshObjects(at: target)
+            objectMonitor.isPreparingSeek = false
+        }
     }
 
     func pause() {
@@ -577,7 +583,7 @@ final class PlaybackModel: ObservableObject {
         status = paused ? "已暂停" : "播放中 · \(isADMBWF ? "ADM BWF" : decoder.title)"
     }
 
-    func stop() {
+    func stop(preservingObjects: Bool = false) {
         generation = UUID()
         pcm?.lock.lock(); pcm?.stopped = true; pcm?.lock.unlock()
         objectPCM?.lock.withLock { objectPCM?.stopped = true }; objectPCM = nil
@@ -585,7 +591,11 @@ final class PlaybackModel: ObservableObject {
         timer?.invalidate(); timer = nil; pcm = nil
         preparationTimer?.invalidate(); preparationTimer = nil
         objectTimer?.invalidate(); objectTimer = nil
-        objectSession = nil; objectPositions = []; objectMonitor.beds = []; objectMonitor.lfe = nil; objectMonitor.updateLevels([])
+        objectSession = nil
+        if !preservingObjects {
+            objectMonitor.isPreparingSeek = false
+            objectPositions = []; objectMonitor.beds = []; objectMonitor.lfe = nil; objectMonitor.updateLevels([])
+        }
         objectMonitor.frameProvider = nil
         objectStatus = "添加音频后显示 ADM 对象运动"
         seeking = false; outputLevels = [0, 0]
@@ -596,14 +606,15 @@ final class PlaybackModel: ObservableObject {
         clearAlarms()
     }
 
-    func play(from position: Double? = nil, initiallyPaused: Bool = false) {
+    func play(from position: Double? = nil, initiallyPaused: Bool = false, preservingObjects: Bool = false) {
         guard let file else { return }
         let start = position ?? (duration > 0 && elapsed >= duration - 0.05 ? 0 : elapsed)
-        stop(); elapsed = start; clearPeaks(); clearAlarms()
+        stop(preservingObjects: preservingObjects); elapsed = start; clearPeaks(); clearAlarms()
         startupTimings = ["requested": Date.timeIntervalSinceReferenceDate]
         let directADM = isADMBWF
         let session = directADM ? nil : decodedSession(for: file)
         guard (directADM || session != nil), let admSession = objectSession(for: file, prioritizing: start) else {
+            objectMonitor.isPreparingSeek = false
             status = "无法读取解码引擎资源。"; return
         }
         isDecoding = true
@@ -832,6 +843,7 @@ final class PlaybackModel: ObservableObject {
         seeking = false
         // 解码阶段在首个可播放 PCM 到达后结束；后续状态属于播放/缓冲。
         isDecoding = false
+        objectMonitor.isPreparingSeek = false
         decodeProgress = 1
         preparationTimer?.invalidate(); preparationTimer = nil
         status = paused ? "已暂停" : "播放中 · \(isADMBWF ? "ADM BWF" : decoder.title)"

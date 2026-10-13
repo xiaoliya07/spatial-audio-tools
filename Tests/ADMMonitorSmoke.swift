@@ -227,6 +227,10 @@ import simd
         try require(darkColor.blueComponent > darkColor.redComponent && darkColor.blueComponent < 0.8,
                     "Dark mode object spheres must be a deeper blue")
         scene.updateMonitorStyle(.dolbyAtmosRenderer)
+        let frameEdges = root.childNodes.filter { $0.name == "roomFrameEdge" }
+        try require(frameEdges.count == 12 && frameEdges.allSatisfy {
+            abs(($0.geometry as! SCNCylinder).radius - 0.004) < 0.000001
+        }, "Renderer must use thin frame edges")
         let frontWall = root.childNode(withName: "roomFrontWall", recursively: false)!
         try require(!frontWall.isHidden && root.childNode(withName: "FBHead", recursively: false)!.isHidden &&
                     root.childNode(withName: "roomFloorGrid", recursively: false)!.isHidden,
@@ -262,7 +266,8 @@ import simd
         }
         for appearance in [ColorScheme.light, .dark] {
             scene.updateSurfaceColor(for: appearance)
-            for (level, expected) in [(Float(0.2), "green"), (Float(pow(10, -6.0 / 20)), "green"), (Float(0.8), "yellow"), (Float(0), "grey")] {
+            for (level, expected) in [(Float(0.2), "green"), (Float(pow(10, -12.0 / 20)), "green"),
+                                      (Float(pow(10, -11.99 / 20)), "yellow"), (Float(0.8), "yellow"), (Float(0), "grey")] {
                 var signalObject = colored
                 signalObject.level = 0.2; signalObject.signalLevel = level; signalObject.visibility = 0.8
                 scene.updateObjects([signalObject])
@@ -311,6 +316,8 @@ import simd
         scene.updateObjects(fadeState.applyingControls([signalObject]))
         try require(marker.isHidden, "Released Renderer objects must eventually disappear")
         scene.updateMonitorStyle(.logicPro)
+        try require(frameEdges.allSatisfy { abs(($0.geometry as! SCNCylinder).radius - 0.009) < 0.000001 },
+                    "Logic frame thickness and collision radius must be restored after style switching")
         try require(!root.childNode(withName: "roomFrontWall", recursively: false)!.isHidden &&
                     !root.childNode(withName: "FBHead", recursively: false)!.isHidden &&
                     root.childNode(withName: "roomCeiling", recursively: false)!.position.y == 2.5,
@@ -395,7 +402,38 @@ import simd
         scene.displayFrame(at: 100)
         try require(frameObject.simdPosition == frozenFrame, "Display time must never advance object metadata independently")
         scene.objectFrameProvider = nil
+        for (index, style) in [ObjectMonitorStyle.logicPro, .dolbyAtmosRenderer].enumerated() {
+            scene.updateMonitorStyle(style)
+            let start = ADMObjectPosition(id: "frame", name: "Frame", x: -1, y: 1, z: 0.2)
+            let target = ADMObjectPosition(id: "frame", name: "Frame", x: 1, y: -1, z: 0.8)
+            scene.updateObjects([start])
+            let origin = frameObject.simdPosition
+            let unchangedNode = ObjectIdentifier(frameObject)
+            let t = 200.0 + Double(index)
+            scene.updateObjectSeek(revision: index * 2 + 1, preparing: true)
+            scene.updateObjects([], at: t)
+            try require(frameObject.parent === root && frameObject.simdPosition == origin,
+                        "Seek preparation must retain the pre-seek object instead of flashing empty")
+            scene.updateObjectSeek(revision: index * 2 + 1, preparing: false)
+            scene.updateObjects([target], at: t)
+            try require(frameObject.simdPosition == origin, "First admitted seek frame must begin at the old position")
+            scene.updateObjects([target], at: t + 0.15)
+            let destination = SIMD3<Float>(style == .logicPro ? 2 : 1.5, style == .logicPro ? 2 : 1.6, 2)
+            try require(simd_length(frameObject.simdPosition - (origin + destination) / 2) < 0.00001,
+                        "Halfway seek must interpolate instead of teleporting")
+            let interrupted = frameObject.simdPosition
+            scene.updateObjectSeek(revision: index * 2 + 2, preparing: false)
+            scene.updateObjects([start], at: t + 0.16)
+            try require(frameObject.simdPosition == interrupted, "Repeated seeks must retarget from the currently displayed position")
+            scene.updateObjects([start], at: t + 0.47)
+            try require(frameObject.simdPosition == origin && ObjectIdentifier(frameObject) == unchangedNode,
+                        "Seek must reach the exact target and reuse the same mesh even when paused")
+        }
+        scene.updateMonitorStyle(.logicPro)
+        scene.updateObjectSeek(revision: 5, preparing: false)
         scene.updateObjects([])
+        try require(frameObject.parent == nil, "Clearing the queue during a seek must remove objects immediately")
+        print("PASS seek motion: hold during preparation, smooth midpoint, repeated retarget, exact end, queue clear")
         // Compare real rendered pixels, not just material flags: an object
         // behind the skull disappears, and becomes visible when the head hides.
         scene.updateSpeakers(fullLayout, visible: false)
@@ -723,9 +761,12 @@ import simd
         try require(nativePlayer.elapsed == nativeTime && nativePlayer.objectPositions == nativePositions,
                     "Pausing BWF must freeze both the consumed audio clock and object positions")
         nativePlayer.seek(to: 16)
+        try require(nativePlayer.objectPositions == nativePositions && nativePlayer.objectMonitor.isPreparingSeek &&
+                    nativePlayer.objectMonitor.seekRevision == 1,
+                    "Real paused ADM seeking must retain old objects until admission and publish an explicit visual transition")
         let nativeSeekDeadline = Date().addingTimeInterval(10)
         while nativePlayer.isDecoding && Date() < nativeSeekDeadline { try await Task.sleep(for: .milliseconds(25)) }
-        try require(nativePlayer.paused && !nativePlayer.isDecoding && abs(nativePlayer.elapsed - 16) < 0.01 &&
+        try require(nativePlayer.paused && !nativePlayer.isDecoding && !nativePlayer.objectMonitor.isPreparingSeek && abs(nativePlayer.elapsed - 16) < 0.01 &&
                     nativePlayer.objectPositions.count == 15, "Native BWF forward seek must remain synchronized")
         nativePlayer.play()
         let nativeEndDeadline = Date().addingTimeInterval(5)

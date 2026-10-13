@@ -18,6 +18,8 @@ final class ADMMonitorState: ObservableObject {
     @Published var status = "添加音频后显示 ADM 对象运动"
     @Published var frameProvider: (() -> [ADMObjectPosition])?
     @Published var isPlaying = false
+    @Published private(set) var seekRevision = 0
+    @Published var isPreparingSeek = false
     @Published var muted: Set<String> = []
     @Published var solo: Set<String> = []
     @Published private(set) var displayLevels: [String: Float] = [:]
@@ -30,6 +32,11 @@ final class ADMMonitorState: ObservableObject {
     }
     private var lastLevelUpdate = Date.timeIntervalSinceReferenceDate
     var onControlsChanged: (() -> Void)?
+
+    func beginSeek() {
+        seekRevision += 1
+        isPreparingSeek = true
+    }
 
     func setObject(_ id: String, soloMode: Bool, enabled: Bool) {
         guard !isAutomaticallyMuted(id) else { return }
@@ -91,6 +98,7 @@ final class ADMMonitorState: ObservableObject {
     }
 
     func clear() {
+        isPreparingSeek = false
         positions = []; beds = []; lfe = nil; displayLevels = [:]; displayVisibility = [:]; muted = []; solo = []
     }
 }

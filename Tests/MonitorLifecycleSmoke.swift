@@ -70,6 +70,26 @@ private struct MonitorFixture: View {
                      scene.rootNode.childNode(withName: "Paused bed", recursively: false) === sphereNode,
                      "Paused restoration must recolor the same sphere")
         print("PASS paused bed toggle recolors the existing sphere in its SwiftUI host")
+        let originalPosition = sphereNode.simdPosition
+        let target = ADMObjectPosition(id: "bed", name: "Paused bed", x: 1, y: -1, z: 1, ordinal: 3)
+        state.monitor.beginSeek()
+        state.monitor.frameProvider = nil
+        try await Task.sleep(for: .milliseconds(80))
+        precondition(sphereNode.parent === scene.rootNode && sphereNode.simdPosition == originalPosition,
+                     "Preparing a paused seek must keep the existing mesh visible")
+        state.monitor.positions = [target]
+        state.monitor.updateLevels([target])
+        state.monitor.frameProvider = { [weak monitor = state.monitor] in monitor?.applyingControls([target]) ?? [] }
+        state.monitor.isPreparingSeek = false
+        try await Task.sleep(for: .milliseconds(100))
+        let intermediate = sphereNode.simdPosition
+        precondition(intermediate.x > originalPosition.x && intermediate.x < 2,
+                     "Paused seek must render intermediate positions with its own short display-link animation")
+        try await Task.sleep(for: .milliseconds(350))
+        precondition(sphereNode.simdPosition == SIMD3<Float>(2, 2.5, 2) &&
+                     scene.rootNode.childNode(withName: "Paused bed", recursively: false) === sphereNode,
+                     "Paused seek must reach the exact target without recreating nodes")
+        print("PASS native paused-seek presentation: hold, intermediate frames, exact target, stable node")
         for cycle in 0..<6 {
             withAnimation(.easeInOut(duration: 0.18)) { state.expanded = false }
             try await Task.sleep(for: .milliseconds(220))
