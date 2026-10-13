@@ -788,7 +788,11 @@ final class SpeakerRoomSceneCanvas: SCNView {
                     for sy: Float in [-0.32, 0, 0.32] {
                         let delta = SIMD3<Float>(sx - 0.0122, 1.00987 + sy, -1.94) - point
                         let distanceSquared = max(0.01, simd_length_squared(delta))
-                        illumination += max(0, simd_dot(inwardNormal, delta / sqrt(distanceSquared))) /
+                        let direction = delta / sqrt(distanceSquared)
+                        // The front emitter radiates into the room (+Z), not back
+                        // onto its mounting wall, where discrete samples formed stripes.
+                        let emission = max(0, -direction.z)
+                        illumination += max(0, simd_dot(inwardNormal, direction)) * emission /
                             (1 + distanceSquared * 0.5)
                     }
                 }
