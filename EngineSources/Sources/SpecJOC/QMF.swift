@@ -1,0 +1,89 @@
+import Foundation
+
+struct ComplexSample {
+    var real: Double
+    var imaginary: Double
+}
+
+/// Literal reference implementation of TS 103 420 7.2 / 7.3 pseudocode.
+/// Tables are prepared once. Accelerated transforms can replace the inner
+/// products only after this reference has independent signal verification.
+enum QMFModulation {
+    static let analysis: [[ComplexSample]] = (0..<64).map { subband in
+        (0..<128).map { index in
+            let angle = Double.pi * (Double(subband) + 0.5) * (Double(index) - 0.5) / 64
+            return ComplexSample(real: cos(angle), imaginary: sin(angle))
+        }
+    }
+    static let synthesis: [[ComplexSample]] = (0..<128).map { index in
+        (0..<64).map { subband in
+            let angle = Double.pi / 256 * Double(2 * subband + 1) * Double(2 * index - 129)
+            return ComplexSample(real: cos(angle) / 64, imaginary: sin(angle) / 64)
+        }
+    }
+}
+
+struct QMFAnalysis {
+    private var history = Array(repeating: 0.0, count: 640)
+
+    mutating func transform(_ pcm: [Double]) throws -> [ComplexSample] {
+        guard pcm.count == 64, pcm.allSatisfy(\.isFinite) else { throw SpecError.invalid("QMF analysis input") }
+        for index in stride(from: 639, through: 64, by: -1) { history[index] = history[index - 64] }
+        for index in 0..<64 { history[index] = pcm[63 - index] }
+        var polyphase = Array(repeating: 0.0, count: 128)
+        for index in 0..<640 { polyphase[index % 128] += history[index] * StandardTables.qmfWindow[index] }
+        return QMFModulation.analysis.map { row in
+            var real = 0.0, imaginary = 0.0
+            for index in 0..<128 {
+                real += polyphase[index] * row[index].real
+                imaginary += polyphase[index] * row[index].imaginary
+            }
+            return ComplexSample(real: real, imaginary: imaginary)
+        }
+    }
+}
+
+struct QMFSynthesis {
+    private var history = Array(repeating: 0.0, count: 1280)
+
+    mutating func transform(_ spectrum: [ComplexSample]) throws -> [Double] {
+        guard spectrum.count == 64, spectrum.allSatisfy({ $0.real.isFinite && $0.imaginary.isFinite }) else {
+            throw SpecError.invalid("QMF synthesis input")
+        }
+        for index in stride(from: 1279, through: 128, by: -1) { history[index] = history[index - 128] }
+        for index in 0..<128 {
+            var value = 0.0
+            for subband in 0..<64 {
+                let coefficient = QMFModulation.synthesis[index][subband], input = spectrum[subband]
+                value += input.real * coefficient.real - input.imaginary * coefficient.imaginary
+            }
+            history[index] = value
+        }
+        var pcm = Array(repeating: 0.0, count: 64)
+        for block in 0..<5 {
+            for index in 0..<64 {
+                pcm[index] += history[256 * block + index] * StandardTables.qmfWindow[128 * block + index]
+                pcm[index] += history[256 * block + 192 + index] * StandardTables.qmfWindow[128 * block + 64 + index]
+            }
+        }
+        return pcm
+    }
+}
+
+enum JOCQMFMatrix {
+    /// TS 103 420 6.6.6. QMF input/output only, no spatial rendering.
+    static func mix(channels: [[ComplexSample]], coefficients: [[Double]]) throws -> [ComplexSample] {
+        guard !channels.isEmpty, channels.count == coefficients.count,
+              channels.allSatisfy({ $0.count == 64 }), coefficients.allSatisfy({ $0.count == 64 }),
+              channels.allSatisfy({ $0.allSatisfy { $0.real.isFinite && $0.imaginary.isFinite } }),
+              coefficients.allSatisfy({ $0.allSatisfy(\.isFinite) }) else { throw SpecError.invalid("JOC matrix input shape/value") }
+        return (0..<64).map { subband in
+            var real = 0.0, imaginary = 0.0
+            for channel in channels.indices {
+                real += channels[channel][subband].real * coefficients[channel][subband]
+                imaginary += channels[channel][subband].imaginary * coefficients[channel][subband]
+            }
+            return ComplexSample(real: real, imaginary: imaginary)
+        }
+    }
+}
