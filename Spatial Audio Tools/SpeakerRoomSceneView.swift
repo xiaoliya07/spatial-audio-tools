@@ -606,9 +606,6 @@ final class SpeakerRoomSceneCanvas: SCNView {
         projectionCamera.zFar = cameraNode.camera?.zFar ?? 200
         var projection = simd_float4x4(projectionCamera.projectionTransform(withViewportSize: bounds.size))
         projection.columns.1.y *= Float(verticalScale)
-        // Shift the completed projection down without changing its calibrated perspective.
-        let framingOffset = min(12, bounds.height * 0.04)
-        projection.columns.2.y += Float(2 * framingOffset / bounds.height)
         cameraNode.camera?.fieldOfView = 2 * atan(tan(fieldOfView * .pi / 360) / verticalScale) * 180 / .pi
         cameraNode.camera?.projectionTransform = SCNMatrix4(projection)
         cameraNode.position = SCNVector3(distance * sin(cameraYaw) * cos(pitch),
