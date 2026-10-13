@@ -102,7 +102,7 @@ struct PlaybackView: View {
         .popover(isPresented: $layoutHelpPresented) {
             VStack(alignment: .leading, spacing: 10) {
                 Text("什么是声道布局？").font(.headline)
-                Text("声道布局决定 Atmos 解码后的扬声器声道数量与位置。数字依次表示地面声道、低频声道和高度声道。")
+                Text("声道布局决定 Dolby Atmos 解码后的扬声器声道数量与位置。数字依次表示地面声道、低频声道和高度声道。")
                 Text("例如 9.1.6 表示 9 个地面声道、1 个低频声道和 6 个高度声道；5.1 表示 5 个地面声道和 1 个低频声道。")
                 Text("电平表按所选布局显示，当前系统设备使用立体声折叠监听。")
                     .foregroundStyle(.secondary)

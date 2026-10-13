@@ -45,13 +45,15 @@ struct ContentView: View {
             ZStack(alignment: .topLeading) {
                 PlaybackView(player: player, exportCurrentFile: exportPlaybackFile,
                              showLayoutGuide: { navigation.layoutGuidePresented = true },
-                             active: !navigation.layoutGuidePresented && navigation.page == "播放 Atmos")
-                    .opacity(!navigation.layoutGuidePresented && navigation.page == "播放 Atmos" ? 1 : 0)
-                    .allowsHitTesting(!navigation.layoutGuidePresented && navigation.page == "播放 Atmos")
-                    .accessibilityHidden(navigation.layoutGuidePresented || navigation.page != "播放 Atmos")
+                             active: !navigation.layoutGuidePresented && navigation.page == .dolbyPlayback)
+                    .opacity(!navigation.layoutGuidePresented && navigation.page == .dolbyPlayback ? 1 : 0)
+                    .allowsHitTesting(!navigation.layoutGuidePresented && navigation.page == .dolbyPlayback)
+                    .accessibilityHidden(navigation.layoutGuidePresented || navigation.page != .dolbyPlayback)
                 if navigation.layoutGuidePresented {
                     SpeakerLayoutGuideView { navigation.layoutGuidePresented = false }
-                } else if navigation.page != "播放 Atmos" {
+                } else if let format = navigation.page.unsupportedFormat {
+                    UnsupportedDecodeView(format: format)
+                } else if navigation.page != .dolbyPlayback {
                     exportContent
                 }
             }
@@ -93,12 +95,12 @@ struct ContentView: View {
         }
     }
 
-    private func configurePage(_ page: String) {
+    private func configurePage(_ page: WorkspacePage) {
         navigation.layoutGuidePresented = false
-        if page == "渲染 Atmos" {
-            model.setOutputMode(.speakerLayout)
-        } else if page == "重构 ADM" || page == "渲染 ADM" {
-            model.setOutputMode(.admBWFAtmos)
+        switch page {
+        case .atmosRendering: model.setOutputMode(navigation.atmosOutputMode)
+        case .admRendering: model.setOutputMode(.admBWFAtmos)
+        default: break
         }
     }
 
@@ -109,22 +111,13 @@ struct ContentView: View {
         model.outputMultichannel = true
         model.outputMonoFiles = false
         model.addInputURLs([url])
-        navigation.page = "渲染 Atmos"
+        navigation.atmosOutputMode = .speakerLayout
+        navigation.page = .atmosRendering
     }
-
-    private func navigationIcon(for page: String) -> String {
-        switch page {
-        case "播放 Atmos": return "play.circle"
-        case "渲染 Atmos": return "hifispeaker.2"
-        default: return "waveform.path.ecg"
-        }
-    }
-
-    private var navigationTabs: [String] { ["播放 Atmos", "渲染 Atmos", "重构 ADM", "渲染 ADM"] }
 
     private var sidebarContent: some View {
         VStack(spacing: 6) {
-            ForEach(navigationTabs, id: \.self) { tab in sidebarButton(tab) }
+            ForEach(WorkspacePage.allCases) { tab in sidebarButton(tab) }
             Spacer()
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {
@@ -152,15 +145,15 @@ struct ContentView: View {
         .padding(.vertical, 12)
     }
 
-    private func sidebarButton(_ tab: String) -> some View {
+    private func sidebarButton(_ tab: WorkspacePage) -> some View {
         Button {
             withAnimation(.easeInOut(duration: 0.22)) { navigation.page = tab }
         } label: {
             Label {
-                Text(tab)
+                Text(tab.title)
                     .font(.system(size: 14, weight: navigation.page == tab ? .semibold : .regular))
             } icon: {
-                Image(systemName: navigationIcon(for: tab))
+                Image(systemName: tab.symbol)
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(navigation.page == tab ? Color.accentColor : Color.secondary)
                     .frame(width: 20)
@@ -187,9 +180,24 @@ struct ContentView: View {
 
     private var exportContent: some View {
         VStack {
+            if navigation.page == .atmosRendering {
+                Picker("输出方式", selection: Binding(
+                    get: { navigation.atmosOutputMode },
+                    set: { mode in
+                        navigation.atmosOutputMode = mode
+                        model.setOutputMode(mode)
+                    }
+                )) {
+                    Text("扬声器布局").tag(RenderOutputMode.speakerLayout)
+                    Text("重构 ADM").tag(RenderOutputMode.admBWFAtmos)
+                }
+                .pickerStyle(.segmented)
+                .disabled(model.isBusy)
+                .padding(.horizontal, 18)
+            }
             Form {
                 Section("渲染设置") {
-                    Text(navigation.page == "渲染 Atmos" ? "Upmix / Downmix" : "ADM BWF")
+                    Text(model.outputMode == .speakerLayout ? "Upmix / Downmix" : "ADM BWF")
                         .font(.headline)
                         .foregroundStyle(.secondary)
 
@@ -442,11 +450,13 @@ struct ContentView: View {
 
     private var pageTitle: String {
         switch navigation.page {
-        case "播放 Atmos": return "Atmos 实时解码"
-        case "渲染 Atmos": return "将 Atmos 按照扬声器布局渲染"
-        case "重构 ADM": return "将 Atmos 重构到 ADM BWF 主文档"
-        case "渲染 ADM": return "将 ADM BWF 编码为 空间音频"
-        default: return navigation.page
+        case .dolbyPlayback: return "Dolby Atmos 实时解码"
+        case .atmosRendering:
+            return navigation.atmosOutputMode == .speakerLayout
+                ? "将 Dolby Atmos 按照扬声器布局渲染"
+                : "将 Dolby Atmos 重构到 ADM BWF 主文档"
+        case .admRendering: return "将 ADM BWF 编码为空间音频"
+        case .decode360RA, .decodeAudioVivid: return navigation.page.title
         }
     }
 
@@ -537,12 +547,4 @@ private final class QueueArtworkImageCache {
         images.setObject(image, forKey: key)
         return image
     }
-}
-
-@MainActor
-private final class WorkspaceNavigation: ObservableObject {
-    @Published var page = "播放 Atmos"
-    @Published var creditTaps = 0
-    @Published var playlistPresented = true
-    @Published var layoutGuidePresented = false
 }

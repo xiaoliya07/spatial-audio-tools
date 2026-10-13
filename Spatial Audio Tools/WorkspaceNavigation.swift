@@ -1,0 +1,48 @@
+import Combine
+
+enum WorkspacePage: String, CaseIterable, Identifiable {
+    case dolbyPlayback
+    case decode360RA
+    case decodeAudioVivid
+    case atmosRendering
+    case admRendering
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .dolbyPlayback: "播放 Dolby Atmos"
+        case .decode360RA: "360RA 解码"
+        case .decodeAudioVivid: "Audio Vivid 解码"
+        case .atmosRendering: "渲染 Dolby Atmos"
+        case .admRendering: "渲染 ADM"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .dolbyPlayback: "play.circle"
+        case .decode360RA: "waveform.circle"
+        case .decodeAudioVivid: "waveform"
+        case .atmosRendering: "hifispeaker.2"
+        case .admRendering: "waveform.path.ecg"
+        }
+    }
+
+    var unsupportedFormat: String? {
+        switch self {
+        case .decode360RA: "360RA"
+        case .decodeAudioVivid: "Audio Vivid"
+        default: nil
+        }
+    }
+}
+
+@MainActor
+final class WorkspaceNavigation: ObservableObject {
+    @Published var page: WorkspacePage = .dolbyPlayback
+    @Published var atmosOutputMode: RenderOutputMode = .speakerLayout
+    @Published var creditTaps = 0
+    @Published var playlistPresented = true
+    @Published var layoutGuidePresented = false
+}
