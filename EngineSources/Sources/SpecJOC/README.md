@@ -1,89 +1,128 @@
-# Independent specification implementation
+# Independent public-spec implementation
 
-This directory contains a new Swift implementation written from published syntax,
-separate from the application's existing decoder engines. It does not invoke or
-link OpenJOC, Cavern, Dolby Reference Player, or any installed Dolby application.
-It currently inspects bitstreams. It does **not** decode object PCM or export ADM.
+This Swift engine implements a conventional E-AC-3 PCM decoder, stateful OAMD
+property decoding, JOC QMF reconstruction and a streaming 24-bit ADM BWF writer.
+It does not invoke or link OpenJOC, Cavern, Dolby Reference Player, system audio
+codec services, or installed Dolby applications. This is a public-spec research
+implementation, not Dolby's proprietary or certified decoder. It is separate
+from the application's existing playback engines and is not yet enabled in its UI.
 
-## Source references
-
-- [ETSI TS 102 366 V1.4.1](https://www.etsi.org/deliver/etsi_ts/102300_102399/102366/01.04.01_60/ts_102366v010401p.pdf):
-  E.1.2.1/E.1.2.2 for E-AC-3 sync and BSI; Annex H for EMDF variable fields,
-  payload configuration, bounds and protection-field syntax.
-- [ETSI TS 103 420 V1.2.1](https://www.etsi.org/deliver/etsi_ts/103400_103499/103420/01.02.01_60/ts_103420v010201p.pdf):
-  6.2.1–6.2.4 for JOC header and per-object side information; 5.5.2 for
-  OAMD version/count; 8.2 for JOC/OAMD payload restrictions; 8.3 for `addbsi`;
-  Annex C and ISO/IEC 14496-12 for the ordinary BMFF sample-table interface.
-
-The specifications and numerical supplement were read over HTTPS in memory;
-no PDF or ZIP is stored in this repository. `StandardTables.swift` contains
-only the six normative Huffman trees and 640 QMF window coefficients, generated
-by `script/generate_spec_joc_tables.py`. The supplement's SHA-256 and URL are
-recorded in that Swift file. No third-party decoder implementation was imported.
-
-## Build and verification
+## Build and use
 
 ```sh
 ./script/spec_joc_test.sh
 ./script/spec_joc_test.sh '/absolute/path/to/02. EASY.m4a'
 ./build/SpecJOC/specjoc inspect '/absolute/path/to/input.m4a'
+./build/SpecJOC/specjoc decode-pcm '/absolute/path/to/input.m4a' '/new/channels.wav'
+./build/SpecJOC/specjoc positions '/absolute/path/to/input.m4a' '/new/output.json'
+./build/SpecJOC/specjoc reconstruct '/absolute/path/to/input.m4a' '/new/output.wav'
 ```
 
-The fixture-specific test requires the user's EASY recording; the ordinary test
-does not require a media file. Outputs and the executable belong in ignored
-`build/SpecJOC/`. Production UI is not wired to this incomplete engine.
+`decode-pcm` writes conventional E-AC-3 channels as float32 WAVE/RF64, with
+explicit channel order in the side report; it does not claim to contain objects.
+Existing output files are never overwritten. Failed/incomplete BWF writes leave
+no destination file. `positions` exports actual sample-addressed metadata, not
+an audio file. `reconstruct` writes audio and `output.wav.report.json`.
 
-## Implemented boundaries
+EASY carries `codecdatae=0` for JOC/OAMD, while TS 103 420 V1.2.1 Table 56
+specifies 1. Default reconstruction explicitly refuses that configuration.
+The following research option admits only this specific discrepancy, retains it
+in the output report and does not assert normative admission:
 
-- Bounded MSB-first reader, non-byte-aligned payloads and EMDF continuation bias.
-- Non-fragmented `ec-3` BMFF track selection, `stsz`, `stsc`, `stco`/`co64`,
-  `stts`, `mdat` bounds and non-overlapping sample validation.
-- E-AC-3 syncframe lengths, sample rates, block counts, stream types and BSI,
-  including `addbsi` extension signaling. Mixing option 4 is explicitly rejected
-  until its padding semantics have a dedicated implementation.
-- EMDF diagnostic candidate discovery, bounded payload/protection reads,
-  JOC/OAMD pairing and independent normative-restriction diagnostics.
-- JOC input layout, object count, sequence, quantization, band count,
-  sparse/dense mode and temporal-data-point headers.
-- JOC coefficient Huffman decoding, differential decoding, dequantization,
-  parameter-band mapping and stateful interpolation from clause 6.6.
-- Reference QMF analysis/synthesis and complex matrix mixing from clause 7
-  and 6.6.6. Silence and matrix arithmetic are tested; this is not yet a
-  signal-validated integrated decoder. Phase/clip-gain semantics remain pending.
-- OAMD program assignment, bed/ISF/dynamic counts and bounded metadata elements.
-  Object-property state, ramps, trim and high-precision updates remain pending.
+```sh
+./build/SpecJOC/specjoc reconstruct '/absolute/path/to/02. EASY.m4a' \
+  '/new/EASY-independent.wav' --research-allow-missing-codecdata
+python3 script/validate_spec_adm.py '/new/EASY-independent.wav'
+```
 
-EMDF syncword discovery is diagnostic: candidates have **not** been anchored to
-normative E-AC-3 audio-block skip fields. Frame CRC and implementation-dependent
-EMDF authentication are unverified. The CLI therefore always reports
-`normative_decode_admitted=false`, `object_pcm_decoded=false` and
-`adm_export_available=false`.
+The validator needs NumPy. It independently reads RIFF/RF64, sample count, chunk
+sizes/padding, ADM XML references, CHNA mappings, continuous block timing and
+per-track nonzero audio/peak/RMS statistics. It does not use any decoder app.
 
-## EASY checkpoint
+## Implemented
 
-The independent reader observes 5,144 frames, 48 kHz, 7,901,184 coded samples,
-complexity index 16, 15 JOC objects and 16 OAMD entities. OAMD program assignment
-identifies 15 dynamic objects and an LFE-only bed. All 5,144 JOC coefficient
-payloads and OAMD structures parse successfully. Position/audio binding and
-actual object PCM reconstruction are still pending.
+- Bounded MSB reader, variable-length fields and ordinary non-fragmented BMFF
+  `ec-3` sample tables; raw syncframe input is also supported.
+- E-AC-3 CRC, BSI, frame and block strategy parsing, exponent reuse/expansion,
+  integer masking/bit allocation including delta segments, shared grouped
+  mantissas, independent dither, standard coupling/phase flags and rematrixing.
+- Long/short IMDCT synthesis using a radix-2 unnormalised inverse FFT, the
+  published window and per-channel overlap history. PCM is raw full-dynamic-range
+  essence; playback dialnorm/DRC is not applied to reconstruction.
+- EMDF carriers are extracted from bit ranges actually parsed as audio-block
+  skip fields. Diagnostic syncword scans remain separately available in `inspect`.
+- JOC Huffman/differential/dequantized coefficients, temporal interpolation,
+  complex QMF analysis/matrix/synthesis and LFE bypass.
+- OAMD identity ordering (bed, ISF, dynamic), sample timestamps, full/differential/
+  reused/default/mixed properties, copied gains, precision/divergence and trim
+  fields. Parsing is transactional; seeking requires reset and preroll.
+- Sample-addressed ramps interpolate from the preceding ramp's evaluated value,
+  including when ramps overlap. Random lookup uses binary search.
+- Local ADM graph with room Cartesian positions, size, channel lock, zone
+  exclusions, speaker-anchored beds, generated track names and pack importance.
+  Object gain is applied once to PCM, not also duplicated in XML.
+- Streaming interleaved 24-bit BWF with `fmt `, `bext`, `data`, `axml`, `chna`;
+  RF64 `ds64` is used for large output. QMF's 577-sample delay is flushed/removed
+  and LFE uses the same delay. PCM and metadata use one sample timeline.
 
-Captured JOC/OAMD candidates both have `codecdatae=0`, while TS 103 420 V1.2.1
-8.2 Table 56 specifies `codecdatae=1`. This mismatch remains explicit in the
-report. It does not justify inventing codec data or silently admitting a
-compatibility profile. It also does not establish that the recording is corrupt.
+## EASY verification
 
-## Remaining implementation
+The independent implementation decodes all 5,144 E-AC-3 frames, checks every CRC,
+anchors every JOC/OAMD carrier to a parsed skip field, and decodes all 82,304 OAMD
+entity updates. The coded duration is 7,901,184 samples / 48 kHz = 164.608 s
+(container duration is 164.5805625 s; container edit-list trimming is not applied).
 
-1. E-AC-3 audio-block parsing, CRC, exponent/bit allocation, mantissas,
-   coupling, spectral processing and PCM synthesis (TS 102 366).
-2. Anchored EMDF carrier extraction, dependent-substream assembly and sample timing.
-3. JOC/QMF signal reference verification, phase/clip-gain interpretation,
-   missing-object policy and complete audio integration.
-4. OAMD property/timing state and supported ADM conversion
-   (TS 103 420 clause 5/Annex B; ITU-R BS.2076).
-5. Real object PCM-to-metadata binding and BWF/RF64 writing with `axml`/`chna`,
-   followed by structural, signal and trajectory tests before UI integration.
+Research reconstruction produces 15 dynamic objects plus one LFE-only bed,
+16 PCM tracks, 24-bit / 48 kHz. All tracks contain actual decoded nonzero samples.
+No silent bed placeholders or speaker-rendered tracks are added. Names such as
+`Object 01` are generated identities, not recovered original authoring names.
+The output has 77,161 ADM blocks and structurally passes the independent reader.
+Synthetic tests cover complete nonzero E-AC-3 input, CRC corruption, mantissa
+packing, inverse FFT versus its defining DFT, QMF impulse identity/latency, LFE
+alignment, OAMD differential/default/reuse/precision and interrupted ramps,
+RIFF/RF64 PCM bytes, XML/CHNA references and incomplete-write cleanup.
 
-This implementation is based on Dolby-defined published standards. It is not
-Dolby's proprietary implementation, a certified decoder or an original-master
-recovery mechanism.
+These tests are not an external Dolby golden-vector comparison and do not
+establish Dolby Atmos ADM profile compliance or recovery of the original master.
+
+## Explicit limits
+
+- E-AC-3 AHT, enhanced coupling, spectral extension, transient pre-noise,
+  half-rate allocation and dependent/multiple substream assembly are unsupported.
+  Their signalled flags fail explicitly; no substitute decoder is used.
+- JOC currently admits five-channel layouts 0/3 and unity clip gain. Seven-channel
+  inputs and non-unity clip gain are rejected. Absent JOC coefficients are allowed
+  only for inactive OAMD entities. Splices beyond the coefficient reset need further
+  filter-history validation. No invented Hilbert phase correction is applied.
+- ADM writing rejects ISF, screen coordinates, non-unit/infinite distance,
+  nonzero divergence, non-default trims and time-varying active pack importance.
+  Those properties are retained in the parser, not silently lost in export.
+- EMDF implementation-dependent authentication is unverified. Configuration
+  discrepancies stay explicit; `inspect` never equates parsing with conformity.
+- External conformance vectors, full Dolby ADM-profile checks and production
+  app integration remain outstanding.
+
+## Specification conflicts recorded
+
+- OAMD Table 31 explicitly places position in mask bit 3, zones in bit 2, size
+  in bit 1, screen in bit 0. Clause 5.5.11 pseudocode labels indices in reverse.
+  The implementation uses Table 31 and never heuristically retries another order.
+- QMF synthesis clause 7.3 matrix N specifies `(j-2*n+.5)`. Pseudocode 14 instead
+  prints `(2*j-2*n-1)`. That pseudocode gives two large impulse peaks; the matrix
+  equation reconstructs a unit impulse (577-sample delay, residual <0.0002).
+  This implementation uses the matrix equation and records the choice.
+- Sparse JOC indices follow the literal clause 6.6.2 expression referring to the
+  preceding coded index. No different decoder's index policy is imported.
+
+## Sources
+
+- [ETSI TS 102 366 V1.4.1](https://www.etsi.org/deliver/etsi_ts/102300_102399/102366/01.04.01_60/ts_102366v010401p.pdf):
+  E.1.2, clause 6 and Annex H.
+- [ETSI TS 103 420 V1.2.1](https://www.etsi.org/deliver/etsi_ts/103400_103499/103420/01.02.01_60/ts_103420v010201p.pdf):
+  clauses 5–8, Annex B ADM conversion and Annex C BMFF.
+- ITU-R BS.2076 ADM graph and BWF `axml`/`chna` representation.
+
+PDF/ZIP documents are fetched and read in memory, not retained. Only published
+numerical tables are generated into Swift by `script/generate_spec_joc_tables.py`
+and `script/generate_spec_eac3_tables.py`; source URLs and SHA-256 hashes are
+recorded in the generated files. No third-party decoder implementation is imported.

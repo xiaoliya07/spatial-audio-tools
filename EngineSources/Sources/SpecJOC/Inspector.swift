@@ -33,6 +33,10 @@ struct SpecInspector {
         var coefficientFrames = 0, coefficientFailures: [[String: Any]] = []
         var oamdStructureFrames = 0, oamdStructureFailures: [[String: Any]] = []
         var dynamicCounts: Set<Int> = [], bedSets: Set<String> = [], oamdElementIDs: Set<Int> = []
+        var stateDecoder = OAMDStateDecoder(), positionFrames = 0, positionUpdates = 0
+        var positionFailures: [[String: Any]] = [], positionSample: Int64 = 0
+        var pcmDecoder = EAC3PCMDecoder(), pcmFrames = 0, pcmSamples = 0, anchoredFrames = 0
+        var pcmFailures: [[String: Any]] = [], pcmPeaks: [String: Double] = [:]
         for (index, sample) in ranges.enumerated() {
             var cursor = sample.lowerBound
             while cursor < sample.upperBound {
@@ -40,6 +44,14 @@ struct SpecInspector {
                 let frame = try EAC3Frame(frameData)
                 let exact = Data(frameData.prefix(frame.bytes))
                 frames += 1; rates.insert(frame.sampleRate)
+                do {
+                    let pcm = try pcmDecoder.decode(exact)
+                    pcmFrames += 1; pcmSamples += pcm.channels[0].count
+                    for channel in pcm.labels.indices { pcmPeaks[pcm.labels[channel]] = max(pcmPeaks[pcm.labels[channel]] ?? 0, pcm.channels[channel].map(abs).max() ?? 0) }
+                    if frame.extensionTypeA { _ = try EMDF.objectCarrier(in: exact, skips: pcm.skips); anchoredFrames += 1 }
+                } catch {
+                    if pcmFailures.count < 20 { pcmFailures.append(["frame": frames - 1, "reason": String(describing: error)]) }
+                }
                 if frame.streamType != 1 { independentSamples += frame.samples }
                 if frame.extensionTypeA { extensionFrames += 1 }
                 if let count = frame.complexity { complexities.insert(count) }
@@ -55,6 +67,12 @@ struct SpecInspector {
                             oamdStructureFrames += 1; dynamicCounts.insert(structure.dynamicObjectCount)
                             bedSets.insert(structure.bedLabels.flatMap { $0 }.joined(separator: ","))
                             oamdElementIDs.formUnion(structure.elements.map(\.id))
+                            do {
+                                let state = try stateDecoder.decode(structure, frameSample: positionSample)
+                                positionFrames += 1; positionUpdates += state.updates.reduce(0) { $0 + $1.count }
+                            } catch {
+                                if positionFailures.count < 20 { positionFailures.append(["frame": frames - 1, "reason": String(describing: error)]) }
+                            }
                         } catch {
                             if oamdStructureFailures.count < 20 { oamdStructureFailures.append(["frame": frames - 1, "reason": String(describing: error)]) }
                         }
@@ -80,12 +98,13 @@ struct SpecInspector {
                     }
                 }
                 cursor += frame.bytes
+                if frame.streamType != 1 { positionSample += Int64(frame.samples) }
             }
             guard cursor == sample.upperBound else { throw SpecError.invalid("sample/frame boundary") }
         }
         let rate = rates.count == 1 ? rates.first! : 0
         return [
-            "implementation": "Independent Swift specification parser",
+            "implementation": "Independent Swift public-spec implementation",
             "standards": ["ETSI TS 102 366 V1.4.1 E.1.2 / Annex H", "ETSI TS 103 420 V1.2.1 6.2 / 8.2 / 8.3 / Annex C"],
             "input": url.lastPathComponent, "container": container, "syncframes": frames,
             "sample_rates": rates.sorted(), "independent_samples": independentSamples,
@@ -101,16 +120,23 @@ struct SpecInspector {
             "oamd_structure_failures": oamdStructureFailures,
             "oamd_dynamic_object_counts": dynamicCounts.sorted(), "oamd_bed_label_sets": bedSets.sorted(),
             "oamd_element_ids": oamdElementIDs.sorted(),
+            "oamd_property_frames_decoded": positionFrames, "oamd_property_updates": positionUpdates,
+            "oamd_property_failures": positionFailures,
+            "eac3_pcm_frames_decoded": pcmFrames, "eac3_pcm_samples_decoded": pcmSamples,
+            "eac3_pcm_failures": pcmFailures, "eac3_pcm_peak_amplitudes": pcmPeaks,
+            "eac3_pcm_decoded": pcmFrames == frames && frames > 0,
+            "audio_block_anchored_emdf_frames": anchoredFrames,
             "joc_sequence_first": sequences.first ?? -1, "joc_sequence_last": sequences.last ?? -1,
             "candidate_failures": failures,
             "object_payload_restriction_violation_frames": restrictionFrames,
             "object_payload_restriction_violations": restrictionIssues.sorted(),
             "normative_decode_admitted": false,
-            "carrier_scope": "Diagnostic syncword candidates; audio-block skip-field anchoring not implemented",
-            "emdf_authentication_verified": false, "frame_crc_verified": false,
-            "object_pcm_decoded": false, "dynamic_positions_decoded": false, "adm_export_available": false,
+            "carrier_scope": "Audio-block skip fields verified where PCM decoding succeeds; diagnostic candidates reported separately",
+            "emdf_authentication_verified": false, "frame_crc_verified": pcmFrames == frames && frames > 0,
+            "object_pcm_decoded": false, "dynamic_positions_decoded": positionFrames == oamdStructureFrames && positionFrames > 0,
+            "adm_export_available": false,
             "existing_decoders_used": [], "installed_apps_used": [],
-            "remaining_stages": ["E-AC-3 audio blocks, mantissas, synthesis and CRC", "Normative EMDF carrier anchoring", "JOC/QMF signal reference validation, phase/clip-gain policy and full audio integration", "OAMD property/timing state machine", "ADM BWF writer and conformance validation"]
+            "remaining_stages": ["E-AC-3 AHT, enhanced coupling, spectral extension, transient processing and dependent substreams", "Non-unity JOC clip gain and seven-channel inputs", "EMDF configuration discrepancy/authentication and external conformance vectors", "ADM screen/distance/divergence/trim conversion and Dolby profile validation"]
         ]
     }
 }

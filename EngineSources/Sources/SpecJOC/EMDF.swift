@@ -100,6 +100,22 @@ struct EMDF {
         return (oamd[0], joc[0])
     }
 
+    /// Carrier is bounded to skip ranges found by the actual audio-block parser.
+    /// Matching a syncword elsewhere in mantissas/auxiliary data is not enough.
+    static func objectCarrier(in data: Data, skips: [Range<Int>]) throws -> EMDF {
+        var found: [EMDF] = []
+        for range in skips where range.count >= 32 {
+            let containers = candidates(in: data, startingAt: range.lowerBound)
+            for container in containers where container.bitOffset < range.upperBound &&
+                container.bitOffset + 32 + container.bytes * 8 <= range.upperBound {
+                if container.payloads.contains(where: { $0.id == 11 || $0.id == 14 }) { found.append(container) }
+            }
+        }
+        guard found.count == 1 else { throw SpecError.invalid("expected one paired JOC/OAMD EMDF in audio-block skip fields, found \(found.count)") }
+        _ = try found[0].objectPair()
+        return found[0]
+    }
+
     func objectRestrictionViolations() throws -> [String] {
         let pair = try objectPair()
         var issues = pair.oamd.config.objectRestrictionViolations.map { "OAMD: \($0)" }

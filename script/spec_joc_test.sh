@@ -9,7 +9,7 @@ for path in "$PROJECT_ROOT"/EngineSources/Sources/SpecJOC/*.swift; do
     [[ "$(basename "$path")" == CLI.swift ]] || SOURCES+=("$path")
 done
 xcrun swiftc -O -parse-as-library -swift-version 6 "${SOURCES[@]}" \
-    "$PROJECT_ROOT/Tests/SpecJOCSmoke.swift" -o "$ENGINE_BUILD/specjoc-tests"
+    "$PROJECT_ROOT/Tests/SpecJOCSmoke.swift" "$PROJECT_ROOT/Tests/SpecPipelineChecks.swift" -o "$ENGINE_BUILD/specjoc-tests"
 "$ENGINE_BUILD/specjoc-tests" "$@"
 xcrun swiftc -O -parse-as-library -swift-version 6 "${SOURCES[@]}" \
     "$PROJECT_ROOT/EngineSources/Sources/SpecJOC/CLI.swift" -o "$ENGINE_BUILD/specjoc"

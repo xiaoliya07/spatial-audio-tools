@@ -68,6 +68,7 @@ import Foundation
         do { try operation(); fatalError("Expected rejection") } catch { }
     }
     static func main() throws {
+        try SpecPipelineChecks.run()
         var reader = try BitReader(Data([0xa5, 0x5a]), start: 3, length: 10)
         check(try reader.read(5) == 5)
         check(try reader.read(5) == 11)
@@ -170,7 +171,16 @@ import Foundation
             precondition((report["oamd_structure_failures"] as? [[String: Any]])?.isEmpty == true)
             precondition(report["oamd_dynamic_object_counts"] as? [Int] == [15])
             precondition(report["oamd_bed_label_sets"] as? [String] == ["RC_LFE"])
-            print("PASS EASY: independent BMFF + BSI + EMDF/JOC header inspection; no PCM/export claimed")
+            precondition(report["oamd_property_frames_decoded"] as? Int == 5144)
+            precondition(report["oamd_property_updates"] as? Int == 82304)
+            precondition((report["oamd_property_failures"] as? [[String: Any]])?.isEmpty == true)
+            precondition(report["dynamic_positions_decoded"] as? Bool == true)
+            precondition(report["eac3_pcm_frames_decoded"] as? Int == 5144)
+            precondition(report["eac3_pcm_samples_decoded"] as? Int == 7_901_184)
+            precondition(report["audio_block_anchored_emdf_frames"] as? Int == 5144)
+            precondition(report["frame_crc_verified"] as? Bool == true)
+            precondition((report["eac3_pcm_failures"] as? [[String: Any]])?.isEmpty == true)
+            print("PASS EASY: all 5144 E-AC-3 PCM/CRC frames, audio-block-anchored EMDF and all 82304 OAMD property updates")
         }
     }
 }

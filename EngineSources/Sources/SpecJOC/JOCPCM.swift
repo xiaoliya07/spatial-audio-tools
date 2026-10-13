@@ -1,0 +1,132 @@
+import Foundation
+
+/// TS 103 420 clauses 6/7: QMF matrix reconstruction, no speaker rendering.
+/// Output has a 577-sample filter-bank delay. The export pipeline removes it
+/// only after flushing the filter state, with LFE delayed by the same amount.
+struct JOCPCMDecoder {
+    static let delaySamples = 577
+    private var analysis: [QMFAnalysis] = []
+    private var synthesis: [QMFSynthesis] = []
+    private var interpolation = JOCInterpolation()
+    private var lastMatrices: [[[Double]]] = []
+    private var lfeHistory = Array(repeating: 0.0, count: delaySamples)
+    private var lfeCursor = 0
+    private var configuration: (Int, Int)?
+
+    mutating func decode(pcm: EAC3PCMFrame, coefficients: JOCCoefficients, metadata: OAMDFrameState) throws -> [[Double]] {
+        let side = coefficients.side
+        guard pcm.channels.allSatisfy({ $0.count == 1536 }), side.clipGain == 1 else { throw SpecError.unsupported("non-unity JOC clip gain or non-six-block PCM") }
+        // Table 47 labels phase-bearing layouts but specifies no separate
+        // Hilbert filter. Feed the decoded channels intact to the specified
+        // QMF/matrix operation; do not invent a phase correction filter.
+        guard side.downmixConfiguration == 0 || side.downmixConfiguration == 3 else { throw SpecError.unsupported("seven-channel JOC input assembly") }
+        let order = ["L","R","C","Ls","Rs"]
+        let inputIndices = try order.map { label in
+            guard let index = pcm.labels.firstIndex(of: label) else { throw SpecError.invalid("missing JOC input channel \(label)") }; return index
+        }
+        let lfeIndex = pcm.labels.firstIndex(of: "LFE")
+        let bedIndices = metadata.identities.indices.filter {
+            if case .bed(_, "RC_LFE") = metadata.identities[$0] { return true }; return false
+        }
+        guard bedIndices.count == (lfeIndex == nil ? 0 : 1), metadata.identities.count == side.objectCount + bedIndices.count else { throw SpecError.unsupported("JOC/OAMD entity binding") }
+        if let configuration, configuration.0 != side.inputChannels || configuration.1 != side.objectCount { throw SpecError.unsupported("JOC topology changed") }
+        if analysis.isEmpty {
+            configuration = (side.inputChannels, side.objectCount)
+            analysis = order.map { _ in QMFAnalysis() }; synthesis = (0..<side.objectCount).map { _ in QMFSynthesis() }
+            lastMatrices = Array(repeating: Array(repeating: Array(repeating: 0, count: 64), count: 5), count: side.objectCount)
+        }
+        let matrices = try interpolation.coefficients(coefficients)
+        let objectIndices = metadata.identities.indices.filter { !bedIndices.contains($0) }
+        for object in matrices.indices where matrices[object] == nil {
+            guard metadata.updates[objectIndices[object]].allSatisfy({ !$0.target.active }) else { throw SpecError.unsupported("active OAMD entity without JOC coefficients") }
+        }
+        var output = metadata.identities.map { _ in [Double]() }
+        for slot in 0..<24 {
+            let range = slot * 64..<slot * 64 + 64
+            let input = try inputIndices.enumerated().map { channel, index in try analysis[channel].transform(Array(pcm.channels[index][range])) }
+            for object in matrices.indices {
+                let matrix = matrices[object]?[slot] ?? Array(repeating: Array(repeating: 0, count: 64), count: 5)
+                let spectrum = try JOCQMFMatrix.mix(channels: input, coefficients: matrix)
+                output[objectIndices[object]] += try synthesis[object].transform(spectrum)
+                if slot == 23 { lastMatrices[object] = matrix }
+            }
+            if let lfeIndex, let bedIndex = bedIndices.first {
+                for sample in pcm.channels[lfeIndex][range] {
+                    output[bedIndex].append(lfeHistory[lfeCursor]); lfeHistory[lfeCursor] = sample
+                    lfeCursor = (lfeCursor + 1) % Self.delaySamples
+                }
+            }
+        }
+        return output
+    }
+
+    mutating func flush(identities: [OAMDIdentity]) throws -> [[Double]] {
+        guard !analysis.isEmpty else { throw SpecError.invalid("flush before JOC PCM") }
+        let bedIndex = identities.firstIndex { if case .bed(_, "RC_LFE") = $0 { true } else { false } }
+        let objectIndices = identities.indices.filter { $0 != bedIndex }
+        guard objectIndices.count == synthesis.count else { throw SpecError.invalid("JOC flush topology") }
+        var output = identities.map { _ in [Double]() }
+        // 640 samples exceed the 577 delay and allow exact output length trimming.
+        for _ in 0..<10 {
+            let input = try analysis.indices.map { try analysis[$0].transform(Array(repeating: 0, count: 64)) }
+            for object in synthesis.indices {
+                output[objectIndices[object]] += try synthesis[object].transform(JOCQMFMatrix.mix(channels: input, coefficients: lastMatrices[object]))
+            }
+            if let bedIndex {
+                for _ in 0..<64 { output[bedIndex].append(lfeHistory[lfeCursor]); lfeHistory[lfeCursor] = 0; lfeCursor = (lfeCursor + 1) % Self.delaySamples }
+            }
+        }
+        return output
+    }
+}
+
+extension JOCSideInfo {
+    /// 6.3.3.2: 1 + (Y/32)*2^(X-4); the term 1 is outside the power-scaled part.
+    var clipGain: Double { 1 + Double(clipGainY) / 32 * pow(2, Double(clipGainX - 4)) }
+}
+
+enum SpecADMReconstruction {
+    static func write(input: SpecEAC3Input, destination: URL, title: String, research: Bool = false,
+                      progress: (Int, Int) -> Void = { _, _ in }) throws -> [String: Any] {
+        let recording = try SpecOAMDExtraction.extract(input)
+        let allowedIssues = ["JOC: codecdatae must be 1", "OAMD: codecdatae must be 1"]
+        guard recording.payloadRestrictionIssues.isEmpty || (research && recording.payloadRestrictionIssues.allSatisfy({ allowedIssues.contains($0) })) else {
+            throw SpecError.unsupported("EMDF configuration does not meet TS 103 420 Table 56: \(recording.payloadRestrictionIssues.joined(separator: "; ")). Research mode is explicit; production export is refused.")
+        }
+        let document = SpecADMDocument(sampleRate: recording.sampleRate, sampleCount: recording.sampleCount, title: title,
+                                      tracks: zip(recording.identities, recording.updates).map { SpecADMTrack(identity: $0.0, updates: $0.1) })
+        let writer = try SpecADMBWFWriter(destination: destination, document: document)
+        var pcmDecoder = EAC3PCMDecoder(), metadataDecoder = OAMDStateDecoder(), jocDecoder = JOCPCMDecoder()
+        var sample: Int64 = 0, skip = JOCPCMDecoder.delaySamples
+        var peaks = Array(repeating: 0.0, count: recording.identities.count)
+        func emit(_ channels: [[Double]]) throws {
+            let drop = min(skip, channels[0].count); skip -= drop
+            let count = min(channels[0].count - drop, Int(recording.sampleCount - writer.writtenSamples))
+            if count > 0 {
+                let trimmed = channels.map { Array($0[drop..<drop + count]) }
+                for track in peaks.indices { peaks[track] = max(peaks[track], trimmed[track].map(abs).max() ?? 0) }
+                try writer.append(trimmed)
+            }
+        }
+        for index in input.frames.indices {
+            let raw = input.frame(index), pcm = try pcmDecoder.decode(raw)
+            let pair = try EMDF.objectCarrier(in: raw, skips: pcm.skips).objectPair()
+            let metadata = try metadataDecoder.decode(OAMDStructure(pair.oamd.data), frameSample: sample)
+            let output = try jocDecoder.decode(pcm: pcm, coefficients: JOCCoefficients(pair.joc.data), metadata: metadata)
+            try emit(output); sample += 1536
+            if index % 128 == 0 || index + 1 == input.frames.count { progress(index + 1, input.frames.count) }
+        }
+        try emit(jocDecoder.flush(identities: recording.identities))
+        try writer.finish()
+        return ["implementation": "Independent Swift public-spec implementation", "sample_rate": recording.sampleRate,
+                "pcm_samples": writer.writtenSamples, "track_count": recording.identities.count,
+                "dynamic_object_count": recording.identities.filter(\.isDynamic).count,
+                "track_names": recording.identities.map(\.name), "object_pcm_decoded": true,
+                "frame_crc_verified": true, "carrier_anchored_to_audio_blocks": true,
+                "qmf_delay_removed_samples": JOCPCMDecoder.delaySamples,
+                "raw_track_peak_amplitudes": peaks, "payload_restriction_issues": recording.payloadRestrictionIssues,
+                "research_mode": research, "emdf_authentication_verified": false,
+                "dolby_certified": false, "original_master_recovered": false,
+                "existing_decoders_used": [], "installed_apps_used": []]
+    }
+}

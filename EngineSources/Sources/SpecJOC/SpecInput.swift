@@ -1,0 +1,67 @@
+import Foundation
+
+struct SpecEAC3Input {
+    let data: Data
+    let frames: [Range<Int>]
+    let sampleCount: Int64
+    let sampleRate: Int
+
+    init(_ url: URL) throws {
+        let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        let samples: [Range<Int>]
+        if data.starts(with: [0x0b,0x77]) { samples = [0..<data.count] }
+        else { samples = try ISOBaseMedia(data: data).eac3Track().samples.map(\.range) }
+        var frames: [Range<Int>] = [], count: Int64 = 0, rate: Int?
+        for sample in samples {
+            var cursor = sample.lowerBound
+            while cursor < sample.upperBound {
+                let header = try EAC3Frame(Data(data[cursor..<sample.upperBound]))
+                guard header.bytes <= sample.upperBound - cursor else { throw SpecError.invalid("sample/syncframe boundary") }
+                guard rate == nil || rate == header.sampleRate else { throw SpecError.unsupported("mixed sample rates") }
+                rate = header.sampleRate
+                frames.append(cursor..<cursor + header.bytes)
+                if header.streamType != 1 { count += Int64(header.samples) }
+                cursor += header.bytes
+            }
+        }
+        guard !frames.isEmpty, let rate else { throw SpecError.invalid("empty E-AC-3 input") }
+        self.data = data; self.frames = frames; sampleCount = count; sampleRate = rate
+    }
+
+    func frame(_ index: Int) -> Data { Data(data[frames[index]]) }
+}
+
+struct SpecOAMDRecording: Encodable {
+    let implementation = "Independent Swift public-spec implementation"
+    let carrier = "E-AC-3 audio-block skip fields, CRC verified"
+    let sampleRate: Int
+    let sampleCount: Int64
+    let identities: [OAMDIdentity]
+    let updates: [[OAMDUpdate]]
+    let payloadRestrictionIssues: [String]
+    let emdfAuthenticationVerified = false
+}
+
+enum SpecOAMDExtraction {
+    static func extract(_ input: SpecEAC3Input) throws -> SpecOAMDRecording {
+        var pcmDecoder = EAC3PCMDecoder(), metadataDecoder = OAMDStateDecoder()
+        var sample: Int64 = 0, identities: [OAMDIdentity] = [], updates: [[OAMDUpdate]] = [], issues: Set<String> = []
+        for index in input.frames.indices {
+            let raw = input.frame(index), header = try EAC3Frame(raw), pcm = try pcmDecoder.decode(raw)
+            guard header.samples == 1536 else { throw SpecError.unsupported("JOC/OAMD requires six-block frames") }
+            let carrier = try EMDF.objectCarrier(in: raw, skips: pcm.skips), pair = try carrier.objectPair()
+            issues.formUnion(try carrier.objectRestrictionViolations())
+            guard pair.oamd.config.sampleOffset == nil else { throw SpecError.unsupported("offset OAMD carrier timing") }
+            let frame = try metadataDecoder.decode(OAMDStructure(pair.oamd.data), frameSample: sample)
+            if identities.isEmpty { identities = frame.identities; updates = identities.map { _ in [] } }
+            guard identities == frame.identities else { throw SpecError.unsupported("changing OAMD topology") }
+            // Non-default trims must never be silently dropped by the ADM path.
+            if let trim = frame.trim, trim.warp != 0 || !trim.configurations.isEmpty { throw SpecError.unsupported("non-default OAMD trim conversion") }
+            for track in updates.indices { updates[track] += frame.updates[track] }
+            sample += Int64(header.samples)
+        }
+        guard sample == input.sampleCount else { throw SpecError.invalid("OAMD/audio sample count mismatch") }
+        for track in updates { _ = try OAMDTimeline(updates: track) }
+        return SpecOAMDRecording(sampleRate: input.sampleRate, sampleCount: sample, identities: identities, updates: updates, payloadRestrictionIssues: issues.sorted())
+    }
+}

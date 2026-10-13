@@ -4,9 +4,37 @@ import Foundation
     static func main() {
         do {
             let args = CommandLine.arguments
-            guard args.count == 3, args[1] == "inspect" else {
-                throw SpecError.unsupported("current stage supports: specjoc inspect <m4a|mp4|ec3>; object PCM and ADM export are not implemented")
+            if args.count == 4, args[1] == "decode-pcm" {
+                let output = URL(fileURLWithPath: args[3]), reportURL = URL(fileURLWithPath: args[3] + ".report.json")
+                guard !FileManager.default.fileExists(atPath: reportURL.path) else { throw SpecError.invalid("PCM report already exists") }
+                let result = try EAC3PCMOutput.write(SpecEAC3Input(URL(fileURLWithPath: args[2])), destination: output)
+                try SpecOutput.writeNew(JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]), to: reportURL)
+                print("Written conventional E-AC-3 PCM: \(output.path)")
+                return
             }
+            if (args.count == 4 || args.count == 5), args[1] == "reconstruct" {
+                let research = args.count == 5 && args[4] == "--research-allow-missing-codecdata"
+                guard args.count == 4 || research else { throw SpecError.invalid("unknown reconstruction option") }
+                let input = URL(fileURLWithPath: args[2]), output = URL(fileURLWithPath: args[3])
+                let reportURL = output.appendingPathExtension("report.json")
+                guard !FileManager.default.fileExists(atPath: reportURL.path) else { throw SpecError.invalid("report already exists") }
+                let report = try SpecADMReconstruction.write(input: SpecEAC3Input(input), destination: output, title: input.deletingPathExtension().lastPathComponent, research: research) { done, total in
+                    FileHandle.standardError.write(Data("Reconstructing \(done)/\(total) frames\n".utf8))
+                }
+                try SpecOutput.writeNew(JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]), to: reportURL)
+                print("Written \(output.path)")
+                return
+            }
+            if args.count == 4, args[1] == "positions" {
+                let recording = try SpecOAMDExtraction.extract(SpecEAC3Input(URL(fileURLWithPath: args[2])))
+                let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+                let output = URL(fileURLWithPath: args[3])
+                guard !FileManager.default.fileExists(atPath: output.path) else { throw SpecError.invalid("output already exists") }
+                try SpecOutput.writeNew(encoder.encode(recording), to: output)
+                print("Decoded \(recording.identities.count) OAMD entities, \(recording.sampleCount) samples; positions only, no PCM/ADM output.")
+                return
+            }
+            guard args.count == 3, args[1] == "inspect" else { throw SpecError.unsupported("usage: specjoc inspect <input> | decode-pcm <input> <output.wav> | positions <input> <output.json> | reconstruct <input> <output.wav> [--research-allow-missing-codecdata]") }
             let result = try SpecInspector.inspect(URL(fileURLWithPath: args[2]))
             FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]))
             print("")

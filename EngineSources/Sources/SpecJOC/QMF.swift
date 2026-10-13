@@ -5,7 +5,7 @@ struct ComplexSample {
     var imaginary: Double
 }
 
-/// Literal reference implementation of TS 103 420 7.2 / 7.3 pseudocode.
+/// Reference implementation of TS 103 420 7.2 / 7.3 (matrix equation N).
 /// Tables are prepared once. Accelerated transforms can replace the inner
 /// products only after this reference has independent signal verification.
 enum QMFModulation {
@@ -17,7 +17,11 @@ enum QMFModulation {
     }
     static let synthesis: [[ComplexSample]] = (0..<128).map { index in
         (0..<64).map { subband in
-            let angle = Double.pi / 256 * Double(2 * subband + 1) * Double(2 * index - 129)
+            // Clause 7.3 matrix N: exp(i*pi*(k+.5)*(j-2*n+.5)/n)/n.
+            // Pseudocode 14 instead prints (2*j-2*n-1); that expression
+            // fails analysis/synthesis identity (two large impulse peaks).
+            // The matrix equation yields a unit impulse at delay 577 samples.
+            let angle = Double.pi / 256 * Double(2 * subband + 1) * Double(2 * index - 255)
             return ComplexSample(real: cos(angle) / 64, imaginary: sin(angle) / 64)
         }
     }
