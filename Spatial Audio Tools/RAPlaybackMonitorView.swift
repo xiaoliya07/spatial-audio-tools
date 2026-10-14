@@ -91,11 +91,15 @@ struct RAPlaybackMonitorView: View {
             var item = speaker
             let index = item.ordinal - 1
             let level = player.isMPEGH && player.levels.indices.contains(index) ? player.levels[index] : 0
-            item.level = level; item.signalLevel = level
+            let enabled = player.isMPEGH && player.playing && !player.paused && player.channelEnabled(index)
+            // Match the meter's -60 dBFS floor. Muted/solo-excluded channels
+            // retain source peaks in the meter, but produce no audible output.
+            let signal: Float = enabled && level.isFinite && level > 0.001 ? level : 0
+            item.level = signal; item.signalLevel = signal
             let height = RASphericalGeometry.position(speaker).y
             let visible = height > 0.0001 ? showUpperSpeakers
                 : (height < -0.0001 ? showLowerSpeakers : showMiddleSpeakers)
-            item.visibility = visible ? 1 : 0
+            item.visibility = visible && signal > 0 ? 1 : 0
             item.bedMuted = player.isMPEGH && !player.channelEnabled(index)
             return item
         }
