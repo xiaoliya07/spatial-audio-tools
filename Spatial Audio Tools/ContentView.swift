@@ -22,7 +22,10 @@ struct ContentView: View {
                 .frame(minWidth: 480, minHeight: 540)
         }
             .background(PlaybackKeyboardBridge(player: player).frame(width: 0, height: 0))
-            .inspector(isPresented: $navigation.playlistPresented) {
+            .inspector(isPresented: Binding(
+                get: { navigation.playlistPresented && !navigation.objectMonitorFullscreen },
+                set: { if !navigation.objectMonitorFullscreen { navigation.playlistPresented = $0 } }
+            )) {
                 SplitColumnHost(content: PlaybackPlaylistView(player: player, isPresented: $navigation.playlistPresented),
                                 idealSize: CGSize(width: 260, height: 680))
                     .inspectorColumnWidth(min: 230, ideal: 260, max: 380)
@@ -30,7 +33,7 @@ struct ContentView: View {
     }
 
     private var detailContent: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: navigation.objectMonitorFullscreen ? 0 : 12) {
             HStack(alignment: .top) {
                 Text(navigation.layoutGuidePresented ? "扬声器布局" : pageTitle)
                     .font(.largeTitle.weight(.semibold))
@@ -43,10 +46,16 @@ struct ContentView: View {
                 .accessibilityLabel("显示或隐藏播放列表")
                 .keyboardShortcut("l", modifiers: [.command, .option])
             }
+            .frame(height: navigation.objectMonitorFullscreen ? 0 : nil)
+            .opacity(navigation.objectMonitorFullscreen ? 0 : 1)
+            .clipped()
+            .allowsHitTesting(!navigation.objectMonitorFullscreen)
+            .accessibilityHidden(navigation.objectMonitorFullscreen)
             ZStack(alignment: .topLeading) {
                 PlaybackView(player: player, exportCurrentFile: exportPlaybackFile,
                              showLayoutGuide: { navigation.layoutGuidePresented = true },
-                             active: !navigation.layoutGuidePresented && navigation.page == .dolbyPlayback)
+                             active: !navigation.layoutGuidePresented && navigation.page == .dolbyPlayback,
+                             objectMonitorFullscreen: $navigation.objectMonitorFullscreen)
                     .opacity(!navigation.layoutGuidePresented && navigation.page == .dolbyPlayback ? 1 : 0)
                     .allowsHitTesting(!navigation.layoutGuidePresented && navigation.page == .dolbyPlayback)
                     .accessibilityHidden(navigation.layoutGuidePresented || navigation.page != .dolbyPlayback)
@@ -68,11 +77,15 @@ struct ContentView: View {
                     .frame(width: min(geometry.size.width, max(420, geometry.size.width * 0.88)))
                     .frame(width: geometry.size.width, height: PlaybackTransportView.height)
             }
-            .frame(height: PlaybackTransportView.height)
+            .frame(height: navigation.objectMonitorFullscreen ? 0 : PlaybackTransportView.height)
+            .opacity(navigation.objectMonitorFullscreen ? 0 : 1)
+            .clipped()
+            .allowsHitTesting(!navigation.objectMonitorFullscreen)
+            .accessibilityHidden(navigation.objectMonitorFullscreen)
         }
-        .padding(.top, -12)
-        .padding(.bottom, 20)
-        .padding(.horizontal, 24)
+        .padding(.top, navigation.objectMonitorFullscreen ? 0 : -12)
+        .padding(.bottom, navigation.objectMonitorFullscreen ? 12 : 20)
+        .padding(.horizontal, navigation.objectMonitorFullscreen ? 12 : 24)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
             player.stop()
             player.cancelDecodedSessions()
@@ -97,6 +110,7 @@ struct ContentView: View {
     }
 
     private func configurePage(_ page: WorkspacePage) {
+        navigation.objectMonitorFullscreen = false
         navigation.layoutGuidePresented = false
         switch page {
         case .atmosRendering: model.setOutputMode(navigation.atmosOutputMode)

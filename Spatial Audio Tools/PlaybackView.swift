@@ -6,24 +6,39 @@ struct PlaybackView: View {
     var exportCurrentFile: (URL) -> Void = { _ in }
     var showLayoutGuide: () -> Void = {}
     var active = true
+    @Binding var objectMonitorFullscreen: Bool
     @StateObject private var interaction = PlaybackInteraction()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var playbackFocused: Bool
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                PlaybackSection(title: "3D 对象监视器", expanded: $objectMonitorExpanded) {
-                    PlaybackObjectMonitorView(state: player.objectMonitor, renderer: $player.objectRenderer,
-                                              dolbyResearchCompatibility: $player.dolbyResearchCompatibility,
-                                              directADM: player.isADMBWF,
-                                              active: active && objectMonitorExpanded)
-                }
-                .font(.callout.weight(.medium))
-                monitor
-            }
-            .padding(.trailing, 2)
-        }
+        GeometryReader { viewport in
+            ScrollView {
+              VStack(alignment: .leading, spacing: objectMonitorFullscreen ? 0 : 14) {
+                  PlaybackSection(title: "3D 对象监视器", expanded: Binding(
+                      get: { objectMonitorExpanded || objectMonitorFullscreen },
+                      set: { objectMonitorExpanded = $0 }
+                  ), fullscreen: objectMonitorFullscreen,
+                  toggleFullscreen: { objectMonitorFullscreen.toggle() }) {
+                      PlaybackObjectMonitorView(state: player.objectMonitor, renderer: $player.objectRenderer,
+                                                dolbyResearchCompatibility: $player.dolbyResearchCompatibility,
+                                                directADM: player.isADMBWF,
+                                                active: active && (objectMonitorExpanded || objectMonitorFullscreen),
+                                                fullscreen: objectMonitorFullscreen)
+                          .frame(height: objectMonitorFullscreen ? max(320, viewport.size.height - 28) : nil)
+                  }
+                  .font(.callout.weight(.medium))
+                  monitor
+                      .frame(height: objectMonitorFullscreen ? 0 : nil)
+                      .opacity(objectMonitorFullscreen ? 0 : 1)
+                      .clipped()
+                      .allowsHitTesting(!objectMonitorFullscreen)
+                      .accessibilityHidden(objectMonitorFullscreen)
+              }
+              .padding(.trailing, 2)
+          }
         .defaultScrollAnchor(.top)
+        .scrollDisabled(objectMonitorFullscreen)
+        }
         .focusable()
         .focusEffectDisabled()
         .focused($playbackFocused)

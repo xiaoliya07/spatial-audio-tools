@@ -45,4 +45,5 @@ final class WorkspaceNavigation: ObservableObject {
     @Published var creditTaps = 0
     @Published var playlistPresented = true
     @Published var layoutGuidePresented = false
+    @Published var objectMonitorFullscreen = false
 }

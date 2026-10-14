@@ -8,6 +8,7 @@ import SceneKit
     @Published var pageVisible = true
     @Published var renderer: ADMVisualizationEngine = .openJOC
     @Published var compatibility = true
+    @Published var fullscreen = false
     let monitor = ADMMonitorState()
 }
 
@@ -15,10 +16,14 @@ private struct MonitorFixture: View {
     @ObservedObject var visibility: MonitorVisibility
     var body: some View {
         VStack {
-            PlaybackSection(title: "3D 对象监视器", expanded: $visibility.expanded) {
+            PlaybackSection(title: "3D 对象监视器", expanded: $visibility.expanded,
+                            fullscreen: visibility.fullscreen,
+                            toggleFullscreen: { visibility.fullscreen.toggle() }) {
                 PlaybackObjectMonitorView(state: visibility.monitor, renderer: $visibility.renderer,
                                           dolbyResearchCompatibility: $visibility.compatibility,
-                                          active: visibility.expanded && visibility.pageVisible)
+                                          active: visibility.expanded && visibility.pageVisible,
+                                          fullscreen: visibility.fullscreen)
+                    .frame(height: visibility.fullscreen ? 420 : nil)
             }
             Spacer()
         }
@@ -216,6 +221,21 @@ private struct MonitorFixture: View {
                          "No stale resize overlay may survive reopening")
         }
         print("PASS six animated disclosure/page visibility cycles retain one native view and scene")
+        let normalHeight = original.canvas.bounds.height
+        for _ in 0..<3 {
+            state.fullscreen = true
+            try await Task.sleep(for: .milliseconds(250))
+            precondition(host(in: hosting) === original && original.canvas.scene === scene &&
+                         original.canvas.bounds.height > normalHeight &&
+                         scene.rootNode.childNodes.map(ObjectIdentifier.init) == nodes,
+                         "Fullscreen must enlarge the retained scene without replacing its geometry")
+            state.fullscreen = false
+            try await Task.sleep(for: .milliseconds(250))
+            precondition(host(in: hosting) === original && abs(original.canvas.bounds.height - normalHeight) < 1 &&
+                         !original.isShowingResizeFrame,
+                         "Exiting fullscreen must restore viewport dimensions without a stale resize frame")
+        }
+        print("PASS three fullscreen cycles enlarge and restore the same native scene and geometry")
         for style in [ObjectMonitorStyle.logicPro, .dolbyAtmosRenderer] {
             canvas.updateMonitorStyle(style)
             let preset = SpeakerMonitorViewpoint.anglePreset(for: style)

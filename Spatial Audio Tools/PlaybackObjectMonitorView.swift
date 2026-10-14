@@ -7,6 +7,7 @@ struct PlaybackObjectMonitorView: View {
     @Binding var dolbyResearchCompatibility: Bool
     var directADM = false
     var active = true
+    var fullscreen = false
     @State private var frameProvider: (() -> [ADMObjectPosition])?
     @State private var isPlaying = false
     @State private var objectSeekRevision = 0
@@ -42,7 +43,7 @@ struct PlaybackObjectMonitorView: View {
                                              showsObjectColors: showsObjectColors,
                                              objectSeekRevision: objectSeekRevision, objectsPreparingSeek: objectsPreparingSeek)
                         .frame(width: max(280, viewport.size.width * 0.68))
-                        .frame(height: 320)
+                        .frame(maxHeight: .infinity)
                     Divider().padding(.vertical, 12)
                     ADMObjectListView(state: state, monitorStyle: monitorStyle, showsObjectColors: showsObjectColors)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -54,7 +55,7 @@ struct PlaybackObjectMonitorView: View {
                     .strokeBorder(Color.primary.opacity(0.18), lineWidth: 1)
                     .allowsHitTesting(false))
             }
-            .frame(height: 320)
+            .frame(height: fullscreen ? nil : 320)
         }
         .padding(.top, 8)
         .onAppear {
