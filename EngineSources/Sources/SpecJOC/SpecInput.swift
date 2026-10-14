@@ -64,8 +64,8 @@ struct SpecOAMDRecording: Encodable {
 }
 
 enum SpecOAMDExtraction {
-    static func extract(_ input: SpecEAC3Input) throws -> SpecOAMDRecording {
-        var pcmDecoder = EAC3PCMDecoder(), metadataDecoder = OAMDStateDecoder()
+    static func extract(_ input: SpecEAC3Input, trimPolicy: OAMDStateDecoder.TrimPolicy = .strict) throws -> SpecOAMDRecording {
+        var pcmDecoder = EAC3PCMDecoder(), metadataDecoder = OAMDStateDecoder(trimPolicy: trimPolicy)
         var sample: Int64 = 0, identities: [OAMDIdentity] = [], updates: [[OAMDUpdate]] = [], issues: Set<String> = []
         var trimUpdates: [OAMDTrimUpdate] = []
         for index in input.frames.indices {

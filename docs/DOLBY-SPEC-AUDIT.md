@@ -66,6 +66,12 @@ by synthetic admission checks. The user's failing file is unidentified, so its
 remaining properties and actual playback are not verified. Reserved warp codes
 2/3 now report their raw value and frame sample; both remain rejected.
 
+The later [reserved-warp monitor correction](RESERVED-TRIM-WARP.md) reproduced
+code 3 in LOVE DIVE with valid PCM/CRC and element boundaries. Strict parsing
+and export still reject it. Only the object-monitor path now preserves that
+bounded renderer element uninterpreted and visibly discloses the value, without
+changing object PCM or interpreting the reserved code as default warp.
+
 ### Audio-quality investigation
 
 TS 102 366 6.9.4 long/short synthesis equations were rechecked. New tests evaluate

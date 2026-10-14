@@ -56,6 +56,13 @@ struct OAMDFrameState {
 }
 
 struct OAMDTrim: Codable, Equatable {
+    struct UninterpretedElement: Codable, Equatable {
+        /// MSB-first element body, including its original padding. The last
+        /// byte is zero-padded for storage; bitCount retains the exact boundary.
+        let body: Data
+        let bitCount: Int
+        let reason: String
+    }
     struct Configuration: Codable, Equatable {
         var defaultTrim = true
         var disabled = false
@@ -79,16 +86,20 @@ struct OAMDTrim: Codable, Equatable {
         }
     }
     var warp = 0
-    var mode = 0
+    var mode: Int? = 0 // nil when a bounded element has unknown renderer semantics
     var configurations: [Configuration] = []
     var disabledObjects: [Bool] = []
+    var uninterpretedElement: UninterpretedElement?
 
     /// TS 103 420 5.6.5.4 disables renderer trim, not object audio. The
     /// monitor can consume untrimmed object essence with all valid trim
     /// modes while keeping the original state outside its ADM transport.
     /// This does not make a lossless ADM export possible.
     func validateObjectMonitor(sample: Int64) throws {
-        guard (0...1).contains(warp), (0...2).contains(mode) else {
+        // An opaque renderer-only element is retained, never treated as a
+        // default/no-warp value. Object PCM and raw positions do not use it.
+        if uninterpretedElement != nil { return }
+        guard (0...1).contains(warp), let mode, (0...2).contains(mode) else {
             throw SpecError.unsupported("reserved OAMD trim control at sample \(sample)")
         }
     }
@@ -98,13 +109,14 @@ struct OAMDTrim: Codable, Equatable {
     }
 
     var requiresRendererProcessing: Bool {
-        warp != 0 || hasDisabledTrim || (mode == 2 && configurations.contains { $0.mode == 2 })
+        uninterpretedElement != nil || warp != 0 || hasDisabledTrim || (mode == 2 && configurations.contains { $0.mode == 2 })
     }
 
     /// Annex B does not define an ADM mapping for layout-dependent custom trims.
     /// A custom global mode with every configuration overriding it to default
     /// is still default trim; the mere presence of nine entries is not a failure.
     func validateADMConversion(sample: Int64) throws {
+        if let unknown = uninterpretedElement { throw SpecError.unsupported(unknown.reason + " at sample \(sample); original trim preserved for object monitoring only") }
         var reasons: [String] = []
         if warp != 0 { reasons.append("warp_mode=\(warp) (OAMD Y position must be multiplied by 2 before rendering)") }
         if mode == 1 { reasons.append("global trim disabled") }
@@ -123,6 +135,11 @@ struct OAMDTrim: Codable, Equatable {
 
 /// Stateful bounded parser. A rejected frame leaves all previous state intact.
 struct OAMDStateDecoder {
+    enum TrimPolicy { case strict, monitorPreserveReservedWarp }
+    private let trimPolicy: TrimPolicy
+
+    init(trimPolicy: TrimPolicy = .strict) { self.trimPolicy = trimPolicy }
+
     private struct Coded {
         var properties = OAMDProperties()
         var x = 31, y = 31, z = 0
@@ -221,7 +238,7 @@ struct OAMDStateDecoder {
         try Self.padding(&r)
         let trims = structure.elements.filter { $0.id == 2 }
         guard trims.count <= 1 else { throw SpecError.unsupported("multiple trim elements") }
-        if let element = trims.first { previousTrim = try Self.trim(element.body, objects: structure.objectCount, sample: frameSample) }
+        if let element = trims.first { previousTrim = try Self.trim(element.body, objects: structure.objectCount, sample: frameSample, policy: trimPolicy) }
         let extensions = structure.elements.filter { $0.id == 5 }
         guard extensions.count <= 1 else { throw SpecError.unsupported("multiple extended object elements") }
         if let element = extensions.first { try Self.extended(element.body, coded: &coded, previous: previous, identities: identities) }
@@ -335,14 +352,30 @@ struct OAMDStateDecoder {
         0.968195,0.974729,0.979923,0.984050,0.987330,0.989935,0.992874,0.994955,0.996817,0.998210,0.998993,1
     ]
 
-    private static func trim(_ body: BitReader, objects: Int, sample: Int64) throws -> OAMDTrim {
+    private static func trim(_ body: BitReader, objects: Int, sample: Int64, policy: TrimPolicy) throws -> OAMDTrim {
         var r = body, trim = OAMDTrim()
         trim.warp = try r.read(2)
-        guard trim.warp < 2 else { throw SpecError.unsupported("reserved trim warp code \(trim.warp) at sample \(sample) (TS 103 420 Table 32 reserves 2 and 3)") }
+        if trim.warp >= 2 {
+            let reason = "reserved trim warp code \(trim.warp) at sample \(sample) (TS 103 420 Table 32 reserves 2 and 3)"
+            guard policy == .monitorPreserveReservedWarp else { throw SpecError.unsupported(reason) }
+            // Unknown warp may imply unknown subsequent semantics. Preserve
+            // the entire declared body without guessing an alternative syntax.
+            var raw = body
+            let count = raw.remaining
+            var packed = Data(repeating: 0, count: (count + 7) / 8)
+            for bit in 0..<count { packed[bit / 8] |= UInt8(try raw.read(1)) << (7 - bit % 8) }
+            trim.mode = nil
+            // The update already carries its sample timestamp. Keep equal
+            // opaque bodies equal across frames, so only state changes persist.
+            let stableReason = "reserved trim warp code \(trim.warp) (TS 103 420 Table 32 reserves 2 and 3)"
+            trim.uninterpretedElement = .init(body: packed, bitCount: count, reason: stableReason)
+            return trim
+        }
         try r.skip(2)
-        trim.mode = try r.read(2)
-        guard trim.mode < 3 else { throw SpecError.unsupported("reserved global trim mode") }
-        if trim.mode == 2 {
+        let mode = try r.read(2)
+        trim.mode = mode
+        guard mode < 3 else { throw SpecError.unsupported("reserved global trim mode") }
+        if mode == 2 {
             for _ in 0..<9 {
                 var config = OAMDTrim.Configuration()
                 if try !r.flag() {

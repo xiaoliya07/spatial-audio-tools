@@ -122,7 +122,36 @@ enum SpecPipelineChecks {
             } catch let error as SpecError {
                 precondition(error.description.contains("code \(code) at sample 13824"))
             }
+            var unknownBody = global(3, warp: code)
+            unknownBody.put(1, 1); unknownBody.put(0b11010110, 8) // deliberately uninterpretable remainder
+            var monitor = OAMDStateDecoder(trimPolicy: .monitorPreserveReservedWarp)
+            let opaque = try monitor.decode(OAMDStructure(payload(object: object, trimData: unknownBody)), frameSample: 0).trim!
+            precondition(opaque.warp == code && opaque.mode == nil && opaque.configurations.isEmpty && opaque.disabledObjects.isEmpty)
+            let raw = opaque.uninterpretedElement!
+            precondition(raw.reason.contains("code \(code)"))
+            var rawReader = try BitReader(raw.body, length: raw.bitCount)
+            for bit in unknownBody.values { let stored = try rawReader.read(1); precondition(stored == Int(bit)) }
+            while rawReader.remaining > 0 { let stored = try rawReader.read(1); precondition(stored == 0) }
+            let roundTrip = try JSONDecoder().decode(OAMDTrim.self, from: JSONEncoder().encode(opaque))
+            precondition(roundTrip == opaque)
+            try opaque.validateObjectMonitor(sample: 0)
+            reject { try opaque.validateADMConversion(sample: 0) }
+            let retainedOpaque = try monitor.decode(OAMDStructure(payload(object: object)), frameSample: 1536).trim
+            precondition(retainedOpaque == opaque)
+            var repeated = OAMDStateDecoder(trimPolicy: .monitorPreserveReservedWarp)
+            _ = try repeated.decode(OAMDStructure(payload(object: object, trimData: unknownBody)), frameSample: 0)
+            let sameBody = try repeated.decode(OAMDStructure(payload(object: object, trimData: unknownBody)), frameSample: 1536).trim
+            precondition(sameBody == opaque) // timestamps do not create fake state changes
+            // Only reserved warp permits an opaque body; malformed known
+            // syntax / other unsupported controls still fail transactionally.
+            let invalidMode = global(3, warp: 0)
+            reject { _ = try monitor.decode(OAMDStructure(payload(object: object, trimData: invalidMode)), frameSample: 3072) }
+            let afterFailure = try monitor.decode(OAMDStructure(payload(object: object)), frameSample: 3072).trim
+            precondition(afterFailure == opaque)
+            let resetOpaque = try monitor.decode(OAMDStructure(payload(object: object, trimData: reset)), frameSample: 4608).trim!
+            precondition(resetOpaque.uninterpretedElement == nil && resetOpaque.warp == 0 && resetOpaque.mode == 0)
         }
+        print("PASS reserved warp 2/3: strict rejection, monitor-only opaque bit-exact retention/JSON/reuse/reset and transactional error isolation")
         print("PASS OAMD trim defaults/custom/disabled/warp admission for object essence, state reuse, reserved-code rejection and strict ADM limits")
     }
 

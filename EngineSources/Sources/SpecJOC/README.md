@@ -111,6 +111,13 @@ references from before the quadrature-surround correction are not interchangeabl
   in its sidecar; strict `reconstruct` export remains unchanged. The
   temporary ADM transport does not encode renderer trim and is not a lossless
   substitute for a strict export.
+- Reserved warp codes 2/3 remain unsupported in strict parsing/export. For the
+  object-monitor purpose only, the bounded trim body is preserved uninterpreted
+  (base64 bytes + exact bit count + diagnostic), with no assumed global trim
+  mode and no position adjustment. The UI discloses the reserved value. Object
+  PCM, gains and raw positions can continue because they do not consume this
+  renderer control. Other malformed/unsupported syntax still fails. See the
+  [reserved-warp audit](../../../docs/RESERVED-TRIM-WARP.md).
 - Sample-addressed ramps interpolate from the preceding ramp's evaluated value,
   including when ramps overlap. Random lookup uses binary search.
 - Local ADM graph with room Cartesian positions, size, channel lock, zone

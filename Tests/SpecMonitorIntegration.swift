@@ -20,7 +20,7 @@ import Foundation
 
     static func run() throws {
         let args = CommandLine.arguments
-        guard args.count == 4 || (args.count == 5 && args[4] == "--admission-only") else { fatalError("input, resources, independently verified ADM required") }
+        guard args.count == 4 || (args.count == 5 && ["--admission-only", "--reserved-trim"].contains(args[4])) else { fatalError("input, resources, independently verified ADM required") }
         let input = URL(fileURLWithPath: args[1]), resources = URL(fileURLWithPath: args[2])
         // Deliberately supply only the new executable: fallback cannot pass.
         let work = FileManager.default.temporaryDirectory.appendingPathComponent("SpecMonitorTest-\(UUID())")
@@ -42,7 +42,18 @@ import Foundation
                     "Other configuration errors cannot offer compatibility retry")
         try require(!ADMVisualizationSession.onlyMissingCodecData("Unsupported: enhanced coupling"), "Other codec features cannot offer compatibility retry")
         report("PASS strict admission, visible compatibility diagnostic, no decoder fallback")
-        if args.count == 5 { return }
+        if args.count == 5 && args[4] == "--admission-only" { return }
+
+        guard let reference = try ADMBWFInput(url: URL(fileURLWithPath: args[3])),
+              let format = reference.chunks["fmt "], let data = reference.chunks["data"] else { fatalError("Reference ADM missing") }
+        let referenceHeader = try FileHandle(forReadingFrom: reference.url)
+        try referenceHeader.seek(toOffset: format.offset)
+        let fmt = try referenceHeader.read(upToCount: 16) ?? Data()
+        try referenceHeader.close()
+        try require(fmt.count == 16, "Reference PCM format missing")
+        let stride = UInt64(fmt[12]) | UInt64(fmt[13]) << 8
+        try require(stride > 0 && data.size % stride == 0, "Reference PCM sample count invalid")
+        let expectedFrames = Int64(data.size / stride)
 
         let started = Date()
         let session = ADMVisualizationSession(file: input, renderer: .dolby, resources: work, researchCompatibility: true)
@@ -61,11 +72,15 @@ import Foundation
         let final = session.snapshot(at: 0), audio = session.audio.snapshot
         try require(final.finished && final.error == nil, final.error ?? "Full reconstruction timeout")
         try require(firstReady != nil && prefixReady, "Priority PCM/ADM must be available before full completion")
-        try require(audio.rate == 48_000 && audio.frames == 7_901_184 && audio.channels == 16 && audio.hasLFE,
+        try require(audio.rate == 48_000 && audio.frames == expectedFrames && audio.channels == 16 && audio.hasLFE,
                     "Full replay must skip prefix PCM without duplicating samples: \(audio.frames)")
+        if args.count == 5 && args[4] == "--reserved-trim" {
+            try require(final.trimNotice?.contains("warp_mode=3") == true,
+                        "Reserved renderer trim must be explicitly disclosed without blocking object PCM")
+            report("PASS reserved warp 3 is disclosed as uninterpreted renderer metadata")
+        }
         report("PASS 15 objects + LFE, first synchronized content \(String(format: "%.2f", firstReady!))s, full replay \(String(format: "%.2f", Date().timeIntervalSince(started)))s")
 
-        guard let reference = try ADMBWFInput(url: URL(fileURLWithPath: args[3])) else { fatalError("Reference ADM missing") }
         var timeline: ADMObjectTimeline?, checked: Int64 = 0
         var referenceLFEPeak: Float = 0, referenceLFETime = 0.0
         let reader = try FileHandle(forReadingFrom: session.audio.url)
@@ -98,7 +113,7 @@ import Foundation
         }
         try require(referenceLFEPeak > 0 && session.snapshot(at: referenceLFETime).lfe?.level == referenceLFEPeak,
                     "LFE must match the nonzero reference PCM peak at its actual time")
-        report("PASS all 7,901,184 samples identical to validated independent ADM; positions/identities at six seek times and actual LFE peak")
+        report("PASS all \(expectedFrames) samples identical to validated independent ADM; positions/identities at six seek times and actual LFE peak")
 
         let cancelled = ADMVisualizationSession(file: input, renderer: .dolby, resources: work, researchCompatibility: true)
         cancelled.cancel()

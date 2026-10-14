@@ -102,7 +102,8 @@ enum SpecADMReconstruction {
                       onDocument: ((SpecADMDocument) throws -> Void)? = nil,
                       onPCM24: ((Data) throws -> Void)? = nil,
                       progress: (Int, Int) -> Void = { _, _ in }) throws -> [String: Any] {
-        let recording = try SpecOAMDExtraction.extract(input)
+        let trimPolicy: OAMDStateDecoder.TrimPolicy = purpose == .objectMonitor ? .monitorPreserveReservedWarp : .strict
+        let recording = try SpecOAMDExtraction.extract(input, trimPolicy: trimPolicy)
         let allowedIssues = ["JOC: codecdatae must be 1", "OAMD: codecdatae must be 1"]
         guard recording.payloadRestrictionIssues.isEmpty || (research && recording.payloadRestrictionIssues.allSatisfy({ allowedIssues.contains($0) })) else {
             throw SpecError.unsupported("EMDF configuration does not meet TS 103 420 Table 56: \(recording.payloadRestrictionIssues.joined(separator: "; ")). Research mode is explicit; production export is refused.")
@@ -120,7 +121,11 @@ enum SpecADMReconstruction {
             let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             try SpecOutput.writeNew(encoder.encode(recording.trimUpdates),
                                     to: destination.appendingPathExtension("trim.json"))
-            if recording.trimUpdates.contains(where: { $0.trim.requiresRendererProcessing }) {
+            let unknownWarpCodes = Set(recording.trimUpdates.filter { $0.trim.uninterpretedElement != nil }.map { $0.trim.warp }).sorted()
+            if !unknownWarpCodes.isEmpty {
+                let codes = unknownWarpCodes.map(String.init).joined(separator: ",")
+                FileHandle.standardError.write(Data("monitor_trim_notice=warp_mode=\(codes) 为保留值；原始 trim 已保存，对象监听未应用布局修剪与位置变形\n".utf8))
+            } else if recording.trimUpdates.contains(where: { $0.trim.requiresRendererProcessing }) {
                 FileHandle.standardError.write(Data("monitor_trim_notice=布局 trim / warp 已保留；当前对象监听未应用布局修剪与位置变形\n".utf8))
             }
         }
@@ -128,7 +133,7 @@ enum SpecADMReconstruction {
                                       tracks: zip(recording.identities, recording.updates).map { SpecADMTrack(identity: $0.0, updates: $0.1) })
         let writer = try SpecADMBWFWriter(destination: destination, document: document, onPCM24: onPCM24)
         try onDocument?(document)
-        var pcmDecoder = EAC3PCMDecoder(), metadataDecoder = OAMDStateDecoder(), jocDecoder = JOCPCMDecoder()
+        var pcmDecoder = EAC3PCMDecoder(), metadataDecoder = OAMDStateDecoder(trimPolicy: trimPolicy), jocDecoder = JOCPCMDecoder()
         var sample: Int64 = 0, skip = JOCPCMDecoder.delaySamples
         var peaks = Array(repeating: 0.0, count: recording.identities.count)
         func emit(_ channels: [[Double]]) throws {
@@ -164,6 +169,7 @@ enum SpecADMReconstruction {
                 "renderer_warp_applied": false,
                 "renderer_trim_preserved_in_sidecar": purpose == .objectMonitor,
                 "disabled_renderer_trim_present": recording.trimUpdates.contains(where: { $0.trim.hasDisabledTrim }),
+                "uninterpreted_renderer_trim_present": recording.trimUpdates.contains(where: { $0.trim.uninterpretedElement != nil }),
                 "research_mode": research, "emdf_authentication_verified": false,
                 "dolby_certified": false, "dolby_adm_profile_compliant": false, "original_master_recovered": false,
                 "existing_decoders_used": [], "installed_apps_used": []]
