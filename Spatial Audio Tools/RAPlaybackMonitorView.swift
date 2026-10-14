@@ -20,10 +20,7 @@ struct RAPlaybackMonitorView: View {
                 Text("CICP \(player.mpegHLayout.cicp) · \(player.mpegHLayout.title)")
                     .foregroundStyle(.secondary)
             }.font(.callout).controlSize(.small)
-            HStack(spacing: 1) {
-                pane(top: false)
-                pane(top: true)
-            }
+            monitor
             .frame(height: fullscreen ? nil : 340)
             .background(Color(red: 0.08, green: 0.08, blue: 0.095))
             .clipShape(RoundedRectangle(cornerRadius: 14))
@@ -31,29 +28,21 @@ struct RAPlaybackMonitorView: View {
         }.padding(.top, 8)
     }
 
-    private func pane(top: Bool) -> some View {
+    private var monitor: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                if top {
-                    Text("俯视").font(.callout)
-                } else {
-                    Menu("3D 视图") {
-                        Button("角度") { setView(yaw: -.pi / 4, pitch: 15 * .pi / 180) }
-                        Button("后侧") { setView(yaw: 0, pitch: 0) }
-                        Button("左侧") { setView(yaw: -.pi / 2, pitch: 0) }
-                        Button("右侧") { setView(yaw: .pi / 2, pitch: 0) }
-                        Button("俯视") { setView(yaw: 0, pitch: .pi / 2) }
-                    }.menuStyle(.borderlessButton).fixedSize()
-                }
+                viewButton("角度", yaw: -.pi / 4, pitch: 15 * .pi / 180)
+                viewButton("后侧", yaw: 0, pitch: 0)
+                viewButton("左侧", yaw: -.pi / 2, pitch: 0)
+                viewButton("右侧", yaw: .pi / 2, pitch: 0)
+                viewButton("俯视", yaw: 0, pitch: .pi / 2)
                 Spacer(minLength: 0)
-                if !top {
-                    Text("\(SpeakerMonitorViewpoint.degrees(for: yaw))° · \(Int((pitch * 180 / .pi).rounded()))°")
-                        .font(.caption.monospacedDigit()).foregroundStyle(.gray)
-                }
+                Text("\(SpeakerMonitorViewpoint.degrees(for: yaw))° · \(Int((pitch * 180 / .pi).rounded()))°")
+                    .font(.caption.monospacedDigit()).foregroundStyle(.gray)
             }
             .foregroundStyle(.white.opacity(0.8))
             .padding(.horizontal, 12).frame(height: 34)
-            RASphericalMonitorSceneView(positions: positions, top: top, yaw: yaw, pitch: pitch,
+            RASphericalMonitorSceneView(positions: positions, top: false, yaw: yaw, pitch: pitch,
                 orbitRevision: orbitRevision, animates: !reduceMotion,
                 playing: active && player.isMPEGH && player.playing && !player.paused,
                 onRotate: { dx, dy in
@@ -63,10 +52,19 @@ struct RAPlaybackMonitorView: View {
                     yaw = currentYaw
                     pitch = currentPitch
                 })
-                .accessibilityLabel(top ? "360RA 俯视投影" : "360RA 球形 3D 监视器")
+                .accessibilityLabel("360RA 球形 3D 监视器")
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(red: 0.07, green: 0.07, blue: 0.08))
+    }
+
+    private func viewButton(_ title: String, yaw: Double, pitch: Double) -> some View {
+        Button { setView(yaw: yaw, pitch: pitch) } label: {
+            Text(title).frame(minWidth: 36)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .help("切换到\(title)视角")
     }
 
     private func setView(yaw: Double, pitch: Double) {
