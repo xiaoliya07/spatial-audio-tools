@@ -134,6 +134,7 @@ final class ADMVisualizationSession: @unchecked Sendable {
         let objectCount: Int
     }
     let file: URL
+    let startSeconds: Double
     let renderer: ADMVisualizationEngine
     let audio: ADMObjectAudio
     private let resources: URL
@@ -153,9 +154,11 @@ final class ADMVisualizationSession: @unchecked Sendable {
     private var trackIndices: [String: Int] = [:]
     private var availableUntil = 0.0
     private var processedUntil = 0.0
+    private var lastDemand = -Double.infinity
 
     init(file: URL, renderer: ADMVisualizationEngine, resources: URL, priorityUntil: Double = priorityDuration,
-         researchCompatibility: Bool = false) {
+         researchCompatibility: Bool = false, startSeconds: Double = 0) {
+        self.startSeconds = startSeconds
         self.file = file; self.renderer = renderer; self.resources = resources
         self.priorityUntil = priorityUntil.isFinite ? max(Self.priorityDuration, priorityUntil) : Self.priorityDuration
         self.researchCompatibility = researchCompatibility
@@ -188,6 +191,20 @@ final class ADMVisualizationSession: @unchecked Sendable {
                             availableUntil: availableUntil, processedUntil: max(processedUntil, availableUntil), finished: finished,
                             error: failure, trimNotice: trimNotice, requiresResearchCompatibility: needsResearchCompatibility, objectCount: tracks.count)
         }
+    }
+
+    func requestPlayback(until seconds: Double) {
+        guard renderer == .dolby, !ADMBWFInput.containsADM(file) else { return }
+        let changed = lock.withLock { () -> Bool in
+            guard abs(seconds - lastDemand) >= 1 else { return false }
+            lastDemand = seconds; return true
+        }
+        guard changed else { return }
+        // Write a bounded lookahead demand, so long recordings do not eagerly
+        // turn tens of gigabytes of compressed audio into unused PCM caches.
+        try? FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        try? JSONSerialization.data(withJSONObject: ["untilSeconds": seconds])
+            .write(to: work.appendingPathComponent("playback-demand.json"), options: .atomic)
     }
 
     func audioPeaks(at time: Double) -> [Float] { audio.peaks(at: time) }
@@ -254,6 +271,8 @@ final class ADMVisualizationSession: @unchecked Sendable {
         }
         do {
             try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+            // Identify retained scratch caches when diagnosing a long recording.
+            try Data(file.path.utf8).write(to: work.appendingPathComponent("source-url.txt"), options: .atomic)
             if let input = try ADMBWFInput(url: file) {
                 try input.load(cancelled: { self.lock.withLock { self.cancelled } }, commit: { timeline, beds in
                     self.lock.withLock { self.bedTracks = beds }
@@ -269,6 +288,7 @@ final class ADMVisualizationSession: @unchecked Sendable {
             if renderer == .dolby {
                 task.executableURL = resources.appendingPathComponent("SpecJOC/specjoc")
                 task.arguments = ["monitor", file.path, work.path, String(priorityUntil)]
+                if startSeconds > 0 { task.arguments?.append(contentsOf: ["--start-seconds", String(startSeconds)]) }
                 if researchCompatibility { task.arguments?.append("--research-allow-missing-codecdata") }
             } else if renderer == .cavern {
                 task.executableURL = resources.appendingPathComponent("CavernRenderer/CavernRenderer")
@@ -351,11 +371,20 @@ final class ADMVisualizationSession: @unchecked Sendable {
         var prefixReader: FileHandle?, fullReader: FileHandle?
         var progressPending = Data(), prefixPending = Data(), fullPending = Data()
         var replayFrames: Int64 = 0
+        var originRead = startSeconds == 0
         defer { try? progress.close(); try? prefixReader?.close(); try? fullReader?.close() }
         let prefixURL = work.appendingPathComponent("prefix.admstream")
         let fullURL = work.appendingPathComponent("objects.admstream")
         while !lock.withLock({ cancelled }) {
             try readProgress(progress, pending: &progressPending)
+            if !originRead {
+                let originURL = work.appendingPathComponent("audio-origin.json")
+                if let data = try? Data(contentsOf: originURL),
+                   let origin = try JSONSerialization.jsonObject(with: data) as? [String: NSNumber],
+                   let sample = origin["originFrames"]?.int64Value {
+                    try audio.setOrigin(sample); replayFrames = sample; originRead = true
+                } else if task.isRunning { Thread.sleep(forTimeInterval: 0.005); continue }
+            }
             // Drain the published prefix before processing overlapping full PCM.
             while try readRecords(prefixURL, reader: &prefixReader, pending: &prefixPending) > 0 { }
             while try readRecords(fullURL, reader: &fullReader, pending: &fullPending, replayFrames: &replayFrames) > 0 { }
@@ -379,8 +408,9 @@ final class ADMVisualizationSession: @unchecked Sendable {
         while let newline = pending.firstIndex(of: 10) {
             let line = String(decoding: pending[..<newline], as: UTF8.self)
             pending.removeSubrange(...newline)
-            if line.hasPrefix("metadata_seconds="),
-               let seconds = Double(line.dropFirst("metadata_seconds=".count)), seconds.isFinite, seconds >= 0 {
+            if (line.hasPrefix("metadata_seconds=") || line.hasPrefix("metadata_scan_seconds=")),
+               let value = line.split(separator: "=", maxSplits: 1).last,
+               let seconds = Double(value), seconds.isFinite, seconds >= 0 {
                 lock.withLock { processedUntil = max(processedUntil, seconds) }
             } else if line.hasPrefix("monitor_trim_notice=") {
                 let notice = String(line.dropFirst("monitor_trim_notice=".count))

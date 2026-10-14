@@ -3,6 +3,7 @@ import Foundation
 struct SpecEAC3Input {
     let data: Data
     let frames: [Range<Int>]
+    let sampleOffsets: [Int64]
     let sampleCount: Int64
     let sampleRate: Int
 
@@ -11,27 +12,43 @@ struct SpecEAC3Input {
         let samples: [Range<Int>]
         if data.starts(with: [0x0b,0x77]) { samples = [0..<data.count] }
         else { samples = try ISOBaseMedia(data: data).eac3Track().samples.map(\.range) }
-        var frames: [Range<Int>] = [], count: Int64 = 0, rate: Int?
+        var frames: [Range<Int>] = [], offsets: [Int64] = [], count: Int64 = 0, rate: Int?
         for sample in samples {
             var cursor = sample.lowerBound
             while cursor < sample.upperBound {
-                let header = try EAC3Frame(Data(data[cursor..<sample.upperBound]))
+                // Read the syncframe's 11-bit frmsiz before copying. Copying the
+                // entire remaining raw stream here made indexing quadratic.
+                guard sample.upperBound - cursor >= 4 else { throw SpecError.invalid("truncated syncframe header") }
+                let length = ((Int(data[cursor + 2] & 7) << 8 | Int(data[cursor + 3])) + 1) * 2
+                guard length <= sample.upperBound - cursor else { throw SpecError.invalid("sample/syncframe boundary") }
+                let header = try EAC3Frame(Data(data[cursor..<cursor + length]))
                 guard header.bytes <= sample.upperBound - cursor else { throw SpecError.invalid("sample/syncframe boundary") }
                 guard rate == nil || rate == header.sampleRate else { throw SpecError.unsupported("mixed sample rates") }
                 rate = header.sampleRate
                 frames.append(cursor..<cursor + header.bytes)
+                offsets.append(count)
                 if header.streamType != 1 { count += Int64(header.samples) }
                 cursor += header.bytes
             }
         }
         guard !frames.isEmpty, let rate else { throw SpecError.invalid("empty E-AC-3 input") }
-        self.data = data; self.frames = frames; sampleCount = count; sampleRate = rate
+        self.data = data; self.frames = frames; sampleOffsets = offsets; sampleCount = count; sampleRate = rate
     }
 
     func frame(_ index: Int) -> Data { Data(data[frames[index]]) }
 
-    private init(data: Data, frames: [Range<Int>], sampleCount: Int64, sampleRate: Int) {
-        self.data = data; self.frames = frames; self.sampleCount = sampleCount; self.sampleRate = sampleRate
+    func frameIndex(at seconds: Double) -> Int {
+        let sample = min(Double(sampleCount), max(0, seconds * Double(sampleRate)))
+        var low = 0, high = frames.count
+        while low < high {
+            let mid = (low + high) / 2
+            if Double(sampleOffsets[mid]) <= sample { low = mid + 1 } else { high = mid }
+        }
+        return max(0, low - 1)
+    }
+
+    private init(data: Data, frames: [Range<Int>], sampleOffsets: [Int64], sampleCount: Int64, sampleRate: Int) {
+        self.data = data; self.frames = frames; self.sampleOffsets = sampleOffsets; self.sampleCount = sampleCount; self.sampleRate = sampleRate
     }
 
     func prefix(seconds: Double) throws -> Self {
@@ -42,7 +59,7 @@ struct SpecEAC3Input {
             if header.streamType != 1 { count += Int64(header.samples) }
             end += 1
         }
-        return Self(data: data, frames: Array(frames.prefix(end)), sampleCount: count, sampleRate: sampleRate)
+        return Self(data: data, frames: Array(frames.prefix(end)), sampleOffsets: Array(sampleOffsets.prefix(end)), sampleCount: count, sampleRate: sampleRate)
     }
 }
 

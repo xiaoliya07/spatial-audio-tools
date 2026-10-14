@@ -66,9 +66,11 @@ struct JOCCoefficients {
 
     /// TS 103 420 6.5 Table 54, compacted by contiguous subband ranges.
     static func band(for subband: Int, count: Int) throws -> Int {
-        guard (0..<64).contains(subband), let column = [23,15,12,9,7,5,3,1].firstIndex(of: count) else {
-            throw SpecError.invalid("JOC band mapping")
-        }
+        guard (0..<64).contains(subband), let bands = bandMaps[count] else { throw SpecError.invalid("JOC band mapping") }
+        return bands[subband]
+    }
+
+    private static let bandMaps: [Int: [Int]] = {
         let starts = [0,1,2,3,4,5,6,7,8,9,10,11,12,14,16,18,20,23,26,30,35,41,48]
         let rows = [
             [0,0,0,0,0,0,0,0], [1,1,1,1,1,1,0,0], [2,2,2,2,2,1,0,0],
@@ -80,8 +82,10 @@ struct JOCCoefficients {
             [18,13,10,8,6,4,2,0], [19,13,10,8,6,4,2,0], [20,14,11,8,6,4,2,0],
             [21,14,11,8,6,4,2,0], [22,14,11,8,6,4,2,0]
         ]
-        return rows[starts.lastIndex(where: { $0 <= subband })!][column]
-    }
+        return [23,15,12,9,7,5,3,1].enumerated().reduce(into: [Int: [Int]]()) { table, entry in
+            table[entry.element] = (0..<64).map { subband in rows[starts.lastIndex(where: { $0 <= subband })!][entry.offset] }
+        }
+    }()
 }
 
 /// TS 103 420 6.6.5. Stateful matrix interpolation, before QMF audio mixing.

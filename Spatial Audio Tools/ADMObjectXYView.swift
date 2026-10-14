@@ -21,6 +21,7 @@ struct ADMObjectXYView: View {
             axes.move(to: CGPoint(x: 1, y: size.height / 2))
             axes.addLine(to: CGPoint(x: size.width - 1, y: size.height / 2))
             context.stroke(axes, with: .color(.secondary.opacity(0.22)), lineWidth: 0.5)
+            // Coordinate projection remains live independently of audio level.
             let p = Self.point(x: object.x, y: object.y, in: size)
             context.fill(Path(ellipseIn: CGRect(x: p.x - 2.5, y: p.y - 2.5, width: 5, height: 5)),
                          with: .color(color))

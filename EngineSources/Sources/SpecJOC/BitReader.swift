@@ -32,9 +32,12 @@ struct BitReader {
         guard (0...32).contains(bits) else { throw SpecError.invalid("read width") }
         guard bits <= remaining else { throw SpecError.truncated(position) }
         var result = 0
-        for _ in 0..<bits {
-            result = (result << 1) | Int((data[data.startIndex + position / 8] >> (7 - position % 8)) & 1)
-            position += 1
+        var left = bits
+        while left > 0 {
+            let offset = position & 7, count = min(left, 8 - offset)
+            let byte = Int(data[data.startIndex + position / 8])
+            result = (result << count) | ((byte >> (8 - offset - count)) & ((1 << count) - 1))
+            position += count; left -= count
         }
         return result
     }
@@ -62,8 +65,21 @@ struct BitReader {
 
     mutating func bytes(_ count: Int) throws -> Data {
         guard count >= 0, count <= remaining / 8 else { throw SpecError.truncated(position) }
-        var result = Data(); result.reserveCapacity(count)
-        for _ in 0..<count { result.append(UInt8(try read(8))) }
+        let start = position
+        position += count * 8
+        if start & 7 == 0 {
+            return Data(data[(data.startIndex + start / 8)..<(data.startIndex + start / 8 + count)])
+        }
+        var result = Data(count: count)
+        let shift = start & 7
+        result.withUnsafeMutableBytes { output in
+            data.withUnsafeBytes { source in
+                for index in 0..<count {
+                    let byte = start / 8 + index
+                    output[index] = UInt8(truncatingIfNeeded: (Int(source[byte]) << shift) | (Int(source[byte + 1]) >> (8 - shift)))
+                }
+            }
+        }
         return result
     }
 }

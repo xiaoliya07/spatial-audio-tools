@@ -15,6 +15,7 @@ enum PlaybackAudioOutput: String, CaseIterable, Identifiable {
 final class ADMObjectAudio: @unchecked Sendable {
     struct Snapshot {
         let rate: Double
+        let origin: Int64
         let channels: Int
         let frames: Int64
         let hasLFE: Bool
@@ -32,6 +33,7 @@ final class ADMObjectAudio: @unchecked Sendable {
     private var rate = 0.0
     private var channels = 0
     private var frames: Int64 = 0
+    private var origin: Int64 = 0
     private var hasLFE = false
     private var windows: [[Float]] = []
     private var pendingPeaks: [Float] = []
@@ -41,7 +43,14 @@ final class ADMObjectAudio: @unchecked Sendable {
 
     init(url: URL) { self.url = url }
     var snapshot: Snapshot {
-        lock.withLock { Snapshot(rate: rate, channels: channels, frames: frames, hasLFE: hasLFE) }
+        lock.withLock { Snapshot(rate: rate, origin: origin, channels: channels, frames: origin + frames, hasLFE: hasLFE) }
+    }
+
+    func setOrigin(_ sample: Int64) throws {
+        try lock.withLock {
+            guard sample >= 0, frames == 0 || sample == origin else { throw CocoaError(.fileReadCorruptFile) }
+            origin = sample
+        }
     }
 
     func append(_ record: Data, skippingFrames: Int = 0) throws {
@@ -109,7 +118,9 @@ final class ADMObjectAudio: @unchecked Sendable {
     func peaks(at seconds: Double, includingLFE: Bool = false) -> [Float] {
         lock.withLock {
             guard rate > 0, seconds >= 0 else { return [] }
-            let index = Int(seconds * rate) / windowFrames
+            let frame = Int64(seconds * rate) - origin
+            guard frame >= 0 else { return [] }
+            let index = Int(frame) / windowFrames
             let peaks = windows.indices.contains(index) ? windows[index] : (index == windows.count ? pendingPeaks : [])
             return hasLFE && !includingLFE ? Array(peaks.dropLast()) : peaks
         }

@@ -5,12 +5,14 @@ import Foundation
 final class PlaybackDecodeSession: @unchecked Sendable {
     struct Snapshot {
         let rate: Double
+        var origin: Int64 = 0
         let frames: Int64
         let finished: Bool
         let error: String?
     }
 
     let file: URL
+    let startSeconds: Double
     let decoder: RenderEngine
     let layout: RenderLayout
     let pcmURL: URL
@@ -20,6 +22,9 @@ final class PlaybackDecodeSession: @unchecked Sendable {
     private let expectedDuration: Double
     private let lock = NSLock()
     private var process: Process?
+    private var rangeProcess: Process?
+    private var origin: Int64 = 0
+    private var requestedUntil = Double.infinity
     private var cancelled = false
     private var rate = 0.0
     private var frames: Int64 = 0
@@ -30,7 +35,8 @@ final class PlaybackDecodeSession: @unchecked Sendable {
 
     var startupTimings: [String: TimeInterval] { lock.withLock { timings } }
 
-    init(file: URL, decoder: RenderEngine, layout: RenderLayout, duration: Double, resources: URL) {
+    init(file: URL, decoder: RenderEngine, layout: RenderLayout, duration: Double, resources: URL, startSeconds: Double = 0) {
+        self.startSeconds = startSeconds
         self.file = file
         self.decoder = decoder
         self.layout = layout
@@ -43,13 +49,18 @@ final class PlaybackDecodeSession: @unchecked Sendable {
     }
 
     var snapshot: Snapshot {
-        lock.withLock { Snapshot(rate: rate, frames: frames, finished: finished, error: failure) }
+        lock.withLock { Snapshot(rate: rate, origin: origin, frames: origin + frames, finished: finished, error: failure) }
+    }
+
+    func requestPlayback(until seconds: Double) {
+        lock.withLock { requestedUntil = seconds }
     }
 
     func cancel() {
         lock.withLock {
             cancelled = true
             if let process, process.isRunning { process.terminate() }
+            if let rangeProcess, rangeProcess.isRunning { rangeProcess.terminate() }
         }
     }
 
@@ -62,7 +73,11 @@ final class PlaybackDecodeSession: @unchecked Sendable {
         defer {
             try? writer?.close()
             errors.fileHandleForReading.readabilityHandler = nil
-            lock.withLock { process = nil; finished = true }
+            lock.withLock {
+                process = nil; finished = true
+                if rangeProcess?.isRunning == true { rangeProcess?.terminate() }
+                rangeProcess = nil
+            }
         }
         do {
             try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
@@ -70,6 +85,7 @@ final class PlaybackDecodeSession: @unchecked Sendable {
                 throw CocoaError(.fileWriteUnknown)
             }
             writer = try FileHandle(forWritingTo: pcmURL)
+            let originURL = work.appendingPathComponent("audio-origin.json")
             if isIntegerPCM {
                 let input = work.appendingPathComponent("input.\(file.pathExtension)")
                 // A symlink avoids copying a large source, including across volumes.
@@ -77,6 +93,21 @@ final class PlaybackDecodeSession: @unchecked Sendable {
                 task.executableURL = resources.appendingPathComponent("eac3dec_helper")
                 task.arguments = ["--stream-pcm", "--dolby-root", resources.appendingPathComponent("DRPCore").path,
                                   "--format", "S32LE", input.path, "-", layout.name]
+                if startSeconds > 0 || ["eac3", "ec3"].contains(file.pathExtension.lowercased()) {
+                    let range = Process(), compressed = Pipe()
+                    range.executableURL = resources.appendingPathComponent("SpecJOC/specjoc")
+                    range.arguments = ["compressed-range", file.path, String(startSeconds), originURL.path]
+                    // Two processes share the diagnostic descriptor. Passing
+                    // the Pipe itself twice lets the first launch close its
+                    // write handle before the second launch duplicates it.
+                    range.standardOutput = compressed; range.standardError = errors.fileHandleForWriting
+                    task.standardInput = compressed
+                    task.arguments?.insert("--stdin-eac3", at: 0)
+                    try lock.withLock {
+                        if cancelled { throw CancellationError() }
+                        try range.run(); rangeProcess = range
+                    }
+                }
                 var environment = ProcessInfo.processInfo.environment
                 // Reuse GStreamer's registry instead of rescanning every plugin on
                 // every selection. The helper writes its registry atomically.
@@ -122,10 +153,26 @@ final class PlaybackDecodeSession: @unchecked Sendable {
             guard (8000...192000).contains(sampleRate), channels == layout.channels else {
                 throw CocoaError(.fileReadCorruptFile)
             }
+            if lock.withLock({ rangeProcess != nil }), isIntegerPCM {
+                // The wrapper emits its header before reading compressed input.
+                // Wait for the exact indexed source origin, never guess -ss PTS.
+                while !FileManager.default.fileExists(atPath: originURL.path) {
+                    if lock.withLock({ cancelled }) { return }
+                    guard lock.withLock({ rangeProcess?.isRunning == true }) else { throw CocoaError(.fileReadCorruptFile) }
+                    Thread.sleep(forTimeInterval: 0.005)
+                }
+                let info = try JSONSerialization.jsonObject(with: Data(contentsOf: originURL)) as? [String: NSNumber]
+                guard let sourceOrigin = info?["originFrames"]?.doubleValue,
+                      let sourceRate = info?["sampleRate"]?.doubleValue, sourceRate > 0 else { throw CocoaError(.fileReadCorruptFile) }
+                lock.withLock { origin = Int64((sourceOrigin / sourceRate * Double(sampleRate)).rounded()) }
+            }
             lock.withLock { rate = Double(sampleRate) }
             var pending = Data()
             var committed: Int64 = 0
             while !lock.withLock({ cancelled }) {
+                if lock.withLock({ Double(origin + committed) / Double(sampleRate) >= requestedUntil }) {
+                    Thread.sleep(forTimeInterval: 0.01); continue
+                }
                 let blockFrames = committed == 0 ? 512 : 4096
                 let block = try reader.read(upToCount: blockFrames * layout.channels * 4) ?? Data()
                 if block.isEmpty { break }
@@ -139,7 +186,7 @@ final class PlaybackDecodeSession: @unchecked Sendable {
             }
             if lock.withLock({ cancelled }) { return }
             task.waitUntilExit()
-            let seconds = Double(committed) / Double(sampleRate)
+            let seconds = Double(committed + origin) / Double(sampleRate)
             guard task.terminationStatus == 0, pending.isEmpty, committed > 0 else {
                 throw NSError(domain: "PlaybackDecoder", code: Int(task.terminationStatus),
                               userInfo: [NSLocalizedDescriptionKey: "解码失败（退出码 \(task.terminationStatus)）。"])

@@ -168,10 +168,13 @@ int main(int argc, char **argv) {
     const char *format = "S32LE";
     int track = 0;
     int stream_pcm = 0;
+    int stdin_eac3 = 0;
     unsigned long long progress_total = 0;
 
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--stream-pcm") == 0) {
+        if (strcmp(argv[i], "--stdin-eac3") == 0) {
+            stdin_eac3 = 1;
+        } else if (strcmp(argv[i], "--stream-pcm") == 0) {
             stream_pcm = 1;
         } else if (strcmp(argv[i], "--dolby-root") == 0 && i + 1 < argc) {
             explicit_root = argv[++i];
@@ -255,7 +258,11 @@ int main(int argc, char **argv) {
         fflush(stdout);
     }
     int demux_fd = -1;
-    if (is_raw_stream(input)) {
+    if (stdin_eac3) {
+        char tail[8192];
+        snprintf(tail, sizeof tail, decoder, eval, format, channels, output);
+        snprintf(pipeline, sizeof pipeline, "fdsrc fd=0 ! %s", tail);
+    } else if (is_raw_stream(input)) {
         char tail[8192];
         snprintf(tail, sizeof tail, decoder, eval, format, channels, output);
         snprintf(pipeline, sizeof pipeline,

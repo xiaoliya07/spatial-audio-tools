@@ -81,17 +81,23 @@ struct EMDF {
 
     /// Diagnostic candidates, including non-byte-aligned carriers. Candidate
     /// detection is deliberately separate from a normative skip-field parser.
-    static func candidates(in data: Data, startingAt start: Int) -> [EMDF] {
-        guard data.count >= 4, start >= 0, start <= data.count * 8 - 32 else { return [] }
-        var result: [EMDF] = []
-        for bit in start...(data.count * 8 - 32) {
-            let byte = bit / 8, shift = bit % 8
-            let value = (Int(data[data.startIndex + byte]) << 16)
-                | (Int(data[data.startIndex + byte + 1]) << 8) | Int(data[data.startIndex + byte + 2])
-            guard ((value >> (8 - shift)) & 0xffff) == 0x5838 else { continue }
-            if let container = try? EMDF(frame: data, bitOffset: bit) { result.append(container) }
+    static func candidates(in data: Data, startingAt start: Int, endingAt end: Int? = nil) -> [EMDF] {
+        let limit = min(end ?? data.count * 8, data.count * 8)
+        guard data.count >= 4, start >= 0, start <= limit - 32 else { return [] }
+        // Inspect only the normative carrier range, using one borrowed buffer.
+        // A Data subscript for each bit otherwise dominates long seek scans.
+        return data.withUnsafeBytes { bytes in
+            var result: [EMDF] = []
+            for byte in (start / 8)...((limit - 32) / 8) {
+                let value = (Int(bytes[byte]) << 16) | (Int(bytes[byte + 1]) << 8) | Int(bytes[byte + 2])
+                for shift in max(0, start - byte * 8)...min(7, limit - 32 - byte * 8) {
+                    guard ((value >> (8 - shift)) & 0xffff) == 0x5838 else { continue }
+                    if let container = try? EMDF(frame: data, bitOffset: byte * 8 + shift),
+                       container.bitOffset + 32 + container.bytes * 8 <= limit { result.append(container) }
+                }
+            }
+            return result
         }
-        return result
     }
 
     func objectPair() throws -> (oamd: Payload, joc: Payload) {
@@ -105,7 +111,7 @@ struct EMDF {
     static func objectCarrier(in data: Data, skips: [Range<Int>]) throws -> EMDF {
         var found: [EMDF] = []
         for range in skips where range.count >= 32 {
-            let containers = candidates(in: data, startingAt: range.lowerBound)
+            let containers = candidates(in: data, startingAt: range.lowerBound, endingAt: range.upperBound)
             for container in containers where container.bitOffset < range.upperBound &&
                 container.bitOffset + 32 + container.bytes * 8 <= range.upperBound {
                 if container.payloads.contains(where: { $0.id == 11 || $0.id == 14 }) { found.append(container) }

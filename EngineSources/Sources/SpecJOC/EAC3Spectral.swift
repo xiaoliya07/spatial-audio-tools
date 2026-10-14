@@ -115,16 +115,18 @@ struct EAC3Mantissas {
         return (Double(random >> 8) / 8_388_608 - 1) * 0.7071067811865476
     }
 
+    private static let scales = (0...24).map { pow(2.0, -Double($0)) }
+
     mutating func value(_ r: inout BitReader, bap: Int, exponent: Int, dither: Bool) throws -> Double {
         guard (0...15).contains(bap), (0...24).contains(exponent) else { throw SpecError.invalid("mantissa input") }
-        let scale = pow(2, -Double(exponent)), value: Double
+        let scale = Self.scales[exponent], value: Double
         if bap == 0 { return dither ? noise() * scale : 0 }
         if bap <= 5 {
             let levels = [0,3,5,7,11,15][bap], code: Int
             if [1,2,4].contains(bap) {
                 if grouped[bap]?.isEmpty ?? true {
                     let raw = try r.read(bap == 1 ? 5 : 7), count = bap == 4 ? 2 : 3
-                    guard raw < Int(pow(Double(levels), Double(count))) else { throw SpecError.invalid("grouped mantissa code") }
+                    guard raw < (count == 3 ? levels * levels * levels : levels * levels) else { throw SpecError.invalid("grouped mantissa code") }
                     grouped[bap] = count == 3 ? [raw / (levels * levels), (raw / levels) % levels, raw % levels] : [raw / levels, raw % levels]
                 }
                 code = grouped[bap]!.removeFirst()
@@ -143,13 +145,20 @@ struct EAC3Mantissas {
 }
 
 enum EAC3CRC {
+    private static let table: [UInt16] = (0..<256).map { byte in
+        var value = UInt16(byte) << 8
+        for _ in 0..<8 { value = value & 0x8000 == 0 ? value << 1 : (value << 1) ^ 0x8005 }
+        return value
+    }
     /// Polynomial x^16+x^15+x^2+1; exclude the syncword, include trailing CRC.
     static func residual(_ frame: Data) -> UInt16 {
-        var value: UInt16 = 0
-        for byte in frame.dropFirst(2) {
-            value ^= UInt16(byte) << 8
-            for _ in 0..<8 { value = value & 0x8000 == 0 ? value << 1 : (value << 1) ^ 0x8005 }
+        frame.withUnsafeBytes { bytes in
+            guard bytes.count >= 2 else { return 0 }
+            var value: UInt16 = 0
+            for index in 2..<bytes.count {
+                value = (value << 8) ^ table[Int(value >> 8) ^ Int(bytes[index])]
+            }
+            return value
         }
-        return value
     }
 }

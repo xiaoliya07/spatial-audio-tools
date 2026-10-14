@@ -220,6 +220,10 @@ enum SpecPipelineChecks {
         var precisionState = OAMDStateDecoder()
         let precision = try precisionState.decode(OAMDStructure(payload(object: precisionBody, extensionData: ext)), frameSample: 0)
         close(precision.updates[0][0].target.x, 0.5 + 2.0 / 310)
+        precondition(!precision.requiresPreviousDivergence)
+        var inherited = Bits(); inherited.put(1, 1); inherited.put(1, 1); inherited.put(1, 2); inherited.put(0, 1)
+        let dependent = try precisionState.decode(OAMDStructure(payload(object: precisionBody, extensionData: inherited)), frameSample: 1536)
+        precondition(dependent.requiresPreviousDivergence)
         reject { _ = try OAMDStructure(payload(object: body).dropLast()) }
         let timeline = try OAMDTimeline(updates: decoded.updates[0])
         close(timeline.properties(at: 768).x, 11.0 / 62)

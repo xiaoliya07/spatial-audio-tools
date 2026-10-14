@@ -1,4 +1,5 @@
 import Foundation
+import Accelerate
 
 struct ComplexSample {
     var real: Double
@@ -25,6 +26,12 @@ enum QMFModulation {
             return ComplexSample(real: cos(angle) / 64, imaginary: sin(angle) / 64)
         }
     }
+    // The same normative modulation matrices, laid out once for vector DSP.
+    static let analysisReal = analysis.flatMap { $0.map(\.real) }
+    static let analysisImaginary = analysis.flatMap { $0.map(\.imaginary) }
+    static let synthesisReal = synthesis.flatMap { $0.map(\.real) }
+    static let synthesisImaginary = synthesis.flatMap { $0.map { -$0.imaginary } }
+
 }
 
 struct QMFAnalysis {
@@ -36,14 +43,11 @@ struct QMFAnalysis {
         for index in 0..<64 { history[index] = pcm[63 - index] }
         var polyphase = Array(repeating: 0.0, count: 128)
         for index in 0..<640 { polyphase[index % 128] += history[index] * StandardTables.qmfWindow[index] }
-        return QMFModulation.analysis.map { row in
-            var real = 0.0, imaginary = 0.0
-            for index in 0..<128 {
-                real += polyphase[index] * row[index].real
-                imaginary += polyphase[index] * row[index].imaginary
-            }
-            return ComplexSample(real: real, imaginary: imaginary)
-        }
+        var real = Array(repeating: 0.0, count: 64)
+        var imaginary = real
+        vDSP_mmulD(QMFModulation.analysisReal, 1, polyphase, 1, &real, 1, 64, 1, 128)
+        vDSP_mmulD(QMFModulation.analysisImaginary, 1, polyphase, 1, &imaginary, 1, 64, 1, 128)
+        return (0..<64).map { ComplexSample(real: real[$0], imaginary: imaginary[$0]) }
     }
 }
 
@@ -55,14 +59,11 @@ struct QMFSynthesis {
             throw SpecError.invalid("QMF synthesis input")
         }
         for index in stride(from: 1279, through: 128, by: -1) { history[index] = history[index - 128] }
-        for index in 0..<128 {
-            var value = 0.0
-            for subband in 0..<64 {
-                let coefficient = QMFModulation.synthesis[index][subband], input = spectrum[subband]
-                value += input.real * coefficient.real - input.imaginary * coefficient.imaginary
-            }
-            history[index] = value
-        }
+        let real = spectrum.map(\.real), imaginary = spectrum.map(\.imaginary)
+        var realOutput = Array(repeating: 0.0, count: 128), imaginaryOutput = realOutput
+        vDSP_mmulD(QMFModulation.synthesisReal, 1, real, 1, &realOutput, 1, 128, 1, 64)
+        vDSP_mmulD(QMFModulation.synthesisImaginary, 1, imaginary, 1, &imaginaryOutput, 1, 128, 1, 64)
+        for index in 0..<128 { history[index] = realOutput[index] + imaginaryOutput[index] }
         var pcm = Array(repeating: 0.0, count: 64)
         for block in 0..<5 {
             for index in 0..<64 {

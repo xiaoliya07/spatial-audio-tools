@@ -397,8 +397,13 @@ final class PlaybackModel: ObservableObject {
         }
     }
 
-    private func decodedSession(for url: URL) -> PlaybackDecodeSession? {
-        if let cached = decodedSessions.first(where: { $0.file == url && $0.decoder == decoder && $0.layout == layout && $0.snapshot.error == nil }) {
+    private func decodedSession(for url: URL, at seconds: Double = 0) -> PlaybackDecodeSession? {
+        if let cached = decodedSessions.first(where: {
+            guard $0.file == url, $0.decoder == decoder, $0.layout == layout, $0.snapshot.error == nil else { return false }
+            let snapshot = $0.snapshot
+            return abs($0.startSeconds - seconds) < 0.1 || decoder != .dolbyReferencePlayer ||
+                (snapshot.rate > 0 && Double(snapshot.origin) / snapshot.rate <= seconds && Double(snapshot.frames) / snapshot.rate > seconds + 0.1)
+        }) {
             return cached
         }
         guard let resources else { return nil }
@@ -409,7 +414,9 @@ final class PlaybackModel: ObservableObject {
             decodedSessions.remove(at: index).cancel()
         }
         let session = PlaybackDecodeSession(file: url, decoder: decoder, layout: layout,
-                                            duration: metadata[url]?.duration ?? (file == url ? duration : 0), resources: resources)
+                                            duration: metadata[url]?.duration ?? (file == url ? duration : 0), resources: resources,
+                                            startSeconds: decoder == .dolbyReferencePlayer ? seconds : 0)
+        session.requestPlayback(until: seconds + 20)
         decodedSessions.append(session)
         return session
     }
@@ -427,8 +434,13 @@ final class PlaybackModel: ObservableObject {
         if !ADMBWFInput.containsADM(next) { _ = decodedSession(for: next) }
     }
 
-    private func objectSession(for url: URL) -> ADMVisualizationSession? {
-        if let cached = objectSessions.first(where: { $0.file == url && $0.renderer == objectRenderer && $0.snapshot(at: 0).error == nil }) {
+    private func objectSession(for url: URL, at seconds: Double = 0) -> ADMVisualizationSession? {
+        if let cached = objectSessions.first(where: {
+            guard $0.file == url, $0.renderer == objectRenderer, $0.snapshot(at: seconds).error == nil else { return false }
+            let audio = $0.audio.snapshot
+            return abs($0.startSeconds - seconds) < 0.1 || objectRenderer != .dolby || isADMBWF ||
+                (audio.rate > 0 && Double(audio.origin) / audio.rate <= seconds && Double(audio.frames) / audio.rate > seconds + 0.1)
+        }) {
             // Keep one continuous reconstruction alive across seeks. Restarting
             // a longer prefix discards progress and repeats whole-file admission.
             return cached
@@ -442,7 +454,9 @@ final class PlaybackModel: ObservableObject {
         }
         let session = ADMVisualizationSession(file: url, renderer: objectRenderer, resources: resources,
                                              priorityUntil: ADMVisualizationSession.priorityDuration,
-                                             researchCompatibility: dolbyResearchCompatibility)
+                                             researchCompatibility: dolbyResearchCompatibility,
+                                             startSeconds: objectRenderer == .dolby && !isADMBWF ? seconds : 0)
+        session.requestPlayback(until: seconds + 20)
         objectSessions.append(session)
         return session
     }
@@ -631,11 +645,13 @@ final class PlaybackModel: ObservableObject {
         stop(preservingObjects: preservingObjects); elapsed = start; clearPeaks(); clearAlarms()
         startupTimings = ["requested": Date.timeIntervalSinceReferenceDate]
         let directADM = isADMBWF
-        let session = directADM ? nil : decodedSession(for: file)
-        guard (directADM || session != nil), let admSession = objectSession(for: file) else {
+        let session = directADM ? nil : decodedSession(for: file, at: start)
+        guard (directADM || session != nil), let admSession = objectSession(for: file, at: start) else {
             objectMonitor.isPreparingSeek = false
             status = "无法读取解码引擎资源。"; return
         }
+        session?.requestPlayback(until: start + 20)
+        admSession.requestPlayback(until: start + 20)
         isDecoding = true
         paused = initiallyPaused
         seeking = start > 0
@@ -759,7 +775,7 @@ final class PlaybackModel: ObservableObject {
                     let values: [Float]
                     if let session {
                         if reader == nil { reader = try FileHandle(forReadingFrom: session.pcmURL) }
-                        try reader?.seek(toOffset: UInt64(cursor * Int64(state.channels * 4)))
+                        try reader?.seek(toOffset: UInt64((cursor - session.snapshot.origin) * Int64(state.channels * 4)))
                         let data = try reader?.read(upToCount: size) ?? Data()
                         guard data.count == size else { throw CocoaError(.fileReadCorruptFile) }
                         values = data.withUnsafeBytes { raw in
@@ -772,7 +788,7 @@ final class PlaybackModel: ObservableObject {
                     } else { values = Array(repeating: 0, count: size / 4) }
                     guard let admPCM else { throw CocoaError(.fileReadCorruptFile) }
                     if objectReader == nil { objectReader = try FileHandle(forReadingFrom: admSession.audio.url) }
-                    try objectReader?.seek(toOffset: UInt64(cursor * Int64(objectAudio.channels * 4)))
+                    try objectReader?.seek(toOffset: UInt64((cursor - objectAudio.origin) * Int64(objectAudio.channels * 4)))
                     let objectSize = Int(available) * objectAudio.channels * 4
                     let objectData = try objectReader?.read(upToCount: objectSize) ?? Data()
                     guard objectData.count == objectSize else { throw CocoaError(.fileReadCorruptFile) }
@@ -909,6 +925,8 @@ final class PlaybackModel: ObservableObject {
                     self.startupTimings["firstOutput"] = Date.timeIntervalSinceReferenceDate
                 }
                 if self.duration > 0 { self.elapsed = min(self.elapsed, self.duration) }
+                session?.requestPlayback(until: self.elapsed + 20)
+                self.objectSession?.requestPlayback(until: self.elapsed + 20)
                 self.prepareNextTrack()
                 if finished {
                     if self.canPlayNext { self.nextTrack() }

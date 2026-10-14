@@ -53,6 +53,9 @@ struct OAMDFrameState {
     let identities: [OAMDIdentity]
     let updates: [[OAMDUpdate]] // same OAMD bed/ISF/dynamic order as transmitted
     let trim: OAMDTrim?
+    /// Only extended divergence may reuse a value from the previous frame;
+    /// block-zero basic/render fields are fully transmitted (5.6.4/5.6.6).
+    var requiresPreviousDivergence = false
 }
 
 struct OAMDTrim: Codable, Equatable {
@@ -241,7 +244,10 @@ struct OAMDStateDecoder {
         if let element = trims.first { previousTrim = try Self.trim(element.body, objects: structure.objectCount, sample: frameSample, policy: trimPolicy) }
         let extensions = structure.elements.filter { $0.id == 5 }
         guard extensions.count <= 1 else { throw SpecError.unsupported("multiple extended object elements") }
-        if let element = extensions.first { try Self.extended(element.body, coded: &coded, previous: previous, identities: identities) }
+        var requiresPreviousDivergence = false
+        if let element = extensions.first {
+            requiresPreviousDivergence = try Self.extended(element.body, coded: &coded, previous: previous, identities: identities)
+        }
         else {
             for object in coded.indices { for block in coded[object].indices { coded[object][block].properties.divergence = 0 } }
         }
@@ -249,7 +255,7 @@ struct OAMDStateDecoder {
         nextFrameSample = frameSample + 1536
         return OAMDFrameState(identities: identities, updates: coded.map { values in
             values.enumerated().map { block, state in OAMDUpdate(sample: timing[block].0, rampSamples: timing[block].1, target: state.properties) }
-        }, trim: previousTrim)
+        }, trim: previousTrim, requiresPreviousDivergence: requiresPreviousDivergence)
     }
 
     private static func signed(_ r: inout BitReader, _ bits: Int) throws -> Int {
@@ -305,8 +311,9 @@ struct OAMDStateDecoder {
         state.properties.snap = try r.flag()
     }
 
-    private static func extended(_ body: BitReader, coded: inout [[Coded]], previous: [Coded], identities: [OAMDIdentity]) throws {
+    private static func extended(_ body: BitReader, coded: inout [[Coded]], previous: [Coded], identities: [OAMDIdentity]) throws -> Bool {
         var r = body
+        var requiresPreviousDivergence = false
         if try r.flag() {
             for object in coded.indices {
                 for block in coded[object].indices {
@@ -314,7 +321,9 @@ struct OAMDStateDecoder {
                     if coded[object][block].properties.active && identities[object].isDynamic, try r.flag() {
                         switch try r.read(2) {
                         case 0: divergence = try [0.500755,0.608529,0.704833,1][r.read(2)]
-                        case 1: divergence = (block == 0 ? previous[object] : coded[object][block - 1]).properties.divergence
+                        case 1:
+                            if block == 0 { requiresPreviousDivergence = true }
+                            divergence = (block == 0 ? previous[object] : coded[object][block - 1]).properties.divergence
                         case 2:
                             let code = try r.read(6)
                             guard code > 0 else { throw SpecError.unsupported("reserved divergence code") }
@@ -341,6 +350,7 @@ struct OAMDStateDecoder {
             }
         }
         try padding(&r)
+        return requiresPreviousDivergence
     }
 
     private static let divergenceValues: [Double] = [
@@ -437,6 +447,23 @@ struct OAMDTimeline {
         var low = 0, high = segments.count
         while low < high { let middle = (low + high) / 2; if segments[middle].update.sample <= sample { low = middle + 1 } else { high = middle } }
         return low == 0 ? OAMDProperties() : Self.evaluate(segments[low - 1], sample: sample)
+    }
+
+    /// Gain-only monotonic sampling avoids a position/property binary search
+    /// for every PCM sample. Segment boundaries and interrupted ramps are exact.
+    func gains(at origin: Int64, count: Int) -> [Double] {
+        var low = 0, high = segments.count
+        while low < high { let mid = (low + high) / 2; if segments[mid].update.sample <= origin { low = mid + 1 } else { high = mid } }
+        var index = low - 1
+        return (0..<count).map { offset in
+            let sample = origin + Int64(offset)
+            while index + 1 < segments.count, segments[index + 1].update.sample <= sample { index += 1 }
+            guard index >= 0 else { return 0 }
+            let segment = segments[index], update = segment.update
+            guard update.rampSamples > 0 else { return update.target.gain }
+            let t = min(1, max(0, Double(sample - update.sample) / Double(update.rampSamples)))
+            return segment.from.gain + (update.target.gain - segment.from.gain) * t
+        }
     }
 
     private static func evaluate(_ segment: Segment, sample: Int64) -> OAMDProperties {

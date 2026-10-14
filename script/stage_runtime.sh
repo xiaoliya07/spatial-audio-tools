@@ -14,6 +14,19 @@ for relative in DRPCore/Contents/Frameworks/GStreamer.framework OpenJOC/lib AppI
     fi
 done
 /usr/bin/ditto "$RUNTIME" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
+# Compile the small wrapper when its source changes; bundled DRP stays pinned.
+HELPER_BUILD="$DERIVED_FILE_DIR/DolbyHelper"
+/bin/mkdir -p "$HELPER_BUILD"
+HELPER="$HELPER_BUILD/eac3dec_helper"
+HELPER_SOURCE="$SRCROOT/EngineSources/Sources/DolbyHelper/eac3dec_helper.c"
+if [ ! -x "$HELPER" ] || [ "$HELPER_SOURCE" -nt "$HELPER" ]; then
+    GST_RESOURCES="$RUNTIME/DRPCore/Contents/Frameworks/GStreamer.framework/Versions/1_16/Resources"
+    xcrun clang -arch x86_64 -O2 -Wall "$HELPER_SOURCE" -o "$HELPER" \
+        -L"$GST_RESOURCES/lib" -lgstreamer-1.0.0 -mmacosx-version-min=14.0 \
+        '-Wl,-rpath,@loader_path/DRPCore/Contents/Frameworks/GStreamer.framework/Versions/1_16/Resources' \
+        '-Wl,-rpath,@loader_path/DRPCore/Contents/PlugIns/gst-plugins-libs'
+fi
+/bin/cp "$HELPER" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/eac3dec_helper"
 SPEC_BUILD="$DERIVED_FILE_DIR/SpecJOC"
 /bin/bash "$SRCROOT/script/build_spec_joc.sh" "$SPEC_BUILD"
 SPEC_RESOURCES="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/SpecJOC"

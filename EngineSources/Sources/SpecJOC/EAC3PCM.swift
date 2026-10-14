@@ -15,15 +15,29 @@ struct EAC3PCMDecoder {
     private var previousLabels: [String] = []
     private var previousRate: Int?
     private var random: UInt32 = 0x13579bdf
+    private let ditherEnabled: Bool
+
+    /// Disabling stochastic quantizer fill is only for deterministic DSP
+    /// verification. All production callers retain normative dither.
+    init(ditherEnabled: Bool = true) { self.ditherEnabled = ditherEnabled }
 
     mutating func decode(_ raw: Data) throws -> EAC3PCMFrame {
         var candidate = self
-        let result = try candidate.parse(raw)
+        let result = try candidate.parse(raw, metadataOnly: false)
         self = candidate
         return result
     }
 
-    private mutating func parse(_ raw: Data) throws -> EAC3PCMFrame {
+    /// Seek-state scan: parse normative skip-field boundaries and verify frame
+    /// CRC, without reconstructing PCM that will never be listened to.
+    mutating func metadata(_ raw: Data) throws -> EAC3PCMFrame {
+        var candidate = self
+        let result = try candidate.parse(raw, metadataOnly: true)
+        self = candidate
+        return result
+    }
+
+    private mutating func parse(_ raw: Data, metadataOnly: Bool) throws -> EAC3PCMFrame {
         let frame = try EAC3Frame(raw)
         guard frame.bytes == raw.count, EAC3CRC.residual(raw) == 0 else { throw SpecError.invalid("E-AC-3 CRC or exact frame length") }
         guard frame.streamType != 1, frame.substreamID == 0 else { throw SpecError.unsupported("dependent/multiple E-AC-3 substream PCM assembly") }
@@ -201,6 +215,9 @@ struct EAC3PCMDecoder {
             if skipEnabled, try r.flag() {
                 let length = try r.read(9) * 8, start = r.position
                 try r.skip(length); skips.append(start..<r.position)
+                if metadataOnly, (try? EMDF.objectCarrier(in: raw, skips: skips)) != nil {
+                    return EAC3PCMFrame(sampleRate: frame.sampleRate, labels: labels, channels: [], skips: skips)
+                }
             }
             let rateCode = [48_000,44_100,32_000].firstIndex(of: frame.sampleRate)!
             let baps = try labels.indices.map { channel in
@@ -210,7 +227,7 @@ struct EAC3PCMDecoder {
             var mantissas = EAC3Mantissas(random: random)
             var spectra = labels.map { _ in Array(repeating: 0.0, count: 256) }, cplSpectrum = Array(repeating: 0.0, count: 256), gotCoupling = false
             for channel in 0..<channels {
-                for bin in 0..<ends[channel] { spectra[channel][bin] = try mantissas.value(&r, bap: baps[channel][bin], exponent: exponents[channel][bin], dither: dither[channel]) }
+                for bin in 0..<ends[channel] { spectra[channel][bin] = try mantissas.value(&r, bap: baps[channel][bin], exponent: exponents[channel][bin], dither: ditherEnabled && dither[channel]) }
                 if couplingExists[block] && inCoupling[channel] && !gotCoupling {
                     for bin in cplStart..<cplEnd { cplSpectrum[bin] = try mantissas.value(&r, bap: cplBap[bin], exponent: cplExp[bin], dither: false) }
                     gotCoupling = true
@@ -221,7 +238,7 @@ struct EAC3PCMDecoder {
                 for channel in 0..<channels where inCoupling[channel] {
                     for bin in cplStart..<cplEnd {
                         let band = bandMap[(bin - cplStart) / 12]
-                        let value = cplBap[bin] == 0 && dither[channel] ? mantissas.noise() * pow(2, -Double(cplExp[bin])) : cplSpectrum[bin]
+                        let value = cplBap[bin] == 0 && ditherEnabled && dither[channel] ? mantissas.noise() * pow(2, -Double(cplExp[bin])) : cplSpectrum[bin]
                         let negate = phaseUsed && channel == 1 && phases[band]
                         spectra[channel][bin] = value * coordinates[channel][band] * (negate ? -8 : 8)
                     }

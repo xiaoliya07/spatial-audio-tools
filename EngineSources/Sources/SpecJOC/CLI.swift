@@ -4,12 +4,29 @@ import Foundation
     static func main() {
         do {
             let args = CommandLine.arguments
-            if (args.count == 5 || args.count == 6), args[1] == "monitor" {
-                let research = args.count == 6 && args[5] == "--research-allow-missing-codecdata"
-                guard let priority = Double(args[4]), priority.isFinite, priority > 0,
-                      args.count == 5 || research else { throw SpecError.invalid("monitor options") }
+            if args.count == 5, args[1] == "compressed-range", let start = Double(args[3]), start.isFinite, start >= 0 {
+                let input = try SpecEAC3Input(URL(fileURLWithPath: args[2]))
+                let target = input.frameIndex(at: start)
+                let first = max(0, target - 4)
+                try JSONSerialization.data(withJSONObject: ["originFrames": input.sampleOffsets[first], "sampleRate": input.sampleRate,
+                                                            "totalFrames": input.sampleCount])
+                    .write(to: URL(fileURLWithPath: args[4]), options: .atomic)
+                // Pipe compressed syncframes from the indexed preroll boundary;
+                // no re-encoding, giant tail-file copies or installed tools.
+                for index in first..<input.frames.count { try FileHandle.standardOutput.write(contentsOf: input.frame(index)) }
+                return
+            }
+            if args.count >= 5, args[1] == "monitor" {
+                var research = false, start = 0.0, index = 5
+                while index < args.count {
+                    if args[index] == "--research-allow-missing-codecdata" { research = true; index += 1 }
+                    else if args[index] == "--start-seconds", index + 1 < args.count, let value = Double(args[index + 1]), value.isFinite, value >= 0 {
+                        start = value; index += 2
+                    } else { throw SpecError.invalid("monitor options") }
+                }
+                guard let priority = Double(args[4]), priority.isFinite, priority > 0 else { throw SpecError.invalid("monitor options") }
                 try SpecMonitorStream.run(input: URL(fileURLWithPath: args[2]), directory: URL(fileURLWithPath: args[3]),
-                                          prioritySeconds: priority, research: research)
+                                          prioritySeconds: priority, research: research, startSeconds: start)
                 return
             }
             if args.count == 4, args[1] == "decode-pcm" {
