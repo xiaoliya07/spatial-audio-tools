@@ -58,7 +58,6 @@ struct ContentView: View {
                 .accessibilityLabel("显示或隐藏播放列表")
                 .keyboardShortcut("l", modifiers: [.command, .option])
             }
-            .opacity(navigation.objectMonitorFullscreen ? 0 : 1)
             ZStack(alignment: .topLeading) {
                 PlaybackView(player: player, exportCurrentFile: exportPlaybackFile,
                              showLayoutGuide: { navigation.layoutGuidePresented = true },

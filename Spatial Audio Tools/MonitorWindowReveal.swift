@@ -21,6 +21,26 @@ struct MonitorWindowReveal<Monitor: View, Transport: View>: NSViewRepresentable 
     }
 }
 
+private struct MonitorPageContent<Monitor: View>: View {
+    var monitor: Monitor
+    var monitorHeight: CGFloat
+    var topInset: CGFloat
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Color(nsColor: .windowBackgroundColor)
+            monitor
+                .frame(maxWidth: .infinity)
+                .frame(height: monitorHeight, alignment: .top)
+                .padding(.top, topInset)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        // A detached NSHostingView still inherits the window titlebar safe area.
+        // We supply the measured inset once, while the background covers it.
+        .ignoresSafeArea()
+    }
+}
+
 private struct MonitorTransportContent<Transport: View>: View {
     var transport: Transport
     var width: CGFloat
@@ -34,7 +54,7 @@ private struct MonitorTransportContent<Transport: View>: View {
 @MainActor
 final class MonitorRevealAnchor<Monitor: View, Transport: View>: NSView {
     private let overlay = MonitorRevealSurface()
-    private let monitorHost: NSHostingView<Monitor>
+    private let monitorHost: NSHostingView<MonitorPageContent<Monitor>>
     private let transportHost: NSHostingView<MonitorTransportContent<Transport>>
     private var monitor: Monitor
     private var transport: Transport
@@ -45,7 +65,7 @@ final class MonitorRevealAnchor<Monitor: View, Transport: View>: NSView {
     init(monitor: Monitor, transport: Transport) {
         self.monitor = monitor
         self.transport = transport
-        monitorHost = NSHostingView(rootView: monitor)
+        monitorHost = NSHostingView(rootView: MonitorPageContent(monitor: monitor, monitorHeight: 0, topInset: 0))
         transportHost = NSHostingView(rootView: MonitorTransportContent(transport: transport, width: 0))
         super.init(frame: .zero)
         monitorHost.sizingOptions = []
@@ -66,7 +86,6 @@ final class MonitorRevealAnchor<Monitor: View, Transport: View>: NSView {
         // subsequent SwiftUI update cannot paint over the moving presentation.
         let attachment = content.superview ?? content
         attachment.addSubview(overlay, positioned: .above, relativeTo: content)
-        overlay.layer?.zPosition = 1000
         resizeObserver = NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification,
             object: window, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.updateLayout() }
@@ -98,7 +117,11 @@ final class MonitorRevealAnchor<Monitor: View, Transport: View>: NSView {
     private func updateLayout(refreshContent: Bool = false) {
         guard let window, let content = window.contentView else { return }
         let attachment = content.superview ?? content
-        let frame = attachment.convert(window.contentLayoutRect, from: nil)
+        // Cover the hosting root, including the titlebar's background. The
+        // native titlebar controls remain above this sibling in AppKit order.
+        let frame = attachment.convert(content.bounds, from: content)
+        let usableFrame = attachment.convert(window.contentLayoutRect, from: nil)
+        let topInset = max(0, frame.maxY - usableFrame.maxY)
         let nativeTransport = convert(bounds, to: attachment)
         let sizeChanged = overlay.frame.size != frame.size
         CATransaction.begin()
@@ -108,19 +131,16 @@ final class MonitorRevealAnchor<Monitor: View, Transport: View>: NSView {
         // roots and keeps the transport at precisely its original coordinates.
         let local = overlay.convert(nativeTransport, from: attachment)
         let monitorBottom = min(frame.height, max(0, local.maxY + 12))
-        let monitorFrame = CGRect(x: 0, y: monitorBottom, width: frame.width,
-                                  height: max(0, frame.height - monitorBottom))
-        let monitorSizeChanged = overlay.monitorClip.frame.size != monitorFrame.size
-        overlay.monitorClip.frame = monitorFrame
+        let monitorHeight = max(0, frame.height - topInset - monitorBottom)
+        overlay.monitorClip.frame = overlay.bounds
         overlay.movingMonitor.setFrameSize(overlay.monitorClip.bounds.size)
         monitorHost.frame = overlay.movingMonitor.bounds
-        overlay.footer.frame = CGRect(x: 0, y: 0, width: frame.width, height: monitorBottom)
         transportHost.frame = local
-        if sizeChanged || monitorSizeChanged { overlay.resizeSlide() }
+        if sizeChanged { overlay.resizeSlide() }
         CATransaction.commit()
         if refreshContent || lastTransportFrame != local {
             lastTransportFrame = local
-            monitorHost.rootView = monitor
+            monitorHost.rootView = MonitorPageContent(monitor: monitor, monitorHeight: monitorHeight, topInset: topInset)
             transportHost.rootView = MonitorTransportContent(transport: transport, width: local.width)
         }
     }
@@ -133,13 +153,12 @@ final class MonitorRevealAnchor<Monitor: View, Transport: View>: NSView {
 }
 
 /// The whole monitor translates vertically over an untouched original page.
-/// Its background is uniform, and the footer/transport stay stationary. Moving
+/// Its background moves with the page; only the transport stays stationary. Moving
 /// a compositing layer keeps every Metal drawable at a constant size.
 @MainActor
 final class MonitorRevealSurface: NSView, CAAnimationDelegate {
     let monitorClip = NSView()
     let movingMonitor = NSView()
-    let footer = NSView()
     private(set) var presented = false
     private var generation = 0
 
@@ -149,27 +168,13 @@ final class MonitorRevealSurface: NSView, CAAnimationDelegate {
         monitorClip.wantsLayer = true
         monitorClip.layer?.masksToBounds = true
         movingMonitor.wantsLayer = true
-        footer.wantsLayer = true
         addSubview(monitorClip)
         monitorClip.addSubview(movingMonitor)
-        addSubview(footer)
-        updateColors()
         isHidden = true
     }
     convenience init() { self.init(frame: .zero) }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override var isFlipped: Bool { false }
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateColors()
-    }
-    private func updateColors() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            movingMonitor.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-            footer.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-        }
-    }
-
     private var hiddenOrigin: NSPoint {
         NSPoint(x: 0, y: -monitorClip.bounds.height)
     }
