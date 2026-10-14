@@ -18,6 +18,7 @@ struct SpeakerObjectMonitorView: View {
     var objects: [ADMObjectPosition] = []
     var objectFrameProvider: (() -> [ADMObjectPosition])?
     var objectsAnimating = false
+    var smoothsObjectMotion = true
     var zoomEnabled = true
     var verticalControls = false
     var monitorStyle: ObjectMonitorStyle = .logicPro
@@ -91,6 +92,7 @@ struct SpeakerObjectMonitorView: View {
                                  highlightedSpeaker: highlightedSpeaker, showsSpeakers: showsSpeakers,
                                  objects: objects, roundsBottomCorners: verticalControls,
                                  objectFrameProvider: objectFrameProvider, objectsAnimating: objectsAnimating,
+                                 smoothsObjectMotion: smoothsObjectMotion,
                                  monitorStyle: monitorStyle, showsObjectNumbers: showsObjectNumbers,
                                  showsObjectColors: showsObjectColors,
                                  objectSeekRevision: objectSeekRevision, objectsPreparingSeek: objectsPreparingSeek,

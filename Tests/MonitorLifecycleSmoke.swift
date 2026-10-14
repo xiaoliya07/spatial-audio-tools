@@ -43,11 +43,15 @@ private struct MonitorFixture: View {
         let styleKey = "playbackObjectMonitorStyle", revisionKey = "playbackObjectMonitorDefaultsRevision"
         let originalStyle = UserDefaults.standard.object(forKey: styleKey)
         let originalRevision = UserDefaults.standard.object(forKey: revisionKey)
+        let smoothingKey = "playbackObjectMonitorSmoothsMotion"
+        let originalSmoothing = UserDefaults.standard.object(forKey: smoothingKey)
         UserDefaults.standard.set(ObjectMonitorStyle.logicPro.rawValue, forKey: styleKey)
         UserDefaults.standard.set(1, forKey: revisionKey)
+        UserDefaults.standard.set(true, forKey: smoothingKey)
         defer {
             UserDefaults.standard.set(originalStyle, forKey: styleKey)
             UserDefaults.standard.set(originalRevision, forKey: revisionKey)
+            UserDefaults.standard.set(originalSmoothing, forKey: smoothingKey)
         }
         let state = MonitorVisibility()
         let bed = ADMObjectPosition(id: "bed", name: "Paused bed", x: -1, y: 1, z: 0, ordinal: 3)
@@ -155,6 +159,26 @@ private struct MonitorFixture: View {
         precondition(sphereNode.simdPosition == motionTarget, "Pause must settle at the actual metadata position")
         canvas.updateObjects(state.monitor.applyingControls([bed]))
         print("PASS 50 ms coordinate intermediate frames, exact target, continuous retarget and paused settlement")
+        canvas.objectsAnimating = true
+        canvas.updateObjects([moving], at: motionStart + 1)
+        canvas.updateObjects([moving], at: motionStart + 1.025)
+        canvas.smoothsObjectMotion = false
+        precondition(sphereNode.simdPosition == motionTarget,
+                     "Disabling smoothing mid-tween must immediately settle at the metadata coordinate")
+        canvas.updateObjects([retarget], at: motionStart + 1.03)
+        precondition(sphereNode.simdPosition == SIMD3<Float>(0, 1.25, 0),
+                     "Disabled smoothing must follow new coordinates without interpolation")
+        canvas.updateObjectSeek(revision: -1, preparing: false)
+        canvas.updateObjects([moving])
+        precondition(sphereNode.simdPosition == motionTarget && marker.parent === sphereNode,
+                     "Disabled smoothing must skip seek interpolation and retain scene nodes")
+        canvas.smoothsObjectMotion = true
+        canvas.updateObjects([retarget], at: motionStart + 2)
+        precondition(sphereNode.simdPosition == motionTarget,
+                     "Re-enabling smoothing must resume transitions from the current rendered coordinate")
+        canvas.objectsAnimating = false
+        canvas.updateObjects(state.monitor.applyingControls([bed]))
+        print("PASS smoothing switch: immediate in-flight settlement, raw coordinates and seeks when off, interpolation resumes when on")
         let originalPosition = sphereNode.simdPosition
         let target = ADMObjectPosition(id: "bed", name: "Paused bed", x: 1, y: -1, z: 1, ordinal: 3)
         state.monitor.beginSeek()

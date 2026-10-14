@@ -34,6 +34,7 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
     var roundsBottomCorners = false
     var objectFrameProvider: (() -> [ADMObjectPosition])?
     var objectsAnimating = false
+    var smoothsObjectMotion = true
     var monitorStyle: ObjectMonitorStyle = .logicPro
     var showsObjectNumbers = false
     var showsObjectColors = false
@@ -58,6 +59,7 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
         let view = host.canvas
         view.updateSurfaceColor(for: colorScheme)
         view.updateMonitorStyle(monitorStyle)
+        view.smoothsObjectMotion = smoothsObjectMotion
         view.updateObjectSeek(revision: objectSeekRevision, preparing: objectsPreparingSeek)
         view.showsObjectNumbers = showsObjectNumbers
         view.showsObjectColors = showsObjectColors
@@ -403,6 +405,19 @@ final class SpeakerRoomSceneCanvas: SCNView {
     var onInteractionBegan: (() -> Void)?
     var objectFrameProvider: (() -> [ADMObjectPosition])?
     var objectsAnimating = false
+    var smoothsObjectMotion = true {
+        didSet {
+            guard smoothsObjectMotion != oldValue, !smoothsObjectMotion else { return }
+            objectMotion.removeAll()
+            objectMotionTimestamp = nil
+            seekOrigins.removeAll()
+            seekStartedAt = nil
+            let objects = displayedObjects
+            displayedObjects = []
+            updateObjects(objects)
+            updateDisplayLink()
+        }
+    }
     var onAnimationFrame: ((TimeInterval) -> Void)?
     private var frameLink: CADisplayLink?
     private lazy var frameTarget = MonitorDisplayLinkTarget(canvas: self)
@@ -968,7 +983,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
             objectMotion.removeAll()
             objectMotionTimestamp = nil
             objectSeekRevision = revision
-            seekOrigins = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? [:] :
+            seekOrigins = !smoothsObjectMotion || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? [:] :
                 objectNodes.mapValues(\.simdPosition)
             seekStartedAt = nil
         }
@@ -986,7 +1001,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         // Never rewind an in-flight presentation tween between these callbacks.
         let motionTimestamp = max(timestamp, objectMotionTimestamp ?? timestamp)
         objectMotionTimestamp = objectsAnimating && !seeking && !objects.isEmpty ? motionTimestamp : nil
-        let smoothMotion = objectsAnimating && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let smoothMotion = smoothsObjectMotion && objectsAnimating && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if !seekOrigins.isEmpty && seekStartedAt == nil { seekStartedAt = timestamp }
         let progress = seekStartedAt.map { min(1, max(0, (timestamp - $0) / Self.seekAnimationDuration)) } ?? 1
         let blend = Float(progress * progress * (3 - 2 * progress))

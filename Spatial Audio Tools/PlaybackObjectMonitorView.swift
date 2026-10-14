@@ -15,6 +15,7 @@ struct PlaybackObjectMonitorView: View {
     @AppStorage("playbackObjectMonitorStyle") private var monitorStyle: ObjectMonitorStyle = .dolbyAtmosRenderer
     @AppStorage("playbackObjectMonitorShowsNumbers") private var showsObjectNumbers = true
     @AppStorage("playbackObjectMonitorShowsColors") private var showsObjectColors = false
+    @AppStorage("playbackObjectMonitorSmoothsMotion") private var smoothsObjectMotion = true
     @AppStorage("playbackObjectMonitorDefaultsRevision") private var defaultsRevision = 0
 
     var body: some View {
@@ -35,6 +36,7 @@ struct PlaybackObjectMonitorView: View {
                 HStack(alignment: .top, spacing: 0) {
                     SpeakerObjectMonitorView(speakers: SpeakerMonitorLayout(), showsSpeakers: false,
                                              objectFrameProvider: frameProvider, objectsAnimating: isPlaying && active,
+                                             smoothsObjectMotion: smoothsObjectMotion,
                                              zoomEnabled: false, verticalControls: true, monitorStyle: monitorStyle,
                                              drawsChrome: false, showsObjectNumbers: showsObjectNumbers,
                                              showsObjectColors: showsObjectColors,
@@ -98,12 +100,30 @@ struct PlaybackObjectMonitorView: View {
     }
 
     private var objectToggles: some View {
-        HStack(spacing: 12) {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) { displayToggles; motionToggles }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 12) { displayToggles }
+                HStack(spacing: 12) { motionToggles }
+            }
+        }
+    }
+
+    private var displayToggles: some View {
+        Group {
             Toggle("显示颜色", isOn: $showsObjectColors)
                 .toggleStyle(.switch).fixedSize()
                 .help("开启后按 Object 编号分配彩虹颜色；关闭时 Logic Pro 使用蓝色，Dolby 按电平着色。")
             Toggle("显示 Object 编号", isOn: $showsObjectNumbers)
                 .toggleStyle(.switch).fixedSize()
+        }
+    }
+
+    private var motionToggles: some View {
+        Group {
+            Toggle("Object 流畅化", isOn: $smoothsObjectMotion)
+                .toggleStyle(.switch).fixedSize()
+                .help("在相邻 Object 坐标间插值，让运动和跳转更平滑。关闭后直接显示解析坐标；此设置会自动保存。")
             ObjectBedMuteToggle(state: state)
         }
     }
