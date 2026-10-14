@@ -65,7 +65,8 @@ enum SpecPipelineChecks {
         close(Double(config.listenerBalance!) / 16, 1)
         precondition(decoded.disabledObjects == [true])
         reject { try decoded.validateADMConversion(sample: 1536) }
-        reject { try decoded.validateObjectMonitor(sample: 1536) }
+        try decoded.validateObjectMonitor(sample: 1536) // custom renderer trim does not change object essence
+        precondition(decoded.requiresRendererProcessing)
         let reused = try state.decode(OAMDStructure(payload(object: object)), frameSample: 3072).trim
         precondition(reused == decoded) // absent trim element retains the last state
 
@@ -99,7 +100,7 @@ enum SpecPipelineChecks {
         let empty = try state.decode(OAMDStructure(payload(object: object, trimData: emptyCustom)), frameSample: 9216).trim!
         precondition(empty.configurations[0].mode == 2)
         reject { try empty.validateADMConversion(sample: 9216) } // no invented default flag
-        reject { try empty.validateObjectMonitor(sample: 9216) }
+        try empty.validateObjectMonitor(sample: 9216)
         for (mask, code) in [(8, 3), (4, 0)] {
             var invalid = global(2); invalid.put(0, 1); invalid.put(0, 1); invalid.put(mask, 5); invalid.put(code, 4)
             for _ in 1..<9 { invalid.put(1, 1) }; invalid.put(0, 1)
@@ -111,7 +112,8 @@ enum SpecPipelineChecks {
         var warped = global(0, warp: 1); warped.put(0, 1)
         let warp = try state.decode(OAMDStructure(payload(object: object, trimData: warped)), frameSample: 12288).trim!
         reject { try warp.validateADMConversion(sample: 12288) }
-        reject { try warp.validateObjectMonitor(sample: 12288) }
+        try warp.validateObjectMonitor(sample: 12288) // raw position + warp state retained separately
+        precondition(warp.requiresRendererProcessing)
         for code in [2, 3] {
             let invalid = global(0, warp: code)
             do {
@@ -121,7 +123,7 @@ enum SpecPipelineChecks {
                 precondition(error.description.contains("code \(code) at sample 13824"))
             }
         }
-        print("PASS OAMD trim defaults/overrides/reuse/reset, dB tables, signed balance, reserved codes and explicit ADM limits")
+        print("PASS OAMD trim defaults/custom/disabled/warp admission for object essence, state reuse, reserved-code rejection and strict ADM limits")
     }
 
     /// A complete mono E-AC-3 frame, independently constructed from the syntax.

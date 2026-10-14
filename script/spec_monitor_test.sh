@@ -3,7 +3,7 @@ set -euo pipefail
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP_BUNDLE="${SPATIAL_APP_BUNDLE:-/tmp/SpatialAudioTools-build/Build/Products/Debug/Spatial Audio Tools.app}"
 SOURCE="${1:-/Users/lichongxuan/Desktop/MUSIC/Spatial Audio Music/K-POP/LE SSERAFIM/EASY - EP/02. EASY.m4a}"
-REFERENCE="${2:-$PROJECT_ROOT/build/SpecJOC/EASY-independent-verified.wav}"
+REFERENCE="${2:-$PROJECT_ROOT/build/JOCQualityAudit/EASY-corrected.wav}"
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 mkdir -p "$PROJECT_ROOT/build/SpecJOC"
 xcrun swiftc -O -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \

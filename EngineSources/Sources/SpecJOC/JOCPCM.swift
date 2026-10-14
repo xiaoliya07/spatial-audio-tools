@@ -9,16 +9,16 @@ struct JOCPCMDecoder {
     private var synthesis: [QMFSynthesis] = []
     private var interpolation = JOCInterpolation()
     private var lastMatrices: [[[Double]]] = []
+    private var lastClipGain = 1.0
+    private var lastDownmixConfiguration = 0
     private var lfeHistory = Array(repeating: 0.0, count: delaySamples)
     private var lfeCursor = 0
     private var configuration: (Int, Int)?
 
     mutating func decode(pcm: EAC3PCMFrame, coefficients: JOCCoefficients, metadata: OAMDFrameState) throws -> [[Double]] {
         let side = coefficients.side
-        guard pcm.channels.allSatisfy({ $0.count == 1536 }), side.clipGain == 1 else { throw SpecError.unsupported("non-unity JOC clip gain or non-six-block PCM") }
-        // Table 47 labels phase-bearing layouts but specifies no separate
-        // Hilbert filter. Feed the decoded channels intact to the specified
-        // QMF/matrix operation; do not invent a phase correction filter.
+        let clipGain = side.clipGain
+        guard pcm.channels.allSatisfy({ $0.count == 1536 }) else { throw SpecError.unsupported("non-six-block JOC PCM") }
         guard side.downmixConfiguration == 0 || side.downmixConfiguration == 3 else { throw SpecError.unsupported("seven-channel JOC input assembly") }
         let order = ["L","R","C","Ls","Rs"]
         let inputIndices = try order.map { label in
@@ -43,10 +43,13 @@ struct JOCPCMDecoder {
         var output = metadata.identities.map { _ in [Double]() }
         for slot in 0..<24 {
             let range = slot * 64..<slot * 64 + 64
-            let input = try inputIndices.enumerated().map { channel, index in try analysis[channel].transform(Array(pcm.channels[index][range])) }
+            var input = try inputIndices.enumerated().map { channel, index in try analysis[channel].transform(Array(pcm.channels[index][range])) }
+            try JOCQMFMatrix.prepare(&input, downmixConfiguration: side.downmixConfiguration)
             for object in matrices.indices {
                 let matrix = matrices[object]?[slot] ?? Array(repeating: Array(repeating: 0, count: 64), count: 5)
-                let spectrum = try JOCQMFMatrix.mix(channels: input, coefficients: matrix)
+                let spectrum = try JOCQMFMatrix.mix(channels: input, coefficients: matrix).map {
+                    ComplexSample(real: $0.real * clipGain, imaginary: $0.imaginary * clipGain)
+                }
                 output[objectIndices[object]] += try synthesis[object].transform(spectrum)
                 if slot == 23 { lastMatrices[object] = matrix }
             }
@@ -57,6 +60,8 @@ struct JOCPCMDecoder {
                 }
             }
         }
+        lastClipGain = clipGain
+        lastDownmixConfiguration = side.downmixConfiguration
         return output
     }
 
@@ -68,9 +73,13 @@ struct JOCPCMDecoder {
         var output = identities.map { _ in [Double]() }
         // 640 samples exceed the 577 delay and allow exact output length trimming.
         for _ in 0..<10 {
-            let input = try analysis.indices.map { try analysis[$0].transform(Array(repeating: 0, count: 64)) }
+            var input = try analysis.indices.map { try analysis[$0].transform(Array(repeating: 0, count: 64)) }
+            try JOCQMFMatrix.prepare(&input, downmixConfiguration: lastDownmixConfiguration)
             for object in synthesis.indices {
-                output[objectIndices[object]] += try synthesis[object].transform(JOCQMFMatrix.mix(channels: input, coefficients: lastMatrices[object]))
+                let spectrum = try JOCQMFMatrix.mix(channels: input, coefficients: lastMatrices[object]).map {
+                    ComplexSample(real: $0.real * lastClipGain, imaginary: $0.imaginary * lastClipGain)
+                }
+                output[objectIndices[object]] += try synthesis[object].transform(spectrum)
             }
             if let bedIndex {
                 for _ in 0..<64 { output[bedIndex].append(lfeHistory[lfeCursor]); lfeHistory[lfeCursor] = 0; lfeCursor = (lfeCursor + 1) % Self.delaySamples }
@@ -111,8 +120,8 @@ enum SpecADMReconstruction {
             let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             try SpecOutput.writeNew(encoder.encode(recording.trimUpdates),
                                     to: destination.appendingPathExtension("trim.json"))
-            if recording.trimUpdates.contains(where: { $0.trim.hasDisabledTrim }) {
-                FileHandle.standardError.write(Data("monitor_trim_notice=布局 trim 已保留；当前监听未应用布局 trim，禁用 trim 不等于对象静音\n".utf8))
+            if recording.trimUpdates.contains(where: { $0.trim.requiresRendererProcessing }) {
+                FileHandle.standardError.write(Data("monitor_trim_notice=布局 trim / warp 已保留；当前对象监听未应用布局修剪与位置变形\n".utf8))
             }
         }
         let document = SpecADMDocument(sampleRate: recording.sampleRate, sampleCount: recording.sampleCount, title: title,
@@ -147,10 +156,12 @@ enum SpecADMReconstruction {
                 "track_names": recording.identities.map(\.name), "object_pcm_decoded": true,
                 "frame_crc_verified": true, "carrier_anchored_to_audio_blocks": true,
                 "qmf_delay_removed_samples": JOCPCMDecoder.delaySamples,
+                "joc_clip_gain_applied": true, "quadrature_surround_compensation": "QMF -i for downmix configuration 3",
                 "raw_track_peak_amplitudes": peaks, "payload_restriction_issues": recording.payloadRestrictionIssues,
                 "oamd_trim_state_changes": recording.trimUpdates.count,
                 "purpose": purpose == .admExport ? "adm_export" : "object_monitor",
                 "renderer_trim_applied": false,
+                "renderer_warp_applied": false,
                 "renderer_trim_preserved_in_sidecar": purpose == .objectMonitor,
                 "disabled_renderer_trim_present": recording.trimUpdates.contains(where: { $0.trim.hasDisabledTrim }),
                 "research_mode": research, "emdf_authentication_verified": false,

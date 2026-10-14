@@ -75,7 +75,8 @@ the full decode; it does not change engines or invent positions.
 `script/spec_monitor_test.sh` uses only the new bundled executable and compares
 the entire monitor PCM stream and six timeline positions against the previously
 independently validated EASY BWF. Its default reference is
-`build/SpecJOC/EASY-independent-verified.wav`; a second argument overrides it.
+`build/JOCQualityAudit/EASY-corrected.wav`; a second argument overrides it. Old
+references from before the quadrature-surround correction are not interchangeable.
 
 ## Implemented
 
@@ -101,11 +102,13 @@ independently validated EASY BWF. Its default reference is
   `positions` retains all changed trim states with sample timestamps, even when
   ADM conversion cannot represent them. `inspect` shows the first 20 states,
   their decoded configuration descriptions and conversion admission reasons.
-- The app's object-monitor transport admits default/disabled trim modes as
+- The app's object-monitor transport admits all valid trim modes as
   **untrimmed object essence**. It keeps all timestamped trim changes in
   `*.wav.trim.json` beside the temporary transport and displays a notice when
-  disabled trim is present. Disabled trim does not mute object PCM. Custom trim
-  and warp still fail; strict `reconstruct` export remains unchanged. The
+  custom/disabled trim or warp is present. Disabled trim does not mute object PCM.
+  Custom trim and warp are renderer controls, not a prerequisite for rebuilding
+  object essence. The transport uses unwarped positions and keeps these controls
+  in its sidecar; strict `reconstruct` export remains unchanged. The
   temporary ADM transport does not encode renderer trim and is not a lossless
   substitute for a strict export.
 - Sample-addressed ramps interpolate from the preceding ramp's evaluated value,
@@ -141,15 +144,27 @@ transform checks do not validate the complete JOC output's perceived quality.
 These tests are not an external Dolby golden-vector comparison and do not
 establish Dolby Atmos ADM profile compliance or recovery of the original master.
 
+Configuration 3 now compensates the quadrature-shifted Ls/Rs with a complex
+QMF rotation before the real JOC matrix. Configuration 0 is unchanged. Analytic
+1/8/20 kHz signals verify the rotation sign and coherent summation; non-unity
+clip gain is applied to objects, including the final synthesis tail, while LFE
+remains bypassed. All 256 gain codes follow clause 6.3.3.2's [1, 8.75] range.
+An independent Python QMF/JOC/OAMD comparison of EASY's first 15.04 seconds
+agrees within one 24-bit PCM quantization step using shared conventional PCM.
+See [the comparison audit](../../../Docs/JOC-REFERENCE-AUDIT.md) for scope,
+measurements and differences that were intentionally not adopted.
+
 ## Explicit limits
 
 - E-AC-3 AHT, enhanced coupling, spectral extension, transient pre-noise,
   half-rate allocation and dependent/multiple substream assembly are unsupported.
   Their signalled flags fail explicitly; no substitute decoder is used.
-- JOC currently admits five-channel layouts 0/3 and unity clip gain. Seven-channel
-  inputs and non-unity clip gain are rejected. Absent JOC coefficients are allowed
+- JOC currently admits five-channel layouts 0/3 and the transmitted clip gain. Seven-channel
+  inputs are rejected. Absent JOC coefficients are allowed
   only for inactive OAMD entities. Splices beyond the coefficient reset need further
-  filter-history validation. No invented Hilbert phase correction is applied.
+  filter-history validation. Quadrature compensation is performed in QMF, without
+  a separate time-domain Hilbert filter; official phase conformance vectors are
+  still outstanding, especially at filter-bank band edges and low frequencies.
 - ADM writing rejects ISF, screen coordinates, non-unit/infinite distance,
   nonzero divergence, effective non-default trims and time-varying active pack
   importance. These properties remain in metadata extraction, not silently lost

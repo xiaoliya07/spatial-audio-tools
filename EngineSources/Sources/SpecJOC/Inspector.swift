@@ -149,7 +149,7 @@ struct SpecInspector {
             "object_pcm_decoded": false, "dynamic_positions_decoded": positionFrames == oamdStructureFrames && positionFrames > 0,
             "adm_export_available": false,
             "existing_decoders_used": [], "installed_apps_used": [],
-            "remaining_stages": ["E-AC-3 AHT, enhanced coupling, spectral extension, transient processing and dependent substreams", "Non-unity JOC clip gain and seven-channel inputs", "EMDF configuration discrepancy/authentication and external conformance vectors", "ADM screen/distance/divergence/trim conversion and Dolby profile validation"]
+            "remaining_stages": ["E-AC-3 AHT, enhanced coupling, spectral extension, transient processing and dependent substreams", "Seven-channel JOC inputs and external phase-compensation validation", "EMDF configuration discrepancy/authentication and external conformance vectors", "ADM screen/distance/divergence/trim conversion and Dolby profile validation"]
         ]
     }
 }

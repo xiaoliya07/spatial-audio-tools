@@ -55,8 +55,11 @@ audio. Strict ADM export still refuses to discard this renderer state. The app's
 temporary object transport now has a separate admission purpose: it accepts
 default/disabled trim, preserves the complete timestamped trim state in a JSON
 sidecar, and reports in the UI that layout trim is not applied. Object PCM is
-unchanged and never muted because trim is disabled. Custom trim and warp remain
-rejected. No equivalent ADM mapping or Dolby renderer behavior is claimed.
+unchanged and never muted because trim is disabled. The subsequent
+[reference comparison](JOC-REFERENCE-AUDIT.md) extends object-monitor admission
+to parsed custom trim and valid warp as well, preserving the controls in the
+sidecar and notifying the user that they are not applied. Strict export still
+rejects these controls. No equivalent ADM mapping or Dolby renderer behavior is claimed.
 
 The reported `configuration[1]=disabled; configuration[2]=disabled` is covered
 by synthetic admission checks. The user's failing file is unidentified, so its
@@ -77,6 +80,12 @@ These findings do not establish the cause or correction of the reported muffled
 audio. They exclude gross high-frequency attenuation in the tested QMF identity
 path and the tested inverse-transform equations only. Complete coefficient,
 mantissa and renderer output still lack an independent conformance reference.
+
+The later [JOC reference audit](JOC-REFERENCE-AUDIT.md) identifies a large
+configuration-3 reconstruction difference caused by the missing quadrature
+surround compensation. Independent sinusoidal tests and a 15.04-second EASY
+comparison now verify that correction against the local Python implementation.
+The earlier transform identity tests did not exercise this input preparation.
 
 ## Dolby Master ADM Profile is a different output contract
 

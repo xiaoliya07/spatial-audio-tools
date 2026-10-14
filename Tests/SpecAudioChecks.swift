@@ -32,6 +32,78 @@ enum SpecAudioChecks {
             precondition(abs(gain) < 0.002 && residual < -74, "QMF response at \(hz) Hz: \(gain) dB, residual \(residual) dB")
         }
         print(String(format: "PASS QMF 100 Hz–23 kHz: gain error ≤%.4f dB, reconstruction residual ≤%.2f dB", maximumGainError, worstResidual))
+        try jocSignalChecks()
+    }
+
+    private static func jocSignalChecks() throws {
+        // Independent +90-degree encoded surround, corrected back to the front
+        // sine before summation. Evaluate against time-domain analytic signals,
+        // not the production complex rotation formula.
+        for hz in [1000.0, 8000, 20000] {
+            var front = QMFAnalysis(), surround = QMFAnalysis()
+            var corrected = QMFSynthesis(), plain = QMFSynthesis()
+            var correctedPCM: [Double] = [], plainPCM: [Double] = []
+            let sine = (0..<8192).map { 0.1 * sin(2 * Double.pi * hz * Double($0) / 48000) }
+            let cosine = (0..<8192).map { 0.1 * cos(2 * Double.pi * hz * Double($0) / 48000) }
+            let silent = Array(repeating: ComplexSample(real: 0, imaginary: 0), count: 64)
+            let weights = [1.0, 0, 0, 1, 0].map { Array(repeating: $0, count: 64) }
+            for n in stride(from: 0, to: sine.count, by: 64) {
+                let l = try front.transform(Array(sine[n..<n + 64]))
+                let ls = try surround.transform(Array(cosine[n..<n + 64]))
+                var ordinary = [l, silent, silent, ls, silent], shifted = ordinary
+                try JOCQMFMatrix.prepare(&ordinary, downmixConfiguration: 0)
+                try JOCQMFMatrix.prepare(&shifted, downmixConfiguration: 3)
+                correctedPCM += try corrected.transform(JOCQMFMatrix.mix(channels: shifted, coefficients: weights))
+                plainPCM += try plain.transform(JOCQMFMatrix.mix(channels: ordinary, coefficients: weights))
+            }
+            var correctedError = 0.0, plainError = 0.0, energy = 0.0
+            for n in 2048..<7000 {
+                let expected = 2 * sine[n], sum = sine[n] + cosine[n]
+                correctedError += pow(correctedPCM[n + 577] - expected, 2)
+                plainError += pow(plainPCM[n + 577] - sum, 2)
+                energy += expected * expected
+            }
+            precondition(10 * log10(correctedError / energy) < -74)
+            precondition(10 * log10(plainError / energy) < -74)
+        }
+        print("PASS configuration 3 quadrature surround compensation and unchanged configuration 0 versus analytic 1/8/20 kHz signals")
+
+        // The published [1, 8.75] range distinguishes ETSI's formula from
+        // (1 + Y/32) * 2^(X-4), which incorrectly yields 0.0625...15.75.
+        for x in 0..<8 {
+            for y in 0..<32 {
+                let side = try JOCSideInfo(SpecJOCSmoke.matrixPayload(sequence: 0, clipX: x, clipY: y))
+                precondition((1...8.75).contains(side.clipGain))
+            }
+        }
+        SpecPipelineChecks.close(try JOCSideInfo(SpecJOCSmoke.matrixPayload(sequence: 0, clipX: 0, clipY: 0)).clipGain, 1)
+        SpecPipelineChecks.close(try JOCSideInfo(SpecJOCSmoke.matrixPayload(sequence: 0, clipX: 7, clipY: 31)).clipGain, 8.75)
+        // End-to-end clip gain and phase preparation, including the synthesis
+        // tail and the independent LFE bypass. Put energy near both boundaries.
+        var properties = OAMDProperties(); properties.active = true; properties.gain = 1
+        let metadata = OAMDFrameState(identities: [.bed(instance: 0, label: "RC_LFE"), .dynamic(index: 0)],
+                                      updates: [[], [OAMDUpdate(sample: 0, rampSamples: 0, target: properties)]], trim: nil)
+        let labels = ["L", "R", "C", "Ls", "Rs", "LFE"]
+        var channels = labels.map { _ in Array(repeating: 0.0, count: 1536) }
+        for n in 0..<1536 {
+            channels[3][n] = 0.05 * cos(2 * Double.pi * 1000 * Double(n) / 48000)
+            channels[5][n] = 0.02 * sin(2 * Double.pi * 100 * Double(n) / 48000)
+        }
+        let pcm = EAC3PCMFrame(sampleRate: 48000, labels: labels, channels: channels, skips: [])
+        var unit = JOCPCMDecoder(), gained = JOCPCMDecoder()
+        let deltas = [0,0,0,5,0]
+        let normal = try JOCCoefficients(SpecJOCSmoke.matrixPayload(sequence: 0, downmixConfiguration: 3, deltas: deltas))
+        let loud = try JOCCoefficients(SpecJOCSmoke.matrixPayload(sequence: 0, downmixConfiguration: 3, clipX: 5, clipY: 16, deltas: deltas))
+        var a = try unit.decode(pcm: pcm, coefficients: normal, metadata: metadata)
+        var b = try gained.decode(pcm: pcm, coefficients: loud, metadata: metadata)
+        let aTail = try unit.flush(identities: metadata.identities), bTail = try gained.flush(identities: metadata.identities)
+        for channel in a.indices { a[channel] += aTail[channel]; b[channel] += bTail[channel] }
+        for n in a[0].indices {
+            SpecPipelineChecks.close(a[0][n], b[0][n]) // clip gain never affects bypassed LFE
+            SpecPipelineChecks.close(2 * a[1][n], b[1][n], 1e-12)
+        }
+        precondition(a[1].suffix(640).contains { abs($0) > 0.001 })
+        print("PASS all clip-gain codes within ETSI range; non-unity object gain including QMF tail, unchanged LFE bypass")
     }
 
     /// TS 102 366 6.9.4 evaluated with defining complex sums (no FFT).

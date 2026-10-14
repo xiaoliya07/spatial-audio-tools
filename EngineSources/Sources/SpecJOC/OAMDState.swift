@@ -84,19 +84,21 @@ struct OAMDTrim: Codable, Equatable {
     var disabledObjects: [Bool] = []
 
     /// TS 103 420 5.6.5.4 disables renderer trim, not object audio. The
-    /// monitor can consume untrimmed object essence with default/disabled
+    /// monitor can consume untrimmed object essence with all valid trim
     /// modes while keeping the original state outside its ADM transport.
     /// This does not make a lossless ADM export possible.
     func validateObjectMonitor(sample: Int64) throws {
-        guard warp == 0,
-              mode != 2 || configurations.allSatisfy({ $0.mode != 2 }) else {
-            try validateADMConversion(sample: sample)
-            return
+        guard (0...1).contains(warp), (0...2).contains(mode) else {
+            throw SpecError.unsupported("reserved OAMD trim control at sample \(sample)")
         }
     }
 
     var hasDisabledTrim: Bool {
         mode == 1 || (mode == 2 && configurations.contains { $0.disabled }) || disabledObjects.contains(true)
+    }
+
+    var requiresRendererProcessing: Bool {
+        warp != 0 || hasDisabledTrim || (mode == 2 && configurations.contains { $0.mode == 2 })
     }
 
     /// Annex B does not define an ADM mapping for layout-dependent custom trims.

@@ -75,6 +75,28 @@ struct QMFSynthesis {
 }
 
 enum JOCQMFMatrix {
+    /// Table 47 configuration 3 carries quadrature-shifted surrounds.
+    /// Undo that shift in the complex QMF domain before the real JOC matrix:
+    /// (a + i*b) * -i = b - i*a. Configuration 0 remains unchanged.
+    /// The sign is checked by independent sinusoidal reconstruction tests;
+    /// this is not an externally certified Dolby reference implementation.
+    static func prepare(_ channels: inout [[ComplexSample]], downmixConfiguration: Int) throws {
+        guard channels.count == 5, channels.allSatisfy({ $0.count == 64 }) else {
+            throw SpecError.invalid("JOC downmix QMF shape")
+        }
+        switch downmixConfiguration {
+        case 0: break
+        case 3:
+            for channel in 3...4 {
+                for band in 0..<64 {
+                    let value = channels[channel][band]
+                    channels[channel][band] = ComplexSample(real: value.imaginary, imaginary: -value.real)
+                }
+            }
+        default: throw SpecError.unsupported("seven-channel JOC input assembly")
+        }
+    }
+
     /// TS 103 420 6.6.6. QMF input/output only, no spatial rendering.
     static func mix(channels: [[ComplexSample]], coefficients: [[Double]]) throws -> [ComplexSample] {
         guard !channels.isEmpty, channels.count == coefficients.count,

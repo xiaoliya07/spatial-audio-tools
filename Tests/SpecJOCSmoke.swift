@@ -54,13 +54,15 @@ import Foundation
         visit(0, [])
         return result
     }
-    static func matrixPayload(sequence: Int) -> Data {
+    static func matrixPayload(sequence: Int, downmixConfiguration: Int = 0,
+                              clipX: Int = 4, clipY: Int = 0, deltas: [Int] = [5,0,0,0,0]) -> Data {
+        precondition(deltas.count == 5)
         var b = Bits()
-        b.put(0, 3); b.put(0, 6); b.put(0, 3)
-        b.put(4, 3); b.put(0, 5); b.put(sequence, 10)
+        b.put(downmixConfiguration, 3); b.put(0, 6); b.put(0, 3)
+        b.put(clipX, 3); b.put(clipY, 5); b.put(sequence, 10)
         b.put(1, 1); b.put(0, 3); b.put(0, 1); b.put(0, 1); b.put(0, 1); b.put(0, 1)
         let table = codes(StandardTables.coarseMatrix)
-        for delta in [5,0,0,0,0] { b.values += table[delta]! }
+        for delta in deltas { b.values += table[delta]! }
         return b.data
     }
     static func check(_ condition: Bool) { precondition(condition) }
