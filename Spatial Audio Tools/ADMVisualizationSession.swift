@@ -27,8 +27,8 @@ final class ADMMonitorState: ObservableObject {
     private var displayVisibility: [String: Float] = [:]
     /// Match the meter's -60 dBFS display floor; decoder residue is not an
     /// active object signal. This gate affects Renderer visuals, never PCM.
-    static let objectSignalFloor: Float = 0.001
-    static func visibleSignal(_ level: Float) -> Float {
+    nonisolated static let objectSignalFloor: Float = 0.001
+    nonisolated static func visibleSignal(_ level: Float) -> Float {
         level.isFinite && level > objectSignalFloor ? level : 0
     }
     private var lastLevelUpdate = Date.timeIntervalSinceReferenceDate

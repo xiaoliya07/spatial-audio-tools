@@ -14,6 +14,7 @@ struct PlaybackObjectMonitorView: View {
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("playbackObjectMonitorStyle") private var monitorStyle: ObjectMonitorStyle = .dolbyAtmosRenderer
     @AppStorage("playbackObjectMonitorShowsNumbers") private var showsObjectNumbers = true
+    @AppStorage("playbackObjectMonitorShowsColors") private var showsObjectColors = false
     @AppStorage("playbackObjectMonitorDefaultsRevision") private var defaultsRevision = 0
 
     var body: some View {
@@ -36,11 +37,12 @@ struct PlaybackObjectMonitorView: View {
                                              objectFrameProvider: frameProvider, objectsAnimating: isPlaying && active,
                                              zoomEnabled: false, verticalControls: true, monitorStyle: monitorStyle,
                                              drawsChrome: false, showsObjectNumbers: showsObjectNumbers,
+                                             showsObjectColors: showsObjectColors,
                                              objectSeekRevision: objectSeekRevision, objectsPreparingSeek: objectsPreparingSeek)
                         .frame(width: max(280, viewport.size.width * 0.68))
                         .frame(height: 320)
                     Divider().padding(.vertical, 12)
-                    ADMObjectListView(state: state)
+                    ADMObjectListView(state: state, monitorStyle: monitorStyle, showsObjectColors: showsObjectColors)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -97,6 +99,9 @@ struct PlaybackObjectMonitorView: View {
 
     private var objectToggles: some View {
         HStack(spacing: 12) {
+            Toggle("显示颜色", isOn: $showsObjectColors)
+                .toggleStyle(.switch).fixedSize()
+                .help("开启后按 Object 编号分配彩虹颜色；关闭时 Logic Pro 使用蓝色，Dolby 按电平着色。")
             Toggle("显示 Object 编号", isOn: $showsObjectNumbers)
                 .toggleStyle(.switch).fixedSize()
             ObjectBedMuteToggle(state: state)

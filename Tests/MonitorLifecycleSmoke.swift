@@ -81,6 +81,54 @@ private struct MonitorFixture: View {
                      scene.rootNode.childNode(withName: "Paused bed", recursively: false) === sphereNode,
                      "Paused restoration must recolor the same sphere")
         print("PASS paused bed toggle recolors the existing sphere in its SwiftUI host")
+        let canvas = original.canvas
+        func rgb() -> NSColor {
+            (marker.geometry!.firstMaterial!.diffuse.contents as! NSColor).usingColorSpace(.deviceRGB)!
+        }
+        func sameColor(_ a: NSColor, _ b: NSColor) -> Bool {
+            abs(a.redComponent - b.redComponent) < 0.001 &&
+            abs(a.greenComponent - b.greenComponent) < 0.001 &&
+            abs(a.blueComponent - b.blueComponent) < 0.001
+        }
+        canvas.showsObjectColors = false
+        let defaultBlue = rgb()
+        precondition(defaultBlue.blueComponent > defaultBlue.redComponent && defaultBlue.blueComponent > defaultBlue.greenComponent)
+        canvas.showsObjectColors = true
+        let rainbow = rgb()
+        precondition(!sameColor(defaultBlue, rainbow) && marker.parent === sphereNode,
+                     "Color switch must recolor existing geometry while paused")
+        canvas.updateMonitorStyle(.dolbyAtmosRenderer)
+        var activeObject = bed
+        activeObject.level = 0.1; activeObject.signalLevel = 0.1; activeObject.visibility = 1
+        canvas.updateObjects([activeObject])
+        let rendererRainbow = rgb()
+        activeObject.level = 0.8; activeObject.signalLevel = 0.8
+        canvas.updateObjects([activeObject])
+        precondition(sameColor(rendererRainbow, rgb()), "Rainbow Dolby must not turn yellow with higher level")
+        canvas.showsObjectColors = false
+        let yellow = rgb()
+        precondition(yellow.redComponent > 0.7 && yellow.greenComponent > 0.5 && yellow.blueComponent < 0.2)
+        activeObject.level = 0.1; activeObject.signalLevel = 0.1
+        canvas.updateObjects([activeObject])
+        precondition(rgb().greenComponent > rgb().redComponent && rgb().greenComponent > rgb().blueComponent)
+        for style in [ObjectMonitorStyle.dolbyAtmosRenderer, .dolbyReferencePlayerPerson] {
+            canvas.updateMonitorStyle(style)
+            canvas.showsObjectColors = true
+            activeObject.level = 0; activeObject.signalLevel = 0; activeObject.visibility = 0.5
+            canvas.updateObjects([activeObject])
+            let released = rgb()
+            precondition(abs(released.redComponent - released.greenComponent) < 0.001 &&
+                         abs(released.greenComponent - released.blueComponent) < 0.001 &&
+                         !marker.isHidden && abs(marker.opacity - 0.5) < 0.001,
+                         "Silent rainbow object must turn grey during release")
+            activeObject.visibility = 0
+            canvas.updateObjects([activeObject])
+            precondition(marker.isHidden, "Silent rainbow object must disappear after release")
+        }
+        canvas.showsObjectColors = false
+        canvas.updateMonitorStyle(.logicPro)
+        canvas.updateObjects(state.monitor.applyingControls([bed]))
+        print("PASS default Logic blue, Dolby level colors, paused rainbow switching, both Dolby styles grey/fade/hide without recreating spheres")
         let originalPosition = sphereNode.simdPosition
         let target = ADMObjectPosition(id: "bed", name: "Paused bed", x: 1, y: -1, z: 1, ordinal: 3)
         state.monitor.beginSeek()
@@ -118,7 +166,6 @@ private struct MonitorFixture: View {
                          "No stale resize overlay may survive reopening")
         }
         print("PASS six animated disclosure/page visibility cycles retain one native view and scene")
-        let canvas = original.canvas
         for style in [ObjectMonitorStyle.logicPro, .dolbyAtmosRenderer] {
             canvas.updateMonitorStyle(style)
             let preset = SpeakerMonitorViewpoint.anglePreset(for: style)

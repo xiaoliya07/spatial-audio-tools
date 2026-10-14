@@ -36,6 +36,7 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
     var objectsAnimating = false
     var monitorStyle: ObjectMonitorStyle = .logicPro
     var showsObjectNumbers = false
+    var showsObjectColors = false
     var objectSeekRevision = 0
     var objectsPreparingSeek = false
     var onAnimationFrame: ((TimeInterval) -> Void)?
@@ -59,6 +60,7 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
         view.updateMonitorStyle(monitorStyle)
         view.updateObjectSeek(revision: objectSeekRevision, preparing: objectsPreparingSeek)
         view.showsObjectNumbers = showsObjectNumbers
+        view.showsObjectColors = showsObjectColors
         view.yaw = yaw
         view.pitch = pitch
         view.zoom = zoom
@@ -420,6 +422,16 @@ final class SpeakerRoomSceneCanvas: SCNView {
         let signal: Int
     }
     private var objectColorKeys: [String: ObjectColorKey] = [:]
+    var showsObjectColors = false {
+        didSet {
+            guard showsObjectColors != oldValue else { return }
+            SCNTransaction.begin()
+            SCNTransaction.disableActions = true
+            updateObjectColors(force: true)
+            SCNTransaction.commit()
+            needsDisplay = true
+        }
+    }
     var showsObjectNumbers = false {
         didSet {
             guard showsObjectNumbers != oldValue else { return }
@@ -1092,19 +1104,13 @@ final class SpeakerRoomSceneCanvas: SCNView {
     private func updateObjectColors(force: Bool = false) {
         for object in displayedObjects {
             let peak = monitorStyle.usesRendererRoom ? ADMMonitorState.visibleSignal(object.signalLevel ?? object.level) : object.level
-            let signal = monitorStyle.usesRendererRoom ? (peak <= 0 ? 0 : (peak > pow(10, -12.0 / 20) ? 2 : 1)) : -1
+            let signal = monitorStyle.usesRendererRoom ? (peak <= 0 ? 0 : (!showsObjectColors && peak > pow(10, -12.0 / 20) ? 2 : 1)) : -1
             let key = ObjectColorKey(ordinal: object.ordinal, muted: object.bedMuted, signal: signal)
             guard force || objectColorKeys[object.id] != key else { continue }
             guard let material = objectNodes[object.id]?.childNode(withName: "ADMObjectSphere", recursively: false)?.geometry?.firstMaterial else { continue }
-            if object.bedMuted || signal == 0 {
-                material.diffuse.contents = NSColor(calibratedWhite: displayedColorScheme == .light ? 0.48 : 0.55, alpha: 1)
-            } else if signal == 1 {
-                material.diffuse.contents = NSColor(calibratedRed: 0.04, green: 0.66, blue: 0.30, alpha: 1)
-            } else if signal == 2 {
-                material.diffuse.contents = NSColor(calibratedRed: 0.94, green: 0.79, blue: 0.10, alpha: 1)
-            } else {
-                material.diffuse.contents = ADMObjectColors.color(object.ordinal, dark: displayedColorScheme == .dark)
-            }
+            material.diffuse.contents = ADMObjectColors.monitorColor(object.ordinal,
+                rendererRoom: monitorStyle.usesRendererRoom, rainbow: showsObjectColors,
+                level: peak, muted: object.bedMuted, dark: displayedColorScheme == .dark)
             objectColorKeys[object.id] = key
         }
     }

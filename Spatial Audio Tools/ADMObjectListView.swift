@@ -14,6 +14,8 @@ private struct ObjectControlFrames: PreferenceKey {
 struct ADMObjectListView: View {
     private enum Group: String, CaseIterable { case bed = "声床", object = "对象" }
     @ObservedObject var state: ADMMonitorState
+    var monitorStyle: ObjectMonitorStyle = .logicPro
+    var showsObjectColors = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var frames: [ObjectControlKey: CGRect] = [:]
@@ -57,7 +59,10 @@ struct ADMObjectListView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading).help(object.name)
                             if group == .object {
                                 ADMObjectXYView(object: object, color: Color(nsColor:
-                                    ADMObjectColors.color(object.ordinal, dark: colorScheme == .dark)))
+                                    ADMObjectColors.monitorColor(object.ordinal,
+                                        rendererRoom: monitorStyle.usesRendererRoom, rainbow: showsObjectColors,
+                                        level: state.displayLevels[object.id] ?? object.level,
+                                        muted: object.bedMuted, dark: colorScheme == .dark)))
                             } else {
                                 Color.clear.frame(width: 24, height: 24)
                             }
