@@ -17,7 +17,11 @@ enum ObjectMonitorStyle: String, CaseIterable, Identifiable {
         return self == .dolbyReferencePlayerPerson ? 0.5 + bounded * 0.5 : bounded
     }
     var displayName: String {
-        self == .dolbyAtmosRenderer ? "Dolby Atmos Renderer - Room" : rawValue
+        switch self {
+        case .logicPro: "Logic Pro"
+        case .dolbyAtmosRenderer: "Dolby Atmos Renderer - Room"
+        case .dolbyReferencePlayerPerson: "Dolby Atmos Renderer - Person"
+        }
     }
 }
 

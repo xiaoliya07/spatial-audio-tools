@@ -37,14 +37,15 @@ struct ADMObjectListView: View {
                                 .foregroundStyle(group == item ? Color.white : Color.primary)
                                 .background(group == item ? Color.accentColor : .clear,
                                             in: RoundedRectangle(cornerRadius: 6))
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(item.rawValue)
                         .accessibilityValue(group == item ? "已选择" : "未选择")
                     }
                 }
                 .padding(2)
                 .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
-                .accessibilityLabel("声床和对象")
                 .frame(width: 180)
                 Spacer(minLength: 0)
             }

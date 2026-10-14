@@ -300,7 +300,7 @@ import simd
         let floor = root.childNode(withName: "roomFloor", recursively: false)!
         let illumination = floor.geometry!.firstMaterial!.diffuse.contents as! NSImage
         let person = ObjectMonitorStyle.dolbyReferencePlayerPerson
-        try require(ObjectMonitorStyle.allCases.contains(person) && person.displayName == "Dolby Reference Player - Person",
+        try require(ObjectMonitorStyle.allCases.contains(person) && person.displayName == "Dolby Atmos Renderer - Person",
                     "Person must be a selectable, persistent monitor style")
         scene.updateMonitorStyle(person)
         try require(!head.isHidden && head.simdPosition == SIMD3<Float>(0, 1, 0) && screen.isHidden && grid.isHidden,
