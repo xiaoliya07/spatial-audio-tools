@@ -9,7 +9,7 @@ Rollback: `codex/pre-playback-continuity-20261014` (`75dd4d1`).
 - Dolby monitor reconstruction is one continuous E-AC-3 / JOC / OAMD pass. PCM/QMF/OAMD state persists across 15 seconds. Validated metadata windows and gain-applied, 24-bit-quantized PCM are committed incrementally. The live encoder and BWF writer share the same gain-ramp/quantization helper; production export still uses whole-file validation and atomic publication.
 - Forward and reverse seeks retain the active reconstruction cache. The previous OpenJOC path restarted admission with progressively longer prefixes when seeking beyond 15 seconds.
 - OpenJOC now drains available transport records before sleeping, instead of limiting reads to 256 KiB per 25 ms. Overlapping timelines merge linearly; continuous windows update the final overlapping block without rebuilding history.
-- Decoder preparation reports a stalled process after 30 seconds without any PCM or scan progress, with a 180-second overall preparation bound. Errors permit retry instead of leaving preparation indefinitely at 99%. These bounds do not interrupt deliberately paused ring-buffer backpressure.
+- Decoder preparation reports a stalled process only while awaiting new decoder input after 30 seconds without PCM, scan or playback-delivery progress, with a 180-second overall preparation bound. Completed caches are excluded from the stall check. Errors permit retry instead of leaving preparation indefinitely at 99%. These bounds do not interrupt deliberately paused ring-buffer backpressure.
 - Camera lens translation is calibrated at the reference preset and held fixed during rotation. The orbit pivot no longer moves because of per-frame silhouette recentering. Reference perspective, room proportions and zoom are retained.
 
 ## Validation
@@ -26,3 +26,13 @@ All commands ran against the actual sources and bundled engines on this Mac. Pla
 - Xcode build passed. The built application window showed default Dolby with compatibility on.
 
 Logs: `build/PlaybackContinuity/`. App: `build/Spatial Audio Tools.app`.
+
+## Follow-up: false playback timeout
+
+User report: playback stops mid-song, objects clear, and pressing Play is required again. The previous stall check tracked only decoder counters. Once the entire file was cached, those counters correctly stopped advancing, but the feeder continued running as it delivered cached audio to Core Audio. After 30 seconds it incorrectly stopped playback and cancelled caches.
+
+The fix counts delivery cursor progress and only applies the inactivity timeout when waiting for more decoder data. It excludes finished caches and intentionally paused ring-buffer backpressure. Genuine decoder failures retain their error handling; no silent fallback or automatic restart loop is added.
+
+Regression `script/playback_watchdog_test.sh` consumes real Core Audio samples at zero device volume, then pauses for 32 seconds and resumes. Running the same test with the pre-fix PlaybackModel stopped at 30.5067 seconds with “解码未继续推进，请重试或切换引擎。” Logs are in `build/PlaybackWatchdog/`.
+
+After the fix, the independently reconstructed EASY ADM played continuously through 36 seconds, survived a 32-second pause, then resumed from cache. The reported HOT SAUCE E-AC-3 JOC source with Dolby + compatibility on played continuously through 90 seconds, survived another 32-second pause, and resumed without another Play/redecode cycle. Native space-key regression and Xcode build/launch passed. Rollback: `codex/pre-playback-watchdog-20261014`.

@@ -669,12 +669,15 @@ final class PlaybackModel: ObservableObject {
                 let objectAudio = admSession.audio.snapshot
                 let snapshot = session?.snapshot ?? PlaybackDecodeSession.Snapshot(rate: objectAudio.rate, frames: objectAudio.frames,
                                                                                    finished: adm.finished, error: adm.error)
-                // Include scan progress while an engine performs admission, but
-                // never leave a stalled decoder or an impossible seek at 99% forever.
-                let progress = Double(snapshot.frames) + Double(objectAudio.frames) + adm.processedUntil
+                // Delivery into the playback rings is progress too. Decoder
+                // counters naturally stop increasing once a file is fully cached.
+                // Long pauses apply ring backpressure, not a decoder timeout.
+                let progress = Double(snapshot.frames) + Double(objectAudio.frames) + adm.processedUntil + Double(cursor)
                 let now = Date.timeIntervalSinceReferenceDate
                 if progress > previousProgress { previousProgress = progress; lastProgress = now }
-                if now - lastProgress > 30 || (!audioStarted && now - requestedAt > 180) {
+                let awaitingDecoder = snapshot.rate <= 0 || objectAudio.rate <= 0 ||
+                    (positioned && min(snapshot.frames, objectAudio.frames) <= cursor && !(snapshot.finished && adm.finished))
+                if (awaitingDecoder && now - lastProgress > 30) || (!audioStarted && now - requestedAt > 180) {
                     Task { @MainActor in
                         guard let self, self.generation == id else { return }
                         self.stop()
