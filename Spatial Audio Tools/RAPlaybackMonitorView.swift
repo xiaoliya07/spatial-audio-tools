@@ -4,6 +4,7 @@ import SwiftUI
 /// MPEG-H object trajectories are not provided by the bundled decoder.
 struct RAPlaybackMonitorView: View {
     @ObservedObject var player: PlaybackModel
+    @ObservedObject private var meters: PlaybackMeterState
     var fullscreen = false
     var active = true
     @State private var yaw = -Double.pi / 4
@@ -13,6 +14,13 @@ struct RAPlaybackMonitorView: View {
     @State private var showMiddleSpeakers = true
     @State private var showLowerSpeakers = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(player: PlaybackModel, fullscreen: Bool = false, active: Bool = true) {
+        self.player = player
+        self.meters = player.meters
+        self.fullscreen = fullscreen
+        self.active = active
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {

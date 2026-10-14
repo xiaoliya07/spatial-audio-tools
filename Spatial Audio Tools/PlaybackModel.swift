@@ -3,13 +3,28 @@ import SwiftUI
 import Combine
 import UniformTypeIdentifiers
 
+/// Fast meter samples invalidate their consumers, not the entire player UI.
+@MainActor
+final class PlaybackMeterState: ObservableObject {
+    @Published var levels: [Float] = []
+    @Published var heldPeaks: [Float] = []
+    @Published var alarms: Set<Int> = []
+    @Published var outputLevels: [Float] = [0, 0]
+    @Published var outputHeldPeaks: [Float] = [0, 0]
+    @Published var outputAlarms: Set<Int> = []
+}
+
 @MainActor
 final class PlaybackModel: ObservableObject {
+    let meters = PlaybackMeterState()
     @Published var artwork: [URL: NSImage] = [:]
     @Published private(set) var metadata: [URL: PlaybackTrackMetadata] = [:]
     @Published private(set) var isImporting = false
     @Published var seeking = false
-    @Published var outputLevels: [Float] = [0, 0]
+    var outputLevels: [Float] {
+        get { meters.outputLevels }
+        set { meters.outputLevels = newValue }
+    }
     @Published var volume = PlaybackSliderValues.defaultVolume {
         didSet {
             let boundedVolume = volume.isFinite ? min(PlaybackSliderValues.maximumVolume, max(0, volume)) : PlaybackSliderValues.defaultVolume
@@ -26,8 +41,14 @@ final class PlaybackModel: ObservableObject {
     }
     @Published var files: [URL] = []
     @Published var duration = 0.0
-    @Published var heldPeaks: [Float] = []
-    @Published var alarms: Set<Int> = []
+    var heldPeaks: [Float] {
+        get { meters.heldPeaks }
+        set { meters.heldPeaks = newValue }
+    }
+    var alarms: Set<Int> {
+        get { meters.alarms }
+        set { meters.alarms = newValue }
+    }
     @Published var file: URL?
     @Published private(set) var isADMBWF = false
     @Published private(set) var isMPEGH = false
@@ -94,7 +115,10 @@ final class PlaybackModel: ObservableObject {
     private var objectTimer: Timer?
     private var objectPlaybackStart = 0.0
     private var compatibilityRetryPaused = false
-    @Published var levels: [Float] = []
+    var levels: [Float] {
+        get { meters.levels }
+        set { meters.levels = newValue }
+    }
     @Published var muted: Set<Int> = []
     @Published var solo: Set<Int> = []
     @Published var elapsed = 0.0
@@ -102,8 +126,14 @@ final class PlaybackModel: ObservableObject {
     private var decodedSessions: [PlaybackDecodeSession] = []
     @Published private(set) var outputMuted: Set<Int> = []
     @Published private(set) var outputSolo: Set<Int> = []
-    @Published private(set) var outputHeldPeaks: [Float] = [0, 0]
-    @Published private(set) var outputAlarms: Set<Int> = []
+    private(set) var outputHeldPeaks: [Float] {
+        get { meters.outputHeldPeaks }
+        set { meters.outputHeldPeaks = newValue }
+    }
+    private(set) var outputAlarms: Set<Int> {
+        get { meters.outputAlarms }
+        set { meters.outputAlarms = newValue }
+    }
     private var engine: AVAudioEngine?
     private var source: AVAudioSourceNode?
     private var pcm: PlaybackPCM?
@@ -1094,14 +1124,19 @@ final class PlaybackModel: ObservableObject {
                 let metadata = self.objectSession?.snapshot(at: self.elapsed)
                 let decoded = session?.snapshot ?? PlaybackDecodeSession.Snapshot(rate: objects?.rate ?? rate, frames: objects?.frames ?? 0,
                                                                                   finished: metadata?.finished ?? false, error: metadata?.error)
-                self.decodeProgress = decoded.finished && decoded.error == nil ? 1 :
+                let progress = decoded.finished && decoded.error == nil ? 1 :
                     (self.duration > 0 ? min(1, Double(decoded.frames) / rate / self.duration) : 0)
-                self.elapsed = start + Double(frames) / rate
-                if self.isMPEGH && decoded.finished && decoded.error == nil { self.duration = Double(decoded.frames) / rate }
+                if self.decodeProgress != progress { self.decodeProgress = progress }
+                if self.isMPEGH && decoded.finished && decoded.error == nil {
+                    let duration = Double(decoded.frames) / rate
+                    if self.duration != duration { self.duration = duration }
+                }
+                let elapsed = start + Double(frames) / rate
+                let boundedElapsed = self.duration > 0 ? min(elapsed, self.duration) : elapsed
+                if self.elapsed != boundedElapsed { self.elapsed = boundedElapsed }
                 if frames > 0, self.startupTimings["firstOutput"] == nil {
                     self.startupTimings["firstOutput"] = Date.timeIntervalSinceReferenceDate
                 }
-                if self.duration > 0 { self.elapsed = min(self.elapsed, self.duration) }
                 session?.requestPlayback(until: self.elapsed + 20)
                 self.objectSession?.requestPlayback(until: self.elapsed + 20)
                 self.prepareNextTrack()

@@ -38,6 +38,13 @@ private struct PlaybackMetersView: View {
     private var channelPitch: CGFloat { channelWidth + 4 }
     @State private var layoutHelpPresented = false
 
+    init(player: PlaybackModel, mode360RA: Bool, expanded: Binding<Bool>, showLayoutGuide: @escaping () -> Void = {}) {
+        self.player = player
+        self.mode360RA = mode360RA
+        self._expanded = expanded
+        self.showLayoutGuide = showLayoutGuide
+    }
+
     @ViewBuilder private var configurationBar: some View {
       if mode360RA {
         HStack(spacing: 8) {
@@ -169,9 +176,9 @@ private struct PlaybackMetersView: View {
                 HStack(alignment: .top, spacing: 6) {
                     meterScale
                     VStack(spacing: 4) {
-                        HStack(spacing: 4) {
-                            ForEach(Array(meterNames.enumerated()), id: \.offset) { index, name in channel(index, name) }
-                        }
+                        PlaybackMeterBarsView(state: player.meters, names: meterNames,
+                            enabled: meterNames.indices.map { !sourceMatches || player.channelEnabled($0) },
+                            matches: sourceMatches, device: false, meterHeight: meterHeight, animates: !reduceMotion)
                         selectionRow(soloMode: true)
                         selectionRow(soloMode: false)
                     }
@@ -179,10 +186,9 @@ private struct PlaybackMetersView: View {
             }
             meterCard("设备输出电平表", width: deviceMeterWidth) {
                 VStack(spacing: 4) {
-                    HStack(spacing: 4) {
-                        outputChannel(0, "左")
-                        outputChannel(1, "右")
-                    }
+                    PlaybackMeterBarsView(state: player.meters, names: ["左", "右"],
+                        enabled: (0..<2).map { !sourceMatches || (!player.outputMuted.contains($0) && (player.outputSolo.isEmpty || player.outputSolo.contains($0))) },
+                        matches: sourceMatches, device: true, meterHeight: meterHeight, animates: !reduceMotion)
                     outputSelectionRow(soloMode: true)
                     outputSelectionRow(soloMode: false)
                 }
@@ -217,27 +223,6 @@ private struct PlaybackMetersView: View {
             }.frame(width: 35, height: meterHeight)
         }
     }
-    private func channel(_ index: Int, _ name: String) -> some View {
-        let peak: Float = sourceMatches && player.levels.indices.contains(index) ? player.levels[index] : 0
-        let held: Float = sourceMatches && player.heldPeaks.indices.contains(index) ? player.heldPeaks[index] : 0
-        let db = peak > 0 ? max(-60, 20 * log10(peak)) : -60
-        let heldDB = held > 0 ? max(-60, 20 * log10(held)) : -60
-        let enabled = !sourceMatches || player.channelEnabled(index)
-        return VStack(spacing: 4) {
-            RoundedRectangle(cornerRadius: 3).fill((sourceMatches && player.alarms.contains(index)) ? Color.red : Color.red.opacity(0.2))
-                .frame(width: 16, height: 10).accessibilityLabel("\(name) 过载 \((sourceMatches && player.alarms.contains(index)) ? "是" : "否")")
-            ZStack(alignment: .bottom) {
-                meterColors.opacity(enabled ? 0.22 : 0.06)
-                meterColors.opacity(enabled ? 1 : 0.18).mask(alignment: .bottom) {
-                    Rectangle().frame(height: CGFloat(max(0, min(1, (db + 60) / 60))) * meterHeight)
-                }
-                Rectangle().fill(enabled ? Color.secondary.opacity(0.85) : Color.secondary.opacity(0.25)).frame(height: 2)
-                    .offset(y: -CGFloat(max(0, min(1, (heldDB + 60) / 60))) * (meterHeight - 2))
-            }.frame(width: 16, height: meterHeight).clipShape(RoundedRectangle(cornerRadius: 3))
-                .accessibilityLabel("\(name) 电平 \(db) dBFS")
-            Text(name).font(.caption).foregroundStyle(.secondary)
-        }.frame(width: channelWidth)
-    }
     private func selectionRow(soloMode: Bool) -> some View {
         HStack(spacing: 4) {
             ForEach(meterNames.indices, id: \.self) { index in
@@ -255,30 +240,6 @@ private struct PlaybackMetersView: View {
                 interaction.visited.insert(index)
             }
         }.onEnded { _ in interaction.dragEnabled = nil; interaction.visited = [] })
-    }
-
-    private func outputChannel(_ index: Int, _ name: String) -> some View {
-        let peak: Float = sourceMatches ? player.outputLevels[index] : 0
-        let held: Float = sourceMatches ? player.outputHeldPeaks[index] : 0
-        let enabled = !sourceMatches || (!player.outputMuted.contains(index) && (player.outputSolo.isEmpty || player.outputSolo.contains(index)))
-        let db = peak > 0 ? max(-60, 20 * log10(peak)) : -60
-        let heldDB = held > 0 ? max(-60, 20 * log10(held)) : -60
-        return VStack(spacing: 4) {
-            RoundedRectangle(cornerRadius: 3).fill((sourceMatches && player.outputAlarms.contains(index)) ? Color.red : Color.red.opacity(0.2))
-                .frame(width: 16, height: 10)
-            ZStack(alignment: .bottom) {
-                meterColors.opacity(enabled ? 0.22 : 0.06)
-                meterColors.opacity(enabled ? 1 : 0.18).mask(alignment: .bottom) {
-                    Rectangle().frame(height: CGFloat(max(0, min(1, (db + 60) / 60))) * meterHeight)
-                }
-                Rectangle().fill(Color.secondary.opacity(0.85)).frame(height: 2)
-                    .offset(y: -CGFloat(max(0, min(1, (heldDB + 60) / 60))) * (meterHeight - 2))
-            }
-            .frame(width: 16, height: meterHeight)
-            .clipShape(RoundedRectangle(cornerRadius: 3))
-            .accessibilityLabel("输出\(name) 电平 \(db) dBFS")
-            Text(name).font(.caption).foregroundStyle(.secondary)
-        }.frame(width: channelWidth)
     }
 
     private func outputSelectionRow(soloMode: Bool) -> some View {
@@ -322,13 +283,7 @@ private struct PlaybackMetersView: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: active)
     }
 
-    private var meterColors: some View {
-        VStack(spacing: 0) {
-            Color.red.frame(height: meterHeight * 6 / 60)
-            Color.yellow.frame(height: meterHeight * 14 / 60)
-            Color.green
-        }
-    }
+
 }
 
 @MainActor

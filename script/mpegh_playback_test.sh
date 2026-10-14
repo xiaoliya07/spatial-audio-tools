@@ -14,7 +14,7 @@ PLIST
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 SOURCES=()
 for name in ConversionModel OutputLog PlaybackTrackMetadata PlaybackSliderValues PlaybackDecodeSession \
-    PlaybackEngineWarmup PlaybackPCM PlaybackModel RADecoderModel RASpeakerLayout+Playback \
+    PlaybackEngineWarmup PlaybackPCM PlaybackModel PlaybackMeterBarsView RADecoderModel RASpeakerLayout+Playback \
     ADMObjectTimeline ADMBWFInput ADMVisualizationSession ADMObjectAudio; do
     SOURCES+=("$PROJECT_ROOT/Spatial Audio Tools/$name.swift")
 done

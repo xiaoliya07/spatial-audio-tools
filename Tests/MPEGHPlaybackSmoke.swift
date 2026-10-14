@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import Foundation
+import Combine
 
 @main struct MPEGHPlaybackSmoke {
     static func require(_ condition: Bool, _ message: String) throws {
@@ -22,6 +23,7 @@ import Foundation
         NSApplication.shared.run()
     }
     @MainActor static func run() async throws {
+        try verifyMeterRendering()
         let suite = URL(fileURLWithPath: CommandLine.arguments[1])
         let resources = Bundle.main.resourceURL!
         let mp4 = suite.appendingPathComponent("inp/sine_1khz_cicp6.mp4")
@@ -55,6 +57,15 @@ import Foundation
         let rawInfo = await PlaybackMetadataReader.read(mhas)
         try require(info.audioFormat == "MPEG-H 3D" && rawInfo.audioFormat == "MPEG-H 3D", "MPEG-H input format not recognized")
         let player = PlaybackModel()
+        var pageChanges = 0, meterChanges = 0
+        let pageObserver = player.objectWillChange.sink { pageChanges += 1 }
+        let meterObserver = player.meters.objectWillChange.sink { meterChanges += 1 }
+        player.levels = [0.25]; player.heldPeaks = [0.5]; player.outputLevels = [0.1, 0.2]
+        try require(pageChanges == 0 && meterChanges == 3,
+                    "Meter samples invalidated the whole playback page")
+        pageObserver.cancel(); meterObserver.cancel()
+        player.levels = []; player.heldPeaks = []; player.outputLevels = [0, 0]
+        print("PASS meter samples publish only to the isolated meter state")
         player.volume = 0 // Exercise Core Audio without emitting the sine test into the user's room.
         try require(player.mpegHLayout.cicp == 13 && player.meterNames(for360RA: true).count == 24,
                     "Idle 360RA meters must default to CICP 13")
@@ -116,5 +127,48 @@ import Foundation
         try require(player.meterNames(for360RA: true).count == 2 && player.meterLayout(for360RA: false).name == "2.0",
                     "Removing the source changed module layout selections")
         print("PASS separate Dolby and 360RA meter layouts, defaults and signal routing")
+    }
+
+    @MainActor static func verifyMeterRendering() throws {
+        try require(PlaybackMeterBarsCanvas.fraction(0) == 0 &&
+                    PlaybackMeterBarsCanvas.fraction(.nan) == 0 &&
+                    PlaybackMeterBarsCanvas.fraction(0.001) == 0 &&
+                    abs(PlaybackMeterBarsCanvas.fraction(0.1) - 2 / 3) < 0.00001 &&
+                    PlaybackMeterBarsCanvas.fraction(1) == 1,
+                    "Meter dBFS scale or invalid-signal handling changed")
+        let names = RASpeakerLayout.standard22Point2.channelLabels
+        let enabled = Array(repeating: true, count: 24)
+        let canvas = PlaybackMeterBarsCanvas(frame: NSRect(x: 0, y: 0, width: 860, height: 202))
+        let window = NSWindow(contentRect: canvas.bounds, styleMask: [], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = canvas
+        defer { canvas.stopDisplayLink(); window.close() }
+        let silent = Array(repeating: Float(0), count: 24)
+        canvas.update(names: names, levels: silent, peaks: silent, alarms: [], enabled: enabled,
+                      device: false, meterHeight: 170, animates: true)
+        let signal = Array(repeating: Float(0.1), count: 24)
+        canvas.update(names: names, levels: signal, peaks: signal, alarms: [0], enabled: enabled,
+                      device: false, meterHeight: 170, animates: true)
+        canvas.displayFrame(at: 1)
+        try require(canvas.displayed.allSatisfy { $0 > 0 && $0 < 2 / 3 }, "Meter jumped directly to its next sample")
+        for frame in 1...60 { canvas.displayFrame(at: 1 + Double(frame) / 60) }
+        try require(canvas.displayed.allSatisfy { abs($0 - 2 / 3) < 0.0001 }, "Meter interpolation never reached its signal target")
+        let bitmap = canvas.bitmapImageRepForCachingDisplay(in: canvas.bounds)!
+        var draws: [Double] = []
+        for _ in 0..<120 {
+            let start = ProcessInfo.processInfo.systemUptime
+            canvas.cacheDisplay(in: canvas.bounds, to: bitmap)
+            draws.append(ProcessInfo.processInfo.systemUptime - start)
+        }
+        let median = draws.sorted()[draws.count / 2] * 1000
+        try require(median < 16.7, "24-channel drawing exceeds a 60 fps frame budget: \(median) ms")
+        canvas.update(names: names, levels: silent, peaks: silent, alarms: [], enabled: enabled,
+                      device: false, meterHeight: 170, animates: true)
+        for frame in 0...90 { canvas.displayFrame(at: 3 + Double(frame) / 60) }
+        try require(canvas.displayed.allSatisfy { $0 == 0 }, "Silent channels never fell to zero")
+        canvas.update(names: ["左", "右"], levels: [1, 0], peaks: [1, 0], alarms: [], enabled: [true, false],
+                      device: true, meterHeight: 170, animates: false)
+        try require(canvas.displayed == [1, 0], "Channel-count changes or reduced-motion updates failed")
+        print(String(format: "PASS 24-channel retained drawing %.3f ms/frame median, smooth attack/release, silence, layout changes and reduced motion", median))
     }
 }
