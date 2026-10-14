@@ -19,7 +19,8 @@ struct PlaybackView: View {
                   ), fullscreen: objectMonitorFullscreen,
                   toggleFullscreen: { objectMonitorFullscreen.toggle() }) {
                       if mode360RA {
-                          RAPlaybackMonitorView(player: player, fullscreen: objectMonitorFullscreen)
+                          RAPlaybackMonitorView(player: player, fullscreen: objectMonitorFullscreen,
+                                                active: active && (objectMonitorExpanded || objectMonitorFullscreen))
                               .frame(height: objectMonitorFullscreen ? max(320, viewport.size.height - 28) : nil)
                       } else {
                         PlaybackObjectMonitorView(state: player.objectMonitor, renderer: $player.objectRenderer,
