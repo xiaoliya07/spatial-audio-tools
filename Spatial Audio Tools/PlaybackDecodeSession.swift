@@ -80,6 +80,10 @@ final class PlaybackDecodeSession: @unchecked Sendable {
             }
         }
         do {
+            guard RenderEngine.speakerEngines.contains(decoder) else {
+                throw NSError(domain: "PlaybackDecodeSession", code: 1,
+                              userInfo: [NSLocalizedDescriptionKey: "Dolby 对象引擎用于 ADM 重构，请使用对象音频播放链路。"])
+            }
             try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
             guard FileManager.default.createFile(atPath: pcmURL.path, contents: nil) else {
                 throw CocoaError(.fileWriteUnknown)

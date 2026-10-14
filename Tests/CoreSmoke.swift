@@ -73,7 +73,7 @@ struct CoreSmoke {
         let root = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
         let rejected = URL(fileURLWithPath: CommandLine.arguments[3])
         let model = ConversionModel()
-        try require(RenderEngine.allCases.map(\.title) == ["Dolby Reference Player", "Cavernize", "OpenJOC"], "Original engines changed")
+        try require(RenderEngine.speakerEngines.map(\.title) == ["Dolby Reference Player", "Cavernize", "OpenJOC"], "Original speaker engines changed")
         try require(RenderLayout.supported.contains { $0.name == "7.1.4" && $0.channels == 12 }, "Missing 7.1.4")
         try require(RenderLayout.supported.contains { $0.name == "5.1" }, "5.1 label changed")
         model.addInputURLs([input, input, rejected])
@@ -83,7 +83,7 @@ struct CoreSmoke {
         try require(model.durationSeconds > 10 && model.sampleRate == "48 kHz", "Input metadata failed: \(model.durationSeconds)s / \(model.sampleRate)")
         let duration = model.durationSeconds
 
-        for engine in RenderEngine.allCases {
+        for engine in RenderEngine.speakerEngines {
             model.outputMode = .speakerLayout
             model.engine = engine
             model.layout = RenderLayout.supported.first { $0.name == "7.1.4" }!
@@ -125,7 +125,7 @@ struct CoreSmoke {
         try validateAudio(model.outputURL!, channels: 16, duration: duration)
         report("PASS OpenJOC 9.1.6 CAF")
 
-        for engine in [RenderEngine.cavernRenderer, .openJOC] {
+        for engine in RenderEngine.admEngines {
             model.setOutputMode(.admBWFAtmos)
             model.engine = engine
             model.synchronizeEngineLayout()

@@ -45,6 +45,7 @@ import Foundation
                 guard !FileManager.default.fileExists(atPath: reportURL.path) else { throw SpecError.invalid("report already exists") }
                 let report = try SpecADMReconstruction.write(input: SpecEAC3Input(input), destination: output, title: input.deletingPathExtension().lastPathComponent, research: research, progress: { done, total in
                     FileHandle.standardError.write(Data("Reconstructing \(done)/\(total) frames\n".utf8))
+                    FileHandle.standardError.write(Data("progress=\(Double(done) / Double(max(1, total)) * 95)\n".utf8))
                 })
                 try SpecOutput.writeNew(JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]), to: reportURL)
                 print("Written \(output.path)")

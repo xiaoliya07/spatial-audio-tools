@@ -129,6 +129,32 @@ private struct MonitorFixture: View {
         canvas.updateMonitorStyle(.logicPro)
         canvas.updateObjects(state.monitor.applyingControls([bed]))
         print("PASS default Logic blue, Dolby level colors, paused rainbow switching, both Dolby styles grey/fade/hide without recreating spheres")
+        canvas.objectsAnimating = true
+        let motionStart = CACurrentMediaTime()
+        let moving = ADMObjectPosition(id: "bed", name: "Paused bed", x: 0.5, y: -0.5, z: 0.5, ordinal: 3)
+        let beforeMotion = sphereNode.simdPosition
+        canvas.updateObjects([moving], at: motionStart)
+        precondition(sphereNode.simdPosition == beforeMotion, "A new coordinate must start at the previous rendered point")
+        canvas.updateObjects([moving], at: motionStart + 0.025)
+        let motionTarget = SIMD3<Float>(1, 1.25, 1)
+        precondition(simd_length(sphereNode.simdPosition - (beforeMotion + motionTarget) / 2) < 0.001,
+                     "Halfway display frame must show the intermediate coordinate")
+        let midpoint = sphereNode.simdPosition
+        canvas.updateObjects([moving], at: motionStart + 0.015)
+        precondition(sphereNode.simdPosition == midpoint, "SwiftUI/display-link timestamps must never rewind motion")
+        canvas.updateObjects([moving], at: motionStart + 0.06)
+        precondition(sphereNode.simdPosition == motionTarget, "Coordinate tween must reach the exact ADM target")
+        let retarget = ADMObjectPosition(id: "bed", name: "Paused bed", x: 0, y: 0, z: 0.5, ordinal: 3)
+        canvas.updateObjects([retarget], at: motionStart + 0.07)
+        canvas.updateObjects([retarget], at: motionStart + 0.095)
+        let beforeRetarget = sphereNode.simdPosition
+        canvas.updateObjects([moving], at: motionStart + 0.095)
+        precondition(sphereNode.simdPosition == beforeRetarget, "Changing target during a tween must keep the current rendered coordinate")
+        canvas.objectsAnimating = false
+        canvas.updateObjects([moving])
+        precondition(sphereNode.simdPosition == motionTarget, "Pause must settle at the actual metadata position")
+        canvas.updateObjects(state.monitor.applyingControls([bed]))
+        print("PASS 50 ms coordinate intermediate frames, exact target, continuous retarget and paused settlement")
         let originalPosition = sphereNode.simdPosition
         let target = ADMObjectPosition(id: "bed", name: "Paused bed", x: 1, y: -1, z: 1, ordinal: 3)
         state.monitor.beginSeek()

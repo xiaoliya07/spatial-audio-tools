@@ -214,7 +214,7 @@ struct ContentView: View {
                             Text("渲染引擎")
                             Spacer()
                             Picker("渲染引擎", selection: $model.engine) {
-                                ForEach(RenderEngine.allCases) { engine in Text(engine.title).tag(engine) }
+                                ForEach(RenderEngine.speakerEngines) { engine in Text(engine.title).tag(engine) }
                             }
                             .pickerStyle(.menu)
                             .labelsHidden()
@@ -229,12 +229,16 @@ struct ContentView: View {
                             Text("ADM BWF 引擎")
                             Spacer()
                             Picker("ADM BWF 引擎", selection: $model.engine) {
-                                Text("Cavernize").tag(RenderEngine.cavernRenderer)
-                                Text("OpenJOC").tag(RenderEngine.openJOC)
+                                ForEach(RenderEngine.admEngines) { engine in Text(engine.title).tag(engine) }
                             }
                             .pickerStyle(.menu)
                             .labelsHidden()
                             .disabled(model.isBusy)
+                        }
+                        if model.engine == .dolbyJOC {
+                            Toggle("兼容模式", isOn: $model.dolbyResearchCompatibility)
+                                .toggleStyle(.switch).disabled(model.isBusy)
+                                .help(ADMVisualizationEngine.dolby.help + "兼容模式仅允许已知 codecdatae 差异；无法映射的 renderer trim 仍会明确报告，不回退到其他引擎。")
                         }
                     }
                 }

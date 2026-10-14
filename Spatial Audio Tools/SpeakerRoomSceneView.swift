@@ -326,6 +326,8 @@ final class SpeakerRoomSceneCanvas: SCNView {
         }
         seekOrigins.removeAll()
         seekStartedAt = nil
+        objectMotion.removeAll()
+        objectMotionTimestamp = nil
         scene?.rootNode.childNode(withName: "roomFloorGrid", recursively: false)?.isHidden = style.usesRendererRoom
         if let head = scene?.rootNode.childNode(withName: "FBHead", recursively: false) {
             head.isHidden = style == .dolbyAtmosRenderer
@@ -423,6 +425,17 @@ final class SpeakerRoomSceneCanvas: SCNView {
     private var seekOrigins: [String: SIMD3<Float>] = [:]
     private var seekStartedAt: TimeInterval?
     private static let seekAnimationDuration = 0.30
+    private struct ObjectMotion {
+        let origin: SIMD3<Float>
+        let target: SIMD3<Float>
+        let start: TimeInterval
+        func position(at time: TimeInterval) -> SIMD3<Float> {
+            let fraction = Float(min(1, max(0, (time - start) / 0.05)))
+            return origin + (target - origin) * fraction
+        }
+    }
+    private var objectMotion: [String: ObjectMotion] = [:]
+    private var objectMotionTimestamp: TimeInterval?
     private struct ObjectColorKey: Equatable {
         let ordinal: Int
         let muted: Bool
@@ -500,7 +513,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
 
     func updateDisplayLink() {
         let needed = (objectsAnimating && objectFrameProvider != nil) || onAnimationFrame != nil ||
-            (!objectsPreparingSeek && !seekOrigins.isEmpty)
+            (!objectsPreparingSeek && (!seekOrigins.isEmpty || !objectMotion.isEmpty))
         guard window != nil, needed else { stopDisplayLink(); return }
         guard frameLink == nil else { return }
         let rate = Float(min(60, max(30, window?.screen?.maximumFramesPerSecond ?? 60)))
@@ -519,7 +532,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
     func displayFrame(at timestamp: TimeInterval) {
         onAnimationFrame?(timestamp)
         if let objectFrameProvider { updateObjects(objectFrameProvider(), at: timestamp) }
-        else if !seekOrigins.isEmpty { updateObjects(displayedObjects, at: timestamp) }
+        else if !seekOrigins.isEmpty || !objectMotion.isEmpty { updateObjects(displayedObjects, at: timestamp) }
         updateDisplayLink()
     }
 
@@ -952,6 +965,8 @@ final class SpeakerRoomSceneCanvas: SCNView {
 
     func updateObjectSeek(revision: Int, preparing: Bool) {
         if revision != objectSeekRevision {
+            objectMotion.removeAll()
+            objectMotionTimestamp = nil
             objectSeekRevision = revision
             seekOrigins = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? [:] :
                 objectNodes.mapValues(\.simdPosition)
@@ -964,8 +979,14 @@ final class SpeakerRoomSceneCanvas: SCNView {
         // Seeking may need more ADM/PCM before admission. Retain the complete
         // pre-seek frame instead of removing and recreating its sphere meshes.
         guard !objectsPreparingSeek else { return }
-        guard displayedObjects != objects || !seekOrigins.isEmpty else { return }
-        if objects.isEmpty { seekOrigins.removeAll(); seekStartedAt = nil }
+        guard displayedObjects != objects || !seekOrigins.isEmpty || !objectMotion.isEmpty else { return }
+        if objects.isEmpty { seekOrigins.removeAll(); seekStartedAt = nil; objectMotion.removeAll() }
+        let seeking = !seekOrigins.isEmpty
+        // Display-link timestamps can precede a SwiftUI update's completion.
+        // Never rewind an in-flight presentation tween between these callbacks.
+        let motionTimestamp = max(timestamp, objectMotionTimestamp ?? timestamp)
+        objectMotionTimestamp = objectsAnimating && !seeking && !objects.isEmpty ? motionTimestamp : nil
+        let smoothMotion = objectsAnimating && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if !seekOrigins.isEmpty && seekStartedAt == nil { seekStartedAt = timestamp }
         let progress = seekStartedAt.map { min(1, max(0, (timestamp - $0) / Self.seekAnimationDuration)) } ?? 1
         let blend = Float(progress * progress * (3 - 2 * progress))
@@ -977,6 +998,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         // song changes, so repeated playback cannot accumulate scene resources.
         for id in Array(objectNodes.keys) where !ids.contains(id) {
             if let removed = objectNodes.removeValue(forKey: id) {
+                objectMotion[id] = nil
                 objectColorKeys[id] = nil
                 numberKeys[id] = nil
                 for child in removed.childNodes {
@@ -989,6 +1011,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         }
         for object in objects {
             let node: SCNNode
+            let existed = objectNodes[object.id] != nil
             if let existing = objectNodes[object.id] { node = existing }
             else {
                 let sphere = SCNSphere(radius: CGFloat(Self.objectRadius(for: monitorStyle)))
@@ -1019,9 +1042,24 @@ final class SpeakerRoomSceneCanvas: SCNView {
                                       Float(monitorStyle.roomZ(object.z) * roomHeight),
                                       Float(-min(1, max(-1, object.y)) * roomHalfDepth))
             let origin = seekOrigins[object.id] ?? target
-            // Interpolate only explicit seeks; normal metadata motion stays
-            // sample-clock driven. New targets can keep advancing during playback.
-            node.simdPosition = progress >= 1 ? target : origin + (target - origin) * blend
+            if seeking {
+                node.simdPosition = progress >= 1 ? target : origin + (target - origin) * blend
+            } else if smoothMotion && existed {
+                // Presentation-only intermediate coordinates. A short bounded
+                // tween fills sparse metadata updates without changing ADM/PCM.
+                // Retarget from the current rendered position to avoid jumps.
+                if let motion = objectMotion[object.id] { node.simdPosition = motion.position(at: motionTimestamp) }
+                if objectMotion[object.id]?.target != target && node.simdPosition != target {
+                    objectMotion[object.id] = ObjectMotion(origin: node.simdPosition, target: target, start: motionTimestamp)
+                }
+                if let motion = objectMotion[object.id] {
+                    node.simdPosition = motion.position(at: motionTimestamp)
+                    if motionTimestamp - motion.start >= 0.05 { objectMotion[object.id] = nil }
+                }
+            } else {
+                objectMotion[object.id] = nil
+                node.simdPosition = target
+            }
             // Logic avoids its frame/grid. Renderer keeps the exact object
             // center, including boundary coordinates that overlap the frame.
             if let marker = node.childNode(withName: "ADMObjectSphere", recursively: false) {
