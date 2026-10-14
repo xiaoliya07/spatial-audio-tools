@@ -9,6 +9,9 @@ struct RAPlaybackMonitorView: View {
     @State private var yaw = -Double.pi / 4
     @State private var pitch = 15.0 * Double.pi / 180
     @State private var orbitRevision = 0
+    @State private var showUpperSpeakers = true
+    @State private var showMiddleSpeakers = true
+    @State private var showLowerSpeakers = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -37,6 +40,9 @@ struct RAPlaybackMonitorView: View {
                 viewButton("右侧", yaw: .pi / 2, pitch: 0)
                 viewButton("俯视", yaw: 0, pitch: .pi / 2)
                 Spacer(minLength: 0)
+                layerButton("上层", isOn: $showUpperSpeakers)
+                layerButton("中层", isOn: $showMiddleSpeakers)
+                layerButton("下层", isOn: $showLowerSpeakers)
                 Text("\(SpeakerMonitorViewpoint.degrees(for: yaw))° · \(Int((pitch * 180 / .pi).rounded()))°")
                     .font(.caption.monospacedDigit()).foregroundStyle(.gray)
             }
@@ -67,6 +73,15 @@ struct RAPlaybackMonitorView: View {
         .help("切换到\(title)视角")
     }
 
+    private func layerButton(_ title: String, isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) { Text(title).frame(minWidth: 36) }
+            .toggleStyle(.button)
+            .controlSize(.small)
+            .tint(.blue)
+            .accessibilityLabel("显示\(title)扬声器")
+            .help("显示或隐藏全部\(title)扬声器")
+    }
+
     private func setView(yaw: Double, pitch: Double) {
         self.yaw = yaw; self.pitch = pitch; orbitRevision += 1
     }
@@ -76,7 +91,11 @@ struct RAPlaybackMonitorView: View {
             var item = speaker
             let index = item.ordinal - 1
             let level = player.isMPEGH && player.levels.indices.contains(index) ? player.levels[index] : 0
-            item.level = level; item.signalLevel = level; item.visibility = 1
+            item.level = level; item.signalLevel = level
+            let height = RASphericalGeometry.position(speaker).y
+            let visible = height > 0.0001 ? showUpperSpeakers
+                : (height < -0.0001 ? showLowerSpeakers : showMiddleSpeakers)
+            item.visibility = visible ? 1 : 0
             item.bedMuted = player.isMPEGH && !player.channelEnabled(index)
             return item
         }

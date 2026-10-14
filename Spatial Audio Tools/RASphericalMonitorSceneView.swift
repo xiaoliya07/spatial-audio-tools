@@ -148,6 +148,7 @@ final class RASphericalMonitorCanvas: SCNView {
         let color: NSColor
         var level: Float = -1
         var muted = false
+        var visible = true
     }
     private let top: Bool
     private let rig = SCNNode()
@@ -224,7 +225,8 @@ final class RASphericalMonitorCanvas: SCNView {
             // for depth so the overhead centre speaker isn't hidden by the head.
             marker.node.simdPosition = point
             let level = min(1, max(0, speaker.level))
-            if marker.level != level || marker.muted != speaker.bedMuted {
+            let visible = (speaker.visibility ?? 1) > 0
+            if marker.level != level || marker.muted != speaker.bedMuted || marker.visible != visible {
                 SCNTransaction.begin()
                 SCNTransaction.animationDuration = animates ? 0.12 : 0
                 marker.material.diffuse.contents = speaker.bedMuted ? NSColor.gray : marker.color
@@ -232,12 +234,15 @@ final class RASphericalMonitorCanvas: SCNView {
                 marker.halo.opacity = speaker.bedMuted ? 0 : CGFloat(min(0.5, level * 0.8))
                 let size = Float(1 + min(1, level) * 0.7)
                 marker.halo.simdScale = SIMD3(repeating: size)
+                marker.node.opacity = visible ? 1 : 0
                 SCNTransaction.commit()
                 marker.level = level; marker.muted = speaker.bedMuted
+                marker.visible = visible
             }
             markers[speaker.id] = marker
         }
-        setAccessibilityValue("\(positions.count) 个 CICP 输出扬声器")
+        let visibleCount = positions.filter { ($0.visibility ?? 1) > 0 }.count
+        setAccessibilityValue("显示 \(visibleCount) / \(positions.count) 个 CICP 输出扬声器")
         if rig.action(forKey: "orbit") == nil { isPlaying = streaming }
         needsDisplay = true
     }
