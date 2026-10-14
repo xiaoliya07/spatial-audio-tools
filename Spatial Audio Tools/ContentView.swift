@@ -21,6 +21,7 @@ struct ContentView: View {
             SplitColumnHost(content: detailContent, idealSize: CGSize(width: 760, height: 680))
                 .frame(minWidth: 480, minHeight: 540)
         }
+            .background(PlaybackKeyboardBridge(player: player).frame(width: 0, height: 0))
             .inspector(isPresented: $navigation.playlistPresented) {
                 SplitColumnHost(content: PlaybackPlaylistView(player: player, isPresented: $navigation.playlistPresented),
                                 idealSize: CGSize(width: 260, height: 680))

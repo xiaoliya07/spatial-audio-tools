@@ -417,17 +417,20 @@ struct OAMDStateDecoder {
 /// unrealized target. This prevents jumps when updates overlap in time.
 struct OAMDTimeline {
     struct Segment { let update: OAMDUpdate; let from: OAMDProperties }
-    let segments: [Segment]
+    private(set) var segments: [Segment]
 
     init(updates: [OAMDUpdate]) throws {
-        var segments: [Segment] = []
+        segments = []
+        try append(updates)
+    }
+
+    mutating func append(_ updates: [OAMDUpdate]) throws {
         for update in updates {
             guard update.sample >= 0, update.rampSamples >= 0,
                   segments.last.map({ update.sample > $0.update.sample }) ?? true else { throw SpecError.invalid("OAMD timeline ordering") }
             let from = segments.last.map { Self.evaluate($0, sample: update.sample) } ?? OAMDProperties()
             segments.append(Segment(update: update, from: from))
         }
-        self.segments = segments
     }
 
     func properties(at sample: Int64) -> OAMDProperties {

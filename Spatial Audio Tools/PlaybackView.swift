@@ -28,11 +28,7 @@ struct PlaybackView: View {
         .focusEffectDisabled()
         .focused($playbackFocused)
         .onAppear { playbackFocused = true }
-        .onKeyPress(.space) {
-            guard player.file != nil else { return .ignored }
-            if player.playing { player.pause() } else { player.play() }
-            return .handled
-        }
+
     }
     private let meterHeight: CGFloat = 170
     private let channelWidth: CGFloat = 32

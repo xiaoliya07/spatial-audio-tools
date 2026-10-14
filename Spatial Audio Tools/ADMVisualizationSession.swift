@@ -209,20 +209,31 @@ final class ADMVisualizationSession: @unchecked Sendable {
                         // The full replay overlaps a priority prefix. Keep its
                         // future blocks available during handover and replace
                         // duplicate timestamps with authoritative full blocks.
-                        for block in incoming.blocks {
-                            if let last = tracks[index].blocks.last, last.start < block.start {
-                                tracks[index].blocks.append(block)
-                                continue
+                        if let first = incoming.blocks.first, let last = tracks[index].blocks.last,
+                           first.start >= last.start {
+                            // Continuous windows only overlap the final block.
+                            if first.start == last.start {
+                                tracks[index].blocks[tracks[index].blocks.count - 1] = first
+                                tracks[index].blocks.append(contentsOf: incoming.blocks.dropFirst())
+                            } else { tracks[index].blocks.append(contentsOf: incoming.blocks) }
+                        } else {
+                            // Merge a full admitted timeline with its prefix in
+                            // linear time; per-block insertions shift the whole array.
+                            let existing = tracks[index].blocks
+                            var merged: [ADMObjectBlock] = []
+                            merged.reserveCapacity(existing.count + incoming.blocks.count)
+                            var old = 0, new = 0
+                            while old < existing.count && new < incoming.blocks.count {
+                                if existing[old].start < incoming.blocks[new].start {
+                                    merged.append(existing[old]); old += 1
+                                } else {
+                                    if existing[old].start == incoming.blocks[new].start { old += 1 }
+                                    merged.append(incoming.blocks[new]); new += 1
+                                }
                             }
-                            var low = 0, high = tracks[index].blocks.count
-                            while low < high {
-                                let mid = (low + high) / 2
-                                if tracks[index].blocks[mid].start < block.start { low = mid + 1 }
-                                else { high = mid }
-                            }
-                            if low < tracks[index].blocks.count, tracks[index].blocks[low].start == block.start {
-                                tracks[index].blocks[low] = block
-                            } else { tracks[index].blocks.insert(block, at: low) }
+                            merged.append(contentsOf: existing.dropFirst(old))
+                            merged.append(contentsOf: incoming.blocks.dropFirst(new))
+                            tracks[index].blocks = merged
                         }
                     } else { tracks[index].blocks.append(contentsOf: incoming.blocks) }
                 } else {
@@ -289,7 +300,10 @@ final class ADMVisualizationSession: @unchecked Sendable {
                 defer { try? stream?.close() }
                 while task.isRunning, !lock.withLock({ cancelled }) {
                     try readProgress(progressReader, pending: &pending)
-                    try readRecords(work.appendingPathComponent("objects.admstream"), reader: &stream, pending: &streamPending, replayFrames: &replayFrames)
+                    // Drain available records before sleeping. A fixed 256 KiB
+                    // per 25 ms throttled object PCM and long-seek readiness.
+                    while !lock.withLock({ cancelled }),
+                          try readRecords(work.appendingPathComponent("objects.admstream"), reader: &stream, pending: &streamPending, replayFrames: &replayFrames) > 0 { }
                     Thread.sleep(forTimeInterval: 0.025)
                 }
                 try readProgress(progressReader, pending: &pending)

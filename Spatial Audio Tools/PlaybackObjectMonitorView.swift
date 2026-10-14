@@ -85,7 +85,7 @@ struct PlaybackObjectMonitorView: View {
                 if renderer == .dolby && !directADM {
                     Toggle("兼容模式", isOn: $dolbyResearchCompatibility)
                         .toggleStyle(.switch).fixedSize()
-                        .help("公开规范实验实现，非杜比官方 SDK。允许 JOC/OAMD 缺少 codecdatae 的特定差异；默认严格检查，其余不支持的编码不会回退到其他引擎。")
+                        .help("公开规范实验实现，非杜比官方 SDK。允许 JOC/OAMD 缺少 codecdatae 的特定差异；关闭兼容模式时严格检查，其余不支持的编码不会回退到其他引擎。")
                 }
             }
             HStack(spacing: 8) {

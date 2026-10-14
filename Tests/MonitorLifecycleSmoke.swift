@@ -7,6 +7,7 @@ import SceneKit
     @Published var expanded = true
     @Published var pageVisible = true
     @Published var renderer: ADMVisualizationEngine = .openJOC
+    @Published var compatibility = true
     let monitor = ADMMonitorState()
 }
 
@@ -16,6 +17,7 @@ private struct MonitorFixture: View {
         VStack {
             PlaybackSection(title: "3D 对象监视器", expanded: $visibility.expanded) {
                 PlaybackObjectMonitorView(state: visibility.monitor, renderer: $visibility.renderer,
+                                          dolbyResearchCompatibility: $visibility.compatibility,
                                           active: visibility.expanded && visibility.pageVisible)
             }
             Spacer()
@@ -38,6 +40,15 @@ private struct MonitorFixture: View {
         precondition(ADMObjectXYView.point(x: 1, y: -1, in: square) == CGPoint(x: 21, y: 21))
         precondition(ADMObjectXYView.point(x: 3, y: -3, in: square) == CGPoint(x: 21, y: 21))
         print("PASS XY projections: centered origin, X right, front up, bounded marker")
+        let styleKey = "playbackObjectMonitorStyle", revisionKey = "playbackObjectMonitorDefaultsRevision"
+        let originalStyle = UserDefaults.standard.object(forKey: styleKey)
+        let originalRevision = UserDefaults.standard.object(forKey: revisionKey)
+        UserDefaults.standard.set(ObjectMonitorStyle.logicPro.rawValue, forKey: styleKey)
+        UserDefaults.standard.set(1, forKey: revisionKey)
+        defer {
+            UserDefaults.standard.set(originalStyle, forKey: styleKey)
+            UserDefaults.standard.set(originalRevision, forKey: revisionKey)
+        }
         let state = MonitorVisibility()
         let bed = ADMObjectPosition(id: "bed", name: "Paused bed", x: -1, y: 1, z: 0, ordinal: 3)
         state.monitor.positions = [bed]
@@ -107,6 +118,24 @@ private struct MonitorFixture: View {
                          "No stale resize overlay may survive reopening")
         }
         print("PASS six animated disclosure/page visibility cycles retain one native view and scene")
+        let canvas = original.canvas
+        for style in [ObjectMonitorStyle.logicPro, .dolbyAtmosRenderer] {
+            canvas.updateMonitorStyle(style)
+            let preset = SpeakerMonitorViewpoint.anglePreset(for: style)
+            canvas.yaw = preset.yaw; canvas.pitch = preset.pitch; canvas.updateCamera()
+            let pivot = SCNVector3(0, style.usesRendererRoom ? 1 : 0.834989027320764, 0)
+            let anchor = canvas.projectPoint(pivot)
+            for yaw in [-Double.pi, -Double.pi / 2, 0, Double.pi / 2, Double.pi] {
+                for pitch in [-20.0, 0, 15, 45, 89.9] {
+                    canvas.yaw = yaw; canvas.pitch = pitch * .pi / 180; canvas.updateCamera()
+                    let projected = canvas.projectPoint(pivot)
+                    precondition(abs(projected.x - anchor.x) < 0.001 && abs(projected.y - anchor.y) < 0.001,
+                                 "Orbit pivot cannot translate while rotating")
+                }
+            }
+        }
+        print("PASS fixed screen orbit pivot at 25 viewpoints in Logic and Dolby styles")
+
     }
 
     static func main() {

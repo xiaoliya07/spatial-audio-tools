@@ -61,7 +61,7 @@ struct SpecADMDocument {
     }
     private static func number(_ value: Double) -> String { String(format: "%.9f", locale: Locale(identifier: "en_US_POSIX"), value) }
 
-    func xml() throws -> Data {
+    func xml(includeInitialState: Bool = true) throws -> Data {
         try validate()
         var xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ebuCoreMain xmlns=\"urn:ebu:metadata-schema:ebuCore_2017\"><coreMetadata><format><audioFormatExtended version=\"ITU-R_BS.2076-2\">\n"
         xml += "<audioProgramme audioProgrammeID=\"APR_1001\" audioProgrammeName=\"\(Self.escape(title))\" start=\"00:00:00.000000000\" end=\"\(Self.time(sampleCount, rate: sampleRate))\"><audioContentIDRef>ACO_1001</audioContentIDRef></audioProgramme>\n"
@@ -77,7 +77,7 @@ struct SpecADMDocument {
             xml += "<audioChannelFormat audioChannelFormatID=\"\(ids.channel)\" audioChannelFormatName=\"\(name)\" typeLabel=\"\(label)\" typeDefinition=\"\(definition)\">\n"
             if dynamic {
                 var updates = track.updates
-                if updates[0].sample > 0 { updates.insert(OAMDUpdate(sample: 0, rampSamples: 0, target: OAMDProperties()), at: 0) }
+                if includeInitialState && updates[0].sample > 0 { updates.insert(OAMDUpdate(sample: 0, rampSamples: 0, target: OAMDProperties()), at: 0) }
                 for (block, update) in updates.enumerated() {
                     let p = update.target, end = block + 1 < updates.count ? updates[block + 1].sample : sampleCount
                     xml += "<audioBlockFormat audioBlockFormatID=\"AB_\(ids.channel.dropFirst(3))_\(String(format: "%08X", block + 1))\" rtime=\"\(Self.time(update.sample, rate: sampleRate))\" duration=\"\(Self.time(end - update.sample, rate: sampleRate))\">"
@@ -183,16 +183,7 @@ final class SpecADMBWFWriter {
         guard !finished, channels.count == document.tracks.count, let count = channels.first?.count,
               count > 0, channels.allSatisfy({ $0.count == count }),
               Int64(count) <= document.sampleCount - writtenSamples else { throw SpecError.invalid("BWF PCM block shape or duration") }
-        var bytes = Data(); bytes.reserveCapacity(count * channels.count * 3)
-        for sample in 0..<count {
-            for channel in channels.indices {
-                let value = channels[channel][sample] * timelines[channel].properties(at: writtenSamples + Int64(sample)).gain
-                guard channels[channel][sample].isFinite, value.isFinite, value >= -1, value <= 1 else { throw SpecError.invalid("nonfinite or overflowing BWF PCM; refusing silent clipping") }
-                let integer = Int32(max(-8_388_608, min(8_388_607, (value * 8_388_608).rounded())))
-                let raw = UInt32(bitPattern: integer)
-                bytes.append(UInt8(truncatingIfNeeded: raw)); bytes.append(UInt8(truncatingIfNeeded: raw >> 8)); bytes.append(UInt8(truncatingIfNeeded: raw >> 16))
-            }
-        }
+        let bytes = try SpecPCM24.encode(channels, timelines: timelines, sample: writtenSamples)
         try file.write(contentsOf: bytes)
         try onPCM24?(bytes)
         writtenSamples += Int64(count)

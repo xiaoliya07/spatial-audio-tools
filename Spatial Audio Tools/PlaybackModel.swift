@@ -47,7 +47,7 @@ final class PlaybackModel: ObservableObject {
     @Published var isDecoding = false {
         didSet { updateObjectAnimationState() }
     }
-    @Published var objectRenderer: ADMVisualizationEngine = .openJOC {
+    @Published var objectRenderer: ADMVisualizationEngine = .dolby {
         didSet {
             guard objectRenderer != oldValue else { return }
             let resume = playing, position = elapsed, wasPaused = paused
@@ -55,7 +55,7 @@ final class PlaybackModel: ObservableObject {
             if resume { play(from: position, initiallyPaused: wasPaused) }
         }
     }
-    @Published var dolbyResearchCompatibility = false {
+    @Published var dolbyResearchCompatibility = true {
         didSet {
             guard dolbyResearchCompatibility != oldValue, objectRenderer == .dolby else { return }
             let retry = dolbyResearchCompatibility && objectMonitor.requiresDolbyCompatibility && file != nil && !isADMBWF
@@ -427,17 +427,11 @@ final class PlaybackModel: ObservableObject {
         if !ADMBWFInput.containsADM(next) { _ = decodedSession(for: next) }
     }
 
-    private func objectSession(for url: URL, prioritizing time: Double = 0) -> ADMVisualizationSession? {
+    private func objectSession(for url: URL) -> ADMVisualizationSession? {
         if let cached = objectSessions.first(where: { $0.file == url && $0.renderer == objectRenderer && $0.snapshot(at: 0).error == nil }) {
-            let snapshot = cached.snapshot(at: time)
-            let audio = cached.audio.snapshot
-            let committedSeconds = audio.rate > 0 ? Double(audio.frames) / audio.rate : 0
-            if objectRenderer != .openJOC || snapshot.finished || time < ADMVisualizationSession.priorityDuration ||
-                (snapshot.availableUntil >= time + 0.1 && committedSeconds >= time + 0.1 && !snapshot.positions.isEmpty) {
-                return cached
-            }
-            // A forward seek outside the committed prefix needs a prefix that
-            // covers this new time, rather than waiting for whole-file admission.
+            // Keep one continuous reconstruction alive across seeks. Restarting
+            // a longer prefix discards progress and repeats whole-file admission.
+            return cached
         }
         objectSessions.filter { $0.file == url }.forEach { $0.cancel() }
         objectSessions.removeAll { $0.file == url }
@@ -447,7 +441,7 @@ final class PlaybackModel: ObservableObject {
             objectSessions.remove(at: index).cancel()
         }
         let session = ADMVisualizationSession(file: url, renderer: objectRenderer, resources: resources,
-                                             priorityUntil: max(ADMVisualizationSession.priorityDuration, time + 2),
+                                             priorityUntil: ADMVisualizationSession.priorityDuration,
                                              researchCompatibility: dolbyResearchCompatibility)
         objectSessions.append(session)
         return session
@@ -638,7 +632,7 @@ final class PlaybackModel: ObservableObject {
         startupTimings = ["requested": Date.timeIntervalSinceReferenceDate]
         let directADM = isADMBWF
         let session = directADM ? nil : decodedSession(for: file)
-        guard (directADM || session != nil), let admSession = objectSession(for: file, prioritizing: start) else {
+        guard (directADM || session != nil), let admSession = objectSession(for: file) else {
             objectMonitor.isPreparingSeek = false
             status = "无法读取解码引擎资源。"; return
         }
@@ -667,11 +661,28 @@ final class PlaybackModel: ObservableObject {
             var audioStarted = false
             var positioned = false
             var reportedPCM = false
+            var lastProgress = Date.timeIntervalSinceReferenceDate
+            var previousProgress = -Double.infinity
+            let requestedAt = lastProgress
             while !state.lock.withLock({ state.stopped }) {
                 let adm = admSession.snapshot(at: start)
                 let objectAudio = admSession.audio.snapshot
                 let snapshot = session?.snapshot ?? PlaybackDecodeSession.Snapshot(rate: objectAudio.rate, frames: objectAudio.frames,
                                                                                    finished: adm.finished, error: adm.error)
+                // Include scan progress while an engine performs admission, but
+                // never leave a stalled decoder or an impossible seek at 99% forever.
+                let progress = Double(snapshot.frames) + Double(objectAudio.frames) + adm.processedUntil
+                let now = Date.timeIntervalSinceReferenceDate
+                if progress > previousProgress { previousProgress = progress; lastProgress = now }
+                if now - lastProgress > 30 || (!audioStarted && now - requestedAt > 180) {
+                    Task { @MainActor in
+                        guard let self, self.generation == id else { return }
+                        self.stop()
+                        self.cancelDecodedSessions(); self.cancelObjectSessions()
+                        self.status = "解码未继续推进，请重试或切换引擎。"
+                    }
+                    return
+                }
                 if let error = adm.error {
                     Task { @MainActor in
                         guard let self, self.generation == id else { return }
@@ -723,7 +734,7 @@ final class PlaybackModel: ObservableObject {
                         if audioStarted {
                             Task { @MainActor in
                                 guard let self, self.generation == id else { return }
-                                let seconds = Double(snapshot.frames) / snapshot.rate
+                                let seconds = Double(min(snapshot.frames, objectAudio.frames)) / snapshot.rate
                                 if self.duration > 0, seconds + 0.25 < self.duration {
                                     self.stop()
                                     self.status = String(format: "解码不完整：源文件 %.3f 秒，PCM 仅 %.3f 秒。", self.duration, seconds)
@@ -797,6 +808,14 @@ final class PlaybackModel: ObservableObject {
                                 return
                             }
                             if (!adm.positions.isEmpty || directADM) && adm.availableUntil + 0.00002 >= neededUntil { break }
+                            if Date.timeIntervalSinceReferenceDate - requestedAt > 180 {
+                                Task { @MainActor in
+                                    guard let self, self.generation == id else { return }
+                                    self.failObjectPreparation("等待 ADM 对象超时，请重试。", requiresCompatibility: false)
+                                    self.cancelObjectSessions()
+                                }
+                                return
+                            }
                             Thread.sleep(forTimeInterval: 0.01)
                         }
                         guard !state.lock.withLock({ state.stopped }) else { return }

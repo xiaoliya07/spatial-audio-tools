@@ -611,10 +611,17 @@ final class SpeakerRoomSceneCanvas: SCNView {
                                        targetHeight + distance * sin(pitch),
                                        distance * cos(cameraYaw) * cos(pitch))
         cameraNode.look(at: target, up: SCNVector3(0, 1, 0), localFront: SCNVector3(0, 0, -1))
-        // Center the projected silhouette, rather than the room-space midpoint.
+        // Calibrate the lens shift at the reference angle, then keep the orbit
+        // pivot fixed on screen. Re-centering every frame makes rotation translate.
         // An off-axis lens shift translates the image without changing the
         // calibrated perspective, edge slopes, or relative edge lengths.
-        let worldToClip = projection * simd_inverse(cameraNode.simdWorldTransform)
+        let referenceOrbit = SpeakerMonitorViewpoint.anglePreset(for: monitorStyle)
+        let reference = SCNNode()
+        reference.position = SCNVector3(distance * sin(referenceOrbit.yaw) * cos(referenceOrbit.pitch),
+                                       targetHeight + distance * sin(referenceOrbit.pitch),
+                                       distance * cos(referenceOrbit.yaw) * cos(referenceOrbit.pitch))
+        reference.look(at: target, up: SCNVector3(0, 1, 0), localFront: SCNVector3(0, 0, -1))
+        let worldToClip = projection * simd_inverse(reference.simdWorldTransform)
         var minimum = SIMD2<Float>(repeating: .greatestFiniteMagnitude)
         var maximum = SIMD2<Float>(repeating: -.greatestFiniteMagnitude)
         for x in [-roomHalfWidth, roomHalfWidth] {
