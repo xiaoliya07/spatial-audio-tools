@@ -22,7 +22,7 @@ final class PlaybackModel: ObservableObject {
         }
     }
     @Published var decoder: RenderEngine = .dolbyReferencePlayer {
-        didSet { if decoder != oldValue { reconfigureSpeakerPlayback(resetChannels: false) } }
+        didSet { if !isMPEGH && decoder != oldValue { reconfigureSpeakerPlayback(resetChannels: false) } }
     }
     @Published var files: [URL] = []
     @Published var duration = 0.0
@@ -44,7 +44,7 @@ final class PlaybackModel: ObservableObject {
     @Published private(set) var admBedChannels: [ADMObjectPosition] = []
     @Published private(set) var admHasSolo = false
     @Published var layout = RenderLayout.supported.first { $0.name == "9.1.6" }! {
-        didSet { if layout != oldValue { reconfigureSpeakerPlayback(resetChannels: true) } }
+        didSet { if !isMPEGH && layout != oldValue { reconfigureSpeakerPlayback(resetChannels: true) } }
     }
     @Published var playing = false {
         didSet { updateObjectAnimationState() }
@@ -127,6 +127,27 @@ final class PlaybackModel: ObservableObject {
         let name = admBedChannels.isEmpty ? "读取中" : "\(ground).\(lfe)" + (height > 0 ? ".\(height)" : "")
         return RenderLayout(name: name, channels: admBedChannels.count,
                             channelOrder: meterNames.joined(separator: ", "), hasStandardWaveMask: false)
+    }
+
+    // Each page owns its meter layout. The active decoder's channel list must
+    // never replace the other page's layout or feed signal into its meters.
+    func meterNames(for360RA: Bool) -> [String] {
+        if for360RA { return mpegHLayout.channelLabels }
+        if isADMBWF { return admBedChannels.map(\.name) }
+        return layout.channelOrder.components(separatedBy: ", ")
+    }
+
+    func meterLayout(for360RA: Bool) -> RenderLayout {
+        for360RA ? mpegHLayout.playbackLayout : (isADMBWF ? meterLayout : layout)
+    }
+
+    func meterSourceMatches(for360RA: Bool) -> Bool {
+        file != nil && !isClassifyingInput && isMPEGH == for360RA
+    }
+
+    func clearMeterPeaks(for360RA: Bool) {
+        guard meterSourceMatches(for360RA: for360RA) else { return }
+        clearPeaks()
     }
 
     init(resources: URL? = Bundle.main.resourceURL) {
@@ -437,7 +458,8 @@ final class PlaybackModel: ObservableObject {
         let isRA = (url == file && isMPEGH) || metadata[url]?.audioFormat == "MPEG-H 3D" || PlaybackMetadataReader.hasMHASSync(url)
         let target = isRA ? mpegHLayout.playbackLayout : layout
         if let cached = decodedSessions.first(where: {
-            guard $0.file == url, $0.decoder == decoder, $0.layout == target, $0.snapshot.error == nil else { return false }
+            guard $0.file == url, (isRA || $0.decoder == decoder), $0.layout == target,
+                  $0.mpegHLayout == (isRA ? mpegHLayout : nil), $0.snapshot.error == nil else { return false }
             let snapshot = $0.snapshot
             return isRA || abs($0.startSeconds - seconds) < 0.1 || decoder != .dolbyReferencePlayer ||
                 (snapshot.rate > 0 && Double(snapshot.origin) / snapshot.rate <= seconds && Double(snapshot.frames) / snapshot.rate > seconds + 0.1)

@@ -56,8 +56,20 @@ import Foundation
         try require(info.audioFormat == "MPEG-H 3D" && rawInfo.audioFormat == "MPEG-H 3D", "MPEG-H input format not recognized")
         let player = PlaybackModel()
         player.volume = 0 // Exercise Core Audio without emitting the sine test into the user's room.
+        try require(player.mpegHLayout.cicp == 13 && player.meterNames(for360RA: true).count == 24,
+                    "Idle 360RA meters must default to CICP 13")
+        for dolbyLayout in RenderLayout.supported {
+            player.layout = dolbyLayout
+            try require(player.meterLayout(for360RA: false) == dolbyLayout &&
+                        player.meterNames(for360RA: false).count == dolbyLayout.channels,
+                        "Dolby meters lost their selected layout")
+            try require(player.meterLayout(for360RA: true).channels == 24 && player.mpegHLayout.cicp == 13,
+                        "Dolby layout changed 360RA meters")
+        }
         player.files = [mp4, mhas]
         player.mpegHLayout = layout
+        try require(player.meterNames(for360RA: false).count == 16,
+                    "360RA CICP selection replaced Dolby's 9.1.6 meters")
         defer { player.stop(); player.cancelDecodedSessions(); player.cancelObjectSessions() }
         let cancelledProbe = PlaybackModel()
         cancelledProbe.volume = 0
@@ -76,7 +88,15 @@ import Foundation
         try require(player.isMPEGH && player.inputFormat == "MPEG-H 3D" && player.levels.count == 6,
                     "MPEG-H did not use its own PCM/meter path: \(player.status)")
         try require(player.levels.contains { $0 > 0.001 }, "Speaker meters have no actual PCM signal")
+        try require(player.meterSourceMatches(for360RA: true) && !player.meterSourceMatches(for360RA: false),
+                    "MPEG-H signal leaked into the Dolby meter module")
         player.pause()
+        let raStatus = player.status
+        player.layout = RenderLayout.supported.first { $0.name == "2.0" }!
+        player.decoder = .cavernRenderer
+        try require(player.paused && !player.isDecoding && player.status == raStatus &&
+                    player.meterNames(for360RA: true).count == 6 && player.meterNames(for360RA: false) == ["L", "R"],
+                    "Editing Dolby meters restarted or replaced MPEG-H playback")
         let pausedAt = player.elapsed
         try await Task.sleep(for: .milliseconds(180))
         try require(abs(player.elapsed - pausedAt) < 0.02, "Paused sample clock advanced")
@@ -93,5 +113,8 @@ import Foundation
         try require(player.playing && player.isMPEGH, "Automatic next-track playback failed")
         player.clearPlaylist()
         try require(player.file == nil && !player.playing && !player.isMPEGH && player.outputHeldPeaks == [0, 0], "Clearing MPEG-H did not reset playback/meters")
+        try require(player.meterNames(for360RA: true).count == 2 && player.meterLayout(for360RA: false).name == "2.0",
+                    "Removing the source changed module layout selections")
+        print("PASS separate Dolby and 360RA meter layouts, defaults and signal routing")
     }
 }
