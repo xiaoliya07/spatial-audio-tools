@@ -11,6 +11,7 @@ struct ContentView: View {
     // Audio meter ticks must not rebuild every split-column hosting root.
     @State private var player = PlaybackModel()
     @StateObject private var navigation = WorkspaceNavigation()
+    @StateObject private var raDecoder = RADecoderModel()
     @State private var decodeSidebarDropTargeted = false
 
     var body: some View {
@@ -62,6 +63,8 @@ struct ContentView: View {
                     .accessibilityHidden(navigation.layoutGuidePresented || navigation.page != .dolbyPlayback)
                 if navigation.layoutGuidePresented {
                     SpeakerLayoutGuideView { navigation.layoutGuidePresented = false }
+                } else if navigation.page == .decode360RA {
+                    RADecodeView(model: raDecoder)
                 } else if let format = navigation.page.unsupportedFormat {
                     UnsupportedDecodeView(format: format)
                 } else if navigation.page != .dolbyPlayback {
@@ -94,6 +97,7 @@ struct ContentView: View {
             player.stop()
             player.cancelDecodedSessions()
             player.cancelObjectSessions()
+            raDecoder.cancelBatch()
         }
         .onAppear {
             configurePage(navigation.page)
@@ -148,7 +152,7 @@ struct ContentView: View {
                 }.buttonStyle(.plain)
                 if navigation.creditTaps >= 5 {
                     Text("特别鸣谢\n不归bgi、香菜、Codex、DeepSeek")
-                    Text("用到及参考的项目\nDolby Reference Player\nDolby Atmos Renderer\nCavern · OpenJOC\nLogic Pro")
+                    Text("用到及参考的项目\nDolby Reference Player\nDolby Atmos Renderer\nCavern · OpenJOC\nIttiam libmpegh\nLogic Pro")
                 }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -156,7 +160,7 @@ struct ContentView: View {
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             }
-            .frame(height: navigation.creditTaps >= 5 ? 158 : 38)
+            .frame(height: navigation.creditTaps >= 5 ? 174 : 38)
             .defaultScrollAnchor(.bottom)
         }
         .padding(.horizontal, 10)

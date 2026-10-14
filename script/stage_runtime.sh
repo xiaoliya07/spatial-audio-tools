@@ -33,3 +33,11 @@ SPEC_RESOURCES="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/SpecJOC"
 /bin/mkdir -p "$SPEC_RESOURCES"
 /bin/cp "$SPEC_BUILD/specjoc" "$SPEC_RESOURCES/specjoc"
 /bin/cp "$SRCROOT/EngineSources/Sources/SpecJOC/README.md" "$SPEC_RESOURCES/README.md"
+MPEGH_BUILD="$DERIVED_FILE_DIR/MPEGH"
+/bin/bash "$SRCROOT/script/build_mpegh.sh" "$MPEGH_BUILD"
+MPEGH_RESOURCES="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/MPEGH"
+/bin/mkdir -p "$MPEGH_RESOURCES"
+/bin/cp "$MPEGH_BUILD/ia_mpeghd_testbench" "$MPEGH_RESOURCES/ia_mpeghd_testbench"
+for notice in LICENSE LICENSE2 README.md; do
+    /bin/cp "$SRCROOT/EngineSources/Vendor/libmpegh/$notice" "$MPEGH_RESOURCES/$notice"
+done

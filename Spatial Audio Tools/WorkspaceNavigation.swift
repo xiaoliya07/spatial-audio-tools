@@ -31,7 +31,6 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
 
     var unsupportedFormat: String? {
         switch self {
-        case .decode360RA: "360RA"
         case .decodeAudioVivid: "Audio Vivid"
         default: nil
         }
