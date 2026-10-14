@@ -35,8 +35,8 @@ struct PlaybackSection<Content: View>: View {
                                 .frame(width: 28, height: 24)
                         }
                         .buttonStyle(.plain)
-                        .help("退出 3D 监视器全屏（Esc）")
-                        .accessibilityLabel("退出 3D 监视器全屏")
+                        .help("退出全窗口 3D 监视器（Esc）")
+                        .accessibilityLabel("退出全窗口 3D 监视器")
                         .keyboardShortcut(.escape, modifiers: [])
                     } else {
                         Button(action: toggleFullscreen) {
@@ -44,8 +44,8 @@ struct PlaybackSection<Content: View>: View {
                                 .frame(width: 28, height: 24)
                         }
                         .buttonStyle(.plain)
-                        .help("全屏 3D 监视器")
-                        .accessibilityLabel("全屏 3D 监视器")
+                        .help("全窗口 3D 监视器")
+                        .accessibilityLabel("全窗口 3D 监视器")
                     }
                 }
             }

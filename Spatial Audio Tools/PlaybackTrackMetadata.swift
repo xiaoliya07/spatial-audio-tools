@@ -52,7 +52,7 @@ enum PlaybackMetadataReader {
             artist: text(.commonKeyArtist, tag: "artist", fallback: "未知歌手"),
             album: text(.commonKeyAlbumName, tag: "album", fallback: ""),
             duration: seconds, artworkData: artwork,
-            audioFormat: result?.streams?.first?.displayName
+            audioFormat: hasMHASSync(url) ? "MPEG-H 3D" : result?.streams?.first?.displayName
         )
     }
 
@@ -60,8 +60,10 @@ enum PlaybackMetadataReader {
         struct Stream: Decodable, Sendable {
             let codec_name: String?
             let profile: String?
+            let codec_tag_string: String?
 
             var displayName: String? {
+                if ["mha1", "mhm1", "mha2", "mhm2"].contains(codec_tag_string ?? "") || codec_name?.contains("mpegh") == true { return "MPEG-H 3D" }
                 guard let codec = codec_name else { return nil }
                 if codec == "eac3" {
                     let description = profile?.lowercased() ?? ""
@@ -82,7 +84,7 @@ enum PlaybackMetadataReader {
         let task = Process(), output = Pipe()
         task.executableURL = Bundle.main.resourceURL?.appendingPathComponent("OpenJOC/ffprobe")
         task.arguments = ["-v", "error", "-select_streams", "a:0", "-show_entries",
-                          "format=duration:format_tags=title,artist,album:stream=codec_name,profile", "-of", "json", url.path]
+                          "format=duration:format_tags=title,artist,album:stream=codec_name,profile,codec_tag_string", "-of", "json", url.path]
         task.standardOutput = output
         task.standardError = FileHandle.nullDevice
         do {
@@ -92,5 +94,11 @@ enum PlaybackMetadataReader {
             guard task.terminationStatus == 0 else { return nil }
             return try JSONDecoder().decode(Probe.self, from: data)
         } catch { return nil }
+    }
+
+    static func hasMHASSync(_ url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        return handle.readData(ofLength: 3).starts(with: [0xC0, 0x01, 0xA5])
     }
 }

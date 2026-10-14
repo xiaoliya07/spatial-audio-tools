@@ -558,16 +558,16 @@ IA_ERRORCODE impeghd_error_handler(ia_error_info_struct *p_mod_err_info, WORD8 *
     WORD mod_name = (((UWORD)code & 0x0700) >> 8);
     WORD err_sub_code = (((UWORD)code & 0x00FF));
 
-    printf("\n");
+    fprintf(stderr, "\n");
     if (!is_fatal)
     {
-      printf("non ");
+      fprintf(stderr, "non ");
     }
-    printf("fatal error: ");
+    fprintf(stderr, "fatal error: ");
 
     if (p_mod_err_info->pb_module_name != NULL)
     {
-      printf("%s  ", p_mod_err_info->pb_module_name);
+      fprintf(stderr, "%s  ", p_mod_err_info->pb_module_name);
     }
 
     if (p_mod_err_info->pb_module_name != NULL &&
@@ -576,49 +576,49 @@ IA_ERRORCODE impeghd_error_handler(ia_error_info_struct *p_mod_err_info, WORD8 *
       switch (mod_name)
       {
       case 0:
-        printf("core coder ");
+        fprintf(stderr, "core coder ");
         break;
       case 1:
-        printf("DRC ");
+        fprintf(stderr, "DRC ");
         break;
       case 2:
-        printf("HOA ");
+        fprintf(stderr, "HOA ");
         break;
       case 3:
-        printf("Binaural Renderer ");
+        fprintf(stderr, "Binaural Renderer ");
         break;
       case 4:
-        printf("Format Converter ");
+        fprintf(stderr, "Format Converter ");
         break;
       case 5:
-        printf("OAM ");
+        fprintf(stderr, "OAM ");
         break;
       case 6:
-        printf("MAE Preprocessor ");
+        fprintf(stderr, "MAE Preprocessor ");
         break;
       default:
         break;
       }
-      printf("module :");
+      fprintf(stderr, "module :");
     }
 
     if (p_mod_err_info->ppb_class_names[err_class] != NULL)
     {
-      printf("%s: ", p_mod_err_info->ppb_class_names[err_class]);
+      fprintf(stderr, "%s: ", p_mod_err_info->ppb_class_names[err_class]);
     }
     if (pb_context != NULL)
     {
-      printf("%s: ", pb_context);
+      fprintf(stderr, "%s: ", pb_context);
     }
     if (err_sub_code >= IA_MAX_ERROR_SUB_CODE ||
         p_mod_err_info->ppppb_error_msg_pointers[is_fatal][err_class][mod_name][err_sub_code] ==
             NULL)
     {
-      printf("error unlisted\n");
+      fprintf(stderr, "error unlisted\n");
     }
     else
     {
-      printf(
+      fprintf(stderr, 
           "%s\n",
           p_mod_err_info->ppppb_error_msg_pointers[is_fatal][err_class][mod_name][err_sub_code]);
     }

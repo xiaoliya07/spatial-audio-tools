@@ -1,0 +1,97 @@
+import AppKit
+import AVFoundation
+import Foundation
+
+@main struct MPEGHPlaybackSmoke {
+    static func require(_ condition: Bool, _ message: String) throws {
+        if !condition { throw NSError(domain: "MPEGHPlayback", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
+    }
+    @MainActor static func wait(_ condition: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(30)
+        while !condition() {
+            try require(Date() < deadline, "MPEG-H playback timed out")
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+    static func main() {
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        Task { @MainActor in
+            do { try await run(); print("PASS MPEG-H streaming PCM, format recognition, pause, seek, CICP changes and automatic next track"); exit(0) }
+            catch { print("FAIL \(error.localizedDescription)"); exit(1) }
+        }
+        NSApplication.shared.run()
+    }
+    @MainActor static func run() async throws {
+        let suite = URL(fileURLWithPath: CommandLine.arguments[1])
+        let resources = Bundle.main.resourceURL!
+        let mp4 = suite.appendingPathComponent("inp/sine_1khz_cicp6.mp4")
+        let mhas = suite.appendingPathComponent("inp/sine_1khz_cicp6.mhas")
+        let layout = RASpeakerLayout.all.first { $0.cicp == 6 }!
+        let session = PlaybackDecodeSession(file: mhas, decoder: .dolbyReferencePlayer,
+            layout: layout.playbackLayout, duration: 0, resources: resources, mpegHLayout: layout)
+        defer { session.cancel() }
+        session.requestPlayback(until: 0.1)
+        try await wait { session.snapshot.frames > 0 || session.snapshot.error != nil }
+        try require(session.snapshot.error == nil && !session.isIntegerPCM, session.snapshot.error ?? "Expected F32 PCM")
+        try require(!session.snapshot.finished, "Playback waited for the complete file")
+        session.requestPlayback(until: .infinity)
+        try await wait { session.snapshot.finished }
+        try require(session.snapshot.error == nil, session.snapshot.error ?? "Stream failed")
+        let reference = try AVAudioFile(forReading: suite.appendingPathComponent("ref/sine_1khz_cicp6.wav"),
+                                        commonFormat: .pcmFormatFloat32, interleaved: false)
+        let buffer = AVAudioPCMBuffer(pcmFormat: reference.processingFormat, frameCapacity: 16384)!
+        try reference.read(into: buffer)
+        let bytes = try Data(contentsOf: session.pcmURL)
+        try require(bytes.count == Int(session.snapshot.frames) * 6 * 4, "Incomplete streaming PCM")
+        let samples = bytes.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+        for frame in 0..<Int(buffer.frameLength) {
+            for channel in 0..<6 {
+                try require(abs(samples[frame * 6 + channel] - buffer.floatChannelData![channel][frame]) <= 2 / 32768,
+                            "Streaming PCM differs from upstream reference")
+            }
+        }
+        print("PASS real native stream, header, F32 sample values and early prefix")
+        let info = await PlaybackMetadataReader.read(mp4)
+        let rawInfo = await PlaybackMetadataReader.read(mhas)
+        try require(info.audioFormat == "MPEG-H 3D" && rawInfo.audioFormat == "MPEG-H 3D", "MPEG-H input format not recognized")
+        let player = PlaybackModel()
+        player.volume = 0 // Exercise Core Audio without emitting the sine test into the user's room.
+        player.files = [mp4, mhas]
+        player.mpegHLayout = layout
+        defer { player.stop(); player.cancelDecodedSessions(); player.cancelObjectSessions() }
+        let cancelledProbe = PlaybackModel()
+        cancelledProbe.volume = 0
+        cancelledProbe.select(mp4)
+        try require(cancelledProbe.isClassifyingInput, "Expected async input classification")
+        cancelledProbe.stop()
+        try await Task.sleep(for: .milliseconds(200))
+        try require(!cancelledProbe.playing && !cancelledProbe.isClassifyingInput, "Stopped input probe restarted playback")
+        player.select(mp4, autoplay: false)
+        try require(player.isClassifyingInput, "Expected fresh input classification")
+        player.play(initiallyPaused: true)
+        try await wait { !player.isClassifyingInput && player.playing && !player.isDecoding }
+        try require(player.isMPEGH && player.paused, "Playback request during classification was lost")
+        player.select(mp4)
+        try await wait { !player.isClassifyingInput && !player.isDecoding && player.elapsed > 0.1 }
+        try require(player.isMPEGH && player.inputFormat == "MPEG-H 3D" && player.levels.count == 6,
+                    "MPEG-H did not use its own PCM/meter path: \(player.status)")
+        try require(player.levels.contains { $0 > 0.001 }, "Speaker meters have no actual PCM signal")
+        player.pause()
+        let pausedAt = player.elapsed
+        try await Task.sleep(for: .milliseconds(180))
+        try require(abs(player.elapsed - pausedAt) < 0.02, "Paused sample clock advanced")
+        player.seek(to: 6)
+        try await wait { !player.isDecoding && !player.seeking }
+        try require(player.paused && abs(player.elapsed - 6) < 0.05, "Paused seek did not land at sample position")
+        player.mpegHLayout = RASpeakerLayout.all.first { $0.cicp == 2 }!
+        try await wait { !player.isDecoding && player.levels.count == 2 }
+        try require(player.paused && player.isMPEGH, "CICP change lost pause/input state")
+        player.pause()
+        try await wait { player.elapsed > 6.1 }
+        player.seek(to: 9.8)
+        try await wait { player.file == mhas && !player.isDecoding && player.elapsed > 0.05 }
+        try require(player.playing && player.isMPEGH, "Automatic next-track playback failed")
+        player.clearPlaylist()
+        try require(player.file == nil && !player.playing && !player.isMPEGH && player.outputHeldPeaks == [0, 0], "Clearing MPEG-H did not reset playback/meters")
+    }
+}

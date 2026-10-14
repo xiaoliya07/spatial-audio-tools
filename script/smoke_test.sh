@@ -23,6 +23,8 @@ xcrun swiftc -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
   "$PROJECT_ROOT/Spatial Audio Tools/PlaybackDecodeSession.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/PlaybackPCM.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/PlaybackModel.swift" \
+  "$PROJECT_ROOT/Spatial Audio Tools/RADecoderModel.swift" \
+  "$PROJECT_ROOT/Spatial Audio Tools/RASpeakerLayout+Playback.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/PlaybackSliderValues.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/PlaybackEngineWarmup.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/ADMObjectTimeline.swift" \

@@ -30,9 +30,16 @@ final class PlaybackModel: ObservableObject {
     @Published var alarms: Set<Int> = []
     @Published var file: URL?
     @Published private(set) var isADMBWF = false
+    @Published private(set) var isMPEGH = false
+    @Published private(set) var isClassifyingInput = false
+    private var classificationID = UUID()
+    private var pendingClassifiedPlayback: (position: Double?, paused: Bool)?
+    @Published var mpegHLayout = RASpeakerLayout.standard22Point2 {
+        didSet { if isMPEGH && mpegHLayout != oldValue { reconfigureSpeakerPlayback(resetChannels: true) } }
+    }
     var inputFormat: String? {
         guard let file else { return nil }
-        return isADMBWF ? "ADM BWF" : metadata[file]?.audioFormat
+        return isADMBWF ? "ADM BWF" : (isMPEGH ? "MPEG-H 3D" : metadata[file]?.audioFormat)
     }
     @Published private(set) var admBedChannels: [ADMObjectPosition] = []
     @Published private(set) var admHasSolo = false
@@ -69,7 +76,7 @@ final class PlaybackModel: ObservableObject {
     }
     @Published var audioOutput: PlaybackAudioOutput = .speakerLayout {
         didSet {
-            pcm?.lock.withLock { pcm?.followsADM = isADMBWF || audioOutput == .admBWF }
+            pcm?.lock.withLock { pcm?.followsADM = !isMPEGH && (isADMBWF || audioOutput == .admBWF) }
         }
     }
     // Publish 3D frames only to the monitor, not the whole playlist and meters.
@@ -109,9 +116,10 @@ final class PlaybackModel: ObservableObject {
     private var importsInFlight = 0
     private var metadataRequests: [URL: UUID] = [:]
     private var playlistGeneration = UUID()
-    var names: [String] { layout.channelOrder.components(separatedBy: ", ") }
-    var meterNames: [String] { isADMBWF ? admBedChannels.map(\.name) : names }
+    var names: [String] { isMPEGH ? mpegHLayout.playbackNames : layout.channelOrder.components(separatedBy: ", ") }
+    var meterNames: [String] { isADMBWF ? admBedChannels.map(\.name) : (isMPEGH ? mpegHLayout.channelLabels : names) }
     var meterLayout: RenderLayout {
+        if isMPEGH { return mpegHLayout.playbackLayout }
         guard isADMBWF else { return layout }
         let lfe = admBedChannels.filter { $0.id == ADMObjectPosition.lfeID }.count
         let height = admBedChannels.filter { $0.id != ADMObjectPosition.lfeID && $0.z > 0.01 }.count
@@ -137,7 +145,7 @@ final class PlaybackModel: ObservableObject {
 
     func chooseFile() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.audio, .movie] + ["bwf", "bw64", "rf64"].compactMap {
+        panel.allowedContentTypes = [.audio, .movie] + ["bwf", "bw64", "rf64", "mhas", "mpegh", "mhm"].compactMap {
             UTType(filenameExtension: $0, conformingTo: .audio)
         }
         panel.allowsMultipleSelection = true
@@ -154,13 +162,16 @@ final class PlaybackModel: ObservableObject {
             defer { importsInFlight -= 1; isImporting = importsInFlight > 0 }
             let candidates = await Task.detached {
                 var found: [URL] = []
-                let extensions: Set<String> = ["m4a", "mp4", "mov", "eac3", "ec3", "ac3", "wav", "bwf", "bw64", "rf64", "flac", "aiff", "mp3"]
+                let extensions: Set<String> = ["m4a", "mp4", "mov", "eac3", "ec3", "ac3", "wav", "bwf", "bw64", "rf64", "flac", "aiff", "mp3", "mhas", "mpegh", "mhm"]
                 for url in urls {
                     if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
                         if let items = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) {
-                            while let item = items.nextObject() as? URL { if extensions.contains(item.pathExtension.lowercased()) { found.append(item) } }
+                            while let item = items.nextObject() as? URL {
+                                if extensions.contains(item.pathExtension.lowercased()) || PlaybackMetadataReader.hasMHASSync(item) { found.append(item) }
+                            }
                         }
-                    } else if FileManager.default.fileExists(atPath: url.path), extensions.contains(url.pathExtension.lowercased()) {
+                    } else if FileManager.default.fileExists(atPath: url.path),
+                              extensions.contains(url.pathExtension.lowercased()) || PlaybackMetadataReader.hasMHASSync(url) {
                         found.append(url)
                     }
                 }
@@ -201,6 +212,7 @@ final class PlaybackModel: ObservableObject {
     func select(_ url: URL, autoplay: Bool = true, initiallyPaused: Bool = false) {
         stop(); file = url; elapsed = 0; duration = 0; muted = []; solo = []; outputMuted = []; outputSolo = []
         isADMBWF = ADMBWFInput.containsADM(url)
+        isMPEGH = !isADMBWF && (metadata[url]?.audioFormat == "MPEG-H 3D" || PlaybackMetadataReader.hasMHASSync(url))
         admBedChannels = []
         admHasSolo = false
         levels = Array(repeating: 0, count: meterNames.count)
@@ -220,8 +232,26 @@ final class PlaybackModel: ObservableObject {
                 if file == url { duration = info.duration }
             }
         }
-        // Decoding starts immediately; duration/tags/artwork are independent.
-        if autoplay { play(initiallyPaused: initiallyPaused) }
+        // Resolve MPEG-H sample entries before launching any Atmos decoder.
+        // This quick content probe runs independently from artwork/tag loading.
+        classificationID = UUID()
+        let request = classificationID
+        let needsProbe = !isADMBWF && !isMPEGH && metadata[url] == nil && ["mp4", "m4a", "mov"].contains(url.pathExtension.lowercased())
+        isClassifyingInput = needsProbe
+        if needsProbe {
+            pendingClassifiedPlayback = autoplay ? (nil, initiallyPaused) : nil
+            Task {
+                let mpegH = await RADecoderModel.isMPEGHAudio(url)
+                guard classificationID == request, file == url else { return }
+                isMPEGH = mpegH
+                isClassifyingInput = false
+                levels = Array(repeating: 0, count: meterNames.count)
+                clearPeaks()
+                let pending = pendingClassifiedPlayback
+                pendingClassifiedPlayback = nil
+                if let pending { play(from: pending.position, initiallyPaused: pending.paused) }
+            }
+        } else if autoplay { play(initiallyPaused: initiallyPaused) }
     }
 
     func remove(_ url: URL) {
@@ -241,6 +271,8 @@ final class PlaybackModel: ObservableObject {
         if wasCurrent {
             file = nil
             isADMBWF = false
+            isMPEGH = false
+            classificationID = UUID(); isClassifyingInput = false
             admBedChannels = []
             admHasSolo = false
             levels = Array(repeating: 0, count: meterNames.count)
@@ -267,6 +299,8 @@ final class PlaybackModel: ObservableObject {
         metadataRequests = [:]
         file = nil
         isADMBWF = false
+        isMPEGH = false
+        classificationID = UUID(); isClassifyingInput = false
         admBedChannels = []
         admHasSolo = false
         levels = Array(repeating: 0, count: meterNames.count)
@@ -394,16 +428,18 @@ final class PlaybackModel: ObservableObject {
             // speaker PCM cache needs a new decode for the new layout/engine.
             play(from: position, initiallyPaused: wasPaused)
         } else {
-            levels = Array(repeating: 0, count: layout.channels)
+            levels = Array(repeating: 0, count: meterNames.count)
             clearPeaks(); clearAlarms()
         }
     }
 
     private func decodedSession(for url: URL, at seconds: Double = 0) -> PlaybackDecodeSession? {
+        let isRA = (url == file && isMPEGH) || metadata[url]?.audioFormat == "MPEG-H 3D" || PlaybackMetadataReader.hasMHASSync(url)
+        let target = isRA ? mpegHLayout.playbackLayout : layout
         if let cached = decodedSessions.first(where: {
-            guard $0.file == url, $0.decoder == decoder, $0.layout == layout, $0.snapshot.error == nil else { return false }
+            guard $0.file == url, $0.decoder == decoder, $0.layout == target, $0.snapshot.error == nil else { return false }
             let snapshot = $0.snapshot
-            return abs($0.startSeconds - seconds) < 0.1 || decoder != .dolbyReferencePlayer ||
+            return isRA || abs($0.startSeconds - seconds) < 0.1 || decoder != .dolbyReferencePlayer ||
                 (snapshot.rate > 0 && Double(snapshot.origin) / snapshot.rate <= seconds && Double(snapshot.frames) / snapshot.rate > seconds + 0.1)
         }) {
             return cached
@@ -415,9 +451,10 @@ final class PlaybackModel: ObservableObject {
             let index = decodedSessions.firstIndex { $0.file != file } ?? 0
             decodedSessions.remove(at: index).cancel()
         }
-        let session = PlaybackDecodeSession(file: url, decoder: decoder, layout: layout,
+        let session = PlaybackDecodeSession(file: url, decoder: decoder, layout: target,
                                             duration: metadata[url]?.duration ?? (file == url ? duration : 0), resources: resources,
-                                            startSeconds: decoder == .dolbyReferencePlayer ? seconds : 0)
+                                            startSeconds: !isRA && decoder == .dolbyReferencePlayer ? seconds : 0,
+                                            mpegHLayout: isRA ? mpegHLayout : nil)
         session.requestPlayback(until: seconds + 20)
         decodedSessions.append(session)
         return session
@@ -427,6 +464,10 @@ final class PlaybackModel: ObservableObject {
         guard !paused, duration > 0, duration - elapsed <= 12,
               let file, let index = files.firstIndex(of: file), index + 1 < files.count else { return }
         let next = files[index + 1]
+        if metadata[next]?.audioFormat == "MPEG-H 3D" || PlaybackMetadataReader.hasMHASSync(next) {
+            if !decodedSessions.contains(where: { $0.file == next && $0.mpegHLayout == mpegHLayout }) { _ = decodedSession(for: next) }
+            return
+        }
         if !objectSessions.contains(where: { $0.file == next && $0.renderer == objectRenderer }) {
             _ = objectSession(for: next)
         }
@@ -606,10 +647,13 @@ final class PlaybackModel: ObservableObject {
             if duration > 0 { elapsed = min(elapsed, duration) }
             refreshObjects(at: elapsed)
         }
-        status = paused ? "已暂停" : "播放中 · \(isADMBWF ? "ADM BWF" : decoder.title)"
+        status = paused ? "已暂停" : "播放中 · \(isMPEGH ? "MPEG-H 3D" : (isADMBWF ? "ADM BWF" : decoder.title))"
     }
 
     func stop(preservingObjects: Bool = false) {
+        classificationID = UUID()
+        isClassifyingInput = false
+        pendingClassifiedPlayback = nil
         objectMonitor.requiresDolbyCompatibility = false
         generation = UUID()
         pcm?.lock.lock(); pcm?.stopped = true; pcm?.lock.unlock()
@@ -643,9 +687,17 @@ final class PlaybackModel: ObservableObject {
 
     func play(from position: Double? = nil, initiallyPaused: Bool = false, preservingObjects: Bool = false) {
         guard let file else { return }
+        if isClassifyingInput {
+            pendingClassifiedPlayback = (position, initiallyPaused)
+            return
+        }
         let start = position ?? (duration > 0 && elapsed >= duration - 0.05 ? 0 : elapsed)
         stop(preservingObjects: preservingObjects); elapsed = start; clearPeaks(); clearAlarms()
         startupTimings = ["requested": Date.timeIntervalSinceReferenceDate]
+        if isMPEGH {
+            playMPEGH(file: file, start: start, initiallyPaused: initiallyPaused)
+            return
+        }
         let directADM = isADMBWF
         let session = directADM ? nil : decodedSession(for: file, at: start)
         guard (directADM || session != nil), let admSession = objectSession(for: file, at: start) else {
@@ -860,6 +912,106 @@ final class PlaybackModel: ObservableObject {
         }
     }
 
+    private func playMPEGH(file: URL, start: Double, initiallyPaused: Bool) {
+        guard let session = decodedSession(for: file, at: start) else { status = "内置 MPEG-H 引擎缺失。"; return }
+        session.requestPlayback(until: start + 20)
+        let state = PlaybackPCM(names: names)
+        state.setChannels(muted: muted, solo: solo)
+        state.volume = Float(volume)
+        state.paused = initiallyPaused
+        state.outputMuted = outputMuted; state.outputSolo = outputSolo
+        // MPEG-H already renders the chosen CICP layout; no Atmos gain or ADM gate.
+        state.followsADM = false
+        pcm = state; playing = true; paused = initiallyPaused; isDecoding = true; seeking = start > 0
+        objectPlaybackStart = start
+        let id = generation
+        status = "正在解码 MPEG-H 3D…"
+        let progressTimer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.generation == id, self.isDecoding else { return }
+                let snapshot = session.snapshot
+                if snapshot.rate > 0 && self.duration > 0 {
+                    self.decodeProgress = min(0.99, Double(snapshot.frames) / snapshot.rate / self.duration)
+                }
+            }
+        }
+        preparationTimer = progressTimer
+        RunLoop.main.add(progressTimer, forMode: .common)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var reader: FileHandle?
+            defer { try? reader?.close() }
+            var cursor: Int64?
+            var started = false
+            var lastProgress = Date.timeIntervalSinceReferenceDate
+            var previousFrames: Int64 = -1
+            while !state.lock.withLock({ state.stopped }) {
+                let snapshot = session.snapshot
+                if snapshot.frames != previousFrames { previousFrames = snapshot.frames; lastProgress = Date.timeIntervalSinceReferenceDate }
+                if let error = snapshot.error {
+                    Task { @MainActor in
+                        guard let self, self.generation == id else { return }
+                        self.stop(); self.status = error
+                    }
+                    return
+                }
+                if snapshot.rate <= 0 || (!snapshot.finished && snapshot.frames <= (cursor ?? Int64(start * max(1, snapshot.rate)))) {
+                    if Date.timeIntervalSinceReferenceDate - lastProgress > 60 {
+                        Task { @MainActor in
+                            guard let self, self.generation == id else { return }
+                            self.stop(); self.status = "MPEG-H 解码未继续推进，请重试。"; self.cancelDecodedSessions()
+                        }
+                        return
+                    }
+                    Thread.sleep(forTimeInterval: 0.005); continue
+                }
+                if cursor == nil { cursor = Int64(start * snapshot.rate) }
+                let position = cursor!
+                let available = min(Int64(4096), snapshot.frames - position)
+                if available <= 0 {
+                    if snapshot.finished {
+                        state.lock.withLock { state.ended = true }
+                        if !started {
+                            Task { @MainActor in
+                                guard let self, self.generation == id else { return }
+                                self.stop(); self.status = "此位置没有可播放的 MPEG-H PCM。"
+                            }
+                        }
+                        return
+                    }
+                    Thread.sleep(forTimeInterval: 0.005); continue
+                }
+                do {
+                    if reader == nil { reader = try FileHandle(forReadingFrom: session.pcmURL) }
+                    try reader?.seek(toOffset: UInt64(position * Int64(state.channels * 4)))
+                    let data = try reader?.read(upToCount: Int(available) * state.channels * 4) ?? Data()
+                    guard data.count == Int(available) * state.channels * 4 else { throw CocoaError(.fileReadCorruptFile) }
+                    let values = data.withUnsafeBytes { bytes in
+                        Array(bytes.bindMemory(to: Float.self))
+                    }
+                    while !state.push(values) {
+                        if state.lock.withLock({ state.stopped }) { return }
+                        Thread.sleep(forTimeInterval: 0.005)
+                    }
+                    cursor = position + available
+                    if !started {
+                        started = true
+                        Task { @MainActor in
+                            guard let self, self.generation == id else { return }
+                            self.startAudio(state, objects: nil, session: session, rate: snapshot.rate, id: id, start: start)
+                        }
+                    }
+                } catch {
+                    let message = error.localizedDescription
+                    Task { @MainActor in
+                        guard let self, self.generation == id else { return }
+                        self.stop(); self.status = "MPEG-H PCM 读取失败：" + message
+                    }
+                    return
+                }
+            }
+        }
+    }
+
     private func beginPreparationProgress(session: PlaybackDecodeSession?, adm: ADMVisualizationSession, id: UUID) {
         let update: @MainActor @Sendable () -> Void = { [weak self] in
             guard let self, self.generation == id, self.isDecoding, self.duration > 0 else { return }
@@ -886,7 +1038,7 @@ final class PlaybackModel: ObservableObject {
         RunLoop.main.add(progressTimer, forMode: .common)
     }
 
-    private func startAudio(_ state: PlaybackPCM, objects: PlaybackPCM, session: PlaybackDecodeSession?, rate: Double, id: UUID, start: Double) {
+    private func startAudio(_ state: PlaybackPCM, objects: PlaybackPCM?, session: PlaybackDecodeSession?, rate: Double, id: UUID, start: Double) {
         guard generation == id else { return }
         if let session { startupTimings.merge(session.startupTimings) { _, latest in latest } }
         if isADMBWF, let objectSession { duration = objectSession.snapshot(at: start).availableUntil }
@@ -894,12 +1046,12 @@ final class PlaybackModel: ObservableObject {
         let audio = AVAudioEngine()
         let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2)!
         objectPCM = objects
-        objects.lock.withLock {
-            objects.paused = paused; objects.volume = Float(volume)
-            objects.outputMuted = outputMuted; objects.outputSolo = outputSolo
+        objects?.lock.withLock {
+            objects?.paused = paused; objects?.volume = Float(volume)
+            objects?.outputMuted = outputMuted; objects?.outputSolo = outputSolo
         }
         sampleRate = rate
-        refreshObjects(at: start)
+        if !isMPEGH { refreshObjects(at: start) }
         let node = Self.makeSourceNode(state: state, objects: objects, format: format)
         audio.attach(node); audio.connect(node, to: audio.mainMixerNode, format: format)
         do { try audio.start() } catch { stop(); status = error.localizedDescription; return }
@@ -911,7 +1063,7 @@ final class PlaybackModel: ObservableObject {
         objectMonitor.isPreparingSeek = false
         decodeProgress = 1
         preparationTimer?.invalidate(); preparationTimer = nil
-        status = paused ? "已暂停" : "播放中 · \(isADMBWF ? "ADM BWF" : decoder.title)"
+        status = paused ? "已暂停" : "播放中 · \(isMPEGH ? "MPEG-H 3D" : (isADMBWF ? "ADM BWF" : decoder.title))"
         let meterTimer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.generation == id else { return }
@@ -923,6 +1075,7 @@ final class PlaybackModel: ObservableObject {
                 self.decodeProgress = decoded.finished && decoded.error == nil ? 1 :
                     (self.duration > 0 ? min(1, Double(decoded.frames) / rate / self.duration) : 0)
                 self.elapsed = start + Double(frames) / rate
+                if self.isMPEGH && decoded.finished && decoded.error == nil { self.duration = Double(decoded.frames) / rate }
                 if frames > 0, self.startupTimings["firstOutput"] == nil {
                     self.startupTimings["firstOutput"] = Date.timeIntervalSinceReferenceDate
                 }
@@ -942,6 +1095,7 @@ final class PlaybackModel: ObservableObject {
         }
         timer = meterTimer
         RunLoop.main.add(meterTimer, forMode: .common)
+        guard !isMPEGH else { return }
         // Never advance objects on wall-clock time. Pauses and PCM starvation
         // freeze this sample counter; seeking supplies a new sample origin.
         // Observable snapshots serve transport state and tests. The visible
@@ -959,8 +1113,12 @@ final class PlaybackModel: ObservableObject {
 
     // Core Audio invokes this block on its render thread. Construct it outside
     // MainActor so Swift 6 does not insert a main-executor assertion there.
-    private nonisolated static func makeSourceNode(state: PlaybackPCM, objects: PlaybackPCM, format: AVAudioFormat) -> AVAudioSourceNode {
+    private nonisolated static func makeSourceNode(state: PlaybackPCM, objects: PlaybackPCM?, format: AVAudioFormat) -> AVAudioSourceNode {
         AVAudioSourceNode(format: format) { _, _, count, list in
+            guard let objects else {
+                state.render(Int(count), UnsafeMutableAudioBufferListPointer(list))
+                return noErr
+            }
             let ready = min(Int(count), state.availableFrames, objects.availableFrames)
             let followsADM = state.lock.withLock { state.followsADM }
             let buffers = UnsafeMutableAudioBufferListPointer(list)

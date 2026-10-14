@@ -65,6 +65,9 @@ extern ia_error_info_struct impeghd_error_info;
 /*****************************************************************************/
 #define WAV_HEADER
 #define DISPLAY_MESSAGE
+/* Streaming protocol: LE int32 sample rate/channel count, then interleaved F32. */
+static WORD32 g_stream_pcm = 0;
+#define printf(...) fprintf(stderr, __VA_ARGS__)
 //#define PRINT_SPEAKER_INFO
 
 /*****************************************************************************/
@@ -228,6 +231,14 @@ static VOID impeghd_write32_bits_lh(FILE *fp, WORD32 i)
 IA_ERRORCODE write_wav_header(FILE *fp, WORD32 pcmbytes, WORD32 freq, WORD32 channels,
                               WORD32 bits)
 {
+  if (g_stream_pcm)
+  {
+    if (bits != 24) return IA_TESTBENCH_FATAL_WAV_HDR_WRITE_FAIL;
+    impeghd_write32_bits_lh(fp, freq);
+    impeghd_write32_bits_lh(fp, channels);
+    fflush(fp);
+    return ferror(fp) ? IA_TESTBENCH_FATAL_WAV_HDR_WRITE_FAIL : IA_MPEGH_DEC_NO_ERROR;
+  }
 #ifdef WAV_HEADER
 #ifndef ARM_PROFILE_BOARD
   WORD32 bytes = (bits + 7) / 8;
@@ -763,7 +774,28 @@ IA_ERRORCODE impeghd_main_process(WORD32 argc, pWORD8 argv[])
     if (pstr_out_cfg->num_out_bytes > 0)
     {
 #ifndef ARM_PROFILE_HW
-      fwrite(pb_out_buf, sizeof(WORD8), pstr_out_cfg->num_out_bytes, g_pf_out);
+      if (g_stream_pcm)
+      {
+        const WORD32 order22[24] = {6,7,2,3,4,5,0,1,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23};
+        WORD32 channels = pstr_out_cfg->i_num_chan;
+        FLOAT32 stream_frame[32];
+        for (WORD32 frame = 0; frame < pstr_out_cfg->num_out_bytes / (channels * 3); frame++)
+        {
+          for (WORD32 channel = 0; channel < channels; channel++)
+          {
+            WORD32 source = pstr_in_cfg->ui_cicp_layout_idx == 13 ? order22[channel] : channel;
+            UWORD8 *bytes = (UWORD8 *)pb_out_buf + (frame * channels + source) * 3;
+            WORD32 sample = (WORD32)((UWORD32)bytes[0] | (UWORD32)bytes[1] << 8 | (UWORD32)bytes[2] << 16);
+            if (sample & 0x800000) sample -= 0x1000000;
+            stream_frame[channel] = (FLOAT32)sample / 8388608.0f;
+          }
+          fwrite(stream_frame, sizeof(FLOAT32), channels, g_pf_out);
+        }
+      }
+      else
+      {
+        fwrite(pb_out_buf, sizeof(WORD8), pstr_out_cfg->num_out_bytes, g_pf_out);
+      }
       fflush(g_pf_out);
 #endif
     }
@@ -814,7 +846,7 @@ IA_ERRORCODE impeghd_main_process(WORD32 argc, pWORD8 argv[])
                          pstr_out_cfg->i_samp_freq, pstr_out_cfg->i_num_chan);
 
   fprintf(stderr, "Frames Processed : [%5d] \n", frame_counter);
-  if (!fseek(g_pf_out, 0, SEEK_SET))
+  if (!g_stream_pcm && !fseek(g_pf_out, 0, SEEK_SET))
   {
     err_code = write_wav_header(g_pf_out, i_total_bytes, pstr_out_cfg->i_samp_freq,
                                 pstr_out_cfg->i_num_chan, pstr_out_cfg->i_pcm_wd_sz);
@@ -958,6 +990,8 @@ VOID print_usage()
 */
 IA_ERRORCODE main(WORD32 argc, char *argv[])
 {
+  for (WORD32 arg = 1; arg < argc; arg++)
+    if (!strcmp(argv[arg], "-stream:1")) g_stream_pcm = 1;
   FILE *param_file_id = NULL;
 
   WORD8 curr_cmd[IA_MAX_CMD_LINE_LENGTH];
@@ -1327,9 +1361,9 @@ IA_ERRORCODE main(WORD32 argc, char *argv[])
       {
         pWORD8 pb_arg_val = (pWORD8)argv[i] + 7;
         size_t len = strlen((const char *)pb_arg_val);
-        memcpy(out_filename, pb_arg_val, len - 4);
+        if (len >= 4 && len - 4 < sizeof(out_filename)) memcpy(out_filename, pb_arg_val, len - 4);
         printf("%s ", argv[i]);
-        g_pf_out = fopen((const char *)pb_arg_val, "wb");
+        g_pf_out = g_stream_pcm ? stdout : fopen((const char *)pb_arg_val, "wb");
         if (g_pf_out == NULL)
         {
           err_code = IA_TESTBENCH_MFMAN_FATAL_FILE_OPEN_FAILED;

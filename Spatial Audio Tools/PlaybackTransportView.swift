@@ -17,6 +17,7 @@ struct PlaybackTransportView: View {
     static let height: CGFloat = 54
     @ObservedObject var player: PlaybackModel
     @Binding var playlistPresented: Bool
+    var showFullscreenMonitor: () -> Void = {}
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var volumePresented = false
     @State private var progressHovered = false
@@ -47,7 +48,11 @@ struct PlaybackTransportView: View {
             }
 
             HStack(spacing: 14) {
-                artwork
+                Button(action: showFullscreenMonitor) { artwork }
+                    .buttonStyle(.plain)
+                    .disabled(player.file == nil)
+                    .help("全窗口显示 3D 监视器")
+                    .accessibilityLabel("全窗口显示 3D 监视器")
                 trackProgress
                     // Keep the transport and seek track geometry independent
                     // of the format label appearing or changing on selection.

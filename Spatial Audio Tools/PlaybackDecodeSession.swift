@@ -17,6 +17,7 @@ final class PlaybackDecodeSession: @unchecked Sendable {
     let layout: RenderLayout
     let pcmURL: URL
     let isIntegerPCM: Bool
+    let mpegHLayout: RASpeakerLayout?
     private let work: URL
     private let resources: URL
     private let expectedDuration: Double
@@ -35,14 +36,15 @@ final class PlaybackDecodeSession: @unchecked Sendable {
 
     var startupTimings: [String: TimeInterval] { lock.withLock { timings } }
 
-    init(file: URL, decoder: RenderEngine, layout: RenderLayout, duration: Double, resources: URL, startSeconds: Double = 0) {
+    init(file: URL, decoder: RenderEngine, layout: RenderLayout, duration: Double, resources: URL, startSeconds: Double = 0, mpegHLayout: RASpeakerLayout? = nil) {
+        self.mpegHLayout = mpegHLayout
         self.startSeconds = startSeconds
         self.file = file
         self.decoder = decoder
         self.layout = layout
         self.resources = resources
         expectedDuration = duration
-        isIntegerPCM = decoder == .dolbyReferencePlayer
+        isIntegerPCM = mpegHLayout == nil && decoder == .dolbyReferencePlayer
         work = FileManager.default.temporaryDirectory.appendingPathComponent("Playback-\(UUID().uuidString)")
         pcmURL = work.appendingPathComponent("audio.pcm")
         DispatchQueue.global(qos: .userInitiated).async { self.decode() }
@@ -90,7 +92,10 @@ final class PlaybackDecodeSession: @unchecked Sendable {
             }
             writer = try FileHandle(forWritingTo: pcmURL)
             let originURL = work.appendingPathComponent("audio-origin.json")
-            if isIntegerPCM {
+            if let mpegHLayout {
+                task.executableURL = resources.appendingPathComponent("MPEGH/ia_mpeghd_testbench")
+                task.arguments = ["-ifile:\(file.path)", "-ofile:-", "-pcmsz:24", "-cicp:\(mpegHLayout.cicp)", "-stream:1"]
+            } else if isIntegerPCM {
                 let input = work.appendingPathComponent("input.\(file.pathExtension)")
                 // A symlink avoids copying a large source, including across volumes.
                 try FileManager.default.createSymbolicLink(at: input, withDestinationURL: file)
@@ -131,6 +136,12 @@ final class PlaybackDecodeSession: @unchecked Sendable {
                 let data = handle.availableData
                 self?.lock.withLock {
                     self?.diagnostics.append(data)
+                    // The upstream native testbench can report fatal errors
+                    // without a failing exit code, including raw MHAS inputs.
+                    if self?.mpegHLayout != nil, let self, self.failure == nil,
+                       let range = String(decoding: self.diagnostics, as: UTF8.self).range(of: "\nfatal error:") {
+                        self.failure = String(String(decoding: self.diagnostics, as: UTF8.self)[range.lowerBound...])
+                    }
                     if let count = self?.diagnostics.count, count > 8192 {
                         self?.diagnostics.removeFirst(count - 8192)
                     }

@@ -562,7 +562,7 @@ final class RADecoderModel: ObservableObject {
         return files
     }
 
-    nonisolated private static func isMPEGHAudio(_ url: URL) async -> Bool {
+    nonisolated static func isMPEGHAudio(_ url: URL) async -> Bool {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
         let header = handle.readData(ofLength: 32)
         try? handle.close()

@@ -6,6 +6,7 @@ struct PlaybackView: View {
     var exportCurrentFile: (URL) -> Void = { _ in }
     var showLayoutGuide: () -> Void = {}
     var active = true
+    var mode360RA = false
     @Binding var objectMonitorFullscreen: Bool
     @StateObject private var interaction = PlaybackInteraction()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -14,17 +15,22 @@ struct PlaybackView: View {
         GeometryReader { viewport in
             ScrollView {
               VStack(alignment: .leading, spacing: objectMonitorFullscreen ? 0 : 14) {
-                  PlaybackSection(title: "3D 对象监视器", expanded: Binding(
+                  PlaybackSection(title: mode360RA ? "3D 扬声器监视器" : "3D 对象监视器", expanded: Binding(
                       get: { objectMonitorExpanded || objectMonitorFullscreen },
                       set: { objectMonitorExpanded = $0 }
                   ), fullscreen: objectMonitorFullscreen,
                   toggleFullscreen: { objectMonitorFullscreen.toggle() }) {
-                      PlaybackObjectMonitorView(state: player.objectMonitor, renderer: $player.objectRenderer,
+                      if mode360RA {
+                          RAPlaybackMonitorView(player: player, fullscreen: objectMonitorFullscreen)
+                              .frame(height: objectMonitorFullscreen ? max(320, viewport.size.height - 28) : nil)
+                      } else {
+                        PlaybackObjectMonitorView(state: player.objectMonitor, renderer: $player.objectRenderer,
                                                 dolbyResearchCompatibility: $player.dolbyResearchCompatibility,
                                                 directADM: player.isADMBWF,
                                                 active: active && (objectMonitorExpanded || objectMonitorFullscreen),
                                                 fullscreen: objectMonitorFullscreen)
                           .frame(height: objectMonitorFullscreen ? max(320, viewport.size.height - 28) : nil)
+                      }
                   }
                   .font(.callout.weight(.medium))
                   monitor
@@ -52,7 +58,17 @@ struct PlaybackView: View {
     @State private var meterExpanded = true
     @State private var objectMonitorExpanded = true
 
-    private var configurationBar: some View {
+    @ViewBuilder private var configurationBar: some View {
+      if mode360RA {
+        HStack(spacing: 8) {
+            Text("渲染引擎").fixedSize()
+            Text("MPEG-H · libmpegh").foregroundStyle(.secondary).fixedSize()
+            Text("扬声器布局").fixedSize().padding(.leading, 8)
+            Picker("360RA 播放布局", selection: $player.mpegHLayout) {
+                ForEach(RASpeakerLayout.all) { Text($0.displayName).tag($0) }
+            }.labelsHidden().fixedSize()
+        }.font(.callout).controlSize(.small)
+      } else {
         HStack(spacing: 10) {
             HStack(spacing: 6) {
                 Text("渲染引擎").fixedSize()
@@ -99,6 +115,7 @@ struct PlaybackView: View {
         .font(.callout)
         .controlSize(.small)
         .fixedSize(horizontal: false, vertical: true)
+      }
     }
 
     private var layoutHelpButton: some View {

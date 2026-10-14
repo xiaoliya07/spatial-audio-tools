@@ -41,8 +41,8 @@ final class PlaybackPCM: @unchecked Sendable {
         samples = Array(repeating: 0, count: capacity)
         peaks = Array(repeating: 0, count: names.count)
         let gain = Float(1 / sqrt(Double(max(1, names.count / 2))))
-        baseLeft = names.map { $0 == "LFE" ? gain * 0.5 : ($0.hasPrefix("L") ? gain : ($0.hasPrefix("R") ? 0 : gain * 0.707)) }
-        baseRight = names.map { $0 == "LFE" ? gain * 0.5 : ($0.hasPrefix("R") ? gain : ($0.hasPrefix("L") ? 0 : gain * 0.707)) }
+        baseLeft = names.map { $0.hasPrefix("LFE") ? gain * 0.5 : ($0.hasPrefix("L") ? gain : ($0.hasPrefix("R") ? 0 : gain * 0.707)) }
+        baseRight = names.map { $0.hasPrefix("LFE") ? gain * 0.5 : ($0.hasPrefix("R") ? gain : ($0.hasPrefix("L") ? 0 : gain * 0.707)) }
         leftWeights = baseLeft
         rightWeights = baseRight
         currentLeft = baseLeft

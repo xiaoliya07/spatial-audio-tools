@@ -5,7 +5,7 @@ export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Develope
 mkdir -p "$PROJECT_ROOT/build/SpecJOC"
 SPEC_SOURCES=()
 for name in ConversionModel OutputLog PlaybackTrackMetadata PlaybackSliderValues PlaybackDecodeSession \
-    PlaybackEngineWarmup PlaybackPCM PlaybackModel ADMObjectTimeline ADMBWFInput ADMVisualizationSession ADMObjectAudio; do
+    PlaybackEngineWarmup PlaybackPCM PlaybackModel RADecoderModel RASpeakerLayout+Playback ADMObjectTimeline ADMBWFInput ADMVisualizationSession ADMObjectAudio; do
     SPEC_SOURCES+=("$PROJECT_ROOT/Spatial Audio Tools/$name.swift")
 done
 xcrun swiftc -O -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \

@@ -15,5 +15,6 @@ xcrun swiftc -O -parse-as-library -swift-version 6 \
     "$PROJECT_ROOT/Spatial Audio Tools/ConversionModel.swift" \
     "$PROJECT_ROOT/Spatial Audio Tools/OutputLog.swift" \
     "$PROJECT_ROOT/Spatial Audio Tools/PlaybackDecodeSession.swift" \
+    "$PROJECT_ROOT/Spatial Audio Tools/RADecoderModel.swift" \
     "$PROJECT_ROOT/Tests/PCMSpeakerSeekSmoke.swift" -o "$PROJECT_ROOT/build/JOCSeekPerformance/pcm-speaker-seek-tests"
 "$PROJECT_ROOT/build/JOCSeekPerformance/pcm-speaker-seek-tests" "$SOURCE" "$PROJECT_ROOT/build/Spatial Audio Tools.app/Contents/Resources"
