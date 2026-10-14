@@ -236,6 +236,24 @@ private struct MonitorFixture: View {
                          "Exiting fullscreen must restore viewport dimensions without a stale resize frame")
         }
         print("PASS three fullscreen cycles enlarge and restore the same native scene and geometry")
+        let orbitStart = SpeakerMonitorViewpoint.Orbit(yaw: canvas.yaw, pitch: canvas.pitch, zoom: canvas.zoom)
+        let orbitTarget = SpeakerMonitorViewpoint.Orbit(yaw: 0, pitch: 0, zoom: 1)
+        canvas.onAnimationFrame = { time, _ in
+            SpeakerMonitorViewpoint.interpolate(from: orbitStart, to: orbitTarget, progress: time)
+        }
+        canvas.objectFrameProvider = nil
+        canvas.displayFrame(at: 0.5)
+        let intermediateOrbit = SpeakerMonitorViewpoint.interpolate(from: orbitStart, to: orbitTarget, progress: 0.5)
+        precondition(abs(canvas.yaw - intermediateOrbit.yaw) < 0.001,
+                     "Display callbacks must update the native camera without a SwiftUI rendering pass")
+        canvas.synchronizeOrbit(yaw: orbitStart.yaw, pitch: orbitStart.pitch, zoom: 1, animating: true)
+        precondition(abs(canvas.yaw - intermediateOrbit.yaw) < 0.001,
+                     "Sampled SwiftUI angle text must never rewind an active native camera")
+        canvas.displayFrame(at: 1)
+        precondition(abs(canvas.yaw) < 0.001 && abs(canvas.pitch) < 0.001)
+        canvas.onAnimationFrame = nil
+        canvas.stopDisplayLink()
+        print("PASS native orbit frames, stale SwiftUI feedback protection and exact orbit endpoint")
         for style in [ObjectMonitorStyle.logicPro, .dolbyAtmosRenderer] {
             canvas.updateMonitorStyle(style)
             let preset = SpeakerMonitorViewpoint.anglePreset(for: style)

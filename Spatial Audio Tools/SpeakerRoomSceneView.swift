@@ -40,7 +40,8 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
     var showsObjectColors = false
     var objectSeekRevision = 0
     var objectsPreparingSeek = false
-    var onAnimationFrame: ((TimeInterval) -> Void)?
+    var onAnimationFrame: ((TimeInterval, SpeakerMonitorViewpoint.Orbit) -> SpeakerMonitorViewpoint.Orbit?)?
+    var onOrbitChanged: ((SpeakerMonitorViewpoint.Orbit, Bool) -> Void)?
     var onRotate: (Double, Double) -> Void
     var onZoom: ((Double) -> Void)?
     var onInteractionBegan: () -> Void
@@ -63,11 +64,10 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
         view.updateObjectSeek(revision: objectSeekRevision, preparing: objectsPreparingSeek)
         view.showsObjectNumbers = showsObjectNumbers
         view.showsObjectColors = showsObjectColors
-        view.yaw = yaw
-        view.pitch = pitch
-        view.zoom = zoom
+        view.synchronizeOrbit(yaw: yaw, pitch: pitch, zoom: zoom, animating: onAnimationFrame != nil)
         view.highlightedSpeaker = highlightedSpeaker
         view.onRotate = onRotate
+        view.onOrbitChanged = onOrbitChanged
         view.onZoom = onZoom
         view.onInteractionBegan = onInteractionBegan
         view.objectFrameProvider = objectFrameProvider
@@ -220,6 +220,7 @@ final class SpeakerRoomSceneHost: NSView {
         canvas.objectFrameProvider = nil
         canvas.onAnimationFrame = nil
         canvas.onRotate = nil
+        canvas.onOrbitChanged = nil
         canvas.onZoom = nil
         canvas.onInteractionBegan = nil
         canvas.isHidden = true
@@ -330,6 +331,8 @@ final class SpeakerRoomSceneCanvas: SCNView {
         seekStartedAt = nil
         objectMotion.removeAll()
         objectMotionTimestamp = nil
+        lastLayerObjects.removeAll()
+        objectLayerStacks.removeAll()
         scene?.rootNode.childNode(withName: "roomFloorGrid", recursively: false)?.isHidden = style.usesRendererRoom
         if let head = scene?.rootNode.childNode(withName: "FBHead", recursively: false) {
             head.isHidden = style == .dolbyAtmosRenderer
@@ -418,7 +421,8 @@ final class SpeakerRoomSceneCanvas: SCNView {
             updateDisplayLink()
         }
     }
-    var onAnimationFrame: ((TimeInterval) -> Void)?
+    var onAnimationFrame: ((TimeInterval, SpeakerMonitorViewpoint.Orbit) -> SpeakerMonitorViewpoint.Orbit?)?
+    var onOrbitChanged: ((SpeakerMonitorViewpoint.Orbit, Bool) -> Void)?
     private var frameLink: CADisplayLink?
     private lazy var frameTarget = MonitorDisplayLinkTarget(canvas: self)
     private var dragPosition: NSPoint?
@@ -478,7 +482,15 @@ final class SpeakerRoomSceneCanvas: SCNView {
         }
     }
     private var lastCameraInput: CameraInput?
+    private var lastProjectionInput: ProjectionInput?
+    private struct ProjectionInput: Equatable {
+        let size: CGSize
+        let zoom: Double
+        let style: ObjectMonitorStyle
+    }
     private var resizeCameraUpdateScheduled = false
+    private var batchesObjectPresentation = false
+    private var objectPresentationPending = false
 
     private struct CameraInput: Equatable {
         let size: CGSize
@@ -527,7 +539,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
     }
 
     func updateDisplayLink() {
-        let needed = (objectsAnimating && objectFrameProvider != nil) || onAnimationFrame != nil ||
+        let needed = dragPosition != nil || (objectsAnimating && objectFrameProvider != nil) || onAnimationFrame != nil ||
             (!objectsPreparingSeek && (!seekOrigins.isEmpty || !objectMotion.isEmpty))
         guard window != nil, needed else { stopDisplayLink(); return }
         guard frameLink == nil else { return }
@@ -545,27 +557,57 @@ final class SpeakerRoomSceneCanvas: SCNView {
     }
 
     func displayFrame(at timestamp: TimeInterval) {
-        onAnimationFrame?(timestamp)
+        SCNTransaction.begin()
+        SCNTransaction.disableActions = true
+        batchesObjectPresentation = true
+        if let orbit = onAnimationFrame?(timestamp, .init(yaw: yaw, pitch: pitch, zoom: zoom)) {
+            yaw = orbit.yaw; pitch = orbit.pitch; zoom = orbit.zoom
+            updateCamera()
+        }
+        if dragPosition != nil { updateCamera() }
         if let objectFrameProvider { updateObjects(objectFrameProvider(), at: timestamp) }
         else if !seekOrigins.isEmpty || !objectMotion.isEmpty { updateObjects(displayedObjects, at: timestamp) }
+        batchesObjectPresentation = false
+        if objectPresentationPending {
+            objectPresentationPending = false
+            updateObjectLayers()
+            updateObjectNumbers()
+        }
+        SCNTransaction.commit()
         updateDisplayLink()
     }
 
     override func mouseDown(with event: NSEvent) {
+        dragPosition = convert(event.locationInWindow, from: nil)
+        onOrbitChanged?(SpeakerMonitorViewpoint.Orbit(yaw: yaw, pitch: pitch, zoom: zoom), true)
         onInteractionBegan?()
         window?.makeFirstResponder(self)
-        dragPosition = convert(event.locationInWindow, from: nil)
+        updateDisplayLink()
     }
 
     override func mouseDragged(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         if let previous = dragPosition {
-            onRotate?(Double(point.x - previous.x), Double(previous.y - point.y))
+            yaw -= Double(point.x - previous.x) * 0.008
+            pitch += Double(previous.y - point.y) * 0.006
+            onOrbitChanged?(SpeakerMonitorViewpoint.Orbit(yaw: yaw, pitch: pitch, zoom: zoom), false)
         }
         dragPosition = point
     }
 
-    override func mouseUp(with event: NSEvent) { dragPosition = nil }
+    override func mouseUp(with event: NSEvent) {
+        dragPosition = nil
+        updateCamera()
+        onOrbitChanged?(SpeakerMonitorViewpoint.Orbit(yaw: yaw, pitch: pitch, zoom: zoom), true)
+        updateDisplayLink()
+    }
+
+    func synchronizeOrbit(yaw: Double, pitch: Double, zoom: Double, animating: Bool) {
+        // SwiftUI angle labels intentionally lag the native camera by up to
+        // 100 ms. Never feed that sampled value back into an active drag/tween.
+        guard dragPosition == nil, !animating else { return }
+        self.yaw = yaw; self.pitch = pitch; self.zoom = zoom
+    }
 
     override func magnify(with event: NSEvent) {
         guard let onZoom else { return }
@@ -632,6 +674,31 @@ final class SpeakerRoomSceneCanvas: SCNView {
         let input = CameraInput(size: bounds.size, yaw: yaw, pitch: pitch, zoom: zoom)
         guard input != lastCameraInput else { return }
         lastCameraInput = input
+        SCNTransaction.begin()
+        SCNTransaction.disableActions = true
+        let projectionInput = ProjectionInput(size: bounds.size, zoom: zoom, style: monitorStyle)
+        if lastProjectionInput != projectionInput {
+            configureProjection()
+            lastProjectionInput = projectionInput
+        }
+        let targetHeight = monitorStyle.usesRendererRoom ? roomHeight / 2 : Self.logicCameraTargetHeight
+        let distance = monitorStyle.usesRendererRoom ? Self.rendererRoomCameraDistance : Self.logicCameraDistance
+        let target = SCNVector3(0, targetHeight, 0)
+        let cameraYaw = SpeakerMonitorViewpoint.cameraYaw(for: yaw)
+        cameraNode.position = SCNVector3(distance * sin(cameraYaw) * cos(pitch),
+                                       targetHeight + distance * sin(pitch),
+                                       distance * cos(cameraYaw) * cos(pitch))
+        cameraNode.look(at: target, up: SCNVector3(0, 1, 0), localFront: SCNVector3(0, 0, -1))
+        updateRoomEdgeVisibility()
+        updateObjectPresentation()
+        SCNTransaction.commit()
+        // SceneKit presents the completed transaction on its next render pass.
+        if !inLiveResize { needsDisplay = true }
+    }
+
+    /// The calibrated projection depends on the viewport, style and zoom,
+    /// never on orbit angles. Avoid rebuilding the reference camera per frame.
+    private func configureProjection() {
         let aspect = Double(bounds.width / bounds.height)
         let targetHeight = monitorStyle.usesRendererRoom ? roomHeight / 2 : Self.logicCameraTargetHeight
         let verticalScale = monitorStyle.usesRendererRoom ? 1 : Self.logicProjectionVerticalScale
@@ -643,9 +710,6 @@ final class SpeakerRoomSceneCanvas: SCNView {
         let fitHalfAngle = asin(min(0.95, radius * 1.01 / (distance * zoom)))
         let fieldOfView = 2 * atan(tan(fitHalfAngle) / min(1, aspect)) * 180 / .pi
         let target = SCNVector3(0, targetHeight, 0)
-        let cameraYaw = SpeakerMonitorViewpoint.cameraYaw(for: yaw)
-        SCNTransaction.begin()
-        SCNTransaction.disableActions = true
         // Generate a fresh native perspective matrix so a style switch cannot
         // reuse the previous style's custom lens. Correction applies only to Logic.
         projectionCamera.fieldOfView = fieldOfView
@@ -654,10 +718,6 @@ final class SpeakerRoomSceneCanvas: SCNView {
         var projection = simd_float4x4(projectionCamera.projectionTransform(withViewportSize: bounds.size))
         projection.columns.1.y *= Float(verticalScale)
         cameraNode.camera?.fieldOfView = 2 * atan(tan(fieldOfView * .pi / 360) / verticalScale) * 180 / .pi
-        cameraNode.position = SCNVector3(distance * sin(cameraYaw) * cos(pitch),
-                                       targetHeight + distance * sin(pitch),
-                                       distance * cos(cameraYaw) * cos(pitch))
-        cameraNode.look(at: target, up: SCNVector3(0, 1, 0), localFront: SCNVector3(0, 0, -1))
         // Calibrate the lens shift at the reference angle, then keep the orbit
         // pivot fixed on screen. Re-centering every frame makes rotation translate.
         // An off-axis lens shift translates the image without changing the
@@ -692,12 +752,6 @@ final class SpeakerRoomSceneCanvas: SCNView {
             projection.columns.2.y += Float(2 * 4 / bounds.height)
         }
         cameraNode.camera?.projectionTransform = SCNMatrix4(projection)
-        updateRoomEdgeVisibility()
-        updateObjectLayers()
-        updateObjectNumbers()
-        SCNTransaction.commit()
-        // SceneKit presents the completed transaction on its next render pass.
-        if !inLiveResize { needsDisplay = true }
     }
 
     private func buildRoom(in scene: SCNScene) {
@@ -1089,8 +1143,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
             }
         }
         updateObjectColors()
-        updateObjectLayers()
-        updateObjectNumbers()
+        updateObjectPresentation()
         SCNTransaction.commit()
         if progress >= 1 { seekOrigins.removeAll(); seekStartedAt = nil }
         if !showsSpeakers { setAccessibilityValue("\(objects.count) 个 ADM 对象，跟随 PCM 播放进度") }
@@ -1132,6 +1185,26 @@ final class SpeakerRoomSceneCanvas: SCNView {
 
     /// Nearby objects form a local stack with louder spheres on top. Elsewhere
     /// draw back to front, preserving perspective without moving ADM positions.
+    private func updateObjectPresentation() {
+        if batchesObjectPresentation { objectPresentationPending = true; return }
+        updateObjectLayers()
+        updateObjectNumbers()
+    }
+
+    private struct LayerObjectKey: Equatable {
+        let id: String
+        let ordinal: Int
+        let level: Float
+        let center: SIMD3<Float>
+    }
+    private struct ObjectLayerStack {
+        let markers: [SCNNode]
+        let center: SIMD3<Float>
+        let id: String
+    }
+    private var lastLayerObjects: [LayerObjectKey] = []
+    private var objectLayerStacks: [ObjectLayerStack] = []
+
     private func updateObjectLayers() {
         let forward = -cameraNode.simdWorldTransform.columns.2
         let cameraForward = SIMD3<Float>(forward.x, forward.y, forward.z)
@@ -1143,47 +1216,46 @@ final class SpeakerRoomSceneCanvas: SCNView {
             return (object.id, object.ordinal, audibleLevel.isFinite ? max(0, audibleLevel) : 0,
                     marker.simdWorldPosition, marker)
         }
-        guard !objects.isEmpty else { return }
-        var parents = Array(objects.indices)
-        func root(_ index: Int) -> Int {
-            var result = index
-            while parents[result] != result { result = parents[result] }
-            return result
-        }
-        let proximity = Float(Self.objectRadius(for: monitorStyle) * 2)
-        for i in objects.indices {
-            for j in objects.indices where j > i {
-                if simd_length(objects[i].center - objects[j].center) <= proximity {
-                    parents[root(j)] = root(i)
+        let keys = objects.map { LayerObjectKey(id: $0.id, ordinal: $0.ordinal, level: $0.level, center: $0.center) }
+        if keys != lastLayerObjects {
+            lastLayerObjects = keys
+            var parents = Array(objects.indices)
+            func root(_ index: Int) -> Int {
+                var result = index
+                while parents[result] != result { result = parents[result] }
+                return result
+            }
+            let proximitySquared = Float(pow(Self.objectRadius(for: monitorStyle) * 2, 2))
+            for i in objects.indices {
+                for j in (i + 1)..<objects.count {
+                    if simd_length_squared(objects[i].center - objects[j].center) <= proximitySquared {
+                        parents[root(j)] = root(i)
+                    }
                 }
             }
-        }
-        var groups: [Int: [Int]] = [:]
-        for index in objects.indices { groups[root(index), default: []].append(index) }
-        struct Stack { let indices: [Int]; let depth: Float; let id: String }
-        var stacks: [Stack] = []
-        for indices in groups.values {
-            let depthTotal = indices.reduce(Float(0)) { partial, index in
-                partial + simd_dot(objects[index].center, cameraForward)
+            var groups: [Int: [Int]] = [:]
+            for index in objects.indices { groups[root(index), default: []].append(index) }
+            objectLayerStacks = groups.values.map { indices in
+                let center = indices.reduce(SIMD3<Float>.zero) { $0 + objects[$1].center } / Float(indices.count)
+                let ordered = indices.sorted { first, second in
+                    let a = objects[first], b = objects[second]
+                    if a.level != b.level { return a.level < b.level }
+                    if a.ordinal != b.ordinal { return a.ordinal < b.ordinal }
+                    return a.id < b.id
+                }
+                return ObjectLayerStack(markers: ordered.map { objects[$0].marker }, center: center,
+                                        id: indices.map { objects[$0].id }.min() ?? "")
             }
-            let depth = depthTotal / Float(indices.count)
-            let ordered = indices.sorted { first, second in
-                let a = objects[first], b = objects[second]
-                if a.level != b.level { return a.level < b.level }
-                if a.ordinal != b.ordinal { return a.ordinal < b.ordinal }
-                return a.id < b.id
-            }
-            let stableID = indices.map { objects[$0].id }.min() ?? ""
-            stacks.append(Stack(indices: ordered, depth: depth, id: stableID))
         }
-        stacks.sort { first, second in
-            if first.depth != second.depth { return first.depth > second.depth }
-            return first.id < second.id
+        // Orbit motion changes depth ordering only. Nearby groups and loudness
+        // order are retained until actual object coordinates or levels change.
+        let stacks = objectLayerStacks.sorted { first, second in
+            let a = simd_dot(first.center, cameraForward), b = simd_dot(second.center, cameraForward)
+            return a == b ? first.id < second.id : a > b
         }
         var order = 100
         for stack in stacks {
-            for index in stack.indices {
-                let marker = objects[index].marker
+            for marker in stack.markers {
                 if marker.renderingOrder != order { marker.renderingOrder = order }
                 order += 2
             }

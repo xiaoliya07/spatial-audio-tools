@@ -6,10 +6,11 @@ struct SpeakerObjectMonitorView: View {
         case angle, rear, left, right, overhead, custom
     }
     private struct ViewTransition {
-        let start: SpeakerMonitorViewpoint.Orbit
+        var start: SpeakerMonitorViewpoint.Orbit
         let target: SpeakerMonitorViewpoint.Orbit
         let started: TimeInterval
         let duration: TimeInterval
+        var nativeStartCaptured = false
     }
 
     let speakers: SpeakerMonitorLayout
@@ -32,6 +33,7 @@ struct SpeakerObjectMonitorView: View {
     @State private var zoom = 1.0
     @State private var viewTransition: ViewTransition?
     @State private var initializedView = false
+    @State private var lastOrbitInformationUpdate = 0.0
     @State private var customOrbit = SpeakerMonitorViewpoint.Orbit(yaw: SpeakerMonitorViewpoint.angleYaw,
                                                                     pitch: SpeakerMonitorViewpoint.anglePitch,
                                                                     zoom: 1)
@@ -97,6 +99,7 @@ struct SpeakerObjectMonitorView: View {
                                  showsObjectColors: showsObjectColors,
                                  objectSeekRevision: objectSeekRevision, objectsPreparingSeek: objectsPreparingSeek,
                                  onAnimationFrame: animationFrame,
+                                 onOrbitChanged: nativeOrbitChanged,
                                  onRotate: { dx, dy in rotate(dx: dx, dy: dy) },
                                  onZoom: zoomEnabled ? { factor in setZoom(zoom * factor) } : nil,
                                  onInteractionBegan: stopViewTransition)
@@ -110,9 +113,9 @@ struct SpeakerObjectMonitorView: View {
 
     }
 
-    private var animationFrame: ((TimeInterval) -> Void)? {
+    private var animationFrame: ((TimeInterval, SpeakerMonitorViewpoint.Orbit) -> SpeakerMonitorViewpoint.Orbit?)? {
         guard viewTransition != nil else { return nil }
-        return { timestamp in advanceViewTransition(at: timestamp) }
+        return { timestamp, current in advanceViewTransition(at: timestamp, current: current) }
     }
 
     private var verticalPositionButtons: some View {
@@ -209,6 +212,14 @@ struct SpeakerObjectMonitorView: View {
         zoom = zoomEnabled ? orbit.zoom : 1
     }
 
+    private func nativeOrbitChanged(_ orbit: SpeakerMonitorViewpoint.Orbit, finished: Bool) {
+        let now = CACurrentMediaTime()
+        guard finished || now - lastOrbitInformationUpdate >= 0.1 else { return }
+        lastOrbitInformationUpdate = now
+        apply(orbit)
+        customOrbit = orbit
+    }
+
     private var activePreset: ViewPreset? {
         guard viewTransition == nil else { return nil }
         let angle = SpeakerMonitorViewpoint.anglePreset(for: monitorStyle)
@@ -258,11 +269,22 @@ struct SpeakerObjectMonitorView: View {
                                         started: CACurrentMediaTime(), duration: duration)
     }
 
-    private func advanceViewTransition(at timestamp: TimeInterval) {
-        guard let transition = viewTransition else { return }
+    private func advanceViewTransition(at timestamp: TimeInterval, current: SpeakerMonitorViewpoint.Orbit) -> SpeakerMonitorViewpoint.Orbit? {
+        guard var transition = viewTransition else { return nil }
+        if !transition.nativeStartCaptured {
+            transition.start = current
+            transition.nativeStartCaptured = true
+            viewTransition = transition
+        }
         let progress = min(1, max(0, (timestamp - transition.started) / transition.duration))
-        apply(SpeakerMonitorViewpoint.interpolate(from: transition.start, to: transition.target, progress: progress))
+        let orbit = SpeakerMonitorViewpoint.interpolate(from: transition.start, to: transition.target, progress: progress)
+        // Render every native display frame; publish angle text at 10 Hz only.
+        if progress >= 1 || timestamp - lastOrbitInformationUpdate >= 0.1 {
+            lastOrbitInformationUpdate = timestamp
+            apply(orbit)
+        }
         if progress >= 1 { viewTransition = nil }
+        return orbit
     }
 
 }

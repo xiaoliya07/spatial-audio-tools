@@ -73,15 +73,18 @@ struct ContentView: View {
             .animation(nil, value: navigation.page)
             .animation(nil, value: navigation.layoutGuidePresented)
             GeometryReader { geometry in
-                PlaybackTransportView(player: player, playlistPresented: $navigation.playlistPresented)
+                PlaybackTransportView(player: player, playlistPresented: Binding(
+                    get: { navigation.playlistPresented && !navigation.objectMonitorFullscreen },
+                    set: { presented in
+                        if presented { navigation.objectMonitorFullscreen = false }
+                        navigation.playlistPresented = presented
+                    }
+                ))
                     .frame(width: min(geometry.size.width, max(420, geometry.size.width * 0.88)))
                     .frame(width: geometry.size.width, height: PlaybackTransportView.height)
             }
-            .frame(height: navigation.objectMonitorFullscreen ? 0 : PlaybackTransportView.height)
-            .opacity(navigation.objectMonitorFullscreen ? 0 : 1)
-            .clipped()
-            .allowsHitTesting(!navigation.objectMonitorFullscreen)
-            .accessibilityHidden(navigation.objectMonitorFullscreen)
+            .frame(height: PlaybackTransportView.height)
+            .padding(.top, navigation.objectMonitorFullscreen ? 12 : 0)
         }
         .padding(.top, navigation.objectMonitorFullscreen ? 0 : -12)
         .padding(.bottom, navigation.objectMonitorFullscreen ? 12 : 20)
