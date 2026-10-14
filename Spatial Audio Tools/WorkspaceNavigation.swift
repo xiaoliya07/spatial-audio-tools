@@ -11,11 +11,11 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .dolbyPlayback: "播放 Dolby Atmos"
+        case .dolbyPlayback: "Dolby Atmos 播放器"
         case .decode360RA: "360RA 解码"
         case .decodeAudioVivid: "Audio Vivid 解码"
-        case .atmosRendering: "渲染 Dolby Atmos"
-        case .admRendering: "渲染 ADM"
+        case .atmosRendering: "Dolby Atmos 解码"
+        case .admRendering: "ADM BWF 渲染"
         }
     }
 
