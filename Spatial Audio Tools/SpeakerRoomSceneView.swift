@@ -637,6 +637,11 @@ final class SpeakerRoomSceneCanvas: SCNView {
         let center = (minimum + maximum) / 2
         projection.columns.2.x += center.x
         projection.columns.2.y += center.y
+        if monitorStyle.usesRendererRoom {
+            // Translate the complete projection and its orbit pivot together.
+            // Use points so both Dolby styles move by the same amount on resize.
+            projection.columns.2.y -= Float(2 * 12 / bounds.height)
+        }
         cameraNode.camera?.projectionTransform = SCNMatrix4(projection)
         updateRoomEdgeVisibility()
         updateObjectLayers()
