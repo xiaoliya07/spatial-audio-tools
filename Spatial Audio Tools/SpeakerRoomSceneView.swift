@@ -1094,6 +1094,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
             material.lightingModel = .constant
             material.specular.contents = NSColor.black
             material.shaderModifiers = [.surface: Self.logicObjectSurface]
+            material.setValue(0.0, forKey: "logicCoreLift")
         } else {
             material.lightingModel = .blinn
             material.specular.contents = NSColor(calibratedWhite: 0.9, alpha: 1)
@@ -1103,13 +1104,15 @@ final class SpeakerRoomSceneCanvas: SCNView {
     }
 
     private static let logicObjectSurface = """
+    #pragma arguments
+    float logicCoreLift;
     #pragma body
     float3 normal = normalize(_surface.normal);
     float facing = clamp(abs(dot(normal, normalize(_surface.view))), 0.0, 1.0);
     float rim = pow(1.0 - facing, 1.3);
     float softLight = max(0.0, dot(normal, normalize(float3(-0.55, 0.65, 0.52))));
     float silhouette = 1.0 - smoothstep(0.0, 0.14, facing);
-    _surface.diffuse.rgb *= 0.29 + 0.12 * softLight + 0.58 * rim + 0.14 * silhouette;
+    _surface.diffuse.rgb *= 0.29 + 0.12 * softLight + 0.58 * rim + 0.14 * silhouette + logicCoreLift * (1.0 - rim);
     """
 
     /// Nearby objects form a local stack with louder spheres on top. Elsewhere
@@ -1182,6 +1185,12 @@ final class SpeakerRoomSceneCanvas: SCNView {
             material.diffuse.contents = ADMObjectColors.monitorColor(object.ordinal,
                 rendererRoom: monitorStyle.usesRendererRoom, rainbow: showsObjectColors,
                 level: peak, muted: object.bedMuted, dark: displayedColorScheme == .dark)
+            if monitorStyle == .logicPro {
+                // Refresh the uniform with the tint on appearance changes, without
+                // recompiling shaders or changing rainbow/muted sphere shading.
+                let lift = showsObjectColors || object.bedMuted ? 0.0 : (displayedColorScheme == .dark ? 0.13 : 0.22)
+                material.setValue(lift, forKey: "logicCoreLift")
+            }
             objectColorKeys[object.id] = key
         }
     }
