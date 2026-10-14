@@ -5,7 +5,6 @@ import UniformTypeIdentifiers
 
 @MainActor
 final class PlaybackModel: ObservableObject {
-    var onFilesAdded: (([URL]) -> Void)?
     @Published var artwork: [URL: NSImage] = [:]
     @Published private(set) var metadata: [URL: PlaybackTrackMetadata] = [:]
     @Published private(set) var isImporting = false
@@ -171,7 +170,6 @@ final class PlaybackModel: ObservableObject {
             var known = Set(files.map(\.standardizedFileURL))
             let added = candidates.map(\.standardizedFileURL).filter { known.insert($0).inserted }
             files.append(contentsOf: added)
-            onFilesAdded?(added)
             let requests = added.map { url in
                 let id = UUID()
                 metadataRequests[url] = id

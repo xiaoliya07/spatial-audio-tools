@@ -98,42 +98,18 @@ struct PlaybackPlaylistView: View {
 private struct PlaybackPlaylistRow: View {
     @ObservedObject var player: PlaybackModel
     let url: URL
+    @Environment(\.colorScheme) private var colorScheme
+    private let deleteAreaWidth: CGFloat = 40
 
     var body: some View {
         HStack(spacing: 8) {
             Button { player.select(url) } label: {
-                HStack(spacing: 10) {
-                    Group {
-                        if let image = player.artwork[url] {
-                            Image(nsImage: image).resizable().scaledToFill()
-                        } else {
-                            ZStack {
-                                Color.secondary.opacity(0.1)
-                                Image(systemName: "music.note").foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    .frame(width: 44, height: 44)
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                    .accessibilityLabel("专辑封面")
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(player.title(for: url)).font(.body.weight(.medium)).lineLimit(1)
-                        let info = player.metadata[url]
-                        Text(info.map { $0.album.isEmpty ? $0.artist : "\($0.artist) · \($0.album)" } ?? "正在读取…")
-                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                    Spacer(minLength: 4)
-                    Text(player.metadata[url]?.durationText ?? "--:--")
-                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                }
-                .contentShape(Rectangle())
+                trackLabel
             }
             .buttonStyle(.plain)
-            .onDrag { NSItemProvider(object: url as NSURL) }
             .help(player.metadata[url].map { "\($0.title) · \($0.artist)\($0.album.isEmpty ? "" : " · \($0.album)")" } ?? url.lastPathComponent)
             Button { player.remove(url) } label: {
-                Image(systemName: "trash").foregroundStyle(.secondary)
-                    .frame(width: 24, height: 36)
+                deleteIcon
             }
             .buttonStyle(.borderless)
             .help("从播放列表移除，保留源文件")
@@ -141,5 +117,66 @@ private struct PlaybackPlaylistRow: View {
         }
         .padding(8)
         .background(player.file == url ? Color.accentColor.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 8))
+        .overlay {
+            PlaylistTrackDragSource(url: url, excludedTrailingWidth: deleteAreaWidth,
+                                    onSelect: { player.select(url) }, preview: dragPreview)
+                .padding(.trailing, deleteAreaWidth)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private var deleteIcon: some View {
+        Image(systemName: "trash").foregroundStyle(.secondary)
+            .frame(width: 24, height: 36)
+    }
+
+    private func dragPreview(size: CGSize, scale: CGFloat) -> NSImage? {
+        let card = HStack(spacing: 8) {
+            trackLabel
+            deleteIcon
+        }
+        .padding(8)
+        .frame(width: size.width, height: size.height)
+        .background {
+            RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color.accentColor.opacity(player.file == url ? 0.12 : 0))
+                }
+        }
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.secondary.opacity(0.2)))
+        .environment(\.colorScheme, colorScheme)
+        let renderer = ImageRenderer(content: card)
+        renderer.scale = scale
+        guard let image = renderer.cgImage else { return nil }
+        return NSImage(cgImage: image, size: size)
+    }
+
+    private var trackLabel: some View {
+        HStack(spacing: 10) {
+            Group {
+                if let image = player.artwork[url] {
+                    Image(nsImage: image).resizable().scaledToFill()
+                } else {
+                    ZStack {
+                        Color.secondary.opacity(0.1)
+                        Image(systemName: "music.note").foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .frame(width: 44, height: 44)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .accessibilityLabel("专辑封面")
+            VStack(alignment: .leading, spacing: 4) {
+                Text(player.title(for: url)).font(.body.weight(.medium)).lineLimit(1)
+                let info = player.metadata[url]
+                Text(info.map { $0.album.isEmpty ? $0.artist : "\($0.artist) · \($0.album)" } ?? "正在读取…")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            Text(player.metadata[url]?.durationText ?? "--:--")
+                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        }
+        .contentShape(Rectangle())
     }
 }

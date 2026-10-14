@@ -96,7 +96,6 @@ struct ContentView: View {
             player.cancelObjectSessions()
         }
         .onAppear {
-            player.onFilesAdded = { urls in model.addInputURLs(urls) }
             configurePage(navigation.page)
         }
         .onChange(of: navigation.page) { _, page in configurePage(page) }

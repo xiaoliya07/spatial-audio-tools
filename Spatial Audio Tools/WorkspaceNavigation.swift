@@ -2,9 +2,9 @@ import Combine
 
 enum WorkspacePage: String, CaseIterable, Identifiable {
     case dolbyPlayback
+    case atmosRendering
     case decode360RA
     case decodeAudioVivid
-    case atmosRendering
     case admRendering
 
     var id: Self { self }
