@@ -1,5 +1,17 @@
 import SwiftUI
 import QuartzCore
+import Observation
+
+/// Both window presentations share the camera without sharing native drawables.
+@Observable
+final class SpeakerMonitorOrbitState {
+    var yaw = SpeakerMonitorViewpoint.angleYaw
+    var pitch = SpeakerMonitorViewpoint.anglePitch
+    var zoom = 1.0
+    var initialized = false
+    var custom = SpeakerMonitorViewpoint.Orbit(yaw: SpeakerMonitorViewpoint.angleYaw,
+                                              pitch: SpeakerMonitorViewpoint.anglePitch, zoom: 1)
+}
 
 struct SpeakerObjectMonitorView: View {
     private enum ViewPreset {
@@ -28,15 +40,18 @@ struct SpeakerObjectMonitorView: View {
     var showsObjectColors = false
     var objectSeekRevision = 0
     var objectsPreparingSeek = false
-    @State private var yaw = SpeakerMonitorViewpoint.angleYaw
-    @State private var pitch = SpeakerMonitorViewpoint.anglePitch
-    @State private var zoom = 1.0
+    var sharedOrbit: SpeakerMonitorOrbitState? = nil
+    @State private var localOrbit = SpeakerMonitorOrbitState()
+    private var orbit: SpeakerMonitorOrbitState { sharedOrbit ?? localOrbit }
+    private var yaw: Double { get { orbit.yaw } nonmutating set { orbit.yaw = newValue } }
+    private var pitch: Double { get { orbit.pitch } nonmutating set { orbit.pitch = newValue } }
+    private var zoom: Double { get { orbit.zoom } nonmutating set { orbit.zoom = newValue } }
     @State private var viewTransition: ViewTransition?
-    @State private var initializedView = false
+    private var initializedView: Bool { get { orbit.initialized } nonmutating set { orbit.initialized = newValue } }
     @State private var lastOrbitInformationUpdate = 0.0
-    @State private var customOrbit = SpeakerMonitorViewpoint.Orbit(yaw: SpeakerMonitorViewpoint.angleYaw,
-                                                                    pitch: SpeakerMonitorViewpoint.anglePitch,
-                                                                    zoom: 1)
+    private var customOrbit: SpeakerMonitorViewpoint.Orbit {
+        get { orbit.custom } nonmutating set { orbit.custom = newValue }
+    }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
 

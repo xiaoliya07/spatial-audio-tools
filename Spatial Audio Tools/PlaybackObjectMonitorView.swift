@@ -8,6 +8,7 @@ struct PlaybackObjectMonitorView: View {
     var directADM = false
     var active = true
     var fullscreen = false
+    var sharedOrbit: SpeakerMonitorOrbitState? = nil
     @State private var frameProvider: (() -> [ADMObjectPosition])?
     @State private var isPlaying = false
     @State private var objectSeekRevision = 0
@@ -41,7 +42,8 @@ struct PlaybackObjectMonitorView: View {
                                              zoomEnabled: false, verticalControls: true, monitorStyle: monitorStyle,
                                              drawsChrome: false, showsObjectNumbers: showsObjectNumbers,
                                              showsObjectColors: showsObjectColors,
-                                             objectSeekRevision: objectSeekRevision, objectsPreparingSeek: objectsPreparingSeek)
+                                             objectSeekRevision: objectSeekRevision, objectsPreparingSeek: objectsPreparingSeek,
+                                             sharedOrbit: sharedOrbit)
                         .frame(width: max(280, viewport.size.width * 0.68))
                         .frame(maxHeight: .infinity)
                     Divider().padding(.vertical, 12)

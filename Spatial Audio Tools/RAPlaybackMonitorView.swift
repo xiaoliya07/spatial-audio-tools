@@ -1,4 +1,15 @@
 import SwiftUI
+import Observation
+
+@Observable
+final class RAMonitorOrbitState {
+    var yaw = -Double.pi / 4
+    var pitch = 15.0 * Double.pi / 180
+    var revision = 0
+    var showUpper = true
+    var showMiddle = true
+    var showLower = true
+}
 
 /// WalkMix-style display of real CICP output positions and PCM levels.
 /// MPEG-H object trajectories are not provided by the bundled decoder.
@@ -7,19 +18,23 @@ struct RAPlaybackMonitorView: View {
     @ObservedObject private var meters: PlaybackMeterState
     var fullscreen = false
     var active = true
-    @State private var yaw = -Double.pi / 4
-    @State private var pitch = 15.0 * Double.pi / 180
-    @State private var orbitRevision = 0
-    @State private var showUpperSpeakers = true
-    @State private var showMiddleSpeakers = true
-    @State private var showLowerSpeakers = true
+    var sharedOrbit: RAMonitorOrbitState? = nil
+    @State private var localOrbit = RAMonitorOrbitState()
+    private var orbit: RAMonitorOrbitState { sharedOrbit ?? localOrbit }
+    private var yaw: Double { get { orbit.yaw } nonmutating set { orbit.yaw = newValue } }
+    private var pitch: Double { get { orbit.pitch } nonmutating set { orbit.pitch = newValue } }
+    private var orbitRevision: Int { get { orbit.revision } nonmutating set { orbit.revision = newValue } }
+    private var upper: Binding<Bool> { Binding(get: { orbit.showUpper }, set: { orbit.showUpper = $0 }) }
+    private var middle: Binding<Bool> { Binding(get: { orbit.showMiddle }, set: { orbit.showMiddle = $0 }) }
+    private var lower: Binding<Bool> { Binding(get: { orbit.showLower }, set: { orbit.showLower = $0 }) }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(player: PlaybackModel, fullscreen: Bool = false, active: Bool = true) {
+    init(player: PlaybackModel, fullscreen: Bool = false, active: Bool = true, sharedOrbit: RAMonitorOrbitState? = nil) {
         self.player = player
         self.meters = player.meters
         self.fullscreen = fullscreen
         self.active = active
+        self.sharedOrbit = sharedOrbit
     }
 
     var body: some View {
@@ -48,9 +63,9 @@ struct RAPlaybackMonitorView: View {
                 viewButton("右侧", yaw: .pi / 2, pitch: 0)
                 viewButton("俯视", yaw: 0, pitch: .pi / 2)
                 Spacer(minLength: 0)
-                layerButton("上层", isOn: $showUpperSpeakers)
-                layerButton("中层", isOn: $showMiddleSpeakers)
-                layerButton("下层", isOn: $showLowerSpeakers)
+                layerButton("上层", isOn: upper)
+                layerButton("中层", isOn: middle)
+                layerButton("下层", isOn: lower)
                 Text("\(SpeakerMonitorViewpoint.degrees(for: yaw))° · \(Int((pitch * 180 / .pi).rounded()))°")
                     .font(.caption.monospacedDigit()).foregroundStyle(.gray)
             }
@@ -105,8 +120,8 @@ struct RAPlaybackMonitorView: View {
             let signal: Float = enabled && level.isFinite && level > 0.001 ? level : 0
             item.level = signal; item.signalLevel = signal
             let height = RASphericalGeometry.position(speaker).y
-            let visible = height > 0.0001 ? showUpperSpeakers
-                : (height < -0.0001 ? showLowerSpeakers : showMiddleSpeakers)
+            let visible = height > 0.0001 ? orbit.showUpper
+                : (height < -0.0001 ? orbit.showLower : orbit.showMiddle)
             item.visibility = visible && signal > 0 ? 1 : 0
             item.bedMuted = player.isMPEGH && !player.channelEnabled(index)
             return item

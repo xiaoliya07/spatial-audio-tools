@@ -14,7 +14,9 @@ struct ContentView: View {
     @StateObject private var raDecoder = RADecoderModel()
     @State private var decodeSidebarDropTargeted = false
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
-    @State private var savedColumnVisibility: NavigationSplitViewVisibility = .all
+    @State private var dolbyMonitorOrbit = SpeakerMonitorOrbitState()
+    @State private var raMonitorOrbit = RAMonitorOrbitState()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
@@ -26,27 +28,24 @@ struct ContentView: View {
                 .frame(minWidth: 480, minHeight: 540)
         }
             .background(PlaybackKeyboardBridge(player: player).frame(width: 0, height: 0))
-            .onChange(of: navigation.objectMonitorFullscreen) { _, fullscreen in
-                if fullscreen { savedColumnVisibility = columnVisibility; columnVisibility = .detailOnly }
-                else { columnVisibility = savedColumnVisibility }
-            }
             .onReceive(player.$isMPEGH.removeDuplicates()) { mpegH in
                 guard navigation.page == .dolbyPlayback || navigation.page == .raPlayback else { return }
                 let target: WorkspacePage = mpegH ? .raPlayback : .dolbyPlayback
                 if player.file != nil && navigation.page != target { navigation.page = target }
             }
             .inspector(isPresented: Binding(
-                get: { navigation.playlistPresented && !navigation.objectMonitorFullscreen },
-                set: { if !navigation.objectMonitorFullscreen { navigation.playlistPresented = $0 } }
+                get: { navigation.playlistPresented },
+                set: { navigation.playlistPresented = $0 }
             )) {
                 SplitColumnHost(content: PlaybackPlaylistView(player: player, isPresented: $navigation.playlistPresented),
                                 idealSize: CGSize(width: 260, height: 680))
                     .inspectorColumnWidth(min: 230, ideal: 260, max: 380)
             }
+            .accessibilityHidden(navigation.objectMonitorFullscreen)
     }
 
     private var detailContent: some View {
-        VStack(alignment: .leading, spacing: navigation.objectMonitorFullscreen ? 0 : 12) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top) {
                 Text(navigation.layoutGuidePresented ? "扬声器布局" : pageTitle)
                     .font(.largeTitle.weight(.semibold))
@@ -59,17 +58,14 @@ struct ContentView: View {
                 .accessibilityLabel("显示或隐藏播放列表")
                 .keyboardShortcut("l", modifiers: [.command, .option])
             }
-            .frame(height: navigation.objectMonitorFullscreen ? 0 : nil)
             .opacity(navigation.objectMonitorFullscreen ? 0 : 1)
-            .clipped()
-            .allowsHitTesting(!navigation.objectMonitorFullscreen)
-            .accessibilityHidden(navigation.objectMonitorFullscreen)
             ZStack(alignment: .topLeading) {
                 PlaybackView(player: player, exportCurrentFile: exportPlaybackFile,
                              showLayoutGuide: { navigation.layoutGuidePresented = true },
-                             active: !navigation.layoutGuidePresented && (navigation.page == .dolbyPlayback || navigation.page == .raPlayback),
+                             active: !navigation.objectMonitorFullscreen && !navigation.layoutGuidePresented && (navigation.page == .dolbyPlayback || navigation.page == .raPlayback),
                              mode360RA: navigation.page == .raPlayback,
-                             objectMonitorFullscreen: $navigation.objectMonitorFullscreen)
+                             dolbyOrbit: dolbyMonitorOrbit, raOrbit: raMonitorOrbit,
+                             objectMonitorFullscreen: Binding(get: { false }, set: { navigation.objectMonitorFullscreen = $0 }))
                     .opacity(!navigation.layoutGuidePresented && (navigation.page == .dolbyPlayback || navigation.page == .raPlayback) ? 1 : 0)
                     .allowsHitTesting(!navigation.layoutGuidePresented && (navigation.page == .dolbyPlayback || navigation.page == .raPlayback))
                     .accessibilityHidden(navigation.layoutGuidePresented || (navigation.page != .dolbyPlayback && navigation.page != .raPlayback))
@@ -89,22 +85,22 @@ struct ContentView: View {
             .animation(nil, value: navigation.page)
             .animation(nil, value: navigation.layoutGuidePresented)
             GeometryReader { geometry in
-                PlaybackTransportView(player: player, playlistPresented: Binding(
-                    get: { navigation.playlistPresented && !navigation.objectMonitorFullscreen },
-                    set: { presented in
-                        if presented { navigation.objectMonitorFullscreen = false }
-                        navigation.playlistPresented = presented
-                    }
-                ), showFullscreenMonitor: enterFullscreenMonitor)
+                transport
                     .frame(width: min(geometry.size.width, max(420, geometry.size.width * 0.88)))
                     .frame(width: geometry.size.width, height: PlaybackTransportView.height)
+                    .background {
+                        MonitorWindowReveal(presented: navigation.objectMonitorFullscreen, reduceMotion: reduceMotion,
+                            monitor: FullWindowPlaybackMonitorView(player: player,
+                                mode360RA: navigation.page == .raPlayback, active: navigation.objectMonitorFullscreen,
+                                dolbyOrbit: dolbyMonitorOrbit, raOrbit: raMonitorOrbit,
+                                exit: { navigation.objectMonitorFullscreen = false }), transport: transport)
+                    }
             }
             .frame(height: PlaybackTransportView.height)
-            .padding(.top, navigation.objectMonitorFullscreen ? 12 : 0)
         }
-        .padding(.top, navigation.objectMonitorFullscreen ? 0 : -12)
-        .padding(.bottom, navigation.objectMonitorFullscreen ? 12 : 20)
-        .padding(.horizontal, navigation.objectMonitorFullscreen ? 12 : 24)
+        .padding(.top, -12)
+        .padding(.bottom, 20)
+        .padding(.horizontal, 24)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
             player.stop()
             player.cancelDecodedSessions()
@@ -126,6 +122,19 @@ struct ContentView: View {
         } message: {
             Text("一个或多个目标文件已存在。替换会覆盖它们的内容。")
         }
+    }
+
+    private var transport: some View {
+        PlaybackTransportView(player: player, playlistPresented: Binding(
+            get: { navigation.playlistPresented && !navigation.objectMonitorFullscreen },
+            set: { presented in
+                if presented { navigation.objectMonitorFullscreen = false }
+                navigation.playlistPresented = presented
+            }
+        ), showFullscreenMonitor: {
+            if navigation.objectMonitorFullscreen { navigation.objectMonitorFullscreen = false }
+            else { enterFullscreenMonitor() }
+        })
     }
 
     private func configurePage(_ page: WorkspacePage) {
