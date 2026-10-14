@@ -49,7 +49,21 @@ struct PlaybackTransportView: View {
             HStack(spacing: 14) {
                 artwork
                 trackProgress
+                    // Keep the transport and seek track geometry independent
+                    // of the format label appearing or changing on selection.
+                    .padding(.trailing, 88)
                     .frame(maxWidth: .infinity)
+                    .overlay(alignment: .trailing) {
+                        if let format = player.inputFormat {
+                            Text(format)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .fixedSize()
+                                .accessibilityLabel("文件类型")
+                                .accessibilityValue(format)
+                                .allowsHitTesting(false)
+                        }
+                    }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay(alignment: .bottom) { seekTrack.offset(y: 8) }
@@ -59,14 +73,6 @@ struct PlaybackTransportView: View {
             }
 
             HStack(spacing: 8) {
-                if let format = player.inputFormat {
-                    Text(format)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .fixedSize()
-                        .accessibilityLabel("文件类型")
-                        .accessibilityValue(format)
-                }
                 Button {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
                         playlistPresented.toggle()
