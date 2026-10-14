@@ -640,7 +640,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         if monitorStyle.usesRendererRoom {
             // Translate the complete projection and its orbit pivot together.
             // Use points so both Dolby styles move by the same amount on resize.
-            projection.columns.2.y -= Float(2 * 12 / bounds.height)
+            projection.columns.2.y += Float(2 * 12 / bounds.height)
         }
         cameraNode.camera?.projectionTransform = SCNMatrix4(projection)
         updateRoomEdgeVisibility()
