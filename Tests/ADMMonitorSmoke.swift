@@ -156,6 +156,7 @@ import simd
         for (node, color) in [(quietSphere, NSColor.red), (loudSphere, NSColor.green)] {
             let material = node.geometry!.firstMaterial!
             material.lightingModel = .constant
+            material.shaderModifiers = nil
             material.diffuse.contents = color
             material.specular.contents = NSColor.clear
         }
@@ -399,8 +400,9 @@ import simd
         try require(object.simdPosition == SIMD3<Float>(-2, 2.5, -2), "ADM axes must map to the defined monitor coordinates")
         let marker = object.childNode(withName: "ADMObjectSphere", recursively: false)!
         let sphere = marker.geometry as! SCNSphere
-        try require(abs(sphere.radius - 0.098) < 0.00001 && sphere.segmentCount >= 32 && sphere.firstMaterial?.lightingModel == .blinn,
-                    "Objects must use the slightly enlarged radius and shaded 3D sphere meshes")
+        try require(abs(sphere.radius - 0.098 * 1.05) < 0.00001 && sphere.segmentCount >= 32 &&
+                    sphere.firstMaterial?.lightingModel == .constant && sphere.firstMaterial?.shaderModifiers?[.surface] != nil,
+                    "Logic objects must use 5% larger real spheres with the shaded core/rim material")
         let colored = ADMObjectPosition(id: "coordinate", name: "Coordinate", x: -1, y: 1, z: 1, ordinal: 3)
         var grey = colored; grey.bedMuted = true
         scene.updateObjects([grey])
@@ -413,11 +415,12 @@ import simd
         }
         scene.updateObjects([colored])
         let restored = (sphere.firstMaterial!.diffuse.contents as! NSColor).usingColorSpace(.deviceRGB)!
-        let rainbow = ADMObjectColors.color(3, dark: true).usingColorSpace(.deviceRGB)!
-        try require(abs(restored.redComponent - rainbow.redComponent) < 0.001 &&
-                    abs(restored.greenComponent - rainbow.greenComponent) < 0.001 &&
-                    abs(restored.blueComponent - rainbow.blueComponent) < 0.001,
-                    "Disabling bed mute must restore the original rainbow material without replacing the sphere")
+        let blue = ADMObjectColors.monitorColor(3, rendererRoom: false, rainbow: false, level: colored.level, dark: true)
+            .usingColorSpace(.deviceRGB)!
+        try require(abs(restored.redComponent - blue.redComponent) < 0.001 &&
+                    abs(restored.greenComponent - blue.greenComponent) < 0.001 &&
+                    abs(restored.blueComponent - blue.blueComponent) < 0.001,
+                    "Disabling bed mute must restore the default blue material without replacing the sphere")
         scene.updateObjects([ADMObjectPosition(id: "coordinate", name: "Coordinate", x: -1, y: 1, z: 1)])
         try require(sphere.firstMaterial?.readsFromDepthBuffer == true && sphere.firstMaterial?.writesToDepthBuffer == false,
                     "Object spheres must respect listener depth while their own overlap uses explicit draw ordering")
@@ -458,15 +461,18 @@ import simd
         let lightSurface = (scene.scene!.background.contents as! NSColor).usingColorSpace(.deviceRGB)!
         try require(lightSurface.redComponent > 0.8, "Light surface must resolve independently of the system's current dark appearance")
         let lightColor = (sphere.firstMaterial!.diffuse.contents as! NSColor).usingColorSpace(.deviceRGB)!
-        try require(abs(lightColor.redComponent - lightColor.blueComponent) < 0.00001,
-                    "Light mode object spheres must be neutral gray")
+        try require(lightColor.blueComponent > lightColor.redComponent && lightColor.blueComponent > lightColor.greenComponent,
+                    "Light mode Logic objects must use the default blue tint")
         scene.updateSurfaceColor(for: .dark)
         let darkSurface = (scene.scene!.background.contents as! NSColor).usingColorSpace(.deviceRGB)!
         try require(darkSurface.redComponent < 0.2, "Dark viewport surface")
         let darkColor = (sphere.firstMaterial!.diffuse.contents as! NSColor).usingColorSpace(.deviceRGB)!
-        try require(darkColor.blueComponent > darkColor.redComponent && darkColor.blueComponent < 0.8,
+        try require(darkColor.blueComponent > darkColor.redComponent && darkColor.blueComponent < lightColor.blueComponent,
                     "Dark mode object spheres must be a deeper blue")
         scene.updateMonitorStyle(.dolbyAtmosRenderer)
+        try require(abs(sphere.radius - 0.098) < 0.00001 && sphere.firstMaterial?.lightingModel == .blinn &&
+                    sphere.firstMaterial?.shaderModifiers == nil,
+                    "Switching to Dolby must restore its existing size and material on the same mesh")
         let frameEdges = root.childNodes.filter { $0.name == "roomFrameEdge" }
         try require(frameEdges.count == 12 && frameEdges.allSatisfy {
             abs(($0.geometry as! SCNCylinder).radius - 0.0025) < 0.000001
@@ -553,6 +559,8 @@ import simd
         }
         scene.yaw = roomPreset.yaw; scene.pitch = roomPreset.pitch; scene.updateCamera()
         scene.updateMonitorStyle(.logicPro)
+        try require(abs(sphere.radius - 0.098 * 1.05) < 0.00001 && sphere.firstMaterial?.shaderModifiers?[.surface] != nil,
+                    "Switching back must restore the larger Logic sphere and rim material")
         try require(screenGroup.isHidden && frameEdges.allSatisfy { $0.opacity == 1 },
                     "Switching to Logic must remove the screen and illumination and restore frame opacity")
         scene.updateMonitorStyle(.dolbyAtmosRenderer)

@@ -15,8 +15,8 @@ enum ADMObjectColors {
                 ? NSColor(calibratedRed: 0.94, green: 0.79, blue: 0.10, alpha: 1)
                 : NSColor(calibratedRed: 0.04, green: 0.66, blue: 0.30, alpha: 1)
         }
-        return dark ? NSColor(calibratedRed: 0.12, green: 0.40, blue: 0.74, alpha: 1)
-                    : NSColor(calibratedRed: 0.13, green: 0.43, blue: 0.78, alpha: 1)
+        return dark ? NSColor(calibratedRed: 0.025, green: 0.46, blue: 0.76, alpha: 1)
+                    : NSColor(calibratedRed: 0.025, green: 0.49, blue: 0.79, alpha: 1)
     }
 
     private static let rainbow: [CGFloat] = [

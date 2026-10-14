@@ -336,6 +336,13 @@ final class SpeakerRoomSceneCanvas: SCNView {
             speakerNodes[speaker.name]?.position.y = CGFloat(style.roomZ(speaker.position.z / 100) * roomHeight)
         }
         updateRoomAppearance()
+        for node in objectNodes.values {
+            if let sphere = node.childNode(withName: "ADMObjectSphere", recursively: false)?.geometry as? SCNSphere {
+                sphere.radius = CGFloat(Self.objectRadius(for: style))
+                guard let material = sphere.firstMaterial else { continue }
+                configureObjectMaterial(material)
+            }
+        }
         objectColorKeys.removeAll()
         numberKeys.removeAll()
         lastCameraInput = nil
@@ -602,7 +609,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         let verticalScale = monitorStyle.usesRendererRoom ? 1 : Self.logicProjectionVerticalScale
         let verticalExtent = max(targetHeight, roomHeight - targetHeight)
         let radius = sqrt(roomHalfWidth * roomHalfWidth + roomHalfDepth * roomHalfDepth + verticalExtent * verticalExtent)
-            + (monitorStyle.usesRendererRoom ? Self.objectRadius : 0)
+            + (monitorStyle.usesRendererRoom ? Self.objectRadius(for: monitorStyle) : 0)
         // Resize the lens, keeping the camera orbit and perspective fixed.
         let distance = monitorStyle.usesRendererRoom ? Self.rendererRoomCameraDistance : Self.logicCameraDistance
         let fitHalfAngle = asin(min(0.95, radius * 1.01 / (distance * zoom)))
@@ -984,15 +991,13 @@ final class SpeakerRoomSceneCanvas: SCNView {
             let node: SCNNode
             if let existing = objectNodes[object.id] { node = existing }
             else {
-                let sphere = SCNSphere(radius: Self.objectRadius)
+                let sphere = SCNSphere(radius: CGFloat(Self.objectRadius(for: monitorStyle)))
                 sphere.segmentCount = 32
                 let material = SCNMaterial()
-                material.lightingModel = .blinn
+                configureObjectMaterial(material)
                 configureAppearance(material,
                                     light: ADMObjectColors.color(object.ordinal, dark: false),
                                     dark: ADMObjectColors.color(object.ordinal, dark: true))
-                material.specular.contents = NSColor(calibratedWhite: 0.9, alpha: 1)
-                material.shininess = 65
                 // Read the opaque listener's depth, while sphere-to-sphere
                 // overlap follows our depth/level ordering below.
                 material.cullMode = .back
@@ -1039,7 +1044,35 @@ final class SpeakerRoomSceneCanvas: SCNView {
         needsDisplay = true
     }
 
-    private static let objectRadius = 0.098
+    private static func objectRadius(for style: ObjectMonitorStyle) -> Double {
+        0.098 * (style == .logicPro ? 1.05 : 1)
+    }
+
+    /// Logic's soft shaded core and luminous rim stay stable as the room rotates.
+    /// Shade the real sphere in view space in one pass; retain listener occlusion,
+    /// level-driven opacity and the selected blue/rainbow/grey diffuse tint.
+    private func configureObjectMaterial(_ material: SCNMaterial) {
+        if monitorStyle == .logicPro {
+            material.lightingModel = .constant
+            material.specular.contents = NSColor.black
+            material.shaderModifiers = [.surface: Self.logicObjectSurface]
+        } else {
+            material.lightingModel = .blinn
+            material.specular.contents = NSColor(calibratedWhite: 0.9, alpha: 1)
+            material.shininess = 65
+            material.shaderModifiers = nil
+        }
+    }
+
+    private static let logicObjectSurface = """
+    #pragma body
+    float3 normal = normalize(_surface.normal);
+    float facing = clamp(abs(dot(normal, normalize(_surface.view))), 0.0, 1.0);
+    float rim = pow(1.0 - facing, 1.3);
+    float softLight = max(0.0, dot(normal, normalize(float3(-0.55, 0.65, 0.52))));
+    float silhouette = 1.0 - smoothstep(0.0, 0.14, facing);
+    _surface.diffuse.rgb *= 0.29 + 0.12 * softLight + 0.58 * rim + 0.14 * silhouette;
+    """
 
     /// Nearby objects form a local stack with louder spheres on top. Elsewhere
     /// draw back to front, preserving perspective without moving ADM positions.
@@ -1061,7 +1094,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
             while parents[result] != result { result = parents[result] }
             return result
         }
-        let proximity = Float(Self.objectRadius * 2)
+        let proximity = Float(Self.objectRadius(for: monitorStyle) * 2)
         for i in objects.indices {
             for j in objects.indices where j > i {
                 if simd_length(objects[i].center - objects[j].center) <= proximity {
@@ -1163,7 +1196,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
             let depth = max(0.01, simd_dot(center - cameraNode.simdWorldPosition, forward))
             let pixelScale = depth * pixelAngle
             let direction: Float = monitorStyle.usesRendererRoom ? -1 : 1
-            label.simdWorldPosition = center + up * direction * (Float(Self.objectRadius) + pixelScale * 9)
+            label.simdWorldPosition = center + up * direction * (Float(Self.objectRadius(for: monitorStyle)) + pixelScale * 9)
             label.simdWorldOrientation = cameraNode.simdWorldOrientation
             label.simdScale = SIMD3(repeating: pixelScale * 100)
         }
@@ -1186,7 +1219,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
     /// add their cylinder radius; applying that radius to every face creates gaps.
     static func clearanceCenter(_ source: SIMD3<Float>, style: ObjectMonitorStyle = .logicPro) -> SIMD3<Float> {
         guard style == .logicPro else { return source }
-        let radius = Float(objectRadius)
+        let radius = Float(objectRadius(for: style))
         let clearance = radius + frameRadius + 0.00001
         let height = Float(SpeakerRoomGeometry.height)
         var center = source
