@@ -1,4 +1,5 @@
 import Foundation
+import Accelerate
 
 enum PlaybackAudioOutput: String, CaseIterable, Identifiable {
     case speakerLayout = "跟随扬声器布局"
@@ -20,7 +21,14 @@ final class ADMObjectAudio: @unchecked Sendable {
     }
     let url: URL
     private let lock = NSLock()
+    // Writers serialize separately; UI snapshots never wait for disk I/O or
+    // the per-sample scan of a high-channel-count ADM block.
+    private let appendLock = NSLock()
     private var writer: FileHandle?
+    private var writerRate = 0
+    private var writerChannels = 0
+    private var writerHasLFE = false
+    private var writerPeaks: [Float] = []
     private var rate = 0.0
     private var channels = 0
     private var frames: Int64 = 0
@@ -29,6 +37,7 @@ final class ADMObjectAudio: @unchecked Sendable {
     private var pendingPeaks: [Float] = []
     private var pendingFrames = 0
     private var windowFrames = 1
+    private var writerWindowFrames = 1
 
     init(url: URL) { self.url = url }
     var snapshot: Snapshot {
@@ -47,33 +56,53 @@ final class ADMObjectAudio: @unchecked Sendable {
         }
         let skip = min(header[2], max(0, skippingFrames))
         guard skip < header[2] else { return }
-        try lock.withLock {
+        try appendLock.withLock {
             if writer == nil {
                 FileManager.default.createFile(atPath: url.path, contents: nil)
                 writer = try FileHandle(forWritingTo: url)
-                rate = Double(header[0]); channels = count; hasLFE = header[3] == 1
-                windowFrames = max(1, header[0] / 50)
-                pendingPeaks = Array(repeating: 0, count: count)
+                writerRate = header[0]; writerChannels = count; writerHasLFE = header[3] == 1
+                writerWindowFrames = max(1, header[0] / 50)
+                writerPeaks = Array(repeating: 0, count: count)
             }
-            guard channels == count, rate == Double(header[0]), hasLFE == (header[3] == 1) else {
+            guard writerChannels == count, writerRate == header[0], writerHasLFE == (header[3] == 1) else {
                 throw CocoaError(.fileReadCorruptFile)
             }
             let audio = record.dropFirst(16 + skip * count * 4)
             try writer?.write(contentsOf: audio)
+            var completed: [[Float]] = []
             audio.withUnsafeBytes { raw in
-                for frame in 0..<(header[2] - skip) {
-                    for channel in pendingPeaks.indices {
-                        let value = raw.loadUnaligned(fromByteOffset: (frame * count + channel) * 4, as: Float.self)
-                        pendingPeaks[channel] = max(pendingPeaks[channel], value.isFinite ? abs(value) : 0)
+                let samples = raw.bindMemory(to: Float.self).baseAddress!
+                var cursor = 0
+                while cursor < header[2] - skip {
+                    let length = min(writerWindowFrames - pendingFrames, header[2] - skip - cursor)
+                    for channel in 0..<count {
+                        var peak: Float = 0
+                        vDSP_maxmgv(samples + cursor * count + channel, vDSP_Stride(count),
+                                    &peak, vDSP_Length(length))
+                        if !peak.isFinite {
+                            peak = 0
+                            for frame in 0..<length {
+                                let value = samples[(cursor + frame) * count + channel]
+                                if value.isFinite { peak = max(peak, abs(value)) }
+                            }
+                        }
+                        writerPeaks[channel] = max(writerPeaks[channel], peak)
                     }
-                    pendingFrames += 1
-                    if pendingFrames == windowFrames {
-                        windows.append(pendingPeaks)
-                        pendingPeaks = Array(repeating: 0, count: count); pendingFrames = 0
+                    cursor += length; pendingFrames += length
+                    if pendingFrames == writerWindowFrames {
+                        completed.append(writerPeaks)
+                        writerPeaks = Array(repeating: 0, count: count); pendingFrames = 0
                     }
                 }
             }
-            frames += Int64(header[2] - skip)
+            // Publish only fully written samples and their matching peak windows.
+            lock.withLock {
+                rate = Double(writerRate); channels = writerChannels; hasLFE = writerHasLFE
+                windowFrames = writerWindowFrames
+                windows.append(contentsOf: completed)
+                pendingPeaks = writerPeaks
+                frames += Int64(header[2] - skip)
+            }
         }
     }
 

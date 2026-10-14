@@ -127,18 +127,20 @@ struct ADMBWFInput {
                 for (index, value) in [rate, UInt32(count - (hasLFE ? 1 : 0)), UInt32(blockFrames), UInt32(hasLFE ? 1 : 0)].enumerated() {
                     output.storeBytes(of: value.littleEndian, toByteOffset: index * 4, as: UInt32.self)
                 }
-                raw.withUnsafeBytes { bytes in
+                raw.withUnsafeBytes { rawBytes in
+                    let bytes = rawBytes.baseAddress!.assumingMemoryBound(to: UInt8.self)
+                    let samples = output.baseAddress!.advanced(by: 16).assumingMemoryBound(to: Float.self)
                     for frame in 0..<blockFrames {
                         for (index, channel) in channels.enumerated() {
                             let offset = frame * stride + channel.source * (bits / 8)
                             let value: Float
-                            if codec == 3 { value = bytes.loadUnaligned(fromByteOffset: offset, as: Float.self) }
-                            else if bits == 16 { value = Float(Int16(littleEndian: bytes.loadUnaligned(fromByteOffset: offset, as: Int16.self))) / 32768 }
+                            if codec == 3 { value = rawBytes.loadUnaligned(fromByteOffset: offset, as: Float.self) }
+                            else if bits == 16 { value = Float(Int16(littleEndian: rawBytes.loadUnaligned(fromByteOffset: offset, as: Int16.self))) / 32768 }
                             else if bits == 24 {
                                 let word = UInt32(bytes[offset]) | UInt32(bytes[offset + 1]) << 8 | UInt32(bytes[offset + 2]) << 16
                                 value = Float(Int32(bitPattern: word << 8) >> 8) / 8_388_608
-                            } else { value = Float(Int32(littleEndian: bytes.loadUnaligned(fromByteOffset: offset, as: Int32.self))) / 2_147_483_648 }
-                            output.storeBytes(of: value.isFinite ? value : 0, toByteOffset: 16 + (frame * count + index) * 4, as: Float.self)
+                            } else { value = Float(Int32(littleEndian: rawBytes.loadUnaligned(fromByteOffset: offset, as: Int32.self))) / 2_147_483_648 }
+                            samples[frame * count + index] = value.isFinite ? value : 0
                         }
                     }
                 }

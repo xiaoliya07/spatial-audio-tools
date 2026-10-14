@@ -3,7 +3,10 @@ set -euo pipefail
 MODE="${1:-run}"
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD_DIR="${SPATIAL_BUILD_DIR:-/tmp/SpatialAudioTools-build}"
-CONFIGURATION="${SPATIAL_CONFIGURATION:-Debug}"
+# Normal launches need optimized PCM/DSP; --debug preserves debugger builds.
+DEFAULT_CONFIGURATION="Release"
+if [[ "$MODE" == "--debug" ]]; then DEFAULT_CONFIGURATION="Debug"; fi
+CONFIGURATION="${SPATIAL_CONFIGURATION:-$DEFAULT_CONFIGURATION}"
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 cd "$ROOT_DIR"
 case "$MODE" in

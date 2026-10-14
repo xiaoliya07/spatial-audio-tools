@@ -36,3 +36,32 @@ The fix counts delivery cursor progress and only applies the inactivity timeout 
 Regression `script/playback_watchdog_test.sh` consumes real Core Audio samples at zero device volume, then pauses for 32 seconds and resumes. Running the same test with the pre-fix PlaybackModel stopped at 30.5067 seconds with “解码未继续推进，请重试或切换引擎。” Logs are in `build/PlaybackWatchdog/`.
 
 After the fix, the independently reconstructed EASY ADM played continuously through 36 seconds, survived a 32-second pause, then resumed from cache. The reported HOT SAUCE E-AC-3 JOC source with Dolby + compatibility on played continuously through 90 seconds, survived another 32-second pause, and resumed without another Play/redecode cycle. Native space-key regression and Xcode build/launch passed. Rollback: `codex/pre-playback-watchdog-20261014`.
+
+## Direct ADM BWF performance (2026-10-14)
+
+`NaturesFuryADM.wav` (118 channels, 48 kHz, 24-bit, approximately 1.7 GB) exposed
+long main-thread waits: the display-link's `ADMObjectAudio.peaks` was blocked by
+PCM sidecar writes and full per-sample peak scans under the same lock. This is a
+direct ADM input issue, independent of compressed E-AC-3/JOC reconstruction.
+
+- Serialize appenders with a separate writer lock. Disk writes and vector peak
+  scans run outside the snapshot lock; publish only completed writes, their
+  sample count and matching 20 ms peak windows in a short critical section.
+- Use Accelerate strided absolute maxima for all ADM channels and preserve the
+  finite-sample fallback. Preserve replay skips and partial-window boundaries.
+- Copy PCM into the fixed ring in at most two contiguous spans, preserving wrap.
+- Use Release for regular build/run; `--debug` keeps Debug and
+  `SPATIAL_CONFIGURATION` remains an explicit override.
+
+Verification: `script/adm_bwf_test.sh` checks exact PCM normalization and CHNA
+remapping for 16/24/32-bit integer and 32-bit float inputs. The unoptimized
+`script/adm_audio_performance_test.sh` checks exact PCM bytes, window peaks,
+LFE, replay skips, ring wrap and concurrent 118-channel snapshots. Against the
+previous audio accumulator the latency test failed at 540.934 ms; after the
+change the maximum snapshot latency was 0.006 ms in the same synthetic test.
+
+Actual-file evidence is in `build/ADMPerformance/`: `before.sample.txt` shows
+main-thread lock waits in the monitor's peaks lookup; `after.sample.txt` has no
+such waits. `playback.log` verifies actual Core Audio playback for 36 seconds,
+a 32-second pause and automatic continuation. `clock-test.log` additionally
+checks sample-clock lag, forward/reverse seeks and shared pause/resume timing.

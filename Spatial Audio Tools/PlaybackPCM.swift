@@ -81,11 +81,17 @@ final class PlaybackPCM: @unchecked Sendable {
     func push(_ values: [Float]) -> Bool {
         lock.withLock {
             guard !stopped, values.count <= capacity - queued else { return false }
-            for value in values {
-                samples[writeIndex] = value
-                writeIndex += 1
-                if writeIndex == capacity { writeIndex = 0 }
+            samples.withUnsafeMutableBufferPointer { destination in
+                values.withUnsafeBufferPointer { source in
+                    guard let input = source.baseAddress, let output = destination.baseAddress else { return }
+                    let first = min(values.count, capacity - writeIndex)
+                    output.advanced(by: writeIndex).update(from: input, count: first)
+                    if first < values.count {
+                        output.update(from: input.advanced(by: first), count: values.count - first)
+                    }
+                }
             }
+            writeIndex = (writeIndex + values.count) % capacity
             queued += values.count
             return true
         }
