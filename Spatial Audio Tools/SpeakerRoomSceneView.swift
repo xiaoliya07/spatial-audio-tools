@@ -1045,7 +1045,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
     }
 
     private static func objectRadius(for style: ObjectMonitorStyle) -> Double {
-        0.098 * (style == .logicPro ? 1.05 : 1)
+        0.098 * (style == .logicPro ? 1.0815 : 1)
     }
 
     /// Logic's soft shaded core and luminous rim stay stable as the room rotates.

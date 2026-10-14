@@ -400,9 +400,9 @@ import simd
         try require(object.simdPosition == SIMD3<Float>(-2, 2.5, -2), "ADM axes must map to the defined monitor coordinates")
         let marker = object.childNode(withName: "ADMObjectSphere", recursively: false)!
         let sphere = marker.geometry as! SCNSphere
-        try require(abs(sphere.radius - 0.098 * 1.05) < 0.00001 && sphere.segmentCount >= 32 &&
+        try require(abs(sphere.radius - 0.098 * 1.05 * 1.03) < 0.00001 && sphere.segmentCount >= 32 &&
                     sphere.firstMaterial?.lightingModel == .constant && sphere.firstMaterial?.shaderModifiers?[.surface] != nil,
-                    "Logic objects must use 5% larger real spheres with the shaded core/rim material")
+                    "Logic objects must retain the rim material with the successive 5% and 3% size increases")
         let colored = ADMObjectPosition(id: "coordinate", name: "Coordinate", x: -1, y: 1, z: 1, ordinal: 3)
         var grey = colored; grey.bedMuted = true
         scene.updateObjects([grey])
@@ -559,7 +559,7 @@ import simd
         }
         scene.yaw = roomPreset.yaw; scene.pitch = roomPreset.pitch; scene.updateCamera()
         scene.updateMonitorStyle(.logicPro)
-        try require(abs(sphere.radius - 0.098 * 1.05) < 0.00001 && sphere.firstMaterial?.shaderModifiers?[.surface] != nil,
+        try require(abs(sphere.radius - 0.098 * 1.05 * 1.03) < 0.00001 && sphere.firstMaterial?.shaderModifiers?[.surface] != nil,
                     "Switching back must restore the larger Logic sphere and rim material")
         try require(screenGroup.isHidden && frameEdges.allSatisfy { $0.opacity == 1 },
                     "Switching to Logic must remove the screen and illumination and restore frame opacity")
