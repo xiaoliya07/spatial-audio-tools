@@ -11,6 +11,7 @@ struct ContentView: View {
     // Audio meter ticks must not rebuild every split-column hosting root.
     @State private var player = PlaybackModel()
     @StateObject private var navigation = WorkspaceNavigation()
+    @State private var decodeSidebarDropTargeted = false
 
     var body: some View {
         NavigationSplitView {
@@ -182,11 +183,39 @@ struct ContentView: View {
         }
         .buttonStyle(.plain)
         .background {
-            if navigation.page == tab {
+            if navigation.page == tab || (tab == .atmosRendering && decodeSidebarDropTargeted) {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(Color.primary.opacity(0.11))
             }
         }
+        .onDrop(of: tab == .atmosRendering ? [UTType.fileURL] : [],
+                isTargeted: tab == .atmosRendering ? $decodeSidebarDropTargeted : nil) { providers in
+            acceptInputDrop(providers, navigateToDecode: true)
+        }
+    }
+
+    private func acceptInputDrop(_ providers: [NSItemProvider], navigateToDecode: Bool = false) -> Bool {
+        let files = providers.filter { $0.canLoadObject(ofClass: URL.self) }
+        guard !files.isEmpty, !model.isBusy else { return false }
+        Task { @MainActor in
+            var urls: [URL] = []
+            for provider in files {
+                let url: URL? = await withCheckedContinuation { continuation in
+                    _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                        continuation.resume(returning: url)
+                    }
+                }
+                if let url, url.isFileURL { urls.append(url) }
+            }
+            guard !urls.isEmpty, !model.isBusy else { return }
+            if navigateToDecode {
+                navigation.layoutGuidePresented = false
+                navigation.objectMonitorFullscreen = false
+                navigation.page = .atmosRendering
+            }
+            model.addInputURLs(urls, selectingFirst: true)
+        }
+        return true
     }
 
     private func handleOutputLocation(_ location: OutputLocation) {
@@ -415,16 +444,6 @@ struct ContentView: View {
                             HStack { Spacer(); Button("在访达中显示") { if let outputURL = model.outputURL { NSWorkspace.shared.activateFileViewerSelecting([outputURL]) } } }
                         }
                     }
-                    .onDrop(of: [.fileURL], isTargeted: $windowState.isDropTargeted) { providers in
-                        guard !providers.isEmpty, !model.isBusy else { return false }
-                        for provider in providers {
-                            _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                                guard let url else { return }
-                                Task { @MainActor in model.addInputURLs([url]) }
-                            }
-                        }
-                        return true
-                    }
                     .background(windowState.isDropTargeted ? Color.accentColor.opacity(0.08) : .clear,
                                 in: RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.secondary.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [7, 5])))
@@ -467,6 +486,9 @@ struct ContentView: View {
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 8)
+        }
+        .onDrop(of: [.fileURL], isTargeted: $windowState.isDropTargeted) { providers in
+            acceptInputDrop(providers)
         }
     }
 

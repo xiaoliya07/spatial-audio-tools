@@ -287,12 +287,18 @@ final class ConversionModel: ObservableObject {
 
     func loadInput(_ url: URL) { addInputURLs([url]) }
 
-    func addInputURLs(_ urls: [URL]) {
+    func addInputURLs(_ urls: [URL], selectingFirst: Bool = false) {
         guard !isBusy else { status = "渲染期间不能更改任务列表。"; return }
+        let preferredURL = selectingFirst ? urls.first?.standardizedFileURL : nil
+        let existingSelection = preferredURL.flatMap { preferred in
+            queueItems.first { $0.url.standardizedFileURL == preferred }
+        }
+        if let existingSelection { selectQueueItem(existingSelection.id) }
         var known = Set(queueItems.map { $0.url.standardizedFileURL })
         known.formUnion(filteringInputURLs)
         let requested = urls.filter { known.insert($0.standardizedFileURL).inserted }
         guard !requested.isEmpty else {
+            if existingSelection != nil { return }
             status = "所选音频已全部在任务列表中；重复项已跳过。"
             return
         }
@@ -338,7 +344,9 @@ final class ConversionModel: ObservableObject {
             let rejectedCount = additions.count - accepted.count
             queueItems.append(contentsOf: accepted.map { AudioQueueItem(url: $0) })
 
-            if selectedQueueItemID == nil, let first = queueItems.first {
+            if let preferredURL, let preferred = queueItems.first(where: { $0.url.standardizedFileURL == preferredURL }) {
+                selectQueueItem(preferred.id)
+            } else if selectedQueueItemID == nil, let first = queueItems.first {
                 selectQueueItem(first.id)
             }
             if accepted.isEmpty {

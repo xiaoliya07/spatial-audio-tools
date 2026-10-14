@@ -129,6 +129,7 @@ private struct PlaybackPlaylistRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .onDrag { NSItemProvider(object: url as NSURL) }
             .help(player.metadata[url].map { "\($0.title) · \($0.artist)\($0.album.isEmpty ? "" : " · \($0.album)")" } ?? url.lastPathComponent)
             Button { player.remove(url) } label: {
                 Image(systemName: "trash").foregroundStyle(.secondary)

@@ -7,6 +7,7 @@ struct PlaybackTrackMetadata: Sendable {
     let album: String
     let duration: Double
     let artworkData: Data?
+    let audioFormat: String?
 
     var durationText: String {
         guard duration.isFinite, duration > 0 else { return "--:--" }
@@ -50,22 +51,38 @@ enum PlaybackMetadataReader {
             title: text(.commonKeyTitle, tag: "title", fallback: url.deletingPathExtension().lastPathComponent),
             artist: text(.commonKeyArtist, tag: "artist", fallback: "未知歌手"),
             album: text(.commonKeyAlbumName, tag: "album", fallback: ""),
-            duration: seconds, artworkData: artwork
+            duration: seconds, artworkData: artwork,
+            audioFormat: result?.streams?.first?.displayName
         )
     }
 
     private struct Probe: Decodable, Sendable {
+        struct Stream: Decodable, Sendable {
+            let codec_name: String?
+            let profile: String?
+
+            var displayName: String? {
+                guard let codec = codec_name else { return nil }
+                if codec == "eac3" {
+                    let description = profile?.lowercased() ?? ""
+                    return description.contains("atmos") || description.contains("joc") ? "E-AC-3 JOC" : "E-AC-3"
+                }
+                return codec.hasPrefix("pcm_") ? "PCM" : codec.uppercased()
+            }
+        }
         struct Format: Decodable, Sendable {
             let duration: String?
             let tags: [String: String]?
         }
         let format: Format?
+        let streams: [Stream]?
     }
 
     private static func probeFile(_ url: URL) -> Probe? {
         let task = Process(), output = Pipe()
         task.executableURL = Bundle.main.resourceURL?.appendingPathComponent("OpenJOC/ffprobe")
-        task.arguments = ["-v", "error", "-show_entries", "format=duration:format_tags=title,artist,album", "-of", "json", url.path]
+        task.arguments = ["-v", "error", "-select_streams", "a:0", "-show_entries",
+                          "format=duration:format_tags=title,artist,album:stream=codec_name,profile", "-of", "json", url.path]
         task.standardOutput = output
         task.standardError = FileHandle.nullDevice
         do {

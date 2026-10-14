@@ -31,6 +31,10 @@ final class PlaybackModel: ObservableObject {
     @Published var alarms: Set<Int> = []
     @Published var file: URL?
     @Published private(set) var isADMBWF = false
+    var inputFormat: String? {
+        guard let file else { return nil }
+        return isADMBWF ? "ADM BWF" : metadata[file]?.audioFormat
+    }
     @Published private(set) var admBedChannels: [ADMObjectPosition] = []
     @Published private(set) var admHasSolo = false
     @Published var layout = RenderLayout.supported.first { $0.name == "9.1.6" }! {
