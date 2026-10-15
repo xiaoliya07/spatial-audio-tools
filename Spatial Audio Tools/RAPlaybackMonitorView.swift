@@ -28,6 +28,13 @@ struct RAPlaybackMonitorView: View {
     private var middle: Binding<Bool> { Binding(get: { orbit.showMiddle }, set: { orbit.showMiddle = $0 }) }
     private var lower: Binding<Bool> { Binding(get: { orbit.showLower }, set: { orbit.showLower = $0 }) }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var monitorBackground: Color {
+        colorScheme == .light
+            ? Color(red: 0.94, green: 0.95, blue: 0.97)
+            : Color(red: 0.07, green: 0.07, blue: 0.08)
+    }
 
     init(player: PlaybackModel, fullscreen: Bool = false, active: Bool = true, sharedOrbit: RAMonitorOrbitState? = nil) {
         self.player = player
@@ -48,7 +55,7 @@ struct RAPlaybackMonitorView: View {
             }.font(.callout).controlSize(.small)
             monitor
             .frame(height: fullscreen ? nil : 340)
-            .background(Color(red: 0.08, green: 0.08, blue: 0.095))
+            .background(monitorBackground)
             .clipShape(RoundedRectangle(cornerRadius: 14))
             .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.primary.opacity(0.18), lineWidth: 1))
         }.padding(.top, 8)
@@ -69,7 +76,7 @@ struct RAPlaybackMonitorView: View {
                 Text("\(SpeakerMonitorViewpoint.degrees(for: yaw))° · \(Int((pitch * 180 / .pi).rounded()))°")
                     .font(.caption.monospacedDigit()).foregroundStyle(.gray)
             }
-            .foregroundStyle(.white.opacity(0.8))
+            .foregroundStyle(colorScheme == .light ? Color.primary : Color.white.opacity(0.8))
             .padding(.horizontal, 12).frame(height: 34)
             RASphericalMonitorSceneView(positions: positions, top: false, yaw: yaw, pitch: pitch,
                 orbitRevision: orbitRevision, animates: !reduceMotion,
@@ -84,7 +91,7 @@ struct RAPlaybackMonitorView: View {
                 .accessibilityLabel("360RA 球形 3D 监视器")
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(red: 0.07, green: 0.07, blue: 0.08))
+        .background(monitorBackground)
     }
 
     private func viewButton(_ title: String, yaw: Double, pitch: Double) -> some View {

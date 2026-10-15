@@ -16,6 +16,7 @@ enum RASphericalGeometry {
 }
 
 struct RASphericalMonitorSceneView: NSViewRepresentable {
+    @Environment(\.colorScheme) private var colorScheme
     let positions: [ADMObjectPosition]
     let top: Bool
     let yaw: Double
@@ -27,12 +28,15 @@ struct RASphericalMonitorSceneView: NSViewRepresentable {
     var onOrbitChanged: (Double, Double) -> Void
 
     func makeNSView(context: Context) -> RASphericalMonitorHost {
-        RASphericalMonitorHost(top: top)
+        let host = RASphericalMonitorHost(top: top)
+        host.canvas.updateSurfaceColor(for: colorScheme)
+        return host
     }
 
     func updateNSView(_ view: RASphericalMonitorHost, context: Context) {
         view.canvas.onRotate = top ? nil : onRotate
         view.canvas.onOrbitChanged = top ? nil : onOrbitChanged
+        view.canvas.updateSurfaceColor(for: colorScheme)
         view.canvas.update(positions, yaw: yaw, pitch: pitch, revision: orbitRevision,
                     animates: animates, playing: playing)
     }
@@ -159,6 +163,7 @@ final class RASphericalMonitorCanvas: SCNView {
     private var orbitRevision: Int?
     private var transitionRevision = 0
     private var streaming = false
+    private var displayedColorScheme: ColorScheme = .dark
     var onRotate: ((Double, Double) -> Void)?
     var onOrbitChanged: ((Double, Double) -> Void)?
 
@@ -192,6 +197,55 @@ final class RASphericalMonitorCanvas: SCNView {
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(top:)") }
+
+    func updateSurfaceColor(for colorScheme: ColorScheme) {
+        guard displayedColorScheme != colorScheme || scene?.background.contents == nil else { return }
+        displayedColorScheme = colorScheme
+        let background = Self.surfaceColor(for: colorScheme)
+        backgroundColor = background
+        layer?.backgroundColor = background.cgColor
+        scene?.background.contents = background
+        if let grid = scene?.rootNode.childNode(withName: top ? "WalkMixTopGrid" : "WalkMixSphereGrid", recursively: false),
+           let material = grid.geometry?.firstMaterial {
+            material.diffuse.contents = Self.gridColor(for: colorScheme, top: top)
+        }
+        scene?.rootNode.enumerateChildNodes { node, _ in
+            if node.name == "WalkMixListener" {
+                let material = Self.listenerMaterial(for: colorScheme)
+                node.enumerateChildNodes { child, _ in child.geometry?.materials = [material] }
+            }
+            if let text = node.geometry as? SCNText {
+                text.firstMaterial?.diffuse.contents = Self.labelColor(for: colorScheme)
+            }
+        }
+    }
+
+    private static func surfaceColor(for colorScheme: ColorScheme) -> NSColor {
+        colorScheme == .light
+            ? NSColor(calibratedRed: 0.94, green: 0.95, blue: 0.97, alpha: 1)
+            : NSColor(calibratedRed: 0.07, green: 0.07, blue: 0.08, alpha: 1)
+    }
+
+    private static func gridColor(for colorScheme: ColorScheme, top: Bool) -> NSColor {
+        if colorScheme == .light {
+            return NSColor(calibratedWhite: top ? 0.42 : 0.36, alpha: top ? 0.42 : 0.50)
+        }
+        return top
+            ? NSColor(calibratedWhite: 0.4, alpha: 0.35)
+            : NSColor(calibratedRed: 0.08, green: 0.49, blue: 0.75, alpha: 0.55)
+    }
+
+    private static func labelColor(for colorScheme: ColorScheme) -> NSColor {
+        colorScheme == .light ? NSColor(calibratedWhite: 0.16, alpha: 1) : NSColor(calibratedWhite: 0.82, alpha: 1)
+    }
+
+    private static func listenerMaterial(for colorScheme: ColorScheme) -> SCNMaterial {
+        let material = SCNMaterial()
+        material.lightingModel = .lambert
+        material.diffuse.contents = NSColor(calibratedWhite: colorScheme == .light ? 0.42 : 0.62, alpha: 1)
+        material.isDoubleSided = true
+        return material
+    }
 
     override func mouseDown(with event: NSEvent) {
         guard !top else { return }
@@ -378,7 +432,7 @@ final class RASphericalMonitorCanvas: SCNView {
         label.flatness = 0.2
         let labelMaterial = SCNMaterial()
         labelMaterial.lightingModel = .constant
-        labelMaterial.diffuse.contents = NSColor(calibratedWhite: 0.82, alpha: 1)
+        labelMaterial.diffuse.contents = Self.labelColor(for: displayedColorScheme)
         label.materials = [labelMaterial]
         let text = SCNNode(geometry: label)
         let bounds = label.boundingBox
@@ -416,10 +470,7 @@ final class RASphericalMonitorCanvas: SCNView {
         listener.name = "WalkMixListener"
         listener.eulerAngles.y = .pi
         listener.addChildNode(mesh)
-        let material = SCNMaterial()
-        material.lightingModel = .lambert
-        material.diffuse.contents = NSColor(calibratedWhite: 0.62, alpha: 1)
-        material.isDoubleSided = true
+        let material = Self.listenerMaterial(for: displayedColorScheme)
         mesh.enumerateChildNodes { node, _ in
             node.geometry?.materials = [material]
             node.renderingOrder = -1
