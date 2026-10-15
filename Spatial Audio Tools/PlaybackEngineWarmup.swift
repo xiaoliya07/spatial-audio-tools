@@ -1,8 +1,32 @@
 import Foundation
 
+private final class WarmupProcess: @unchecked Sendable {
+    private let lock = NSLock()
+    private var process: Process?
+    private var cancelled = false
+
+    func run(_ process: Process) throws {
+        try lock.withLock {
+            guard !cancelled else { throw CancellationError() }
+            try process.run()
+            self.process = process
+        }
+        process.waitUntilExit()
+        lock.withLock { self.process = nil }
+    }
+
+    func cancel() {
+        lock.withLock {
+            cancelled = true
+            if let process, process.isRunning { process.terminate() }
+        }
+    }
+}
+
 /// Load the legacy Dolby runtime before a user chooses the first song. The
 /// synthetic 64 ms silent sample is discarded; no audio device is opened.
 enum PlaybackEngineWarmup {
+    private static let worker = WarmupProcess()
     static let preparation: Task<Void, Never> = Task.detached(priority: .userInitiated) {
         guard let resources = Bundle.main.resourceURL,
               let sample = Bundle.main.url(forResource: "PlaybackWarmup", withExtension: "ec3") else { return }
@@ -19,10 +43,10 @@ enum PlaybackEngineWarmup {
             process.environment = environment
             process.standardOutput = FileHandle.nullDevice
             process.standardError = FileHandle.nullDevice
-            try process.run()
-            process.waitUntilExit()
+            try worker.run(process)
         } catch { /* Actual playback reports engine errors; preparation is optional. */ }
     }
 
     static func start() { _ = preparation }
+    static func cancel() { worker.cancel() }
 }

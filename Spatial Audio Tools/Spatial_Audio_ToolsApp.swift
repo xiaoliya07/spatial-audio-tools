@@ -13,7 +13,21 @@ private enum MainWindowLayout {
     static let size = NSSize(width: 1326, height: 951)
 }
 
+@MainActor
 final class DecoderAppDelegate: NSObject, NSApplicationDelegate {
+    private var shutdownHandlers: [UUID: () -> Void] = [:]
+
+    func registerShutdown(_ id: UUID, handler: @escaping () -> Void) {
+        shutdownHandlers[id] = handler
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        // Keep cleanup alive after SwiftUI has torn down the closed window.
+        // A view's willTerminate subscription can disappear before this point.
+        for shutdown in shutdownHandlers.values { shutdown() }
+        shutdownHandlers.removeAll()
+        PlaybackEngineWarmup.cancel()
+    }
     func applicationDidFinishLaunching(_ notification: Notification) {
         PlaybackEngineWarmup.start()
         // Use the compiled Icon Composer fallback when Launch Services supplies
@@ -47,7 +61,7 @@ struct Spatial_Audio_ToolsApp: App {
     @StateObject private var windowState = WindowState()
     var body: some Scene {
         WindowGroup {
-            ContentView(model: model, windowState: windowState)
+            ContentView(model: model, windowState: windowState, registerShutdown: appDelegate.registerShutdown)
                 .environmentObject(model)
                 .environmentObject(windowState)
         }

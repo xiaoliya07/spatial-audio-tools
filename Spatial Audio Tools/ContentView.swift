@@ -6,6 +6,8 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @ObservedObject var model: ConversionModel
     @ObservedObject var windowState: WindowState
+    var registerShutdown: (UUID, @escaping () -> Void) -> Void = { _, _ in }
+    @State private var shutdownID = UUID()
 
     // The shell retains playback, while meter/transport children observe it.
     // Audio meter ticks must not rebuild every split-column hosting root.
@@ -100,13 +102,14 @@ struct ContentView: View {
         .padding(.top, -12)
         .padding(.bottom, 20)
         .padding(.horizontal, 24)
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
-            player.stop()
-            player.cancelDecodedSessions()
-            player.cancelObjectSessions()
-            raDecoder.cancelBatch()
-        }
         .onAppear {
+            registerShutdown(shutdownID) { [player, model, raDecoder] in
+                player.stop()
+                player.cancelDecodedSessions()
+                player.cancelObjectSessions()
+                raDecoder.cancelBatch()
+                if model.isBusy || model.canCancelRender { model.cancel() }
+            }
             configurePage(navigation.page)
         }
         .onChange(of: navigation.page) { _, page in configurePage(page) }

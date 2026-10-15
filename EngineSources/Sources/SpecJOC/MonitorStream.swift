@@ -76,6 +76,10 @@ final class SpecMonitorStream {
     /// admitted window before publishing, without a second whole-file preflight.
     /// Strict, atomic ADM export remains a separate two-pass operation.
     static func run(input url: URL, directory: URL, prioritySeconds: Double, research: Bool, startSeconds: Double = 0) throws {
+        // Monitor mode serves one owning client. If it exits or is killed,
+        // stop even while bounded lookahead is waiting for another demand.
+        let owner = getppid()
+        guard owner > 1 else { return }
         guard prioritySeconds.isFinite, prioritySeconds > 0 else { throw SpecError.invalid("priority duration") }
         let input = try SpecEAC3Input(url)
         let stream = try SpecMonitorStream(url: directory.appendingPathComponent("objects.admstream"))
@@ -100,6 +104,7 @@ final class SpecMonitorStream {
         // persists, walk farther backwards rather than inventing a default.
         var scanStart = max(0, firstFrame - 64)
         while scanStart > 0 {
+            guard getppid() == owner else { return }
             let raw = input.frame(scanStart)
             var probePCM = EAC3PCMDecoder()
             let pcm = try probePCM.metadata(raw)
@@ -156,6 +161,7 @@ final class SpecMonitorStream {
         }
 
         for index in scanStart..<input.frames.count {
+            guard getppid() == owner else { return }
             if index >= firstFrame {
                 // No demand file means standalone validation/export may run to
                 // EOF. App playback only reconstructs a bounded lookahead.
@@ -164,6 +170,7 @@ final class SpecMonitorStream {
                       let info = try? JSONSerialization.jsonObject(with: data) as? [String: NSNumber],
                       let until = info["untilSeconds"]?.doubleValue,
                       Double(sample) / Double(input.sampleRate) >= until {
+                    guard getppid() == owner else { return }
                     Thread.sleep(forTimeInterval: 0.025)
                 }
             }
