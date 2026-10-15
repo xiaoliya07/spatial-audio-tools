@@ -41,7 +41,7 @@ struct PlaybackTimedLyricsView: View {
     let clock: PlaybackClockState
     let canSeek: Bool
     let seek: (Double) -> Void
-    private let preDelay: TimeInterval = 0.48
+    private let preDelay: TimeInterval = 0.55
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
     @StateObject private var playback: LyricsPlaybackState
@@ -53,7 +53,7 @@ struct PlaybackTimedLyricsView: View {
         self.canSeek = canSeek
         self.seek = seek
         self._playback = StateObject(wrappedValue: LyricsPlaybackState(clock: clock, document: document,
-                                                                        preDelay: 0.48))
+                                                                        preDelay: 0.55))
     }
 
     var body: some View {
@@ -124,16 +124,16 @@ struct PlaybackTimedLyricsView: View {
 
     private func rowAnimation(for index: Int, anchor: Int) -> Animation? {
         guard !reduceMotion else { return nil }
-        let handoffDelay = 0.10
+        let handoffDelay = 0.07
         let rowDelay: Double
         if index < anchor {
             rowDelay = 0
         } else if index == anchor {
             rowDelay = handoffDelay
         } else {
-            rowDelay = min(handoffDelay + Double(index - anchor - 1) * 0.07, 0.30)
+            rowDelay = min(handoffDelay + Double(index - anchor - 1) * 0.055, 0.30)
         }
-        let duration = max(0.3, preDelay - rowDelay * 0.35)
+        let duration = index == anchor ? 0.34 : max(0.32, preDelay - rowDelay * 0.35)
         return .easeInOut(duration: duration).delay(rowDelay)
     }
 
