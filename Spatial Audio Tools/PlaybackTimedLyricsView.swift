@@ -41,7 +41,7 @@ struct PlaybackTimedLyricsView: View {
     let clock: PlaybackClockState
     let canSeek: Bool
     let seek: (Double) -> Void
-    private let preDelay: TimeInterval = 0.58
+    private let preDelay: TimeInterval = 0.48
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
     @StateObject private var playback: LyricsPlaybackState
@@ -53,7 +53,7 @@ struct PlaybackTimedLyricsView: View {
         self.canSeek = canSeek
         self.seek = seek
         self._playback = StateObject(wrappedValue: LyricsPlaybackState(clock: clock, document: document,
-                                                                        preDelay: 0.58))
+                                                                        preDelay: 0.48))
     }
 
     var body: some View {
@@ -76,12 +76,9 @@ struct PlaybackTimedLyricsView: View {
             } else {
                 let fontSize = min(34, max(26, geometry.size.width * 0.1))
                 let anchor = playback.scrollCue ?? 0
-                let firstVisibleCue = max(0, anchor - 3)
-                let lastVisibleCue = min(document.cues.count - 1, anchor + 6)
-                let visibleCues = document.cues[firstVisibleCue...lastVisibleCue]
 
                 ZStack(alignment: .topLeading) {
-                    ForEach(visibleCues) { cue in
+                    ForEach(document.cues) { cue in
                         Button {
                             seek(max(0, cue.time))
                         } label: {
@@ -114,9 +111,7 @@ struct PlaybackTimedLyricsView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .clipped()
-                .onPreferenceChange(LyricsRowHeightPreferenceKey.self) { measuredHeights in
-                    cueHeights.merge(measuredHeights, uniquingKeysWith: { _, measured in measured })
-                }
+                .onPreferenceChange(LyricsRowHeightPreferenceKey.self) { cueHeights = $0 }
                 .mask {
                     LinearGradient(stops: [
                         .init(color: .clear, location: 0), .init(color: .black, location: 0.06),
@@ -129,16 +124,16 @@ struct PlaybackTimedLyricsView: View {
 
     private func rowAnimation(for index: Int, anchor: Int) -> Animation? {
         guard !reduceMotion else { return nil }
-        let handoffDelay = 0.06
+        let handoffDelay = 0.10
         let rowDelay: Double
         if index < anchor {
             rowDelay = 0
         } else if index == anchor {
             rowDelay = handoffDelay
         } else {
-            rowDelay = min(handoffDelay + Double(index - anchor - 1) * 0.045, 0.24)
+            rowDelay = min(handoffDelay + Double(index - anchor - 1) * 0.07, 0.30)
         }
-        let duration = index == anchor ? 0.30 : max(0.34, preDelay - rowDelay * 0.35)
+        let duration = max(0.3, preDelay - rowDelay * 0.35)
         return .easeInOut(duration: duration).delay(rowDelay)
     }
 
