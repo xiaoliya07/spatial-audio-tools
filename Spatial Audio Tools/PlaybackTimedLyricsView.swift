@@ -28,6 +28,81 @@ private final class LyricsPlaybackState: ObservableObject {
     }
 }
 
+/// Keeps timed lyric scrolling sequential during normal playback. A clock
+/// update can cross several cue timestamps at once; the view should still
+/// present each line's upward movement instead of jumping to the last one.
+@MainActor
+private final class LyricsScrollCoordinator: ObservableObject {
+    private(set) var displayedCue: Int?
+    private var pendingCue: Int?
+    private var task: Task<Void, Never>?
+    private var scroll: ((Int, Bool) -> Void)?
+
+    deinit { task?.cancel() }
+
+    func connect(_ scroll: @escaping (Int, Bool) -> Void) {
+        self.scroll = scroll
+    }
+
+    func update(target: Int?, immediate: Bool = false) {
+        guard let target else {
+            task?.cancel()
+            task = nil
+            pendingCue = nil
+            displayedCue = nil
+            return
+        }
+        if immediate || displayedCue == nil {
+            task?.cancel()
+            task = nil
+            pendingCue = nil
+            displayedCue = target
+            scroll?(target, false)
+            return
+        }
+        guard let displayedCue else { return }
+        if target < displayedCue {
+            // A backwards seek is a new reading position, so do not replay
+            // every intervening line from the old position.
+            task?.cancel()
+            task = nil
+            pendingCue = nil
+            self.displayedCue = target
+            scroll?(target, false)
+            return
+        }
+        pendingCue = max(pendingCue ?? displayedCue, target)
+        startIfNeeded()
+    }
+
+    func cancel() {
+        task?.cancel()
+        task = nil
+        pendingCue = nil
+        scroll = nil
+    }
+
+    private func startIfNeeded() {
+        guard task == nil else { return }
+        task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            while !Task.isCancelled {
+                guard let current = self.displayedCue,
+                      let pending = self.pendingCue,
+                      pending > current else { break }
+                let next = current + 1
+                self.displayedCue = next
+                self.scroll?(next, true)
+                // Match the pre-roll duration: each queued line gets its own
+                // complete upward movement rather than being skipped.
+                do { try await Task.sleep(for: .milliseconds(720)) }
+                catch { return }
+            }
+            self.task = nil
+        }
+    }
+}
+
 struct PlaybackTimedLyricsView: View {
     let document: PlaybackLyricsDocument
     let clock: PlaybackClockState
@@ -37,6 +112,7 @@ struct PlaybackTimedLyricsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
     @StateObject private var playback: LyricsPlaybackState
+    @StateObject private var scrollCoordinator = LyricsScrollCoordinator()
     @State private var browsing = false
     @State private var lastInteraction = 0
 
@@ -95,17 +171,23 @@ struct PlaybackTimedLyricsView: View {
                 })
                 .mask {
                     LinearGradient(stops: [
-                        .init(color: .clear, location: 0), .init(color: .black, location: 0.09),
+                        .init(color: .clear, location: 0), .init(color: .black, location: 0.06),
                         .init(color: .black, location: 0.87), .init(color: .clear, location: 1)
                     ], startPoint: .top, endPoint: .bottom)
                 }
-                .onAppear { followCue(playback.scrollCue, using: proxy, animated: false) }
+                .onAppear {
+                    scrollCoordinator.connect { cue, animated in
+                        followCue(cue, using: proxy, animated: animated)
+                    }
+                    scrollCoordinator.update(target: playback.scrollCue, immediate: true)
+                }
                 .onChange(of: playback.scrollCue) { _, cue in
-                    if !browsing { followCue(cue, using: proxy, animated: true) }
+                    if !browsing { scrollCoordinator.update(target: cue) }
                 }
                 .onChange(of: browsing) { _, value in
-                    if !value { followCue(playback.scrollCue, using: proxy, animated: true) }
+                    if !value { scrollCoordinator.update(target: playback.scrollCue, immediate: true) }
                 }
+                .onDisappear { scrollCoordinator.cancel() }
                 .task(id: lastInteraction) {
                     guard lastInteraction > 0 else { return }
                     do { try await Task.sleep(for: .seconds(4)) } catch { return }
@@ -120,7 +202,7 @@ struct PlaybackTimedLyricsView: View {
         // The target is selected 720 ms early. A fixed, short move makes
         // each lower line travel upward once instead of repeatedly re-layouting.
         withAnimation(animated && !reduceMotion ? .easeInOut(duration: preDelay) : nil) {
-            proxy.scrollTo(cue, anchor: UnitPoint(x: 0.5, y: 0.10))
+            proxy.scrollTo(cue, anchor: UnitPoint(x: 0.5, y: 0.08))
         }
     }
 
