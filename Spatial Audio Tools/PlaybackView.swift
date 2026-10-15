@@ -6,7 +6,8 @@ struct PlaybackView: View {
     var exportCurrentFile: (URL) -> Void = { _ in }
     var showLayoutGuide: () -> Void = {}
     var active = true
-    var mode360RA = false
+    // The classified input selects the visualizer, independently of navigation.
+    private var mode360RA: Bool { player.isMPEGH }
     var dolbyOrbit: SpeakerMonitorOrbitState? = nil
     var raOrbit: RAMonitorOrbitState? = nil
     @Binding var objectMonitorFullscreen: Bool
@@ -67,7 +68,7 @@ struct PlaybackView: View {
 /// Metal never resizes on individual animation frames.
 struct FullWindowPlaybackMonitorView: View {
     @ObservedObject var player: PlaybackModel
-    var mode360RA: Bool
+    private var mode360RA: Bool { player.isMPEGH }
     var active: Bool
     var dolbyOrbit: SpeakerMonitorOrbitState
     var raOrbit: RAMonitorOrbitState

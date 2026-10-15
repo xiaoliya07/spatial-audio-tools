@@ -30,11 +30,6 @@ struct ContentView: View {
                 .frame(minWidth: 480, minHeight: 540)
         }
             .background(PlaybackKeyboardBridge(player: player).frame(width: 0, height: 0))
-            .onReceive(player.$isMPEGH.removeDuplicates()) { mpegH in
-                guard navigation.page == .dolbyPlayback || navigation.page == .raPlayback else { return }
-                let target: WorkspacePage = mpegH ? .raPlayback : .dolbyPlayback
-                if player.file != nil && navigation.page != target { navigation.page = target }
-            }
             .inspector(isPresented: Binding(
                 get: { navigation.playlistPresented },
                 set: { navigation.playlistPresented = $0 }
@@ -63,20 +58,19 @@ struct ContentView: View {
             ZStack(alignment: .topLeading) {
                 PlaybackView(player: player, exportCurrentFile: exportPlaybackFile,
                              showLayoutGuide: { navigation.layoutGuidePresented = true },
-                             active: !navigation.objectMonitorFullscreen && !navigation.layoutGuidePresented && (navigation.page == .dolbyPlayback || navigation.page == .raPlayback),
-                             mode360RA: navigation.page == .raPlayback,
+                             active: !navigation.objectMonitorFullscreen && !navigation.layoutGuidePresented && navigation.page == .spatialPlayback,
                              dolbyOrbit: dolbyMonitorOrbit, raOrbit: raMonitorOrbit,
                              objectMonitorFullscreen: Binding(get: { false }, set: { navigation.objectMonitorFullscreen = $0 }))
-                    .opacity(!navigation.layoutGuidePresented && (navigation.page == .dolbyPlayback || navigation.page == .raPlayback) ? 1 : 0)
-                    .allowsHitTesting(!navigation.layoutGuidePresented && (navigation.page == .dolbyPlayback || navigation.page == .raPlayback))
-                    .accessibilityHidden(navigation.layoutGuidePresented || (navigation.page != .dolbyPlayback && navigation.page != .raPlayback))
+                    .opacity(!navigation.layoutGuidePresented && navigation.page == .spatialPlayback ? 1 : 0)
+                    .allowsHitTesting(!navigation.layoutGuidePresented && navigation.page == .spatialPlayback)
+                    .accessibilityHidden(navigation.layoutGuidePresented || navigation.page != .spatialPlayback)
                 if navigation.layoutGuidePresented {
                     SpeakerLayoutGuideView { navigation.layoutGuidePresented = false }
                 } else if navigation.page == .decode360RA {
                     RADecodeView(model: raDecoder)
                 } else if let format = navigation.page.unsupportedFormat {
                     UnsupportedDecodeView(format: format)
-                } else if navigation.page != .dolbyPlayback && navigation.page != .raPlayback {
+                } else if navigation.page != .spatialPlayback {
                     exportContent
                 }
             }
@@ -92,7 +86,7 @@ struct ContentView: View {
                     .background {
                         MonitorWindowReveal(presented: navigation.objectMonitorFullscreen, reduceMotion: reduceMotion,
                             monitor: FullWindowPlaybackMonitorView(player: player,
-                                mode360RA: navigation.page == .raPlayback, active: navigation.objectMonitorFullscreen,
+                                active: navigation.objectMonitorFullscreen,
                                 dolbyOrbit: dolbyMonitorOrbit, raOrbit: raMonitorOrbit,
                                 exit: { navigation.objectMonitorFullscreen = false }), transport: transport)
                     }
@@ -151,7 +145,7 @@ struct ContentView: View {
 
     private func enterFullscreenMonitor() {
         navigation.layoutGuidePresented = false
-        navigation.page = player.isMPEGH ? .raPlayback : .dolbyPlayback
+        navigation.page = .spatialPlayback
         // Let page setup finish before expanding across the existing window.
         DispatchQueue.main.async { navigation.objectMonitorFullscreen = true }
     }
@@ -527,8 +521,7 @@ struct ContentView: View {
 
     private var pageTitle: String {
         switch navigation.page {
-        case .dolbyPlayback: return "Dolby Atmos 实时解码"
-        case .raPlayback: return "360RA 播放器"
+        case .spatialPlayback: return "空间音频播放器"
         case .atmosRendering:
             return navigation.atmosOutputMode == .speakerLayout
                 ? "将 Dolby Atmos 按照扬声器布局渲染"
