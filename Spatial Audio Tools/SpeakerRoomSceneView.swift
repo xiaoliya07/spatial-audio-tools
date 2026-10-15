@@ -520,7 +520,8 @@ final class SpeakerRoomSceneCanvas: SCNView {
         cameraNode.camera?.zFar = 200
         scene.rootNode.addChildNode(cameraNode)
         pointOfView = cameraNode
-        antialiasingMode = .multisampling4X
+        // Keep sphere edges smooth while leaving GPU time for the full room.
+        antialiasingMode = .multisampling2X
         preferredFramesPerSecond = 60
         rendersContinuously = false
         allowsCameraControl = false

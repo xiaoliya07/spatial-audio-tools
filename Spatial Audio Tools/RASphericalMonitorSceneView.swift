@@ -163,6 +163,11 @@ final class RASphericalMonitorCanvas: SCNView {
     private var orbitRevision: Int?
     private var transitionRevision = 0
     private var streaming = false
+    private var lastVisibleCount = -1
+    private var dragging = false
+    private var dragPosition: NSPoint?
+    private var lastOrbitNotification = 0.0
+    private var lastNotifiedOrbit: SIMD2<Double>?
     private var displayedColorScheme: ColorScheme = .dark
     var onRotate: ((Double, Double) -> Void)?
     var onOrbitChanged: ((Double, Double) -> Void)?
@@ -171,7 +176,8 @@ final class RASphericalMonitorCanvas: SCNView {
         self.top = top
         super.init(frame: .zero, options: nil)
         backgroundColor = NSColor(calibratedRed: 0.07, green: 0.07, blue: 0.08, alpha: 1)
-        antialiasingMode = .multisampling4X
+        // Keep marker edges clean without spending the full 4x MSAA budget.
+        antialiasingMode = .multisampling2X
         preferredFramesPerSecond = 60
         rendersContinuously = false
         autoenablesDefaultLighting = false
@@ -255,12 +261,46 @@ final class RASphericalMonitorCanvas: SCNView {
         rig.eulerAngles = displayed
         lastYaw = Double(displayed.y)
         lastPitch = -Double(displayed.x)
-        isPlaying = streaming
-        onOrbitChanged?(lastYaw, lastPitch)
+        dragging = true
+        dragPosition = event.locationInWindow
+        isPlaying = true
+        notifyOrbit(finished: true)
     }
 
     override func mouseDragged(with event: NSEvent) {
-        onRotate?(Double(event.deltaX), Double(event.deltaY))
+        guard !top, dragging, let previous = dragPosition else { return }
+        let current = event.locationInWindow
+        dragPosition = current
+        rotateCamera(dx: current.x - previous.x, dy: previous.y - current.y)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard dragging else { return }
+        dragging = false
+        dragPosition = nil
+        notifyOrbit(finished: true)
+        isPlaying = streaming
+    }
+
+    /// Mouse events update the native rig immediately. SwiftUI receives only
+    /// occasional label updates and the exact final orbit after mouse-up.
+    func rotateCamera(dx: Double, dy: Double) {
+        lastYaw -= dx * 0.008
+        lastPitch = SpeakerMonitorViewpoint.boundedPitch(lastPitch + dy * 0.006)
+        SCNTransaction.begin()
+        SCNTransaction.disableActions = true
+        rig.eulerAngles = SCNVector3(-lastPitch, lastYaw, 0)
+        SCNTransaction.commit()
+        needsDisplay = true
+        notifyOrbit(finished: false)
+    }
+
+    private func notifyOrbit(finished: Bool) {
+        let now = CACurrentMediaTime()
+        guard finished || now - lastOrbitNotification >= 0.1 else { return }
+        lastOrbitNotification = now
+        lastNotifiedOrbit = SIMD2(lastYaw, lastPitch)
+        onOrbitChanged?(lastYaw, lastPitch)
     }
 
     func update(_ positions: [ADMObjectPosition], yaw: Double, pitch: Double,
@@ -268,6 +308,8 @@ final class RASphericalMonitorCanvas: SCNView {
         streaming = playing
         updateOrbit(yaw: top ? 0 : yaw, pitch: top ? .pi / 2 : pitch,
                     revision: revision, animated: !top && animates)
+        SCNTransaction.begin()
+        SCNTransaction.disableActions = true
         let ids = Set(positions.map(\.id))
         for id in Array(markers.keys) where !ids.contains(id) {
             markers.removeValue(forKey: id)?.node.removeFromParentNode()
@@ -277,31 +319,37 @@ final class RASphericalMonitorCanvas: SCNView {
             let point = RASphericalGeometry.position(speaker)
             // Orthographic top view naturally projects X/Z. Retain elevation
             // for depth so the overhead centre speaker isn't hidden by the head.
-            marker.node.simdPosition = point
+            if marker.node.simdPosition != point { marker.node.simdPosition = point }
             let level = min(1, max(0, speaker.level))
             let visible = (speaker.visibility ?? 1) > 0
             if marker.level != level || marker.muted != speaker.bedMuted || marker.visible != visible {
-                SCNTransaction.begin()
-                SCNTransaction.animationDuration = animates ? 0.12 : 0
-                marker.material.diffuse.contents = speaker.bedMuted ? NSColor.gray : marker.color
-                marker.haloMaterial.diffuse.contents = marker.color
+                if marker.muted != speaker.bedMuted {
+                    marker.material.diffuse.contents = speaker.bedMuted ? NSColor.gray : marker.color
+                }
                 marker.halo.opacity = speaker.bedMuted ? 0 : CGFloat(min(0.5, level * 0.8))
                 let size = Float(1 + min(1, level) * 0.7)
                 marker.halo.simdScale = SIMD3(repeating: size)
                 marker.node.opacity = visible ? 1 : 0
-                SCNTransaction.commit()
                 marker.level = level; marker.muted = speaker.bedMuted
                 marker.visible = visible
             }
             markers[speaker.id] = marker
         }
         let visibleCount = positions.filter { ($0.visibility ?? 1) > 0 }.count
-        setAccessibilityValue("显示 \(visibleCount) / \(positions.count) 个 CICP 输出扬声器")
-        if rig.action(forKey: "orbit") == nil { isPlaying = streaming }
+        if visibleCount != lastVisibleCount {
+            lastVisibleCount = visibleCount
+            setAccessibilityValue("显示 \(visibleCount) / \(positions.count) 个 CICP 输出扬声器")
+        }
+        if rig.action(forKey: "orbit") == nil { isPlaying = streaming || dragging }
+        SCNTransaction.commit()
         needsDisplay = true
     }
 
     private func updateOrbit(yaw: Double, pitch: Double, revision: Int, animated: Bool) {
+        // Audio/meter updates can return the last published (10 Hz) labels.
+        // Never use that stale value to rewind the native camera during a drag.
+        if orbitRevision == revision,
+           dragging || lastNotifiedOrbit == SIMD2(yaw, pitch) { return }
         guard yaw != lastYaw || pitch != lastPitch else { return }
         let shouldAnimate = animated && orbitRevision != nil && orbitRevision != revision
         orbitRevision = revision; lastYaw = yaw; lastPitch = pitch
