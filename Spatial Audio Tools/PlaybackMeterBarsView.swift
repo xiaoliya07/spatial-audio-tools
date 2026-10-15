@@ -136,9 +136,9 @@ final class PlaybackMeterBarsCanvas: NSView {
     private func startDisplayLink() {
         guard window != nil, !visibleRect.isEmpty, frameLink == nil else { return }
         lastTimestamp = 0
-        let rate = Float(min(60, window?.screen?.maximumFramesPerSecond ?? 60))
+        let rate = Float(SpatialAudioRefresh.framesPerSecond)
         let link = displayLink(target: frameTarget, selector: #selector(MeterFrameTarget.tick(_:)))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: min(30, rate), maximum: rate, preferred: rate)
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: rate, maximum: rate, preferred: rate)
         link.add(to: .main, forMode: .common)
         frameLink = link
     }

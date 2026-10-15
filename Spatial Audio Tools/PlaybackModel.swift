@@ -3,6 +3,13 @@ import SwiftUI
 import Combine
 import UniformTypeIdentifiers
 
+/// Visual state is sampled at one display frame. Decode progress and file IO
+/// remain independently throttled so the 60 Hz presentation loop stays light.
+enum SpatialAudioRefresh {
+    static let framesPerSecond: Double = 60
+    static let interval: TimeInterval = 1.0 / framesPerSecond
+}
+
 /// Fast meter samples invalidate their consumers, not the entire player UI.
 @MainActor
 final class PlaybackMeterState: ObservableObject {
@@ -1116,7 +1123,7 @@ final class PlaybackModel: ObservableObject {
         decodeProgress = 1
         preparationTimer?.invalidate(); preparationTimer = nil
         status = paused ? "已暂停" : "播放中 · \(isMPEGH ? "MPEG-H 3D" : (isADMBWF ? "ADM BWF" : decoder.title))"
-        let meterTimer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+        let meterTimer = Timer(timeInterval: SpatialAudioRefresh.interval, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.generation == id else { return }
                 let (frames, finished) = self.refreshMeters(from: state)
@@ -1157,7 +1164,7 @@ final class PlaybackModel: ObservableObject {
         // freeze this sample counter; seeking supplies a new sample origin.
         // Observable snapshots serve transport state and tests. The visible
         // scene independently samples this same PCM clock on each display frame.
-        let visualizationTimer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+        let visualizationTimer = Timer(timeInterval: SpatialAudioRefresh.interval, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.generation == id else { return }
                 let frames = state.lock.withLock { state.frames }

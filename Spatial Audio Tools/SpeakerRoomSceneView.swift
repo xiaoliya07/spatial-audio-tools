@@ -547,10 +547,10 @@ final class SpeakerRoomSceneCanvas: SCNView {
             (!objectsPreparingSeek && (!seekOrigins.isEmpty || !objectMotion.isEmpty))
         guard window != nil, needed else { stopDisplayLink(); return }
         guard frameLink == nil else { return }
-        let rate = Float(min(60, max(30, window?.screen?.maximumFramesPerSecond ?? 60)))
+        let rate = Float(SpatialAudioRefresh.framesPerSecond)
         preferredFramesPerSecond = Int(rate)
         let link = displayLink(target: frameTarget, selector: #selector(MonitorDisplayLinkTarget.tick(_:)))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: rate, preferred: rate)
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: rate, maximum: rate, preferred: rate)
         link.add(to: .main, forMode: .common)
         frameLink = link
     }
