@@ -33,7 +33,7 @@ struct PlaybackTimedLyricsView: View {
     let clock: PlaybackClockState
     let canSeek: Bool
     let seek: (Double) -> Void
-    private let preDelay: TimeInterval = 0.45
+    private let preDelay: TimeInterval = 0.72
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
     @StateObject private var playback: LyricsPlaybackState
@@ -46,14 +46,16 @@ struct PlaybackTimedLyricsView: View {
         self.canSeek = canSeek
         self.seek = seek
         self._playback = StateObject(wrappedValue: LyricsPlaybackState(clock: clock, document: document,
-                                                                        preDelay: 0.45))
+                                                                        preDelay: 0.72))
     }
 
     var body: some View {
         GeometryReader { geometry in
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 30) {
+                    // Keep all lyric rows measured. Lazy rows can be inserted while
+                    // ScrollViewReader is animating, which causes visible jumps.
+                    VStack(alignment: .leading, spacing: 30) {
                         if document.cues.isEmpty {
                             ForEach(Array(document.plainLines.enumerated()), id: \.offset) { _, line in
                                 Text(line).foregroundStyle(.primary.opacity(0.75))
@@ -83,7 +85,7 @@ struct PlaybackTimedLyricsView: View {
                     .lineSpacing(2)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 24)
-                    .padding(.top, geometry.size.height * (document.cues.isEmpty ? 0.06 : 0.16))
+                    .padding(.top, geometry.size.height * (document.cues.isEmpty ? 0.06 : 0.10))
                     .padding(.bottom, geometry.size.height * 0.6)
                 }
                 .scrollIndicators(.hidden)
@@ -115,10 +117,10 @@ struct PlaybackTimedLyricsView: View {
 
     private func followCue(_ cue: Int?, using proxy: ScrollViewProxy, animated: Bool) {
         guard let cue, !document.cues.isEmpty else { return }
-        // The target is selected 450 ms early. A fixed, short linear move makes
+        // The target is selected 720 ms early. A fixed, short move makes
         // each lower line travel upward once instead of repeatedly re-layouting.
-        withAnimation(animated && !reduceMotion ? .linear(duration: preDelay) : nil) {
-            proxy.scrollTo(cue, anchor: UnitPoint(x: 0.5, y: 0.16))
+        withAnimation(animated && !reduceMotion ? .easeInOut(duration: preDelay) : nil) {
+            proxy.scrollTo(cue, anchor: UnitPoint(x: 0.5, y: 0.10))
         }
     }
 
