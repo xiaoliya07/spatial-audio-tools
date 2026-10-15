@@ -382,7 +382,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
                 let light = displayedColorScheme == .light
                 switch role {
                 case .edge:
-                    material.diffuse.contents = NSColor(calibratedWhite: light ? 0.27 : 0.065, alpha: 1)
+                    material.diffuse.contents = NSColor(calibratedWhite: light ? 0.27 : 0.22, alpha: 1)
                     material.transparency = 1
                     material.lightingModel = .constant
                 case .floor:
@@ -877,10 +877,16 @@ final class SpeakerRoomSceneCanvas: SCNView {
         let screenMaterial = SCNMaterial()
         screenMaterial.lightingModel = .constant
         screenMaterial.cullMode = .front
-        screenMaterial.diffuse.contents = NSColor(srgbRed: 0x8D / 255, green: 0x8E / 255,
-                                                  blue: 0x91 / 255, alpha: 1)
+        let lightScreenColor = NSColor(srgbRed: 0xF7 / 255, green: 0xF7 / 255,
+                                       blue: 0xF9 / 255, alpha: 1)
+        let darkScreenColor = NSColor(srgbRed: 0x8D / 255, green: 0x8E / 255,
+                                      blue: 0x91 / 255, alpha: 1)
+        configureAppearance(screenMaterial, light: lightScreenColor, dark: darkScreenColor)
         screenMaterial.emission.contents = NSColor.black
         screenMaterial.transparency = 1
+        // The screen is a room surface, never an object occluder. Objects draw
+        // later and still depth-test against the listener's opaque geometry.
+        screenMaterial.writesToDepthBuffer = false
         // The room transform scales X by 3/4 and height by 2/2.5. These local
         // Match the red reference rectangle's 1.475 × 0.873 room-space bounds.
         let screen = plane(width: 1.47462 / 0.75, height: 0.87293 / 0.8, material: screenMaterial)
@@ -891,6 +897,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         // Render the exterior independently: 10% opaque when viewed from
         // the front, while the room-facing side keeps the specified gray.
         let exteriorMaterial = screenMaterial.copy() as! SCNMaterial
+        configureAppearance(exteriorMaterial, light: lightScreenColor, dark: darkScreenColor)
         exteriorMaterial.cullMode = .back
         exteriorMaterial.transparency = 0.10
         let exterior = plane(width: 1.47462 / 0.75, height: 0.87293 / 0.8, material: exteriorMaterial)
@@ -972,7 +979,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         let span = max(0.001, maximumDepth - minimumDepth)
         for (edge, depth) in zip(roomFrameEdges, depths) {
             let normalizedDepth = min(1, max(0, (depth - minimumDepth) / span))
-            edge.opacity = CGFloat(0.025 + pow(1 - normalizedDepth, 1.5) * 0.975)
+            edge.opacity = CGFloat(0.32 + pow(1 - normalizedDepth, 1.5) * 0.68)
         }
     }
 
@@ -1348,7 +1355,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
     }
 
     private static let frameRadius: Float = 0.009
-    private static let rendererFrameRadius: Float = 0.0025
+    private static let rendererFrameRadius: Float = 0.004
     private static let frameSegments: [(SIMD3<Float>, SIMD3<Float>)] = SpeakerRoomGeometry.segments.map {
         (SIMD3(Float($0.start.x), Float($0.start.z), Float(-$0.start.y)),
          SIMD3(Float($0.end.x), Float($0.end.z), Float(-$0.end.y)))
