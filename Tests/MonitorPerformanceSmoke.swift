@@ -168,11 +168,59 @@ private final class MonitorFrameProbe: NSObject, SCNSceneRendererDelegate, @unch
         precondition(roomFrames.count > 30, "Logic scene must keep rendering moving objects")
         report(String(format: "LOGIC RENDER median %.2f ms, p95 %.2f ms, >25 ms %d", roomFrames[roomFrames.count / 2],
                       roomFrames[Int(Double(roomFrames.count - 1) * 0.95)], roomFrames.filter { $0 > 25 }.count))
+        // Exercise preset motion independently of the main-run-loop signal
+        // sampler. SwiftUI/layout work must not stop the camera render action.
+        for style in [ObjectMonitorStyle.logicPro, .dolbyAtmosRenderer, .dolbyReferencePlayerPerson] {
+            room.updateMonitorStyle(style)
+            room.yaw = -0.8; room.pitch = 0.3; room.updateCamera()
+            var orbitCallbacks = 0
+            room.onOrbitChanged = { _, _ in orbitCallbacks += 1 }
+            let target = SpeakerMonitorViewpoint.Orbit(yaw: 0.7,
+                pitch: style == .dolbyReferencePlayerPerson ? .pi / 2 : 0.1, zoom: 1)
+            room.updateOrbitTransition(.init(target: target, duration: 0.6))
+            try await Task.sleep(for: .milliseconds(100))
+            let before = room.pointOfView!.presentation.simdWorldPosition
+            let framesBefore = probe.intervals.count
+            simulateLayoutWork()
+            let after = room.pointOfView!.presentation.simdWorldPosition
+            precondition(simd_distance(before, after) > 0.01,
+                         "Camera preset must advance even while the main thread is busy")
+            precondition(probe.intervals.count > framesBefore + 2,
+                         "Camera must submit native rendered frames during main-thread layout work")
+            try await Task.sleep(for: .milliseconds(600))
+            precondition(abs(room.yaw - target.yaw) < 0.001 && abs(room.pitch - target.pitch) < 0.001,
+                         "Native orbit must settle on the exact selected preset")
+            precondition(orbitCallbacks < 12, "Angle labels must not invalidate SwiftUI on every camera frame")
+            room.updateOrbitTransition(.init(target: .init(yaw: -1, pitch: 0.4, zoom: 1), duration: 0.6))
+            try await Task.sleep(for: .milliseconds(120))
+            let interrupted = room.pointOfView!.simdWorldPosition
+            room.updateOrbitTransition(.init(target: target, duration: 0.4))
+            precondition(simd_distance(interrupted, room.pointOfView!.simdWorldPosition) < 0.0001,
+                         "Rapid preset changes must start at the current native camera, without jumping")
+            let beforeDrag = room.pointOfView!.simdWorldPosition
+            room.mouseDown(with: event)
+            precondition(simd_distance(beforeDrag, room.pointOfView!.simdWorldPosition) < 0.0001,
+                         "Dragging must interrupt an orbit at its current rendered position")
+            let drag = NSEvent.mouseEvent(with: .leftMouseDragged,
+                location: NSPoint(x: 25, y: 10), modifierFlags: [], timestamp: 1,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+            room.mouseDragged(with: drag)
+            precondition(simd_distance(beforeDrag, room.pointOfView!.simdWorldPosition) > 0.01,
+                         "Each mouse drag must update the camera immediately without a display callback")
+            room.mouseUp(with: drag)
+            room.updateOrbitTransition(nil)
+            report("PASS \(style.displayName) camera keeps rendering through 120 ms main-thread work; exact preset endpoint")
+        }
+        room.onOrbitChanged = nil
         room.stopDisplayLink()
         room.objectsAnimating = false
         room.objectFrameProvider = nil
         room.delegate = nil
         try await verifyADMRefresh()
+    }
+
+    @MainActor static func simulateLayoutWork() {
+        Thread.sleep(forTimeInterval: 0.12)
     }
 
     @MainActor static func verifyADMRefresh() async throws {

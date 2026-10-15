@@ -44,7 +44,7 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
     var showsObjectColors = false
     var objectSeekRevision = 0
     var objectsPreparingSeek = false
-    var onAnimationFrame: ((TimeInterval, SpeakerMonitorViewpoint.Orbit) -> SpeakerMonitorViewpoint.Orbit?)?
+    var orbitTransition: SpeakerMonitorViewpoint.Transition?
     var onOrbitChanged: ((SpeakerMonitorViewpoint.Orbit, Bool) -> Void)?
     var onRotate: (Double, Double) -> Void
     var onZoom: ((Double) -> Void)?
@@ -68,7 +68,7 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
         view.updateObjectSeek(revision: objectSeekRevision, preparing: objectsPreparingSeek)
         view.showsObjectNumbers = showsObjectNumbers
         view.showsObjectColors = showsObjectColors
-        view.synchronizeOrbit(yaw: yaw, pitch: pitch, zoom: zoom, animating: onAnimationFrame != nil)
+        view.synchronizeOrbit(yaw: yaw, pitch: pitch, zoom: zoom, animating: orbitTransition != nil)
         view.highlightedSpeaker = highlightedSpeaker
         view.onRotate = onRotate
         view.onOrbitChanged = onOrbitChanged
@@ -76,7 +76,7 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
         view.onInteractionBegan = onInteractionBegan
         view.objectFrameProvider = objectFrameProvider
         view.objectsAnimating = objectsAnimating
-        view.onAnimationFrame = onAnimationFrame
+        view.updateOrbitTransition(orbitTransition)
         view.updateSpeakers(speakers, visible: showsSpeakers)
         view.updateObjects(objectFrameProvider?() ?? objects)
         view.updateCamera()
@@ -222,7 +222,7 @@ final class SpeakerRoomSceneHost: NSView {
         resetResizePresentation()
         canvas.stopDisplayLink()
         canvas.objectFrameProvider = nil
-        canvas.onAnimationFrame = nil
+        canvas.updateOrbitTransition(nil)
         canvas.onRotate = nil
         canvas.onOrbitChanged = nil
         canvas.onZoom = nil
@@ -318,6 +318,8 @@ final class SpeakerRoomSceneCanvas: SCNView {
 
     func updateMonitorStyle(_ style: ObjectMonitorStyle) {
         guard style != monitorStyle else { return }
+        cancelOrbitTransition()
+        orbitRequestID = nil
         monitorStyle = style
         SCNTransaction.begin()
         SCNTransaction.disableActions = true
@@ -425,7 +427,9 @@ final class SpeakerRoomSceneCanvas: SCNView {
             updateDisplayLink()
         }
     }
-    var onAnimationFrame: ((TimeInterval, SpeakerMonitorViewpoint.Orbit) -> SpeakerMonitorViewpoint.Orbit?)?
+    private var cameraTransition: MonitorCameraTransition?
+    private var orbitRequestID: UUID?
+    private var lastOrbitNotification = 0.0
     var onOrbitChanged: ((SpeakerMonitorViewpoint.Orbit, Bool) -> Void)?
     private var frameLink: CADisplayLink?
     private lazy var frameTarget = MonitorDisplayLinkTarget(canvas: self)
@@ -544,9 +548,10 @@ final class SpeakerRoomSceneCanvas: SCNView {
     }
 
     func updateDisplayLink() {
-        let needed = dragPosition != nil || (objectsAnimating && objectFrameProvider != nil) || onAnimationFrame != nil ||
+        let needed = dragPosition != nil || (objectsAnimating && objectFrameProvider != nil) || cameraTransition != nil ||
             (!objectsPreparingSeek && (!seekOrigins.isEmpty || !objectMotion.isEmpty))
         guard window != nil, needed else { stopDisplayLink(); return }
+        isPlaying = true
         guard frameLink == nil else { return }
         let rate = Float(SpatialAudioRefresh.framesPerSecond)
         preferredFramesPerSecond = Int(rate)
@@ -559,15 +564,25 @@ final class SpeakerRoomSceneCanvas: SCNView {
     func stopDisplayLink() {
         frameLink?.invalidate()
         frameLink = nil
+        isPlaying = false
     }
 
     func displayFrame(at timestamp: TimeInterval) {
         SCNTransaction.begin()
         SCNTransaction.disableActions = true
         batchesObjectPresentation = true
-        if let orbit = onAnimationFrame?(timestamp, .init(yaw: yaw, pitch: pitch, zoom: zoom)) {
-            yaw = orbit.yaw; pitch = orbit.pitch; zoom = orbit.zoom
+        if let transition = cameraTransition {
+            let sample = transition.sample
+            yaw = sample.orbit.yaw; pitch = sample.orbit.pitch; zoom = sample.orbit.zoom
+            if sample.finished {
+                cameraNode.removeAction(forKey: "monitorOrbit")
+                cameraTransition = nil
+            }
             updateCamera()
+            if sample.finished || timestamp - lastOrbitNotification >= 0.1 {
+                lastOrbitNotification = timestamp
+                onOrbitChanged?(sample.orbit, sample.finished)
+            }
         }
         if dragPosition != nil { updateCamera() }
         if let objectFrameProvider { updateObjects(objectFrameProvider(), at: timestamp) }
@@ -583,6 +598,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        cancelOrbitTransition()
         dragPosition = convert(event.locationInWindow, from: nil)
         onOrbitChanged?(SpeakerMonitorViewpoint.Orbit(yaw: yaw, pitch: pitch, zoom: zoom), true)
         onInteractionBegan?()
@@ -598,6 +614,9 @@ final class SpeakerRoomSceneCanvas: SCNView {
             onOrbitChanged?(SpeakerMonitorViewpoint.Orbit(yaw: yaw, pitch: pitch, zoom: zoom), false)
         }
         dragPosition = point
+        // Apply every mouse event immediately, as the 360RA monitor does.
+        // Waiting for the next main-run-loop display callback adds drag latency.
+        updateCamera()
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -610,8 +629,33 @@ final class SpeakerRoomSceneCanvas: SCNView {
     func synchronizeOrbit(yaw: Double, pitch: Double, zoom: Double, animating: Bool) {
         // SwiftUI angle labels intentionally lag the native camera by up to
         // 100 ms. Never feed that sampled value back into an active drag/tween.
-        guard dragPosition == nil, !animating else { return }
+        guard dragPosition == nil, cameraTransition == nil, !animating else { return }
         self.yaw = yaw; self.pitch = pitch; self.zoom = zoom
+    }
+
+    func updateOrbitTransition(_ request: SpeakerMonitorViewpoint.Transition?) {
+        guard request?.id != orbitRequestID else { return }
+        cancelOrbitTransition()
+        orbitRequestID = request?.id
+        guard let request else { return }
+        updateCamera()
+        let transition = MonitorCameraTransition(start: .init(yaw: yaw, pitch: pitch, zoom: zoom),
+            request: request,
+            distance: monitorStyle.usesRendererRoom ? Self.rendererRoomCameraDistance : Self.logicCameraDistance,
+            height: monitorStyle.usesRendererRoom ? roomHeight / 2 : Self.logicCameraTargetHeight)
+        cameraTransition = transition
+        cameraNode.runAction(transition.action(), forKey: "monitorOrbit")
+        updateDisplayLink()
+    }
+
+    private func cancelOrbitTransition() {
+        guard let transition = cameraTransition else { return }
+        let orbit = transition.sample.orbit
+        cameraNode.removeAction(forKey: "monitorOrbit")
+        cameraTransition = nil
+        yaw = orbit.yaw; pitch = orbit.pitch; zoom = orbit.zoom
+        lastCameraInput = nil
+        updateCamera()
     }
 
     override func magnify(with event: NSEvent) {
@@ -688,12 +732,10 @@ final class SpeakerRoomSceneCanvas: SCNView {
         }
         let targetHeight = monitorStyle.usesRendererRoom ? roomHeight / 2 : Self.logicCameraTargetHeight
         let distance = monitorStyle.usesRendererRoom ? Self.rendererRoomCameraDistance : Self.logicCameraDistance
-        let target = SCNVector3(0, targetHeight, 0)
-        let cameraYaw = SpeakerMonitorViewpoint.cameraYaw(for: yaw)
-        cameraNode.position = SCNVector3(distance * sin(cameraYaw) * cos(pitch),
-                                       targetHeight + distance * sin(pitch),
-                                       distance * cos(cameraYaw) * cos(pitch))
-        cameraNode.look(at: target, up: SCNVector3(0, 1, 0), localFront: SCNVector3(0, 0, -1))
+        if cameraTransition == nil {
+            MonitorCameraTransition.placeCamera(cameraNode, orbit: .init(yaw: yaw, pitch: pitch, zoom: zoom),
+                                                distance: distance, height: targetHeight)
+        }
         updateRoomEdgeVisibility()
         updateObjectPresentation()
         SCNTransaction.commit()

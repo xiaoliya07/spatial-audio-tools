@@ -33,6 +33,7 @@ xcrun swiftc -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
   "$PROJECT_ROOT/Spatial Audio Tools/ADMObjectColors.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/SpeakerMonitorLayout.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/SpeakerMonitorViewpoint.swift" \
+  "$PROJECT_ROOT/Spatial Audio Tools/MonitorCameraTransition.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/SpeakerRoomGeometry.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/SpeakerRoomSceneView.swift" \
   "$PROJECT_ROOT/Tests/ADMMonitorSmoke.swift" -o "$TEST_BUNDLE/Contents/MacOS/ADMMonitorSmoke"

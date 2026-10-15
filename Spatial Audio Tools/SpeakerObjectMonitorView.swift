@@ -17,13 +17,6 @@ struct SpeakerObjectMonitorView: View {
     private enum ViewPreset {
         case angle, rear, left, right, overhead, custom
     }
-    private struct ViewTransition {
-        var start: SpeakerMonitorViewpoint.Orbit
-        let target: SpeakerMonitorViewpoint.Orbit
-        let started: TimeInterval
-        let duration: TimeInterval
-        var nativeStartCaptured = false
-    }
 
     let speakers: SpeakerMonitorLayout
     var highlightedSpeaker: String? = nil
@@ -46,7 +39,7 @@ struct SpeakerObjectMonitorView: View {
     private var yaw: Double { get { orbit.yaw } nonmutating set { orbit.yaw = newValue } }
     private var pitch: Double { get { orbit.pitch } nonmutating set { orbit.pitch = newValue } }
     private var zoom: Double { get { orbit.zoom } nonmutating set { orbit.zoom = newValue } }
-    @State private var viewTransition: ViewTransition?
+    @State private var viewTransition: SpeakerMonitorViewpoint.Transition?
     private var initializedView: Bool { get { orbit.initialized } nonmutating set { orbit.initialized = newValue } }
     @State private var lastOrbitInformationUpdate = 0.0
     private var customOrbit: SpeakerMonitorViewpoint.Orbit {
@@ -113,7 +106,7 @@ struct SpeakerObjectMonitorView: View {
                                  monitorStyle: monitorStyle, showsObjectNumbers: showsObjectNumbers,
                                  showsObjectColors: showsObjectColors,
                                  objectSeekRevision: objectSeekRevision, objectsPreparingSeek: objectsPreparingSeek,
-                                 onAnimationFrame: animationFrame,
+                                 orbitTransition: viewTransition,
                                  onOrbitChanged: nativeOrbitChanged,
                                  onRotate: { dx, dy in rotate(dx: dx, dy: dy) },
                                  onZoom: zoomEnabled ? { factor in setZoom(zoom * factor) } : nil,
@@ -126,11 +119,6 @@ struct SpeakerObjectMonitorView: View {
                 .onKeyPress(.downArrow) { rotate(dx: 0, dy: 16.7); return .handled }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-    }
-
-    private var animationFrame: ((TimeInterval, SpeakerMonitorViewpoint.Orbit) -> SpeakerMonitorViewpoint.Orbit?)? {
-        guard viewTransition != nil else { return nil }
-        return { timestamp, current in advanceViewTransition(at: timestamp, current: current) }
     }
 
     private var verticalPositionButtons: some View {
@@ -232,7 +220,9 @@ struct SpeakerObjectMonitorView: View {
         guard finished || now - lastOrbitInformationUpdate >= 0.1 else { return }
         lastOrbitInformationUpdate = now
         apply(orbit)
-        customOrbit = orbit
+        if viewTransition != nil {
+            if finished { viewTransition = nil }
+        } else { customOrbit = orbit }
     }
 
     private var activePreset: ViewPreset? {
@@ -271,7 +261,6 @@ struct SpeakerObjectMonitorView: View {
 
     private func setView(yaw targetYaw: Double, pitch targetPitch: Double, zoom targetZoom: Double = 1) {
         stopViewTransition()
-        let start = SpeakerMonitorViewpoint.Orbit(yaw: yaw, pitch: pitch, zoom: zoom)
         let target = SpeakerMonitorViewpoint.Orbit(yaw: targetYaw, pitch: SpeakerMonitorViewpoint.boundedPitch(targetPitch), zoom: zoomEnabled ? boundedZoom(targetZoom) : 1)
         if reduceMotion {
             apply(target)
@@ -280,26 +269,7 @@ struct SpeakerObjectMonitorView: View {
         let yawDelta = atan2(sin(targetYaw - yaw), cos(targetYaw - yaw))
         let distance = hypot(yawDelta, target.pitch - pitch)
         let duration = min(0.65, 0.32 + distance / .pi * 0.33)
-        viewTransition = ViewTransition(start: start, target: target,
-                                        started: CACurrentMediaTime(), duration: duration)
-    }
-
-    private func advanceViewTransition(at timestamp: TimeInterval, current: SpeakerMonitorViewpoint.Orbit) -> SpeakerMonitorViewpoint.Orbit? {
-        guard var transition = viewTransition else { return nil }
-        if !transition.nativeStartCaptured {
-            transition.start = current
-            transition.nativeStartCaptured = true
-            viewTransition = transition
-        }
-        let progress = min(1, max(0, (timestamp - transition.started) / transition.duration))
-        let orbit = SpeakerMonitorViewpoint.interpolate(from: transition.start, to: transition.target, progress: progress)
-        // Render every native display frame; publish angle text at 10 Hz only.
-        if progress >= 1 || timestamp - lastOrbitInformationUpdate >= 0.1 {
-            lastOrbitInformationUpdate = timestamp
-            apply(orbit)
-        }
-        if progress >= 1 { viewTransition = nil }
-        return orbit
+        viewTransition = .init(target: target, duration: duration)
     }
 
 }

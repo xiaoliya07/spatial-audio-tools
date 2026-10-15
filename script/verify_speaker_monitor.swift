@@ -1,7 +1,7 @@
 import AppKit
 import SceneKit
 
-// Compile with SpeakerMonitorLayout, SpeakerMonitorViewpoint, SpeakerRoomGeometry and SpeakerRoomSceneView.
+// Compile with SpeakerMonitorLayout, SpeakerMonitorViewpoint, MonitorCameraTransition, SpeakerRoomGeometry and SpeakerRoomSceneView.
 // The acceptance table is the user's monitor coordinates, not SceneKit/grid coordinates.
 @main
 struct VerifySpeakerMonitor {

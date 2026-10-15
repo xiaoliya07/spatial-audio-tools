@@ -21,10 +21,16 @@ enum SpeakerMonitorViewpoint {
         min(maximumPitch, max(minimumPitch, value))
     }
 
-    struct Orbit {
+    struct Orbit: Sendable {
         var yaw: Double
         var pitch: Double
         var zoom: Double
+    }
+
+    struct Transition {
+        let id = UUID()
+        let target: Orbit
+        let duration: TimeInterval
     }
 
     static func cameraYaw(for horizontalAngle: Double) -> Double {
