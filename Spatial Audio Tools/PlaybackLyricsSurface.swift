@@ -195,7 +195,7 @@ final class PlaybackLyricsCanvas: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         edgeMask.frame = bounds
-        let font = NSFont.systemFont(ofSize: PlaybackLyricsTypography.fontSize(for: bounds.width), weight: .bold)
+        let font = NSFont.systemFont(ofSize: PlaybackLyricsTypography.fontSize(for: bounds.width), weight: .heavy)
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = 2
         paragraph.lineBreakMode = .byWordWrapping
@@ -250,12 +250,12 @@ final class PlaybackLyricsCanvas: NSView {
         let now = CACurrentMediaTime()
         for (index, row) in rows.enumerated() {
             row.fromY = row.y
-            row.targetY = bounds.height * 0.08 + row.top - anchorTop
+            row.targetY = bounds.height * 0.045 + row.top - anchorTop
             let departing = index < positionedAnchor
             row.departing = departing
             let delay = departing ? 0 : min(0.045 + Double(max(0, index - positionedAnchor - 1)) * 0.04, 0.24)
             row.start = now + delay
-            let duration = departing ? 0.22 : index == positionedAnchor ? 0.30 : max(0.30, 0.50 - delay * 0.35)
+            let duration = departing ? 0.38 : index == positionedAnchor ? 0.30 : max(0.30, 0.50 - delay * 0.35)
             // Finished lines move immediately with a fast ease-out. Incoming
             // lyrics keep their stagger, while outgoing lines never wait or snap.
             row.duration = animated && !reduceMotion ? duration : 0

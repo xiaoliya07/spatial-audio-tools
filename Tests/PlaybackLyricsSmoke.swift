@@ -186,16 +186,16 @@ struct PlaybackLyricsSmoke {
         precondition(zip(retainedLayers, canvas.layer!.sublayers!).allSatisfy { $0 === $1 }, "Frames must reuse glyph layers")
         let p95 = frameCosts.sorted()[57] * 1000
         print(String(format: "PASS 60 Hz lyric interpolation with retained glyphs; frame update p95 %.3f ms", p95))
-        precondition(Set(outgoingPositions).count > 6, "Outgoing lyrics need visible intermediate motion")
+        precondition(Set(outgoingPositions).count > 12, "Outgoing lyrics need visible intermediate motion")
         precondition(zip(outgoingPositions, outgoingPositions.dropFirst()).allSatisfy { $1 <= $0 },
                      "Outgoing lyrics must move continuously toward their destination")
         precondition(outgoingPositions[1] < outgoingPositions[0], "Outgoing motion must begin without a delay")
-        precondition(abs(outgoingPositions[15] - outgoingPositions.last!) < 0.1,
+        precondition(abs(outgoingPositions[28] - outgoingPositions.last!) < 0.1,
                      "Outgoing lyrics must clear their space ahead of incoming lyrics")
         print("PASS completed lyrics move continuously without delay, pausing or teleporting")
         configure(40, reduced: true)
         canvas.displayFrame(at: CACurrentMediaTime())
-        precondition(abs(retainedLayers[40].position.y - canvas.bounds.height * 0.08) < 0.1)
+        precondition(abs(retainedLayers[40].position.y - canvas.bounds.height * 0.045) < 0.1)
         canvas.configure(document: document, activeCue: 40, scrollCue: 40, canSeek: false,
             isPresented: true, reduceMotion: true, increasedContrast: true, seek: { seeks.append($0) })
         precondition(!canvas.activateCue(0) && seeks == [21, 21])
