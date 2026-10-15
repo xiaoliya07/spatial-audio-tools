@@ -124,9 +124,16 @@ struct PlaybackTimedLyricsView: View {
 
     private func rowAnimation(for index: Int, anchor: Int) -> Animation? {
         guard !reduceMotion else { return nil }
-        let distance = abs(index - anchor)
-        let rowDelay = min(Double(distance) * 0.075, 0.42)
-        let duration = min(preDelay, max(0.28, 0.52 - Double(distance) * 0.025))
+        let handoffDelay = 0.18
+        let rowDelay: Double
+        if index < anchor {
+            rowDelay = 0
+        } else if index == anchor {
+            rowDelay = handoffDelay
+        } else {
+            rowDelay = min(handoffDelay + Double(index - anchor - 1) * 0.11, 0.48)
+        }
+        let duration = max(0.3, preDelay - rowDelay * 0.35)
         return .easeInOut(duration: duration).delay(rowDelay)
     }
 
@@ -149,7 +156,7 @@ struct PlaybackTimedLyricsView: View {
     }
 
     private func opacity(for index: Int) -> Double {
-        if index == playback.activeCue { return 1 }
+        if index == playback.activeCue, playback.scrollCue == playback.activeCue { return 1 }
         if contrast == .increased { return 0.65 }
         return max(0.2, 0.46 - Double(abs(index - (playback.activeCue ?? 0))) * 0.06)
     }
