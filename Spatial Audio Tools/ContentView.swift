@@ -41,11 +41,17 @@ struct ContentView: View {
     }
 
     @ViewBuilder private var playbackInspector: some View {
-        if navigation.inspector == .lyrics {
-            PlaybackLyricsView(player: player)
-        } else {
+        ZStack {
             PlaybackPlaylistView(player: player, isPresented: $navigation.playlistPresented)
+                .opacity(navigation.inspector == .playlist ? 1 : 0)
+                .allowsHitTesting(navigation.inspector == .playlist)
+                .accessibilityHidden(navigation.inspector != .playlist)
+            PlaybackLyricsView(player: player, isPresented: navigation.inspector == .lyrics && !navigation.objectMonitorFullscreen)
+                .opacity(navigation.inspector == .lyrics ? 1 : 0)
+                .allowsHitTesting(navigation.inspector == .lyrics)
+                .accessibilityHidden(navigation.inspector != .lyrics)
         }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: navigation.inspector)
     }
 
     private var detailContent: some View {

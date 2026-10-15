@@ -2,6 +2,7 @@ import SwiftUI
 
 struct PlaybackLyricsView: View {
     @ObservedObject var player: PlaybackModel
+    var isPresented = true
     @State private var loadedFile: URL?
     @State private var lyrics: PlaybackLyricsDocument?
     @State private var loading = false
@@ -14,7 +15,7 @@ struct PlaybackLyricsView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let lyrics {
                     PlaybackTimedLyricsView(document: lyrics, clock: player.clock,
-                                            canSeek: player.duration > 0, seek: player.seek)
+                                            canSeek: player.duration > 0, isPresented: isPresented, seek: player.seek)
                         .id(file)
                 } else {
                     placeholder("此音频文件未内嵌歌词")

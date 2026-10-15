@@ -1,5 +1,7 @@
 import AVFoundation
+import AppKit
 import Foundation
+import QuartzCore
 
 @main
 struct PlaybackLyricsSmoke {
@@ -51,6 +53,7 @@ struct PlaybackLyricsSmoke {
         let invalid = PlaybackLyricsDocument("[00:99.00]Invalid time\n[00:NaN]Invalid number")
         precondition(invalid.cues.isEmpty)
         print("PASS LRC timestamps, repeat tags, metadata, offsets, translations, interludes, long tracks and backward seeks")
+        try await verifyLyricsMotion()
 
         let directory = URL(fileURLWithPath: CommandLine.arguments[1])
         let expected = "第一行歌词\nSecond line — café\n\n第三行 🎵"
@@ -98,5 +101,96 @@ struct PlaybackLyricsSmoke {
             _ = try await cancelled.value
             preconditionFailure("Cancelled reads must not publish stale lyrics")
         } catch is CancellationError { print("PASS cancelled reads cannot return stale lyrics after a track change") }
+    }
+
+    @MainActor private static func verifyLyricsMotion() async throws {
+        let source = (0..<90).map { index in
+            String(format: "[%02d:%02d.00]", index * 3 / 60, index * 3 % 60)
+                + (index.isMultiple(of: 3) ? "这是可以点按跳转的歌词\nA translated lyric line" : "Another lyric line \(index + 1)")
+        }.joined(separator: "\n")
+        let document = PlaybackLyricsDocument(source)
+        let window = NSWindow(contentRect: NSRect(x: 120, y: 120, width: 280, height: 600),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let canvas = PlaybackLyricsCanvas(frame: NSRect(x: 0, y: 0, width: 280, height: 600))
+        window.contentView = canvas
+        var seeks: [Double] = []
+        func configure(_ index: Int, presented: Bool = true, reduced: Bool = false) {
+            canvas.configure(document: document, activeCue: index, scrollCue: index,
+                canSeek: true, isPresented: presented, reduceMotion: reduced,
+                increasedContrast: false, seek: { seeks.append($0) })
+            canvas.layoutSubtreeIfNeeded()
+        }
+        defer { canvas.suspend(); window.close() }
+        configure(0)
+        canvas.displayFrame(at: CACurrentMediaTime() + 1)
+        precondition(canvas.accessibilityChildren()?.count == document.cues.count)
+        precondition(canvas.manualOffset == 0)
+        // Exercise real wheel events, including both clamp directions.
+        let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                            wheel1: -150, wheel2: 0, wheel3: 0)!
+        canvas.scrollWheel(with: NSEvent(cgEvent: wheel)!)
+        precondition(canvas.browsing && canvas.manualOffset < 0)
+        canvas.scroll(by: -1_000_000)
+        let minimum = canvas.manualOffset
+        canvas.scroll(by: -1_000_000)
+        precondition(canvas.manualOffset == minimum)
+        canvas.scroll(by: 1_000_000)
+        precondition(canvas.manualOffset == 0)
+        // Accessibility press follows the same seek path as a pointer click.
+        let children = canvas.accessibilityChildren() as! [NSAccessibilityElement]
+        precondition(children[7].accessibilityPerformPress())
+        precondition(seeks == [21] && !canvas.browsing)
+        configure(7)
+        canvas.displayFrame(at: CACurrentMediaTime() + 1)
+        let screen = canvas.screenFrame(for: 7)
+        let point = window.convertPoint(fromScreen: NSPoint(x: screen.midX, y: screen.midY))
+        func mouse(_ type: NSEvent.EventType, _ point: NSPoint) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: CACurrentMediaTime(),
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        canvas.mouseDown(with: mouse(.leftMouseDown, point))
+        canvas.mouseUp(with: mouse(.leftMouseUp, point))
+        precondition(seeks == [21, 21])
+        canvas.mouseDown(with: mouse(.leftMouseDown, point))
+        let draggedPoint = NSPoint(x: point.x, y: point.y + 90)
+        canvas.mouseDragged(with: mouse(.leftMouseDragged, draggedPoint))
+        canvas.mouseUp(with: mouse(.leftMouseUp, draggedPoint))
+        precondition(seeks == [21, 21] && canvas.browsing, "Dragging must not seek")
+        print("PASS native lyric wheel, drag, bounds and pointer/accessibility seek without accidental drag activation")
+
+        // Hidden/revealed lyrics resume at the current cue, with the full document intact.
+        configure(30, presented: false)
+        configure(30)
+        canvas.displayFrame(at: CACurrentMediaTime() + 1)
+        precondition(!canvas.browsing && canvas.manualOffset == 0)
+        let retainedLayers = canvas.layer!.sublayers!
+        let beforeY = retainedLayers[31].position.y
+        configure(31)
+        let start = CACurrentMediaTime()
+        canvas.displayFrame(at: start)
+        precondition(retainedLayers[30].frame.maxY <= canvas.bounds.height * 0.08,
+                     "Completed lyrics must clear the reading position on the first frame")
+        var frameCosts: [Double] = []
+        var intermediatePositions: [CGFloat] = []
+        for frame in 0..<60 {
+            let begin = CACurrentMediaTime()
+            canvas.displayFrame(at: start + Double(frame) / 60)
+            frameCosts.append(CACurrentMediaTime() - begin)
+            intermediatePositions.append(retainedLayers[31].position.y)
+        }
+        precondition(Set(intermediatePositions).count > 12, "Lyric motion must have intermediate frames")
+        precondition(retainedLayers[31].position.y < beforeY)
+        precondition(zip(retainedLayers, canvas.layer!.sublayers!).allSatisfy { $0 === $1 }, "Frames must reuse glyph layers")
+        let p95 = frameCosts.sorted()[57] * 1000
+        print(String(format: "PASS 60 Hz lyric interpolation with retained glyphs; frame update p95 %.3f ms", p95))
+        print("PASS completed lyrics immediately clear the reading position while upcoming lyrics keep moving")
+        configure(40, reduced: true)
+        canvas.displayFrame(at: CACurrentMediaTime())
+        precondition(abs(retainedLayers[40].position.y - canvas.bounds.height * 0.08) < 0.1)
+        canvas.configure(document: document, activeCue: 40, scrollCue: 40, canSeek: false,
+            isPresented: true, reduceMotion: true, increasedContrast: true, seek: { seeks.append($0) })
+        precondition(!canvas.activateCue(0) && seeks == [21, 21])
+        print("PASS hidden-panel recovery, reduced motion and disabled lyric seeking")
     }
 }
