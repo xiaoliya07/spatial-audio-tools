@@ -1,0 +1,59 @@
+import AVFoundation
+import Foundation
+
+/// Reads embedded lyrics only, on demand, without decoding audio or fetching online.
+enum PlaybackLyricsReader {
+    static func read(_ url: URL) async throws -> String? {
+        try Task.checkCancellation()
+        let asset = AVURLAsset(url: url)
+        let native = try? await asset.load(.lyrics)
+        try Task.checkCancellation()
+        if let text = normalized(native) { return text }
+
+        // AVFoundation doesn't expose every container's lyric tags (e.g. Vorbis).
+        let result = await Task.detached(priority: .utility) { probe(url) }.value
+        try Task.checkCancellation()
+        return result
+    }
+
+    private struct Tags: Decodable {
+        struct Entry: Decodable { let tags: [String: String]? }
+        let format: Entry?
+        let streams: [Entry]?
+    }
+
+    private static func probe(_ url: URL) -> String? {
+        guard let executable = Bundle.main.resourceURL?.appendingPathComponent("OpenJOC/ffprobe") else { return nil }
+        let process = Process(), output = Pipe()
+        process.executableURL = executable
+        process.arguments = ["-v", "error", "-probesize", "1048576", "-analyzeduration", "1000000",
+                             "-select_streams", "a:0", "-show_entries",
+                             "format_tags:stream_tags", "-of", "json", url.path]
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0, let tags = try? JSONDecoder().decode(Tags.self, from: data) else { return nil }
+            for entry in [tags.format].compactMap({ $0 }) + (tags.streams ?? []) {
+                for (key, value) in (entry.tags ?? [:]).sorted(by: { $0.key < $1.key }) {
+                    let key = key.lowercased().replacingOccurrences(of: "_", with: "").replacingOccurrences(of: "-", with: "")
+                    if key == "lyrics" || key == "unsyncedlyrics" || key == "syncedlyrics" || key.hasPrefix("lyrics") {
+                        if let text = normalized(value) { return text }
+                    }
+                }
+            }
+        } catch { return nil }
+        return nil
+    }
+
+    private static func normalized(_ text: String?) -> String? {
+        guard let text else { return nil }
+        let value = text.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .replacingOccurrences(of: "\0", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty ? nil : value
+    }
+}

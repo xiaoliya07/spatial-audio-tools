@@ -31,14 +31,21 @@ struct ContentView: View {
         }
             .background(PlaybackKeyboardBridge(player: player).frame(width: 0, height: 0))
             .inspector(isPresented: Binding(
-                get: { navigation.playlistPresented },
-                set: { navigation.playlistPresented = $0 }
+                get: { navigation.inspectorPresented },
+                set: { navigation.inspectorPresented = $0 }
             )) {
-                SplitColumnHost(content: PlaybackPlaylistView(player: player, isPresented: $navigation.playlistPresented),
-                                idealSize: CGSize(width: 260, height: 680))
+                SplitColumnHost(content: playbackInspector, idealSize: CGSize(width: 260, height: 680))
                     .inspectorColumnWidth(min: 230, ideal: 260, max: 380)
             }
             .accessibilityHidden(navigation.objectMonitorFullscreen)
+    }
+
+    @ViewBuilder private var playbackInspector: some View {
+        if navigation.inspector == .lyrics {
+            PlaybackLyricsView(player: player)
+        } else {
+            PlaybackPlaylistView(player: player, isPresented: $navigation.playlistPresented)
+        }
     }
 
     private var detailContent: some View {
@@ -126,6 +133,12 @@ struct ContentView: View {
             set: { presented in
                 if presented { navigation.objectMonitorFullscreen = false }
                 navigation.playlistPresented = presented
+            }
+        ), lyricsPresented: Binding(
+            get: { navigation.lyricsPresented && !navigation.objectMonitorFullscreen },
+            set: { presented in
+                if presented { navigation.objectMonitorFullscreen = false }
+                navigation.lyricsPresented = presented
             }
         ), showFullscreenMonitor: {
             if navigation.objectMonitorFullscreen { navigation.objectMonitorFullscreen = false }

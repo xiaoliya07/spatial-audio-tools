@@ -39,10 +39,24 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
 
 @MainActor
 final class WorkspaceNavigation: ObservableObject {
+    enum Inspector { case playlist, lyrics }
+
     @Published var page: WorkspacePage = .spatialPlayback
     @Published var atmosOutputMode: RenderOutputMode = .speakerLayout
     @Published var creditTaps = 0
-    @Published var playlistPresented = true
+    @Published var inspector: Inspector? = .playlist
+    var inspectorPresented: Bool {
+        get { inspector != nil }
+        set { if !newValue { inspector = nil } }
+    }
+    var playlistPresented: Bool {
+        get { inspector == .playlist }
+        set { if newValue { inspector = .playlist } else if inspector == .playlist { inspector = nil } }
+    }
+    var lyricsPresented: Bool {
+        get { inspector == .lyrics }
+        set { if newValue { inspector = .lyrics } else if inspector == .lyrics { inspector = nil } }
+    }
     @Published var layoutGuidePresented = false
     @Published var objectMonitorFullscreen = false
 }

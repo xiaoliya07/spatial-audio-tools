@@ -18,6 +18,7 @@ struct PlaybackTransportView: View {
     @ObservedObject var player: PlaybackModel
     @ObservedObject private var clock: PlaybackClockState
     @Binding var playlistPresented: Bool
+    @Binding var lyricsPresented: Bool
     var showFullscreenMonitor: () -> Void = {}
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var volumePresented = false
@@ -27,10 +28,11 @@ struct PlaybackTransportView: View {
     @State private var position = 0.0
     @State private var scrubbedFile: URL?
 
-    init(player: PlaybackModel, playlistPresented: Binding<Bool>, showFullscreenMonitor: @escaping () -> Void = {}) {
+    init(player: PlaybackModel, playlistPresented: Binding<Bool>, lyricsPresented: Binding<Bool>, showFullscreenMonitor: @escaping () -> Void = {}) {
         self.player = player
         self.clock = player.clock
         self._playlistPresented = playlistPresented
+        self._lyricsPresented = lyricsPresented
         self.showFullscreenMonitor = showFullscreenMonitor
     }
 
@@ -86,6 +88,22 @@ struct PlaybackTransportView: View {
             }
 
             HStack(spacing: 8) {
+                Button {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
+                        lyricsPresented.toggle()
+                    }
+                } label: {
+                    Image(systemName: "quote.bubble")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(lyricsPresented ? Color.accentColor : Color.primary)
+                        .frame(width: 28, height: 30)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("显示或隐藏歌词")
+                .accessibilityLabel("歌词")
+                .accessibilityValue(lyricsPresented ? "已展开" : "已隐藏")
+
                 Button {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
                         playlistPresented.toggle()
