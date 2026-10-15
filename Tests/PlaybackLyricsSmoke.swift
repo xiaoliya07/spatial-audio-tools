@@ -169,22 +169,30 @@ struct PlaybackLyricsSmoke {
         configure(31)
         let start = CACurrentMediaTime()
         canvas.displayFrame(at: start)
-        precondition(retainedLayers[30].frame.maxY <= canvas.bounds.height * 0.08,
-                     "Completed lyrics must clear the reading position on the first frame")
+        precondition(retainedLayers[30].frame.maxY > canvas.bounds.height * 0.08,
+                     "Completed lyrics must move to their destination rather than teleport")
         var frameCosts: [Double] = []
         var intermediatePositions: [CGFloat] = []
+        var outgoingPositions: [CGFloat] = []
         for frame in 0..<60 {
             let begin = CACurrentMediaTime()
             canvas.displayFrame(at: start + Double(frame) / 60)
             frameCosts.append(CACurrentMediaTime() - begin)
             intermediatePositions.append(retainedLayers[31].position.y)
+            outgoingPositions.append(retainedLayers[30].position.y)
         }
         precondition(Set(intermediatePositions).count > 12, "Lyric motion must have intermediate frames")
         precondition(retainedLayers[31].position.y < beforeY)
         precondition(zip(retainedLayers, canvas.layer!.sublayers!).allSatisfy { $0 === $1 }, "Frames must reuse glyph layers")
         let p95 = frameCosts.sorted()[57] * 1000
         print(String(format: "PASS 60 Hz lyric interpolation with retained glyphs; frame update p95 %.3f ms", p95))
-        print("PASS completed lyrics immediately clear the reading position while upcoming lyrics keep moving")
+        precondition(Set(outgoingPositions).count > 6, "Outgoing lyrics need visible intermediate motion")
+        precondition(zip(outgoingPositions, outgoingPositions.dropFirst()).allSatisfy { $1 <= $0 },
+                     "Outgoing lyrics must move continuously toward their destination")
+        precondition(outgoingPositions[1] < outgoingPositions[0], "Outgoing motion must begin without a delay")
+        precondition(abs(outgoingPositions[15] - outgoingPositions.last!) < 0.1,
+                     "Outgoing lyrics must clear their space ahead of incoming lyrics")
+        print("PASS completed lyrics move continuously without delay, pausing or teleporting")
         configure(40, reduced: true)
         canvas.displayFrame(at: CACurrentMediaTime())
         precondition(abs(retainedLayers[40].position.y - canvas.bounds.height * 0.08) < 0.1)

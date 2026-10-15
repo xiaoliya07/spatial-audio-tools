@@ -4,7 +4,7 @@ import QuartzCore
 import SwiftUI
 
 enum PlaybackLyricsTypography {
-    static func fontSize(for width: CGFloat) -> CGFloat { min(32, max(24, width * 0.092)) }
+    static func fontSize(for width: CGFloat) -> CGFloat { min(34, max(26, width * 0.10)) }
 }
 
 /// SwiftUI supplies discrete cue changes; native events and cached text layers
@@ -78,6 +78,7 @@ final class PlaybackLyricsCanvas: NSView {
         var targetY: CGFloat = 0
         var start: TimeInterval = 0
         var duration: TimeInterval = 0
+        var departing = false
         var opacity: CGFloat = 0.4
 
         init() {
@@ -251,12 +252,13 @@ final class PlaybackLyricsCanvas: NSView {
             row.fromY = row.y
             row.targetY = bounds.height * 0.08 + row.top - anchorTop
             let departing = index < positionedAnchor
+            row.departing = departing
             let delay = departing ? 0 : min(0.045 + Double(max(0, index - positionedAnchor - 1)) * 0.04, 0.24)
             row.start = now + delay
-            let duration = index == positionedAnchor ? 0.30 : max(0.30, 0.50 - delay * 0.35)
-            // Completed lines clear their final space immediately. They must
-            // not linger between the departing and incoming reading positions.
-            row.duration = animated && !reduceMotion && !departing ? duration : 0
+            let duration = departing ? 0.22 : index == positionedAnchor ? 0.30 : max(0.30, 0.50 - delay * 0.35)
+            // Finished lines move immediately with a fast ease-out. Incoming
+            // lyrics keep their stagger, while outgoing lines never wait or snap.
+            row.duration = animated && !reduceMotion ? duration : 0
             if row.duration == 0 { row.y = row.targetY }
         }
         startDisplayLink()
@@ -291,7 +293,7 @@ final class PlaybackLyricsCanvas: NSView {
         CATransaction.setDisableActions(true)
         for (index, row) in rows.enumerated() {
             let progress = row.duration == 0 ? 1 : min(1, max(0, (timestamp - row.start) / row.duration))
-            let eased = progress * progress * (3 - 2 * progress)
+            let eased = row.departing ? 1 - pow(1 - progress, 3) : progress * progress * (3 - 2 * progress)
             row.y = row.fromY + (row.targetY - row.fromY) * eased
             if progress < 1 && row.fromY != row.targetY { moving = true }
             let desiredOpacity: CGFloat = index == activeCue && scrollCue == activeCue ? 1
