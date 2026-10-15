@@ -4,7 +4,7 @@ import QuartzCore
 import SwiftUI
 
 enum PlaybackLyricsTypography {
-    static func fontSize(for width: CGFloat) -> CGFloat { min(34, max(26, width * 0.10)) }
+    static func fontSize(for width: CGFloat) -> CGFloat { min(38, max(28, width * 0.108)) }
 }
 
 /// SwiftUI supplies discrete cue changes; native events and cached text layers
@@ -195,7 +195,7 @@ final class PlaybackLyricsCanvas: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         edgeMask.frame = bounds
-        let font = NSFont.systemFont(ofSize: PlaybackLyricsTypography.fontSize(for: bounds.width), weight: .heavy)
+        let font = NSFont.systemFont(ofSize: PlaybackLyricsTypography.fontSize(for: bounds.width), weight: .bold)
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = 2
         paragraph.lineBreakMode = .byWordWrapping
@@ -253,9 +253,9 @@ final class PlaybackLyricsCanvas: NSView {
             row.targetY = bounds.height * 0.045 + row.top - anchorTop
             let departing = index < positionedAnchor
             row.departing = departing
-            let delay = departing ? 0 : min(0.045 + Double(max(0, index - positionedAnchor - 1)) * 0.04, 0.24)
+            let delay = departing ? 0 : min(0.035 + Double(max(0, index - positionedAnchor - 1)) * 0.025, 0.18)
             row.start = now + delay
-            let duration = departing ? 0.38 : index == positionedAnchor ? 0.30 : max(0.30, 0.50 - delay * 0.35)
+            let duration = departing ? 0.50 : index == positionedAnchor ? 0.28 : max(0.26, 0.42 - delay * 0.30)
             // Finished lines move immediately with a fast ease-out. Incoming
             // lyrics keep their stagger, while outgoing lines never wait or snap.
             row.duration = animated && !reduceMotion ? duration : 0

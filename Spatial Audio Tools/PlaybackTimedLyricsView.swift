@@ -61,7 +61,7 @@ struct PlaybackTimedLyricsView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
-                    .font(.system(size: PlaybackLyricsTypography.fontSize(for: geometry.size.width), weight: .heavy))
+                    .font(.system(size: PlaybackLyricsTypography.fontSize(for: geometry.size.width), weight: .bold))
                     .padding(.horizontal, 24)
                     .padding(.top, geometry.size.height * 0.06)
                 }
