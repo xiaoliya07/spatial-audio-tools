@@ -16,6 +16,7 @@ private struct PlaybackTransportGlass: ViewModifier {
 struct PlaybackTransportView: View {
     static let height: CGFloat = 54
     @ObservedObject var player: PlaybackModel
+    @ObservedObject private var clock: PlaybackClockState
     @Binding var playlistPresented: Bool
     var showFullscreenMonitor: () -> Void = {}
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -25,6 +26,13 @@ struct PlaybackTransportView: View {
     @State private var scrubbing = false
     @State private var position = 0.0
     @State private var scrubbedFile: URL?
+
+    init(player: PlaybackModel, playlistPresented: Binding<Bool>, showFullscreenMonitor: @escaping () -> Void = {}) {
+        self.player = player
+        self.clock = player.clock
+        self._playlistPresented = playlistPresented
+        self.showFullscreenMonitor = showFullscreenMonitor
+    }
 
     var body: some View {
         HStack(spacing: 14) {
@@ -152,11 +160,11 @@ struct PlaybackTransportView: View {
 
     private var seekTrack: some View {
         PlaybackSeekTrack(value: Binding(
-                get: { scrubbing ? position : min(max(0, player.elapsed), max(1, player.duration)) },
+                get: { scrubbing ? position : min(max(0, clock.elapsed), max(1, player.duration)) },
                 set: { position = $0 }
             ), maximum: max(1, player.duration), onEditingChanged: { editing in
                 if editing {
-                    position = player.elapsed
+                    position = clock.elapsed
                     scrubbedFile = player.file
                     scrubbing = true
                 } else {
@@ -167,7 +175,7 @@ struct PlaybackTransportView: View {
             }, onHoverPositionChanged: { hoveredPosition = $0 })
             .disabled(player.duration <= 0)
             .accessibilityLabel("播放进度")
-            .accessibilityValue("\(time(player.elapsed))，共 \(time(player.duration))")
+            .accessibilityValue("\(time(clock.elapsed))，共 \(time(player.duration))")
     }
 
     private var artwork: some View {
@@ -188,7 +196,7 @@ struct PlaybackTransportView: View {
 
     private var trackSubtitle: String {
         if player.file != nil && player.duration > 0 && (scrubbing || hoveredPosition != nil || progressHovered) {
-            return "\(time(scrubbing ? position : (hoveredPosition ?? player.elapsed))) / \(time(player.duration))"
+            return "\(time(scrubbing ? position : (hoveredPosition ?? clock.elapsed))) / \(time(player.duration))"
         }
         guard let file = player.file else { return "从播放列表添加音频" }
         guard let info = player.metadata[file] else { return "正在读取曲目信息…" }

@@ -10,6 +10,13 @@ enum SpatialAudioRefresh {
     static let interval: TimeInterval = 1.0 / framesPerSecond
 }
 
+/// Transport ticks are independent of file/engine controls. Observing the player
+/// must not invalidate the monitor, playlist and meter configuration at 60 Hz.
+@MainActor
+final class PlaybackClockState: ObservableObject {
+    @Published var elapsed = 0.0
+}
+
 /// Fast meter samples invalidate their consumers, not the entire player UI.
 @MainActor
 final class PlaybackMeterState: ObservableObject {
@@ -24,6 +31,7 @@ final class PlaybackMeterState: ObservableObject {
 @MainActor
 final class PlaybackModel: ObservableObject {
     let meters = PlaybackMeterState()
+    let clock = PlaybackClockState()
     @Published var artwork: [URL: NSImage] = [:]
     @Published private(set) var metadata: [URL: PlaybackTrackMetadata] = [:]
     @Published private(set) var isImporting = false
@@ -119,7 +127,7 @@ final class PlaybackModel: ObservableObject {
     }
     private var objectSessions: [ADMVisualizationSession] = []
     private var objectSession: ADMVisualizationSession?
-    private var objectTimer: Timer?
+    private var lastPlaybackMaintenance = -Double.infinity
     private var objectPlaybackStart = 0.0
     private var compatibilityRetryPaused = false
     var levels: [Float] {
@@ -128,7 +136,10 @@ final class PlaybackModel: ObservableObject {
     }
     @Published var muted: Set<Int> = []
     @Published var solo: Set<Int> = []
-    @Published var elapsed = 0.0
+    var elapsed: Double {
+        get { clock.elapsed }
+        set { if clock.elapsed != newValue { clock.elapsed = newValue } }
+    }
     private(set) var startupTimings: [String: TimeInterval] = [:]
     private var decodedSessions: [PlaybackDecodeSession] = []
     @Published private(set) var outputMuted: Set<Int> = []
@@ -720,7 +731,6 @@ final class PlaybackModel: ObservableObject {
         engine?.stop(); engine = nil; source = nil
         timer?.invalidate(); timer = nil; pcm = nil
         preparationTimer?.invalidate(); preparationTimer = nil
-        objectTimer?.invalidate(); objectTimer = nil
         objectSession = nil
         if !preservingObjects {
             objectMonitor.isPreparingSeek = false
@@ -1123,10 +1133,35 @@ final class PlaybackModel: ObservableObject {
         decodeProgress = 1
         preparationTimer?.invalidate(); preparationTimer = nil
         status = paused ? "已暂停" : "播放中 · \(isMPEGH ? "MPEG-H 3D" : (isADMBWF ? "ADM BWF" : decoder.title))"
+        lastPlaybackMaintenance = -Double.infinity
         let meterTimer = Timer(timeInterval: SpatialAudioRefresh.interval, repeats: true) { [weak self] _ in
-            Task { @MainActor in
+            // This timer is registered only on RunLoop.main. Execute in that
+            // callback, rather than queuing a second actor task for each tick.
+            MainActor.assumeIsolated {
                 guard let self, self.generation == id else { return }
                 let (frames, finished) = self.refreshMeters(from: state)
+                let elapsed = start + Double(frames) / rate
+                let boundedElapsed = self.duration > 0 ? min(elapsed, self.duration) : elapsed
+                self.elapsed = boundedElapsed
+                if !self.isMPEGH { self.refreshObjects(at: boundedElapsed) }
+                if frames > 0, self.startupTimings["firstOutput"] == nil {
+                    self.startupTimings["firstOutput"] = Date.timeIntervalSinceReferenceDate
+                }
+                if finished {
+                    if self.canPlayNext { self.nextTrack() }
+                    else {
+                        self.stop()
+                        self.decodeProgress = 1
+                        self.status = "播放结束"
+                    }
+                    return
+                }
+                // Decode progress/lookahead are bookkeeping, independent of
+                // signal presentation. Keep IO and global UI invalidations out
+                // of the per-frame path, including while paused.
+                let now = CACurrentMediaTime()
+                guard now - self.lastPlaybackMaintenance >= 0.25 else { return }
+                self.lastPlaybackMaintenance = now
                 let objects = self.objectSession?.audio.snapshot
                 let metadata = self.objectSession?.snapshot(at: self.elapsed)
                 let decoded = session?.snapshot ?? PlaybackDecodeSession.Snapshot(rate: objects?.rate ?? rate, frames: objects?.frames ?? 0,
@@ -1138,41 +1173,13 @@ final class PlaybackModel: ObservableObject {
                     let duration = Double(decoded.frames) / rate
                     if self.duration != duration { self.duration = duration }
                 }
-                let elapsed = start + Double(frames) / rate
-                let boundedElapsed = self.duration > 0 ? min(elapsed, self.duration) : elapsed
-                if self.elapsed != boundedElapsed { self.elapsed = boundedElapsed }
-                if frames > 0, self.startupTimings["firstOutput"] == nil {
-                    self.startupTimings["firstOutput"] = Date.timeIntervalSinceReferenceDate
-                }
                 session?.requestPlayback(until: self.elapsed + 20)
                 self.objectSession?.requestPlayback(until: self.elapsed + 20)
                 self.prepareNextTrack()
-                if finished {
-                    if self.canPlayNext { self.nextTrack() }
-                    else {
-                        self.stop()
-                        self.decodeProgress = 1
-                        self.status = "播放结束"
-                    }
-                }
             }
         }
         timer = meterTimer
         RunLoop.main.add(meterTimer, forMode: .common)
-        guard !isMPEGH else { return }
-        // Never advance objects on wall-clock time. Pauses and PCM starvation
-        // freeze this sample counter; seeking supplies a new sample origin.
-        // Observable snapshots serve transport state and tests. The visible
-        // scene independently samples this same PCM clock on each display frame.
-        let visualizationTimer = Timer(timeInterval: SpatialAudioRefresh.interval, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                guard let self, self.generation == id else { return }
-                let frames = state.lock.withLock { state.frames }
-                self.refreshObjects(at: start + Double(frames) / rate)
-            }
-        }
-        objectTimer = visualizationTimer
-        RunLoop.main.add(visualizationTimer, forMode: .common)
     }
 
     // Core Audio invokes this block on its render thread. Construct it outside

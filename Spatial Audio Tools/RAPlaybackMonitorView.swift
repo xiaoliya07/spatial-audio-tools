@@ -15,7 +15,6 @@ final class RAMonitorOrbitState {
 /// MPEG-H object trajectories are not provided by the bundled decoder.
 struct RAPlaybackMonitorView: View {
     @ObservedObject var player: PlaybackModel
-    @ObservedObject private var meters: PlaybackMeterState
     var fullscreen = false
     var active = true
     var sharedOrbit: RAMonitorOrbitState? = nil
@@ -38,7 +37,6 @@ struct RAPlaybackMonitorView: View {
 
     init(player: PlaybackModel, fullscreen: Bool = false, active: Bool = true, sharedOrbit: RAMonitorOrbitState? = nil) {
         self.player = player
-        self.meters = player.meters
         self.fullscreen = fullscreen
         self.active = active
         self.sharedOrbit = sharedOrbit
@@ -78,7 +76,7 @@ struct RAPlaybackMonitorView: View {
             }
             .foregroundStyle(colorScheme == .light ? Color.primary : Color.white.opacity(0.8))
             .padding(.horizontal, 12).frame(height: 34)
-            RASphericalMonitorSceneView(positions: positions, top: false, yaw: yaw, pitch: pitch,
+            RASphericalMonitorSceneView(positions: [], top: false, yaw: yaw, pitch: pitch,
                 orbitRevision: orbitRevision, animates: !reduceMotion,
                 playing: active && player.isMPEGH && player.playing && !player.paused,
                 onRotate: { dx, dy in
@@ -87,7 +85,7 @@ struct RAPlaybackMonitorView: View {
                 }, onOrbitChanged: { currentYaw, currentPitch in
                     yaw = currentYaw
                     pitch = currentPitch
-                })
+                }, frameProvider: { positions })
                 .accessibilityLabel("360RA 球形 3D 监视器")
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

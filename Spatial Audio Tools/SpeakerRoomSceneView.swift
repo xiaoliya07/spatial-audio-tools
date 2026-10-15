@@ -1280,7 +1280,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
             if monitorStyle == .logicPro {
                 // Refresh the uniform with the tint on appearance changes, without
                 // recompiling shaders or changing rainbow/muted sphere shading.
-                let lift = showsObjectColors || object.bedMuted ? 0.0 : (displayedColorScheme == .dark ? 0.13 : 0.22)
+                let lift = object.bedMuted ? 0.0 : (displayedColorScheme == .light ? 0.36 : (showsObjectColors ? 0.0 : 0.13))
                 material.setValue(lift, forKey: "logicCoreLift")
             }
             objectColorKeys[object.id] = key

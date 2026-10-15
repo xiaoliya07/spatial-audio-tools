@@ -26,6 +26,7 @@ struct RASphericalMonitorSceneView: NSViewRepresentable {
     let playing: Bool
     var onRotate: (Double, Double) -> Void
     var onOrbitChanged: (Double, Double) -> Void
+    var frameProvider: (() -> [ADMObjectPosition])? = nil
 
     func makeNSView(context: Context) -> RASphericalMonitorHost {
         let host = RASphericalMonitorHost(top: top)
@@ -36,8 +37,9 @@ struct RASphericalMonitorSceneView: NSViewRepresentable {
     func updateNSView(_ view: RASphericalMonitorHost, context: Context) {
         view.canvas.onRotate = top ? nil : onRotate
         view.canvas.onOrbitChanged = top ? nil : onOrbitChanged
+        view.canvas.frameProvider = frameProvider
         view.canvas.updateSurfaceColor(for: colorScheme)
-        view.canvas.update(positions, yaw: yaw, pitch: pitch, revision: orbitRevision,
+        view.canvas.update(frameProvider?() ?? positions, yaw: yaw, pitch: pitch, revision: orbitRevision,
                     animates: animates, playing: playing)
     }
 
@@ -135,9 +137,21 @@ final class RASphericalMonitorHost: NSView {
         resetResize()
         canvas.onRotate = nil
         canvas.onOrbitChanged = nil
+        canvas.stopSignalUpdates()
+        canvas.frameProvider = nil
         canvas.isPlaying = false
         canvas.scene?.rootNode.removeAllActions()
         canvas.scene = nil
+    }
+}
+
+@MainActor
+private final class RASignalDisplayLinkTarget: NSObject {
+    weak var canvas: RASphericalMonitorCanvas?
+    init(canvas: RASphericalMonitorCanvas) { self.canvas = canvas }
+    @objc func tick(_ link: CADisplayLink) {
+        guard let canvas else { link.invalidate(); return }
+        canvas.refreshSignalFrame()
     }
 }
 
@@ -171,6 +185,9 @@ final class RASphericalMonitorCanvas: SCNView {
     private var displayedColorScheme: ColorScheme = .dark
     var onRotate: ((Double, Double) -> Void)?
     var onOrbitChanged: ((Double, Double) -> Void)?
+    var frameProvider: (() -> [ADMObjectPosition])?
+    private var signalLink: CADisplayLink?
+    private lazy var signalTarget = RASignalDisplayLinkTarget(canvas: self)
 
     init(top: Bool) {
         self.top = top
@@ -203,6 +220,31 @@ final class RASphericalMonitorCanvas: SCNView {
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(top:)") }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateSignalDisplayLink()
+    }
+
+    private func updateSignalDisplayLink() {
+        guard window != nil, streaming, frameProvider != nil else { stopSignalUpdates(); return }
+        guard signalLink == nil else { return }
+        let rate = Float(SpatialAudioRefresh.framesPerSecond)
+        let link = displayLink(target: signalTarget, selector: #selector(RASignalDisplayLinkTarget.tick(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: rate, maximum: rate, preferred: rate)
+        link.add(to: .main, forMode: .common)
+        signalLink = link
+    }
+
+    func stopSignalUpdates() {
+        signalLink?.invalidate()
+        signalLink = nil
+    }
+
+    func refreshSignalFrame() {
+        guard streaming, let frameProvider else { return }
+        updateSignal(frameProvider())
+    }
 
     func updateSurfaceColor(for colorScheme: ColorScheme) {
         guard displayedColorScheme != colorScheme || scene?.background.contents == nil else { return }
@@ -308,6 +350,11 @@ final class RASphericalMonitorCanvas: SCNView {
         streaming = playing
         updateOrbit(yaw: top ? 0 : yaw, pitch: top ? .pi / 2 : pitch,
                     revision: revision, animated: !top && animates)
+        updateSignal(positions)
+        updateSignalDisplayLink()
+    }
+
+    private func updateSignal(_ positions: [ADMObjectPosition]) {
         SCNTransaction.begin()
         SCNTransaction.disableActions = true
         let ids = Set(positions.map(\.id))
