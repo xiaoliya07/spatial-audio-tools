@@ -1,17 +1,34 @@
 import Foundation
 
-/// An LRC timeline, independent of the audio/ADM decode pipeline.
+/// A line-based lyric timeline with optional TTML word timings.
 struct PlaybackLyricsDocument: Sendable, Equatable {
     struct Cue: Identifiable, Sendable, Equatable {
+        struct Word: Sendable, Equatable {
+            let text: String
+            let start: TimeInterval
+            let end: TimeInterval
+            var isSublyric = false
+        }
+
         let id: Int
         let time: TimeInterval
         let text: String
+        var subtitle = ""
+        var subtitleFollowsMain = false
+        var words: [Word] = []
     }
 
     let cues: [Cue]
     let plainLines: [String]
 
     init(_ source: String) {
+        if source.range(of: #"<\s*(?:[\w.-]+:)?tt(?:\s|>)"#,
+                        options: .regularExpression) != nil,
+           let parsed = TTMLLyricsParser.parse(source) {
+            cues = parsed
+            plainLines = []
+            return
+        }
         var entries: [(time: Double, text: String, order: Int)] = []
         var plain: [String] = []
         var continuation: [Int] = []
@@ -97,5 +114,147 @@ struct PlaybackLyricsDocument: Sendable, Equatable {
     private static func isMetadata(_ text: String) -> Bool {
         text.range(of: #"^\[(ar|ti|al|au|by|re|ve|length|id|tool|language):.*\]$"#,
                    options: [.regularExpression, .caseInsensitive]) != nil
+    }
+}
+
+private final class TTMLLyricsParser: NSObject, XMLParserDelegate {
+    private struct Line {
+        let start: TimeInterval
+        var text = ""
+        var words: [PlaybackLyricsDocument.Cue.Word] = []
+    }
+
+    private var lines: [Line] = []
+    private var line: Line?
+    private var wordStart: TimeInterval?
+    private var wordEnd: TimeInterval?
+    private var wordText = ""
+    private var ignoredRoleDepth = 0
+
+    static func parse(_ source: String) -> [PlaybackLyricsDocument.Cue]? {
+        guard let data = source.data(using: .utf8) else { return nil }
+        let delegate = TTMLLyricsParser()
+        let parser = XMLParser(data: data)
+        parser.delegate = delegate
+        parser.shouldProcessNamespaces = false
+        guard parser.parse(), !delegate.lines.isEmpty else { return nil }
+        return delegate.lines.enumerated().map { index, line in
+            let rawText = line.text.replacingOccurrences(of: #"\s+"#, with: " ",
+                options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
+            let nsText = rawText as NSString
+            let matches = (try? NSRegularExpression(pattern: #"\([^)]*\)|（[^）]*）"#))?
+                .matches(in: rawText, range: NSRange(location: 0, length: nsText.length)) ?? []
+            var subtitleParts: [String] = []
+            var mainText = rawText
+            for match in matches.reversed() {
+                let full = nsText.substring(with: match.range)
+                let content = String(full.dropFirst().dropLast())
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !content.isEmpty { subtitleParts.insert(content, at: 0) }
+                if let range = Range(match.range, in: mainText) {
+                    mainText.replaceSubrange(range, with: " ")
+                }
+            }
+            mainText = mainText.replacingOccurrences(of: #"\s+"#, with: " ",
+                options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
+            let subtitle = subtitleParts.joined(separator: " ")
+            let subtitleFollowsMain = matches.first.map { first in
+                let prefix = nsText.substring(to: first.range.location)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let suffix = nsText.substring(from: first.range.location)
+                    .replacingOccurrences(of: #"\([^)]*\)|（[^）]*）"#, with: "", options: .regularExpression)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                return !prefix.isEmpty && suffix.isEmpty
+            } ?? false
+
+            var searchLocation = 0
+            let words = line.words.map { word -> PlaybackLyricsDocument.Cue.Word in
+                let range = nsText.range(of: word.text, options: [],
+                    range: NSRange(location: min(searchLocation, nsText.length),
+                                   length: max(0, nsText.length - min(searchLocation, nsText.length))))
+                let isSublyric = range.location != NSNotFound
+                    && matches.contains { NSLocationInRange(range.location, $0.range) }
+                if range.location != NSNotFound { searchLocation = NSMaxRange(range) }
+                let displayText = word.text.replacingOccurrences(of: #"[()（）]"#,
+                    with: "", options: .regularExpression)
+                return .init(text: displayText, start: word.start, end: word.end,
+                             isSublyric: isSublyric)
+            }.filter { !$0.text.isEmpty }
+            return PlaybackLyricsDocument.Cue(id: index, time: line.start,
+                text: mainText.isEmpty && subtitle.isEmpty ? rawText : mainText,
+                subtitle: subtitle, subtitleFollowsMain: subtitleFollowsMain, words: words)
+        }
+    }
+
+    func parser(_ parser: XMLParser, didStartElement elementName: String,
+                namespaceURI: String?, qualifiedName qName: String?, attributes: [String: String]) {
+        let name = Self.localName(elementName)
+        if name == "p" {
+            if let line { lines.append(line) }
+            guard let start = Self.timestamp(attributes["begin"]) else { line = nil; return }
+            line = Line(start: start)
+            return
+        }
+        guard line != nil else { return }
+        if name == "span", let role = attributes.first(where: { Self.localName($0.key) == "role" })?.value,
+           role == "x-translation" || role == "x-roman" {
+            ignoredRoleDepth += 1
+        }
+        guard ignoredRoleDepth == 0, name == "span",
+              let start = Self.timestamp(attributes["begin"]),
+              let end = Self.timestamp(attributes["end"]), end >= start else { return }
+        wordStart = start
+        wordEnd = end
+        wordText = ""
+    }
+
+    func parser(_ parser: XMLParser, foundCharacters string: String) {
+        guard ignoredRoleDepth == 0, line != nil else { return }
+        line?.text += string
+        if wordStart != nil { wordText += string }
+    }
+
+    func parser(_ parser: XMLParser, didEndElement elementName: String,
+                namespaceURI: String?, qualifiedName qName: String?) {
+        let name = Self.localName(elementName)
+        if ignoredRoleDepth > 0 {
+            if name == "span" { ignoredRoleDepth -= 1 }
+            return
+        }
+        if name == "span", let start = wordStart, let end = wordEnd {
+            let text = wordText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty { line?.words.append(.init(text: text, start: start, end: end)) }
+            wordStart = nil
+            wordEnd = nil
+            wordText = ""
+        } else if name == "p", let line {
+            lines.append(line)
+            self.line = nil
+        }
+    }
+
+    private static func localName(_ name: String) -> String {
+        name.split(separator: ":").last.map(String.init) ?? name
+    }
+
+    private static func timestamp(_ raw: String?) -> TimeInterval? {
+        guard var value = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
+        if value.hasSuffix("s") {
+            value.removeLast()
+            guard let seconds = Double(value), seconds.isFinite, seconds >= 0 else { return nil }
+            return seconds
+        }
+        if !value.contains(":"), let seconds = Double(value), seconds.isFinite, seconds >= 0 {
+            return seconds
+        }
+        let parts = value.replacingOccurrences(of: ",", with: ".")
+            .split(separator: ":", omittingEmptySubsequences: false)
+        guard (2...3).contains(parts.count),
+              let seconds = Double(parts.last!), seconds.isFinite, (0..<60).contains(seconds),
+              let minutes = Double(parts[parts.count - 2]), minutes >= 0,
+              parts.count == 2 || minutes < 60 else { return nil }
+        let hours = parts.count == 3 ? Double(parts[0]) ?? 0 : 0
+        let result = hours * 3600 + minutes * 60 + seconds
+        return result.isFinite ? result : nil
     }
 }

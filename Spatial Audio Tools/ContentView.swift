@@ -35,6 +35,7 @@ struct ContentView: View {
                 set: { navigation.inspectorPresented = $0 }
             )) {
                 SplitColumnHost(content: playbackInspector, idealSize: CGSize(width: 260, height: 680))
+                    .ignoresSafeArea(.container, edges: .top)
                     .inspectorColumnWidth(min: 230, ideal: 260, max: 380)
             }
             .accessibilityHidden(navigation.objectMonitorFullscreen)
@@ -47,6 +48,9 @@ struct ContentView: View {
                 .allowsHitTesting(navigation.inspector == .playlist)
                 .accessibilityHidden(navigation.inspector != .playlist)
             PlaybackLyricsView(player: player, isPresented: navigation.inspector == .lyrics && !navigation.objectMonitorFullscreen)
+                // Let departing lyrics use the titlebar area instead of being
+                // cut off at the hosting view's inherited safe-area boundary.
+                .ignoresSafeArea(.container, edges: .top)
                 .opacity(navigation.inspector == .lyrics ? 1 : 0)
                 .allowsHitTesting(navigation.inspector == .lyrics)
                 .accessibilityHidden(navigation.inspector != .lyrics)
@@ -595,7 +599,7 @@ struct ContentView: View {
 
     private var buildInformation: String {
         let bundle = Bundle.main
-        let version = bundle.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.6.1"
+        let version = bundle.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.6.2"
         return "版本 \(version)"
     }
 

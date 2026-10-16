@@ -32,21 +32,23 @@ struct PlaybackTimedLyricsView: View {
     let document: PlaybackLyricsDocument
     let clock: PlaybackClockState
     let canSeek: Bool
+    let isPlaying: Bool
     let seek: (Double) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
     @StateObject private var playback: LyricsPlaybackState
     var isPresented = true
 
-    init(document: PlaybackLyricsDocument, clock: PlaybackClockState, canSeek: Bool,
+    init(document: PlaybackLyricsDocument, clock: PlaybackClockState, canSeek: Bool, isPlaying: Bool = false,
          isPresented: Bool = true, seek: @escaping (Double) -> Void) {
         self.document = document
         self.clock = clock
         self.canSeek = canSeek
+        self.isPlaying = isPlaying
         self.isPresented = isPresented
         self.seek = seek
         self._playback = StateObject(wrappedValue: LyricsPlaybackState(clock: clock, document: document,
-                                                                        preDelay: 0.50))
+                                                                        preDelay: 0.60))
     }
 
     var body: some View {
@@ -61,7 +63,7 @@ struct PlaybackTimedLyricsView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
-                    .font(.system(size: PlaybackLyricsTypography.fontSize(for: geometry.size.width), weight: .bold))
+                    .font(Font(PlaybackLyricsTypography.font(for: geometry.size.width)))
                     .padding(.horizontal, 24)
                     .padding(.top, geometry.size.height * 0.06)
                 }
@@ -69,7 +71,9 @@ struct PlaybackTimedLyricsView: View {
             } else {
                 PlaybackLyricsSurface(document: document, activeCue: playback.activeCue,
                     scrollCue: playback.scrollCue, canSeek: canSeek, isPresented: isPresented,
-                    reduceMotion: reduceMotion, increasedContrast: contrast == .increased, seek: seek)
+                    isPlaying: isPlaying,
+                    reduceMotion: reduceMotion, increasedContrast: contrast == .increased,
+                    playbackTime: { clock.lyricPresentationTime(isPlaying: isPlaying) }, seek: seek)
             }
         }
     }

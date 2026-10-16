@@ -15,7 +15,8 @@ struct PlaybackLyricsView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let lyrics {
                     PlaybackTimedLyricsView(document: lyrics, clock: player.clock,
-                                            canSeek: player.duration > 0, isPresented: isPresented, seek: player.seek)
+                                            canSeek: player.duration > 0, isPlaying: player.playing && !player.paused,
+                                            isPresented: isPresented, seek: player.seek)
                         .id(file)
                 } else {
                     placeholder("此音频文件未内嵌歌词")

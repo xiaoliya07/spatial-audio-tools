@@ -14,7 +14,16 @@ enum SpatialAudioRefresh {
 /// must not invalidate the monitor, playlist and meter configuration at 60 Hz.
 @MainActor
 final class PlaybackClockState: ObservableObject {
-    @Published var elapsed = 0.0
+    @Published var elapsed = 0.0 {
+        didSet { sampleTimestamp = ProcessInfo.processInfo.systemUptime }
+    }
+    private var sampleTimestamp = ProcessInfo.processInfo.systemUptime
+
+    /// Fill the gaps between transport samples on 60/120 Hz displays. Stop
+    /// extrapolating after two ticks so buffering never runs lyrics ahead.
+    func lyricPresentationTime(isPlaying: Bool, at timestamp: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Double {
+        elapsed + (isPlaying ? min(SpatialAudioRefresh.interval * 2, max(0, timestamp - sampleTimestamp)) : 0)
+    }
 }
 
 /// Fast meter samples invalidate their consumers, not the entire player UI.
