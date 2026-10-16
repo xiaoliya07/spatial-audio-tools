@@ -1,5 +1,9 @@
 import Foundation
 
+enum PlaybackLyricsTiming {
+    static let scrollPreDelay: TimeInterval = 0.90
+}
+
 /// A line-based lyric timeline with optional TTML word timings.
 struct PlaybackLyricsDocument: Sendable, Equatable {
     struct Cue: Identifiable, Sendable, Equatable {

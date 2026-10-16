@@ -185,8 +185,12 @@ struct ContentView: View {
     }
 
     private var sidebarContent: some View {
-        VStack(spacing: 6) {
-            ForEach(WorkspacePage.allCases) { tab in sidebarButton(tab) }
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 22) {
+                sidebarSection("播放器", pages: [.spatialPlayback])
+                sidebarSection("解码", pages: [.atmosRendering, .decode360RA, .decodeAudioVivid])
+                sidebarSection("渲染", pages: [.admRendering])
+            }
             Spacer()
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {
@@ -214,6 +218,19 @@ struct ContentView: View {
         .padding(.vertical, 12)
     }
 
+    private func sidebarSection(_ title: String, pages: [WorkspacePage]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 9)
+                .accessibilityAddTraits(.isHeader)
+            VStack(spacing: 4) {
+                ForEach(pages) { tab in sidebarButton(tab) }
+            }
+        }
+    }
+
     private func sidebarButton(_ tab: WorkspacePage) -> some View {
         Button {
             withAnimation(.easeInOut(duration: 0.22)) { navigation.page = tab }
@@ -221,13 +238,15 @@ struct ContentView: View {
             Label {
                 Text(tab.title)
                     .font(.system(size: 14, weight: navigation.page == tab ? .semibold : .regular))
+                    .lineLimit(1)
             } icon: {
                 Image(systemName: tab.symbol)
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(navigation.page == tab ? Color.accentColor : Color.secondary)
+                    .font(.system(size: 16, weight: .regular))
+                    .foregroundStyle(.pink)
                     .frame(width: 20)
             }
-            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+            .padding(.leading, 12)
+            .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
             .padding(.horizontal, 9)
             .contentShape(Rectangle())
         }

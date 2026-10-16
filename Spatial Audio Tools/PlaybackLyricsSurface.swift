@@ -9,19 +9,39 @@ private enum LyricsMotion {
     static let subtitleGap: CGFloat = 5
     static let subtitleReturn: Double = 0.13
     static let subtitleEntrance: Double = 0.24
+    static let incomingDuration: Double = 0.55
+    static let outgoingDuration: Double = 0.50
+    static let gapTransition: Double = 0.50
+    static let glowRadius: CGFloat = 3
+    static let glowLift: CGFloat = 0
+    static let glowFadeOut: Double = 0.22
+    static let glowOpacity: CGFloat = 0.42
+    static let bloomOpacity: CGFloat = 0.80
+    static let glowTail: Double = 0.28
+    static let glowPreparation: Double = 0.30
+    static let lineGlowOpacity: CGFloat = 0.28
 }
 
 enum PlaybackLyricsTypography {
-    static func fontSize(for width: CGFloat) -> CGFloat { min(31, max(24, width * 0.092)) }
+    static func fontSize(for width: CGFloat) -> CGFloat { min(30, max(22.5, width * 0.088)) }
     static func font(for width: CGFloat, scale: CGFloat = 1) -> NSFont {
-        let size = fontSize(for: width) * scale
+        font(pointSize: fontSize(for: width) * scale)
+    }
+    static func font(pointSize size: CGFloat, weight: Double = 720) -> NSFont {
         let base = NSFont.systemFont(ofSize: size, weight: .bold)
         // systemFont(weight:) rounds intermediate weights to named faces.
         // Set the variable font's wght axis directly: Bold 700, Heavy 860.
         let descriptor = base.fontDescriptor.addingAttributes([
-            .variation: [NSNumber(value: 2_003_265_652): NSNumber(value: 780)]
+            .variation: [NSNumber(value: 2_003_265_652): NSNumber(value: weight)]
         ])
         return NSFont(descriptor: descriptor, size: size) ?? base
+    }
+    static func isCJK(_ scalar: Unicode.Scalar) -> Bool {
+        let value = scalar.value
+        return (0x1100...0x11FF).contains(value) || (0x2E80...0xA4CF).contains(value)
+            || (0xA960...0xA97F).contains(value) || (0xAC00...0xD7FF).contains(value)
+            || (0xF900...0xFAFF).contains(value) || (0xFE30...0xFE4F).contains(value)
+            || (0xFF00...0xFFEF).contains(value) || (0x20000...0x3134F).contains(value)
     }
 }
 
@@ -30,9 +50,19 @@ struct LyricsTextLayout {
     struct Line: Equatable {
         let range: NSRange
         let baseline: CGFloat
+        let caretOffsets: [CGFloat]
     }
     let lines: [Line]
     let height: CGFloat
+
+    func advance(in range: NSRange) -> CGFloat {
+        lines.reduce(0) { distance, line in
+            let visible = NSIntersectionRange(range, line.range)
+            guard visible.length > 0 else { return distance }
+            return distance + abs(line.caretOffsets[NSMaxRange(visible) - line.range.location]
+                - line.caretOffsets[visible.location - line.range.location])
+        }
+    }
 
     init(text: NSAttributedString, width: CGFloat) {
         let typesetter = CTTypesetterCreateWithAttributedString(text)
@@ -50,7 +80,10 @@ struct LyricsTextLayout {
             let isParagraphStart = range.location == 0
                 || (text.string as NSString).character(at: range.location - 1) == 10
             let extraGap = isParagraphStart ? paragraph?.paragraphSpacingBefore ?? 0 : 0
-            lines.append(Line(range: range, baseline: baseline + extraGap))
+            lines.append(Line(range: range, baseline: baseline + extraGap,
+                caretOffsets: (range.location...NSMaxRange(range)).map {
+                    CTLineGetOffsetForStringIndex(line, $0, nil)
+                }))
             bottom = baseline + extraGap + descent + max(3, leading)
             location = NSMaxRange(range)
         }
@@ -63,25 +96,54 @@ private extension NSAttributedString.Key {
     static let lyricsSweep = Self("SpatialLyricsSweep")
     static let lyricsSweepRange = Self("SpatialLyricsSweepRange")
     static let lyricsBright = Self("SpatialLyricsBright")
+    static let lyricsHorizontalOffset = Self("SpatialLyricsHorizontalOffset")
+    static let lyricsBloom = Self("SpatialLyricsBloom")
+    static let lyricsEmphasis = Self("SpatialLyricsEmphasis")
 }
 
 final class LyricsTextLayer: CATextLayer {
     var lyricLayout: LyricsTextLayout?
+    var drawingPadding: CGFloat = 0
     private static let riseKey = NSAttributedString.Key("SpatialLyricsRise")
+    private static let horizontalOffsetKey = NSAttributedString.Key("SpatialLyricsHorizontalOffset")
+    private static let glowKey = NSAttributedString.Key("SpatialLyricsGlow")
+    private static let fillKey = NSAttributedString.Key("SpatialLyricsFill")
 
     override init() { super.init() }
     override init(layer: Any) {
         super.init(layer: layer)
         lyricLayout = (layer as? LyricsTextLayer)?.lyricLayout
+        drawingPadding = (layer as? LyricsTextLayer)?.drawingPadding ?? 0
     }
     required init?(coder: NSCoder) { super.init(coder: coder) }
 
     override func draw(in context: CGContext) {
+        // Core Animation can cull off-surface glyphs before generating their
+        // shadow. Render in a bounded bitmap first so native presentation uses
+        // exactly the same complete halo as the Core Graphics rendering path.
+        let scale = max(1, max(contentsScale, hypot(context.ctm.a, context.ctm.b)))
+        guard bounds.width > 0, bounds.height > 0,
+              let bitmap = CGContext(data: nil, width: Int(ceil(bounds.width * scale)),
+                height: Int(ceil(bounds.height * scale)), bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+        bitmap.translateBy(x: 0, y: bounds.height * scale)
+        bitmap.scaleBy(x: scale, y: -scale)
+        drawText(in: bitmap)
+        guard let image = bitmap.makeImage() else { return }
+        context.saveGState()
+        context.translateBy(x: 0, y: bounds.height)
+        context.scaleBy(x: 1, y: -1)
+        context.draw(image, in: bounds)
+        context.restoreGState()
+    }
+
+    private func drawText(in context: CGContext) {
         guard let text = string as? NSAttributedString, let lyricLayout else { return }
         context.saveGState()
         // CATextLayer's drawing context is flipped. Restore Core Text's usual
         // upward glyph coordinates while keeping the cached baselines top-down.
-        context.translateBy(x: 0, y: bounds.height)
+        context.translateBy(x: drawingPadding, y: bounds.height + drawingPadding)
         context.scaleBy(x: 1, y: -1)
         context.textMatrix = .identity
         // Slow, sub-point lifts must not snap to a device-pixel grid.
@@ -89,6 +151,9 @@ final class LyricsTextLayer: CATextLayer {
         context.setShouldSubpixelPositionFonts(true)
         context.setAllowsFontSubpixelQuantization(false)
         context.setShouldSubpixelQuantizeFonts(false)
+        let sweepGradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceGray(),
+            colors: [CGColor(gray: 1, alpha: 1), CGColor(gray: 1, alpha: 0)] as CFArray,
+            locations: [0, 1])!
         for fragment in lyricLayout.lines where NSMaxRange(fragment.range) <= text.length {
             let value = NSMutableAttributedString(attributedString: text.attributedSubstring(from: fragment.range))
             let full = NSRange(location: 0, length: value.length)
@@ -96,56 +161,131 @@ final class LyricsTextLayer: CATextLayer {
                 if let offset { value.addAttribute(Self.riseKey, value: offset, range: range) }
             }
             value.removeAttribute(.baselineOffset, range: full)
-            let line = CTLineCreateWithAttributedString(value)
-            let brightText = NSMutableAttributedString(attributedString: value)
-            value.enumerateAttribute(.lyricsBright, in: full) { color, range, _ in
-                if let color { brightText.addAttribute(.foregroundColor, value: color, range: range) }
+            // Core Text applies NSShadow itself and would override the broad
+            // bloom's CGContext shadow. Keep halo metadata out of glyph drawing.
+            value.enumerateAttribute(.shadow, in: full) { shadow, range, _ in
+                if let shadow { value.addAttribute(Self.glowKey, value: shadow, range: range) }
             }
-            let brightLine = CTLineCreateWithAttributedString(brightText)
-            let brightRuns = CTLineGetGlyphRuns(brightLine) as! [CTRun]
-            for run in CTLineGetGlyphRuns(line) as! [CTRun] {
+            value.removeAttribute(.shadow, range: full)
+            // Shape once and draw the same glyphs in either ink color.
+            // Re-shaping a second bright CTLine costs a significant fraction
+            // of the 120 Hz budget, especially for CJK fallback fonts.
+            value.enumerateAttribute(.foregroundColor, in: full) { color, range, _ in
+                if let color { value.addAttribute(Self.fillKey, value: color, range: range) }
+            }
+            value.removeAttribute(.foregroundColor, range: full)
+            value.addAttribute(NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String),
+                value: true, range: full)
+            let line = CTLineCreateWithAttributedString(value)
+            let runs = CTLineGetGlyphRuns(line) as! [CTRun]
+            func applyEmphasis(to run: CTRun, attributes: NSDictionary,
+                               rise: CGFloat, horizontalOffset: CGFloat) {
+                guard let emphasis = attributes[NSAttributedString.Key.lyricsEmphasis] as? NSNumber,
+                      emphasis.doubleValue > 1 else { return }
+                let range = CTRunGetStringRange(run)
+                let left = CTLineGetOffsetForStringIndex(line, range.location, nil)
+                let right = CTLineGetOffsetForStringIndex(line, range.location + range.length, nil)
+                let center = (left + right) / 2 + horizontalOffset
+                let baseline = bounds.height - fragment.baseline + rise
+                // Grow each held-note glyph around its own baseline, keeping
+                // shaping, wrapping and the retained upward position unchanged.
+                context.translateBy(x: center, y: baseline)
+                context.scaleBy(x: emphasis.doubleValue, y: emphasis.doubleValue)
+                context.translateBy(x: -center, y: -baseline)
+            }
+            // Composite both halo layers behind the entire line, so a later
+            // character's bloom cannot wash over an already painted glyph.
+            for run in runs {
                 let attributes = CTRunGetAttributes(run) as NSDictionary
                 let rise = (attributes[Self.riseKey] as? NSNumber)?.doubleValue ?? 0
+                let horizontalOffset = (attributes[Self.horizontalOffsetKey] as? NSNumber)?.doubleValue ?? 0
                 context.saveGState()
-                if let shadow = attributes[NSAttributedString.Key.shadow] as? NSShadow {
-                    context.setShadow(offset: shadow.shadowOffset, blur: shadow.shadowBlurRadius,
-                        color: shadow.shadowColor?.cgColor)
+                applyEmphasis(to: run, attributes: attributes, rise: rise, horizontalOffset: horizontalOffset)
+                for key in [NSAttributedString.Key.lyricsBloom, Self.glowKey] {
+                    guard let shadow = attributes[key] as? NSShadow else { continue }
+                    if let bright = (attributes[NSAttributedString.Key.lyricsBright]
+                        ?? attributes[Self.fillKey]) as? NSColor {
+                        context.setFillColor(bright.cgColor)
+                        // Draw the source outside the surface so only its halo
+                        // lands here. Erasing a visible antialiased source leaves
+                        // a bright fringe around letters that are still unsung.
+                        let displacement = bounds.width + shadow.shadowBlurRadius * 4 + 64
+                        let shadowDisplacement = context.convertToDeviceSpace(
+                            CGSize(width: displacement, height: 0)).width
+                        context.beginTransparencyLayer(auxiliaryInfo: nil)
+                        context.setShadow(offset: CGSize(width: shadowDisplacement + shadow.shadowOffset.width,
+                                                         height: shadow.shadowOffset.height),
+                            blur: shadow.shadowBlurRadius,
+                            color: shadow.shadowColor?.cgColor)
+                        context.textPosition = CGPoint(x: horizontalOffset - displacement,
+                                                       y: bounds.height - fragment.baseline + rise)
+                        CTRunDraw(run, context, CFRange(location: 0, length: 0))
+                        context.setShadow(offset: .zero, blur: 0, color: nil)
+                        // Remove only the halo inside the glyph. The gray
+                        // karaoke fill keeps its original brightness.
+                        context.setBlendMode(.clear)
+                        context.textPosition = CGPoint(x: horizontalOffset,
+                                                       y: bounds.height - fragment.baseline + rise)
+                        CTRunDraw(run, context, CFRange(location: 0, length: 0))
+                        context.setBlendMode(.normal)
+                        context.endTransparencyLayer()
+                    }
                 }
-                context.textPosition = CGPoint(x: 0, y: bounds.height - fragment.baseline + rise)
+                context.restoreGState()
+            }
+            for run in runs {
+                let attributes = CTRunGetAttributes(run) as NSDictionary
+                let rise = (attributes[Self.riseKey] as? NSNumber)?.doubleValue ?? 0
+                let horizontalOffset = (attributes[Self.horizontalOffsetKey] as? NSNumber)?.doubleValue ?? 0
+                context.saveGState()
+                let brushTransform = context.ctm
+                applyEmphasis(to: run, attributes: attributes, rise: rise, horizontalOffset: horizontalOffset)
+                context.textPosition = CGPoint(x: horizontalOffset, y: bounds.height - fragment.baseline + rise)
+                context.setFillColor((attributes[Self.fillKey] as? NSColor ?? .clear).cgColor)
                 CTRunDraw(run, context, CFRange(location: 0, length: 0))
                 if let sweep = attributes[NSAttributedString.Key.lyricsSweep] as? NSNumber,
+                   sweep.doubleValue > 0,
                    let wordRange = attributes[NSAttributedString.Key.lyricsSweepRange] as? NSValue,
-                   attributes[NSAttributedString.Key.lyricsBright] is NSColor {
+                   let bright = attributes[NSAttributedString.Key.lyricsBright] as? NSColor {
                     let word = wordRange.rangeValue
                     let visible = NSIntersectionRange(word, fragment.range)
                     let localStart = visible.location - fragment.range.location
-                    let localEnd = NSMaxRange(visible) - fragment.range.location
                     let left = CTLineGetOffsetForStringIndex(line, localStart, nil)
-                    let right = CTLineGetOffsetForStringIndex(line, localEnd, nil)
-                    let localProgress = (sweep.doubleValue * Double(word.length)
-                        - Double(visible.location - word.location)) / Double(max(1, visible.length))
+                    // All glyph runs share one edge measured along the shaped
+                    // phrase, including syllables and wrapped fragments.
+                    let total = max(0.001, lyricLayout.advance(in: word))
+                    let prefix = lyricLayout.advance(in: NSRange(location: word.location,
+                        length: visible.location - word.location))
                     let feather: CGFloat = 6
-                    let edge = left - feather + CGFloat(localProgress) * (right - left + 2 * feather)
+                    let edge = left - feather + CGFloat(sweep.doubleValue) * (total + 2 * feather) - prefix
                     // Draw the bright glyphs through a moving, feathered mask.
                     // The edge can cross the middle of a glyph at any frame.
                     context.setShadow(offset: .zero, blur: 0, color: nil)
-                    context.beginTransparencyLayer(auxiliaryInfo: nil)
-                    context.textPosition = CGPoint(x: 0, y: bounds.height - fragment.baseline + rise)
+                    context.textPosition = CGPoint(x: horizontalOffset, y: bounds.height - fragment.baseline + rise)
                     let runRange = CTRunGetStringRange(run)
-                    for brightRun in brightRuns {
-                        let candidate = CTRunGetStringRange(brightRun)
-                        if candidate.location == runRange.location && candidate.length == runRange.length {
-                            CTRunDraw(brightRun, context, CFRange(location: 0, length: 0))
-                        }
+                    context.setFillColor(bright.cgColor)
+                    let runStart = CTLineGetOffsetForStringIndex(line, runRange.location, nil) + horizontalOffset
+                    let runEnd = CTLineGetOffsetForStringIndex(line, runRange.location + runRange.length, nil) + horizontalOffset
+                    // Only glyphs near the brush edge need a transparency
+                    // layer. Completed glyphs draw directly; future ones stay
+                    // dim. Leave a small margin for glyph overhangs.
+                    if sweep.doubleValue >= 1 || edge - feather >= max(runStart, runEnd) + 2 {
+                        CTRunDraw(run, context, CFRange(location: 0, length: 0))
+                    } else if edge + feather > min(runStart, runEnd) - 2 {
+                        context.beginTransparencyLayer(auxiliaryInfo: nil)
+                        CTRunDraw(run, context, CFRange(location: 0, length: 0))
+                        context.setBlendMode(.destinationIn)
+                        // The brush stays in line coordinates even while
+                        // individual glyphs expand or drift underneath it.
+                        context.saveGState()
+                        context.concatenate(context.ctm.inverted())
+                        context.concatenate(brushTransform)
+                        context.drawLinearGradient(sweepGradient,
+                            start: CGPoint(x: edge - feather, y: 0), end: CGPoint(x: edge + feather, y: 0),
+                            options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+                        context.restoreGState()
+                        context.endTransparencyLayer()
                     }
-                    context.setBlendMode(.destinationIn)
-                    let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceGray(),
-                        colors: [CGColor(gray: 1, alpha: 1), CGColor(gray: 1, alpha: 0)] as CFArray,
-                        locations: [0, 1])!
-                    context.drawLinearGradient(gradient,
-                        start: CGPoint(x: edge - feather, y: 0), end: CGPoint(x: edge + feather, y: 0),
-                        options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-                    context.endTransparencyLayer()
                 }
                 context.restoreGState()
             }
@@ -238,6 +378,8 @@ final class PlaybackLyricsCanvas: NSView {
         var opacityDuration: TimeInterval = 0
         var karaokeActive = false
         var hoverActive = false
+        var highlightUntil: TimeInterval = 0
+        var referenceHandoff = false
 
         init() {
             layer.isHidden = true
@@ -289,7 +431,7 @@ final class PlaybackLyricsCanvas: NSView {
     private var pointerTracking: NSTrackingArea?
 
     override var isFlipped: Bool { true }
-    private var readingAnchor: CGFloat { topInset + (bounds.height - topInset) * 0.045 }
+    private var readingAnchor: CGFloat { topInset + (bounds.height - topInset) * 0.025 }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -371,7 +513,8 @@ final class PlaybackLyricsCanvas: NSView {
         if !isPresented { suspend() }
         else if changedCue || changedContrast || changedDocument || becamePresented || changedMotion || changedPlaying {
             if becamePresented { browsing = false; manualOffset = 0; displayedManualOffset = 0 }
-            if !browsing && (changedScroll || changedDocument || becamePresented || changedMotion) {
+            if !browsing && (changedDocument || becamePresented || changedMotion
+                            || (changedScroll && automaticAnchor(at: playbackTime()) != positionedAnchor)) {
                 positionRows(animated: !changedDocument && !becamePresented)
             }
             // Publish a complete layer tree before SwiftUI reveals the page.
@@ -405,13 +548,15 @@ final class PlaybackLyricsCanvas: NSView {
                     let text = cueText(document.cues[index], at: nil)
                     let textLayout = LyricsTextLayout(text: text, width: bounds.width - 48)
                     let rendered = cueText(document.cues[index], at: document.cues[index].words.isEmpty ? nil : playbackTime(),
-                                           layout: textLayout)
+                                           layout: textLayout, displayOpacity: increasedContrast ? 0.65 : 0.48)
                     row.top = top
                     row.height = textLayout.height
                     row.layer.bounds = CGRect(x: 0, y: 0, width: bounds.width - 48, height: row.height)
                     row.layer.anchorPoint = .zero
+                    let glowPadding = ceil(PlaybackLyricsTypography.fontSize(for: bounds.width) * 0.9)
                     for textLayer in [row.text, row.softText] {
-                        textLayer.frame = row.layer.bounds
+                        textLayer.frame = row.layer.bounds.insetBy(dx: -glowPadding, dy: -glowPadding)
+                        textLayer.drawingPadding = glowPadding
                         textLayer.contentsScale = scale
                         textLayer.rasterizationScale = scale
                         textLayer.lyricLayout = textLayout
@@ -440,11 +585,82 @@ final class PlaybackLyricsCanvas: NSView {
         needsLayout = true
     }
 
-    private func positionRows(animated: Bool) {
+    private func completionTime(for index: Int) -> TimeInterval? {
+        guard document.cues.indices.contains(index) else { return nil }
+        let cue = document.cues[index]
+        guard let end = cue.words.map(\.end).max() else { return nil }
+        let subtitleEnd = cue.words.filter(\.isSublyric).map(\.end).max()
+        return max(end, subtitleEnd.map { $0 + LyricsMotion.subtitleReturn } ?? end)
+    }
+
+    private func closelyFollowsPreviousCue(_ index: Int) -> Bool {
+        guard index > 0, document.cues.indices.contains(index) else { return false }
+        let previous = document.cues[index - 1]
+        guard !previous.text.isEmpty, !document.cues[index].text.isEmpty else { return false }
+        // LRC has no end timestamps; consecutive nonblank lines share a boundary.
+        let end = previous.words.filter { !$0.isSublyric }.map(\.end).max()
+            ?? document.cues[index].time
+        return document.cues[index].time - end <= LyricsMotion.gapTransition
+    }
+
+    private func lineGlowStart(for cue: PlaybackLyricsDocument.Cue) -> TimeInterval {
+        cue.time
+    }
+
+    private func handoffStart(for index: Int) -> TimeInterval {
+        guard index > 0, document.cues.indices.contains(index) else { return 0 }
+        let cueTime = document.cues[index].time
+        let end = completionTime(for: index - 1)
+        if closelyFollowsPreviousCue(index) {
+            // Let the previous voice finish, including a trailing sublyric.
+            return end ?? cueTime
+        }
+        return max(cueTime - LyricsMotion.gapTransition, end ?? -.infinity)
+    }
+
+    private func automaticAnchor(at time: TimeInterval) -> Int {
+        var anchor = min(max(0, scrollCue ?? 0), max(0, rows.count - 1))
+        guard isPlaying else { return anchor }
+        // Early scroll publications and overlapping timestamps must never
+        // carry away the line whose final words are still being sung.
+        while anchor > 0 && time < handoffStart(for: anchor) { anchor -= 1 }
+        while anchor + 1 < rows.count && time >= handoffStart(for: anchor + 1) { anchor += 1 }
+        if anchor == rows.count - 1, let end = completionTime(for: anchor), time >= end {
+            anchor += 1
+        }
+        return anchor
+    }
+
+    private func anchorTop(for index: Int) -> CGFloat {
+        if rows.indices.contains(index) { return rows[index].top }
+        // A virtual following row lets the final lyric leave the reading line.
+        return rows.last.map { $0.top + $0.height + 26 } ?? 0
+    }
+
+    private func positionRows(animated: Bool, at now: TimeInterval = CACurrentMediaTime()) {
         guard !rows.isEmpty, layoutSize.width > 48 else { return }
-        if !browsing { positionedAnchor = min(max(0, scrollCue ?? 0), rows.count - 1) }
-        let anchorTop = rows[positionedAnchor].top
-        let now = CACurrentMediaTime()
+        let previousAnchor = positionedAnchor
+        let time = playbackTime()
+        if !browsing { positionedAnchor = automaticAnchor(at: time) }
+        let anchorTop = anchorTop(for: positionedAnchor)
+        let outgoingEnd = completionTime(for: previousAnchor)
+        let incomingTimed = document.cues.indices.contains(positionedAnchor)
+            && !document.cues[positionedAnchor].words.isEmpty
+        let adjacent = closelyFollowsPreviousCue(positionedAnchor)
+        let followsWordTiming = animated && isPlaying && !browsing
+            && positionedAnchor == previousAnchor + 1 && (incomingTimed || outgoingEnd != nil || adjacent)
+        let incomingTime = document.cues.indices.contains(positionedAnchor)
+            ? document.cues[positionedAnchor].time : time
+        let incomingLead = max(0, incomingTime - time)
+        // A real gap uses its final 500 ms. Adjoining lines get a longer,
+        // softer transition only after the outgoing voice has finished.
+        let timedDuration = adjacent ? LyricsMotion.incomingDuration : LyricsMotion.gapTransition
+        let incomingDuration = adjacent ? timedDuration : min(timedDuration, max(0.18, incomingLead))
+        let incomingStart = now + (adjacent ? max(0, handoffStart(for: positionedAnchor) - time)
+            : max(0, incomingLead - incomingDuration))
+        let outgoingDuration = min(LyricsMotion.outgoingDuration, incomingDuration)
+        let outgoingStart = incomingStart
+        let outgoingHighlightEnd = outgoingStart
         for (index, row) in rows.enumerated() {
             row.fromY = row.y
             // Preserve the reading position below the titlebar while allowing
@@ -452,12 +668,21 @@ final class PlaybackLyricsCanvas: NSView {
             row.targetY = readingAnchor + row.top - anchorTop
             let departing = index < positionedAnchor
             row.departing = departing
-            let delay = departing ? 0 : min(0.025 + Double(index - positionedAnchor) * 0.022, 0.135)
+            let delay = departing || index == positionedAnchor ? 0
+                : min(0.025 + Double(index - positionedAnchor) * 0.022, 0.135)
             let animates = animated && !reduceMotion
-            // Fade the old cue first, then lift the rows. With the 0.60 s
-            // pre-roll, the incoming cue settles just before its timestamp.
-            row.start = now + (animates ? 0.18 + delay : 0)
-            row.duration = animates ? 0.38 : 0
+            // Keep a visible soft transition even when the clock update
+            // arrives just after the outgoing voice finishes.
+            row.referenceHandoff = followsWordTiming
+            row.highlightUntil = followsWordTiming && index == previousAnchor ? outgoingHighlightEnd : 0
+            if animates && followsWordTiming {
+                let leaving = index <= previousAnchor
+                row.start = leaving ? outgoingStart : incomingStart + delay
+                row.duration = leaving ? outgoingDuration : incomingDuration
+            } else {
+                row.start = animates ? now + 0.18 + delay : now
+                row.duration = animates ? 0.38 : 0
+            }
             if row.duration == 0 { row.y = row.targetY }
         }
         startDisplayLink()
@@ -490,9 +715,18 @@ final class PlaybackLyricsCanvas: NSView {
         lastTimestamp = timestamp
         let manualBlend = reduceMotion ? 1 : 1 - exp(-dt / 0.025)
         let lyricTime = playbackTime()
+        if isPlaying && !browsing && automaticAnchor(at: lyricTime) != positionedAnchor {
+            positionRows(animated: true, at: timestamp)
+        }
         displayedManualOffset += (manualOffset - displayedManualOffset) * manualBlend
-        var moving = abs(manualOffset - displayedManualOffset) > 0.1
-            || (isPlaying && activeCue.map { !document.cues[$0].words.isEmpty } == true)
+        let activeKaraokeRunning = isPlaying && activeCue.flatMap { completionTime(for: $0) }
+            .map { lyricTime < $0 + 0.44 } == true
+        // The scroll cue is published early. Keep ticking until its
+        // preparation completes, even when the previous line ended in a gap.
+        let awaitingCue = isPlaying && scrollCue.map {
+            document.cues.indices.contains($0) && lyricTime < document.cues[$0].time
+        } == true
+        var moving = abs(manualOffset - displayedManualOffset) > 0.1 || activeKaraokeRunning || awaitingCue
         if !moving { displayedManualOffset = manualOffset }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -504,7 +738,7 @@ final class PlaybackLyricsCanvas: NSView {
             if row.departing {
                 eased = 1 - pow(1 - progress, 3)
             } else {
-                let decay = 8.0
+                let decay = row.referenceHandoff ? 6.0 : 8.0
                 let phase = decay * progress
                 eased = (1 - (1 + phase) * exp(-phase)) / (1 - (1 + decay) * exp(-decay))
             }
@@ -515,13 +749,46 @@ final class PlaybackLyricsCanvas: NSView {
                 bounds.contains($0) && CGRect(x: 24, y: row.y + displayedManualOffset,
                     width: bounds.width - 48, height: row.height).contains($0)
             } ?? false
-            let highlighted = (index == (scrollCue ?? activeCue) && entering) || hovered
             let cue = document.cues[index]
+            let waitingForVoice = isPlaying && cue.words.isEmpty
+                && closelyFollowsPreviousCue(index) && lyricTime < cue.time
+            let highlightIndex = isPlaying && !browsing ? positionedAnchor : (scrollCue ?? activeCue)
+            let highlighted = (index == highlightIndex && index >= positionedAnchor
+                               && (entering || !cue.words.isEmpty) && !waitingForVoice)
+                || (isPlaying && index == activeCue && index >= positionedAnchor
+                    && !cue.words.isEmpty && lyricTime >= cue.time)
+                || hovered || (row.targetOpacity == 1 && timestamp < row.highlightUntil)
             let finishing = row.karaokeActive && lyricTime >= cue.time
                 && lyricTime < (cue.words.map(\.end).max() ?? cue.time) + 0.44
-            if (!cue.words.isEmpty && (index == activeCue || index == scrollCue || finishing))
+            let preparationStart = lineGlowStart(for: cue)
+            let preparing = lyricTime >= preparationStart
+                && lyricTime < preparationStart + LyricsMotion.glowPreparation + LyricsMotion.glowFadeOut
+            let restingOpacity: CGFloat = increasedContrast ? 0.65 : !cue.words.isEmpty ? 0.48
+                : max(0.2, 0.46 - CGFloat(max(1, abs(index - (activeCue ?? 0)))) * 0.06)
+            let desiredOpacity: CGFloat = highlighted ? 1 : restingOpacity
+            if snapAppearance || reduceMotion {
+                row.opacity = desiredOpacity
+                row.targetOpacity = desiredOpacity
+                row.opacityDuration = 0
+            } else {
+                if row.targetOpacity != desiredOpacity {
+                    row.fromOpacity = row.opacity
+                    row.targetOpacity = desiredOpacity
+                    row.opacityStart = timestamp
+                    row.opacityDuration = row.referenceHandoff && desiredOpacity < row.opacity ? 0.12
+                        : desiredOpacity > row.opacity ? 0.24 : 0.34
+                }
+                let fade = row.opacityDuration == 0 ? 1
+                    : min(1, max(0, (timestamp - row.opacityStart) / row.opacityDuration))
+                let blend = fade * fade * (3 - 2 * fade)
+                row.opacity = row.fromOpacity + (desiredOpacity - row.fromOpacity) * blend
+                if fade < 1 { moving = true }
+            }
+            if row.highlightUntil > timestamp || (progress < 1 && row.referenceHandoff) { moving = true }
+            if (!cue.words.isEmpty && (index == activeCue || index == scrollCue || finishing
+                                      || row.opacity != desiredOpacity)) || preparing
                 || hovered || row.hoverActive {
-                let karaoke = cueText(cue, at: lyricTime, layout: row.text.lyricLayout)
+                let karaoke = cueText(cue, at: lyricTime, layout: row.text.lyricLayout, displayOpacity: row.opacity)
                 if hovered {
                     let preview = NSMutableAttributedString(attributedString: karaoke)
                     let full = NSRange(location: 0, length: preview.length)
@@ -538,33 +805,15 @@ final class PlaybackLyricsCanvas: NSView {
                     row.softText.string = karaoke
                 }
                 row.karaokeActive = true
-                if finishing && isPlaying { moving = true }
+                if (finishing || preparing) && isPlaying { moving = true }
             } else if row.karaokeActive {
-                let normal = cueText(cue, at: lyricTime, revealSubtitle: false, layout: row.text.lyricLayout)
+                let normal = cueText(cue, at: lyricTime, revealSubtitle: false, layout: row.text.lyricLayout,
+                                     displayOpacity: row.opacity)
                 row.text.string = normal
                 row.softText.string = normal
                 row.karaokeActive = false
             }
             row.hoverActive = hovered
-            let desiredOpacity: CGFloat = highlighted ? 1
-                : increasedContrast ? 0.65 : max(0.2, 0.46 - CGFloat(max(1, abs(index - (activeCue ?? 0)))) * 0.06)
-            if snapAppearance || reduceMotion {
-                row.opacity = desiredOpacity
-                row.targetOpacity = desiredOpacity
-                row.opacityDuration = 0
-            } else {
-                if row.targetOpacity != desiredOpacity {
-                    row.fromOpacity = row.opacity
-                    row.targetOpacity = desiredOpacity
-                    row.opacityStart = timestamp
-                    row.opacityDuration = desiredOpacity > row.opacity ? 0.24 : 0.34
-                }
-                let fade = row.opacityDuration == 0 ? 1
-                    : min(1, max(0, (timestamp - row.opacityStart) / row.opacityDuration))
-                let blend = fade * fade * (3 - 2 * fade)
-                row.opacity = row.fromOpacity + (desiredOpacity - row.fromOpacity) * blend
-                if fade < 1 { moving = true }
-            }
             let y = row.y + displayedManualOffset
             row.layer.position = CGPoint(x: 24, y: y)
             row.layer.opacity = Float(row.opacity)
@@ -582,13 +831,16 @@ final class PlaybackLyricsCanvas: NSView {
 
     private func cueText(_ cue: PlaybackLyricsDocument.Cue,
                          at time: TimeInterval?, revealSubtitle: Bool? = nil,
-                         layout: LyricsTextLayout? = nil) -> NSAttributedString {
+                         layout: LyricsTextLayout? = nil, displayOpacity: CGFloat = 1) -> NSAttributedString {
         let fontSize = PlaybackLyricsTypography.fontSize(for: bounds.width)
         let font = PlaybackLyricsTypography.font(for: bounds.width)
         let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         let gray: CGFloat = dark ? 0.95 : 0.16
         let bright = NSColor(srgbRed: gray, green: gray, blue: gray, alpha: 1)
-        let dim = bright.withAlphaComponent(0.48)
+        // Keep unsung glyphs at one resting brightness through row fades.
+        // Multiplying a dim glyph by a dim row made future lyrics too dark
+        // and caused a brightness step when the cue became current.
+        let dim = bright.withAlphaComponent(min(1, (increasedContrast ? 0.65 : 0.48) / max(0.01, displayOpacity)))
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = 3
         paragraph.lineBreakMode = .byWordWrapping
@@ -598,11 +850,22 @@ final class PlaybackLyricsCanvas: NSView {
             .foregroundColor: cue.words.isEmpty ? bright : dim,
             .paragraphStyle: paragraph
         ])
+        func applyCJKFont(_ text: String, offset: Int, pointSize: CGFloat) {
+            let source = text as NSString
+            source.enumerateSubstrings(in: NSRange(location: 0, length: source.length),
+                options: .byComposedCharacterSequences) { substring, range, _, _ in
+                    guard let substring,
+                          substring.unicodeScalars.contains(where: PlaybackLyricsTypography.isCJK) else { return }
+                    result.addAttribute(.font,
+                        value: PlaybackLyricsTypography.font(pointSize: pointSize + 1, weight: 780),
+                        range: NSRange(location: offset + range.location, length: range.length))
+                }
+        }
+        applyCJKFont(mainText, offset: 0, pointSize: fontSize)
         let showSubtitle = !cue.subtitle.isEmpty
             && (revealSubtitle ?? (time.map { $0 >= cue.time } == true))
         let subtitleWords = cue.words.filter(\.isSublyric)
         let subtitleEnd = subtitleWords.map(\.end).max()
-        let mainReturnStart = subtitleEnd.map { max($0 + LyricsMotion.subtitleReturn, cue.words.map(\.end).max() ?? $0) }
         let subtitleRange = NSRange(location: mainText.utf16.count + 1, length: cue.subtitle.utf16.count)
         if !cue.subtitle.isEmpty {
             let subtitleParagraph = paragraph.mutableCopy() as! NSMutableParagraphStyle
@@ -612,142 +875,180 @@ final class PlaybackLyricsCanvas: NSView {
                 .foregroundColor: showSubtitle ? bright.withAlphaComponent(0.38) : NSColor.clear,
                 .paragraphStyle: subtitleParagraph
             ]))
+            applyCJKFont(cue.subtitle, offset: subtitleRange.location, pointSize: fontSize * 0.58)
         }
         guard let time else { return result }
         func eased(_ value: Double) -> CGFloat {
             let t = CGFloat(min(1, max(0, value)))
             return t * t * (3 - 2 * t)
         }
-        let mainEnd = cue.words.filter { !$0.isSublyric }.map(\.end).max() ?? cue.time
-        let returnStart = max(mainEnd, mainReturnStart ?? mainEnd)
-        let returnAmount = 1 - eased((time - returnStart) / 0.22)
 
         // Both main and parenthetical lyrics use the same shaping, brush and
-        // per-character motion. Only their size, brightness and return differ.
+        // phrase-driven motion. Only their size, brightness and return differ.
         func animate(_ text: String, words: [PlaybackLyricsDocument.Cue.Word], offset: Int,
                      dim: NSColor, bright: NSColor, returnAmount: CGFloat,
                      retract: CGFloat = 0) {
             let source = text as NSString
-            let textRange = NSRange(location: offset, length: source.length)
             var searchLocation = 0
             var timedRanges: [(range: NSRange, word: PlaybackLyricsDocument.Cue.Word)] = []
-            var timedCharacters: [(range: NSRange, start: Double, end: Double)] = []
             for word in words {
                 let localRange = source.range(of: word.text, options: [],
                     range: NSRange(location: searchLocation, length: source.length - searchLocation))
                 guard localRange.location != NSNotFound else { continue }
                 searchLocation = NSMaxRange(localRange)
-                let range = NSRange(location: offset + localRange.location, length: localRange.length)
-                timedRanges.append((range, word))
-                let characters = Array(word.text)
-                let duration = max(0.001, word.end - word.start)
-                var location = range.location
-                for (index, character) in characters.enumerated() {
-                    let length = String(character).utf16.count
-                    timedCharacters.append((NSRange(location: location, length: length),
-                        word.start + duration * Double(index) / Double(characters.count),
-                        word.start + duration * Double(index + 1) / Double(characters.count)))
-                    location += length
-                }
-                result.addAttribute(.foregroundColor, value: dim, range: range)
-                result.addAttribute(.lyricsSweep, value: min(1, max(0, (time - word.start) / duration)), range: range)
-                result.addAttribute(.lyricsSweepRange, value: NSValue(range: range), range: range)
-                result.addAttribute(.lyricsBright, value: bright, range: range)
+                timedRanges.append((NSRange(location: offset + localRange.location,
+                    length: localRange.length), word))
             }
-            // A lexical word can span TTML syllables (ea + sy). Detect it once
-            // so its entire interval is excluded from the ordinary line clock.
+            // TTML may split a lexical word into syllables (ea + sy). Merge
+            // those spans so their brush and lift share the whole word clock.
             let tokens = (try? NSRegularExpression(pattern: #"\S+"#))?
                 .matches(in: text, range: NSRange(location: 0, length: source.length)) ?? []
-            let sustained = tokens.compactMap { token -> (range: NSRange, start: Double, end: Double)? in
-                let range = NSRange(location: offset + token.range.location, length: token.range.length)
-                let parts = timedRanges.filter { NSIntersectionRange($0.range, range).length > 0 }
-                guard let start = parts.map({ $0.word.start }).min(),
-                      let end = parts.map({ $0.word.end }).max(),
-                      parts.contains(where: { $0.word.end - $0.word.start >= 2.0 }) else { return nil }
-                return (range, start, end)
+            var phrases: [(range: NSRange, parts: [(range: NSRange, word: PlaybackLyricsDocument.Cue.Word)])] = []
+            for part in timedRanges {
+                if let last = phrases.last,
+                   tokens.contains(where: { token in
+                       let tokenRange = NSRange(location: offset + token.range.location, length: token.range.length)
+                       return NSIntersectionRange(tokenRange, last.range).length > 0
+                           && NSIntersectionRange(tokenRange, part.range).length > 0
+                           && !source.substring(with: token.range).unicodeScalars.contains(where: PlaybackLyricsTypography.isCJK)
+                   }) {
+                    phrases[phrases.count - 1] = (NSUnionRange(last.range, part.range), last.parts + [part])
+                } else {
+                    phrases.append((part.range, [part]))
+                }
             }
-            let fragments = layout?.lines.map(\.range) ?? [textRange]
-            for fragment in fragments {
-                let range = NSIntersectionRange(fragment, textRange)
-                guard range.length > 0 else { continue }
-                let parts = timedCharacters.filter { character in
-                    NSIntersectionRange(character.range, range).length > 0
-                        && !sustained.contains { NSIntersectionRange($0.range, character.range).length > 0 }
+            func advance(_ range: NSRange) -> Double {
+                Double(layout?.advance(in: range) ?? CGFloat(range.length))
+            }
+            var sustained: [(range: NSRange, start: Double, end: Double)] = []
+            for phrase in phrases {
+                guard let start = phrase.parts.map({ $0.word.start }).min(),
+                      let end = phrase.parts.map({ $0.word.end }).max() else { continue }
+                let duration = max(0.001, end - start)
+                let width = max(0.001, advance(phrase.range))
+                var swept = 0.0
+                for part in phrase.parts {
+                    let progress = min(1, max(0, (time - part.word.start)
+                        / max(0.001, part.word.end - part.word.start)))
+                    swept += advance(part.range) * progress
                 }
-                guard let start = parts.map(\.start).min(), let end = parts.map(\.end).max() else { continue }
-                // Remove the union of held-word intervals, including interior
-                // words, so normal characters pause rather than drifting during glow.
-                var excluded: [(start: Double, end: Double)] = []
-                for word in sustained.sorted(by: { $0.start < $1.start }) {
-                    let interval = (start: max(start, word.start), end: min(end, word.end))
-                    guard interval.end > interval.start else { continue }
-                    if let last = excluded.last, interval.start <= last.end {
-                        excluded[excluded.count - 1].end = max(last.end, interval.end)
-                    } else { excluded.append(interval) }
-                }
-                func elapsed(_ instant: Double) -> Double {
-                    let clamped = min(end, max(start, instant))
-                    return clamped - start - excluded.reduce(0) {
-                        $0 + max(0, min(clamped, $1.end) - $1.start)
-                    }
-                }
-                let duration = max(0.001, elapsed(end))
-                var location = range.location
-                var characters: [NSRange] = []
-                let localRange = NSRange(location: range.location - offset, length: range.length)
-                for character in source.substring(with: localRange) {
-                    let characterRange = NSRange(location: location, length: String(character).utf16.count)
-                    if !character.isWhitespace,
-                       !sustained.contains(where: { NSIntersectionRange($0.range, characterRange).length > 0 }) {
-                        characters.append(characterRange)
-                    }
-                    location = NSMaxRange(characterRange)
-                }
-                // The visual-line clock drives most of the slow wave. Each
-                // character's singing contributes a smaller local lift.
-                let settlingDuration = max(0.12, min(0.28, duration * 2 / Double(max(1, characters.count))))
-                let stagger = characters.count > 1 ? duration * 0.12 : 0
-                for (index, characterRange) in characters.enumerated() {
-                    let timing = parts.first { NSIntersectionRange($0.range, characterRange).length > 0 }
-                    let ownStart = timing.map { elapsed($0.start) }
-                        ?? duration * Double(index) / Double(max(1, characters.count))
-                    let ownEnd = min(duration, max(timing.map { elapsed($0.end) } ?? ownStart,
-                                                  ownStart + settlingDuration))
-                    let ownProgress = eased((elapsed(time) - ownStart) / max(0.001, ownEnd - ownStart))
-                    let delay = stagger * Double(index) / Double(max(1, characters.count - 1))
-                    let lineProgress = eased((elapsed(time) - delay) / (duration - stagger))
-                    let lift = 0.8 * lineProgress + 0.2 * ownProgress
+                result.addAttributes([
+                    .foregroundColor: dim, .lyricsSweep: swept / width,
+                    .lyricsSweepRange: NSValue(range: phrase.range), .lyricsBright: bright
+                ], range: phrase.range)
+                var location = phrase.range.location
+                for character in source.substring(with: NSRange(location: location - offset, length: phrase.range.length)) {
+                    let length = String(character).utf16.count
+                    let prefix = advance(NSRange(location: phrase.range.location,
+                        length: location - phrase.range.location)) / width
+                    // Keep almost the whole phrase inside one overlapping
+                    // wave. Short phrases continue into the next phrase's
+                    // entrance, avoiding a separate impulse for every letter.
+                    let onset = start + duration * 0.12 * prefix
+                    let phase = min(1, max(0, (time - onset) / max(0.28, duration * 0.88)))
+                    let rise = CGFloat(0.5 - 0.5 * cos(.pi * phase))
                     result.addAttribute(.baselineOffset,
-                        value: reduceMotion ? 0 : LyricsMotion.rise * lift * returnAmount + retract, range: characterRange)
+                        value: reduceMotion ? 0 : LyricsMotion.rise * rise * returnAmount + retract,
+                        range: NSRange(location: location, length: length))
+                    location += length
+                }
+                if phrase.parts.contains(where: { $0.word.end - $0.word.start >= 2 }) {
+                    sustained.append((phrase.range, start, end))
                 }
             }
             for word in sustained {
                 let localRange = NSRange(location: word.range.location - offset, length: word.range.length)
                 let characters = Array(source.substring(with: localRange))
-                let stagger = min(0.18, (word.end - word.start) * 0.08)
-                let liftDuration = 0.12
+                let wordDuration = max(0.001, word.end - word.start)
+                let glowStart = word.start
+                let approachDuration = wordDuration * 0.42
+                let phaseSpread = wordDuration * 0.12
+                let glowEnd = word.end + LyricsMotion.glowTail
+                let preparation = eased((time - glowStart) / min(LyricsMotion.glowPreparation, approachDuration))
+                let wordPhase = min(1, max(0, (time - word.start) / approachDuration))
+                let restingLift = LyricsMotion.rise * CGFloat(0.5 - 0.5 * cos(.pi * wordPhase))
+                // The reference releases the bloom during the tail of the
+                // held note, rather than holding a fixed halo until it ends.
+                let releaseDuration = min(1.2, wordDuration * 0.25 + LyricsMotion.glowTail)
+                let envelope = preparation * eased((glowEnd - time) / releaseDuration)
+                let wordWidth = advance(word.range)
                 var location = word.range.location
                 for (index, character) in characters.enumerated() {
                     let length = String(character).utf16.count
-                    let delay = stagger * Double(index) / Double(max(1, characters.count - 1))
-                    let lift = eased((time - word.start - delay) / liftDuration)
-                    result.addAttribute(.baselineOffset,
-                        value: reduceMotion ? 0 : LyricsMotion.rise * lift * returnAmount + retract,
+                    // One broad word envelope with a small traveling phase:
+                    // all letters approach and settle together, even when
+                    // TTML splits the word into separately timed syllables.
+                    let onset = word.start + phaseSpread * Double(index) / Double(max(1, characters.count - 1))
+                    let phase = min(1, max(0, (time - onset) / approachDuration))
+                    let riseProgress = CGFloat(0.5 - 0.5 * cos(.pi * phase))
+                    let peakTime = onset + approachDuration
+                    let returnDuration = glowEnd - peakTime
+                    let returnPhase = min(1, max(0, (time - peakTime) / max(0.001, returnDuration)))
+                    let settleProgress = CGFloat(0.5 - 0.5 * cos(.pi * returnPhase))
+                    let depth = riseProgress * (1 - settleProgress)
+                    let expansion = 0.10 * depth
+                    result.addAttribute(.lyricsEmphasis, value: reduceMotion ? 1 : 1 + expansion,
                         range: NSRange(location: location, length: length))
+                    // Expand the spacing with the ink so the enlarged word
+                    // stays connected without crowding its letters together.
+                    let prefixWidth = advance(NSRange(location: word.range.location,
+                        length: location - word.range.location))
+                    let characterWidth = advance(NSRange(location: location, length: length))
+                    let horizontalMotion = CGFloat(prefixWidth + characterWidth / 2 - wordWidth / 2) * expansion
+                    let glyphSize = (result.attribute(.font, at: location, effectiveRange: nil)
+                        as? NSFont)?.pointSize ?? fontSize
+                    result.addAttribute(.baselineOffset,
+                        value: reduceMotion ? 0
+                            : (restingLift + glyphSize * 0.16 * depth) * returnAmount + retract,
+                        range: NSRange(location: location, length: length))
+                    result.addAttribute(.lyricsHorizontalOffset,
+                        value: reduceMotion ? 0 : horizontalMotion,
+                        range: NSRange(location: location, length: length))
+                    if envelope > 0, time < glowEnd {
+                        let range = NSRange(location: location, length: length)
+                        // The halo starts from zero with the first lift and
+                        // follows the broad wave across the complete word.
+                        let illumination = 0.45 + 0.55 * depth
+                        let strength = envelope * illumination
+                        let glow = NSShadow()
+                        glow.shadowColor = bright.withAlphaComponent(LyricsMotion.glowOpacity * strength)
+                        glow.shadowOffset = CGSize(width: 0, height: LyricsMotion.glowLift)
+                        glow.shadowBlurRadius = LyricsMotion.glowRadius
+                        result.addAttribute(.shadow, value: glow, range: range)
+                        if !increasedContrast {
+                            let bloom = NSShadow()
+                            bloom.shadowColor = bright.withAlphaComponent(LyricsMotion.bloomOpacity
+                                * strength * (dark ? 1 : 0.45))
+                            bloom.shadowOffset = .zero
+                            bloom.shadowBlurRadius = glyphSize * (0.50 + 0.20 * depth)
+                            result.addAttribute(.lyricsBloom, value: bloom, range: range)
+                        }
+                    }
                     location += length
                 }
-                let glowStart = word.start + stagger + liftDuration
-                guard time > glowStart, time < word.end else { continue }
-                let glow = NSShadow()
-                glow.shadowColor = bright.withAlphaComponent(bright.alphaComponent * 0.5
-                    * min(eased((time - glowStart) / 0.09), eased((word.end - time) / 0.12)))
-                glow.shadowOffset = .zero
-                glow.shadowBlurRadius = 2.5
-                result.addAttribute(.shadow, value: glow, range: word.range)
             }
         }
         animate(mainText, words: cue.words.filter { !$0.isSublyric }, offset: 0,
-                dim: dim, bright: bright, returnAmount: returnAmount)
+                dim: dim, bright: bright, returnAmount: 1)
+        // Untimed LRC has no character motion; begin its halo at the voice.
+        // Timed words own their bloom, with no advance whole-line glow.
+        let preparationStart = lineGlowStart(for: cue)
+        let preparation = min(eased((time - preparationStart) / LyricsMotion.glowPreparation),
+                              1 - eased((time - preparationStart - LyricsMotion.glowPreparation)
+                                         / LyricsMotion.glowFadeOut))
+        if cue.words.isEmpty, preparation > 0, !cue.text.isEmpty {
+            let full = NSRange(location: 0, length: mainText.utf16.count)
+            let alpha = LyricsMotion.lineGlowOpacity * preparation / max(0.01, displayOpacity)
+            result.enumerateAttribute(.shadow, in: full) { value, range, _ in
+                let existing = (value as? NSShadow)?.shadowColor?.alphaComponent ?? 0
+                guard alpha > existing else { return }
+                let glow = NSShadow()
+                glow.shadowColor = bright.withAlphaComponent(min(1, alpha))
+                glow.shadowOffset = .zero
+                glow.shadowBlurRadius = LyricsMotion.glowRadius
+                result.addAttribute(.shadow, value: glow, range: range)
+            }
+        }
         if showSubtitle {
             let retract = subtitleEnd.map { eased((time - $0) / LyricsMotion.subtitleReturn) } ?? 0
             let entrance = !cue.subtitleFollowsMain || reduceMotion ? 1
@@ -774,8 +1075,8 @@ final class PlaybackLyricsCanvas: NSView {
     }
 
     private func clampedOffset(_ proposed: CGFloat) -> CGFloat {
-        guard let last = rows.last, rows.indices.contains(positionedAnchor) else { return 0 }
-        let anchorTop = rows[positionedAnchor].top
+        guard let last = rows.last else { return 0 }
+        let anchorTop = anchorTop(for: positionedAnchor)
         return min(anchorTop, max(anchorTop - last.top, proposed))
     }
 
@@ -795,8 +1096,11 @@ final class PlaybackLyricsCanvas: NSView {
 
     private func scheduleResume() {
         resumeTask?.cancel()
+        // Count inactivity from the input event, even if rendering delays the
+        // task's first turn on the main actor.
+        let resumeDeadline = ContinuousClock.now.advanced(by: .seconds(4))
         resumeTask = Task { @MainActor [weak self] in
-            do { try await Task.sleep(for: .seconds(4)) } catch { return }
+            do { try await Task.sleep(until: resumeDeadline, clock: .continuous) } catch { return }
             guard let self else { return }
             if mouseDownPoint != nil { scheduleResume() }
             else { resumeFollowing() }

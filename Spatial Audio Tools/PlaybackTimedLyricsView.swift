@@ -48,7 +48,7 @@ struct PlaybackTimedLyricsView: View {
         self.isPresented = isPresented
         self.seek = seek
         self._playback = StateObject(wrappedValue: LyricsPlaybackState(clock: clock, document: document,
-                                                                        preDelay: 0.60))
+                                                                        preDelay: PlaybackLyricsTiming.scrollPreDelay))
     }
 
     var body: some View {
