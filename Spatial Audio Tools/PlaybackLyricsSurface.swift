@@ -5,21 +5,22 @@ import QuartzCore
 import SwiftUI
 
 private enum LyricsMotion {
-    static let rise: CGFloat = 1.5
-    static let subtitleGap: CGFloat = 5
-    static let subtitleReturn: Double = 0.13
-    static let subtitleEntrance: Double = 0.24
-    static let incomingDuration: Double = 0.55
-    static let outgoingDuration: Double = 0.50
-    static let gapTransition: Double = 0.50
+    static let rise: CGFloat = 1.3
+    static let subtitleGap: CGFloat = 12
+    static let subtitleReturn: Double = 0.18
+    static let subtitleEntrance: Double = 0.045
+    static let transitionDuration: Double = 0.45
+    static let followDelay: Double = 0.06
+    static let handoffLead: Double = 0.70
+    static let closelySpacedGap: Double = 0.50
     static let glowRadius: CGFloat = 3
     static let glowLift: CGFloat = 0
     static let glowFadeOut: Double = 0.22
-    static let glowOpacity: CGFloat = 0.42
-    static let bloomOpacity: CGFloat = 0.80
+    static let glowOpacity: CGFloat = 0.36
+    static let bloomOpacity: CGFloat = 0.68
     static let glowTail: Double = 0.28
     static let glowPreparation: Double = 0.30
-    static let lineGlowOpacity: CGFloat = 0.28
+    static let lineGlowOpacity: CGFloat = 0.24
 }
 
 enum PlaybackLyricsTypography {
@@ -101,7 +102,17 @@ private extension NSAttributedString.Key {
     static let lyricsEmphasis = Self("SpatialLyricsEmphasis")
 }
 
+private final class LyricsGlyphRaster {
+    var image: CGImage?
+    var size = CGSize.zero
+    var scale: CGFloat = 0
+}
+
 final class LyricsTextLayer: CATextLayer {
+    fileprivate var sharedRaster: LyricsGlyphRaster?
+    override var string: Any? {
+        didSet { sharedRaster?.image = nil }
+    }
     var lyricLayout: LyricsTextLayout?
     var drawingPadding: CGFloat = 0
     private static let riseKey = NSAttributedString.Key("SpatialLyricsRise")
@@ -114,6 +125,7 @@ final class LyricsTextLayer: CATextLayer {
         super.init(layer: layer)
         lyricLayout = (layer as? LyricsTextLayer)?.lyricLayout
         drawingPadding = (layer as? LyricsTextLayer)?.drawingPadding ?? 0
+        sharedRaster = (layer as? LyricsTextLayer)?.sharedRaster
     }
     required init?(coder: NSCoder) { super.init(coder: coder) }
 
@@ -122,6 +134,11 @@ final class LyricsTextLayer: CATextLayer {
         // shadow. Render in a bounded bitmap first so native presentation uses
         // exactly the same complete halo as the Core Graphics rendering path.
         let scale = max(1, max(contentsScale, hypot(context.ctm.a, context.ctm.b)))
+        if let raster = sharedRaster, raster.size == bounds.size, raster.scale == scale,
+           let image = raster.image {
+            composite(image, in: context)
+            return
+        }
         guard bounds.width > 0, bounds.height > 0,
               let bitmap = CGContext(data: nil, width: Int(ceil(bounds.width * scale)),
                 height: Int(ceil(bounds.height * scale)), bitsPerComponent: 8, bytesPerRow: 0,
@@ -131,6 +148,15 @@ final class LyricsTextLayer: CATextLayer {
         bitmap.scaleBy(x: scale, y: -scale)
         drawText(in: bitmap)
         guard let image = bitmap.makeImage() else { return }
+        if let raster = sharedRaster {
+            raster.image = image
+            raster.size = bounds.size
+            raster.scale = scale
+        }
+        composite(image, in: context)
+    }
+
+    private func composite(_ image: CGImage, in context: CGContext) {
         context.saveGState()
         context.translateBy(x: 0, y: bounds.height)
         context.scaleBy(x: 1, y: -1)
@@ -363,6 +389,7 @@ final class PlaybackLyricsCanvas: NSView {
         let layer = CALayer()
         let text = LyricsTextLayer()
         let softText = LyricsTextLayer()
+        private let raster = LyricsGlyphRaster()
         var top: CGFloat = 0
         var height: CGFloat = 0
         var y: CGFloat = 0
@@ -380,10 +407,12 @@ final class PlaybackLyricsCanvas: NSView {
         var hoverActive = false
         var highlightUntil: TimeInterval = 0
         var referenceHandoff = false
+        var subtitleSpaceVisible = false
 
         init() {
             layer.isHidden = true
             for textLayer in [text, softText] {
+                textLayer.sharedRaster = raster
                 textLayer.isWrapped = true
                 textLayer.alignmentMode = .left
                 textLayer.truncationMode = .none
@@ -395,6 +424,14 @@ final class PlaybackLyricsCanvas: NSView {
             if let blur = CIFilter(name: "CIGaussianBlur", parameters: [kCIInputRadiusKey: 1.1]) {
                 softText.filters = [blur]
             }
+        }
+
+        func setText(_ value: NSAttributedString) {
+            if let current = text.string as? NSAttributedString, current.isEqual(to: value) { return }
+            // Sharp and blurred presentation use identical glyph ink. Shape
+            // and rasterize it once per frame, then share it before filtering.
+            text.string = value
+            softText.string = value
         }
     }
 
@@ -416,6 +453,8 @@ final class PlaybackLyricsCanvas: NSView {
     private var snapAppearance = true
     private var scale: CGFloat = 0
     private let edgeMask = CAGradientLayer()
+    private let introIndicator = PlaybackLyricsIntroIndicator()
+    private let introAccessibility = NSAccessibilityElement()
     private var frameLink: CADisplayLink?
     private lazy var frameTarget = LyricsFrameTarget(self)
     private var lastTimestamp: TimeInterval = 0
@@ -429,9 +468,19 @@ final class PlaybackLyricsCanvas: NSView {
     private var dragged = false
     private var pointerLocation: NSPoint?
     private var pointerTracking: NSTrackingArea?
+    private var preservingSubtitleMotion = false
 
     override var isFlipped: Bool { true }
     private var readingAnchor: CGFloat { topInset + (bounds.height - topInset) * 0.025 }
+    private var firstVocalIndex: Int? {
+        document.cues.firstIndex { !$0.text.isEmpty || !$0.subtitle.isEmpty }
+    }
+    private var introEnd: TimeInterval? {
+        guard let index = firstVocalIndex, document.cues[index].time >= 1 else { return nil }
+        return document.cues[index].time
+    }
+    private var hasIntroSpacer: Bool { introEnd != nil && firstVocalIndex == 0 }
+    private var introHeight: CGFloat { PlaybackLyricsTypography.fontSize(for: bounds.width) * 1.3 + 26 }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -443,7 +492,11 @@ final class PlaybackLyricsCanvas: NSView {
         edgeMask.startPoint = CGPoint(x: 0.5, y: 0)
         edgeMask.endPoint = CGPoint(x: 0.5, y: 1)
         layer?.mask = edgeMask
+        layer?.addSublayer(introIndicator)
         setAccessibilityElement(false)
+        introAccessibility.setAccessibilityParent(self)
+        introAccessibility.setAccessibilityRole(.staticText)
+        introAccessibility.setAccessibilityLabel("前奏，等待歌词")
     }
     convenience init() { self.init(frame: .zero) }
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
@@ -498,6 +551,7 @@ final class PlaybackLyricsCanvas: NSView {
             rows.forEach { $0.layer.removeFromSuperlayer() }
             rows = document.cues.map { _ in Row() }
             rows.forEach { layer?.addSublayer($0.layer) }
+            introIndicator.isHidden = true
             accessibleRows = document.cues.map { LyricsAccessibleCue(canvas: self, index: $0.id, text: $0.text) }
             setAccessibilityChildren(accessibleRows)
             manualOffset = 0
@@ -543,11 +597,20 @@ final class PlaybackLyricsCanvas: NSView {
         edgeMask.locations = [0, NSNumber(value: Double(min(12 / bounds.height, 0.025))), 0.87, 1]
         if needsTextLayout {
             effectiveAppearance.performAsCurrentDrawingAppearance {
+                let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+                introIndicator.configure(fontSize: PlaybackLyricsTypography.fontSize(for: bounds.width),
+                    color: NSColor(srgbRed: dark ? 0.95 : 0.16, green: dark ? 0.95 : 0.16,
+                                   blue: dark ? 0.95 : 0.16, alpha: 1))
                 var top: CGFloat = 0
                 for (index, row) in rows.enumerated() {
-                    let text = cueText(document.cues[index], at: nil)
+                    row.subtitleSpaceVisible = subtitleShouldReserveSpace(for: document.cues[index])
+                    let text = cueText(document.cues[index], at: playbackTime(),
+                                       revealSubtitle: subtitleShouldShow(for: document.cues[index]),
+                                       reserveSubtitle: subtitleShouldReserveSpace(for: document.cues[index]))
                     let textLayout = LyricsTextLayout(text: text, width: bounds.width - 48)
                     let rendered = cueText(document.cues[index], at: document.cues[index].words.isEmpty ? nil : playbackTime(),
+                                           revealSubtitle: subtitleShouldShow(for: document.cues[index]),
+                                           reserveSubtitle: subtitleShouldReserveSpace(for: document.cues[index]),
                                            layout: textLayout, displayOpacity: increasedContrast ? 0.65 : 0.48)
                     row.top = top
                     row.height = textLayout.height
@@ -560,17 +623,17 @@ final class PlaybackLyricsCanvas: NSView {
                         textLayer.contentsScale = scale
                         textLayer.rasterizationScale = scale
                         textLayer.lyricLayout = textLayout
-                        textLayer.string = rendered
                     }
-                    top += row.height + 26
+                    row.setText(rendered)
+                    top += row.height + 24
                 }
             }
         }
         CATransaction.commit()
-        positionRows(animated: false)
+        if !preservingSubtitleMotion { positionRows(animated: false) }
         manualOffset = clampedOffset(manualOffset)
         displayedManualOffset = manualOffset
-        displayFrame(at: CACurrentMediaTime())
+        if !preservingSubtitleMotion { displayFrame(at: CACurrentMediaTime()) }
     }
 
     override func viewDidMoveToWindow() {
@@ -600,29 +663,58 @@ final class PlaybackLyricsCanvas: NSView {
         // LRC has no end timestamps; consecutive nonblank lines share a boundary.
         let end = previous.words.filter { !$0.isSublyric }.map(\.end).max()
             ?? document.cues[index].time
-        return document.cues[index].time - end <= LyricsMotion.gapTransition
+        return document.cues[index].time - end <= LyricsMotion.closelySpacedGap
     }
 
     private func lineGlowStart(for cue: PlaybackLyricsDocument.Cue) -> TimeInterval {
         cue.time
     }
 
+    private func subtitleShouldReserveSpace(for cue: PlaybackLyricsDocument.Cue) -> Bool {
+        guard !cue.subtitle.isEmpty else { return false }
+        guard let index = document.cues.firstIndex(where: { $0.id == cue.id }) else { return false }
+        let time = playbackTime()
+        guard time >= cue.time - LyricsMotion.handoffLead else { return false }
+        if index + 1 < document.cues.count {
+            let nextTime = document.cues[index + 1].time
+            if time >= nextTime - LyricsMotion.handoffLead { return false }
+        }
+        // Reserve the expanded row at the handoff start. This lets the next
+        // lyric travel toward its final position continuously instead of
+        // jumping down when the main vocal begins.
+        return playbackTime() >= cue.time - LyricsMotion.handoffLead
+    }
+
+    private func subtitleShouldShow(for cue: PlaybackLyricsDocument.Cue) -> Bool {
+        guard !cue.subtitle.isEmpty else { return false }
+        let time = playbackTime()
+        // The subtitle enters with the visual lyric handoff, not at the
+        // later vocal timestamp. This keeps both parts of the line together.
+        guard time >= cue.time - LyricsMotion.handoffLead else { return false }
+        guard let index = document.cues.firstIndex(where: { $0.id == cue.id }) else { return false }
+        if index + 1 < document.cues.count {
+            return time < document.cues[index + 1].time - LyricsMotion.handoffLead
+        }
+        return true
+    }
+
+    private func transitionDuration(for index: Int) -> TimeInterval {
+        LyricsMotion.transitionDuration
+    }
+
     private func handoffStart(for index: Int) -> TimeInterval {
         guard index > 0, document.cues.indices.contains(index) else { return 0 }
-        let cueTime = document.cues[index].time
-        let end = completionTime(for: index - 1)
-        if closelyFollowsPreviousCue(index) {
-            // Let the previous voice finish, including a trailing sublyric.
-            return end ?? cueTime
-        }
-        return max(cueTime - LyricsMotion.gapTransition, end ?? -.infinity)
+        // Use the same preparation lead even when the outgoing voice overlaps.
+        return max(document.cues[index - 1].time,
+                   document.cues[index].time - LyricsMotion.handoffLead)
     }
 
     private func automaticAnchor(at time: TimeInterval) -> Int {
+        if hasIntroSpacer, let end = introEnd, time < end - LyricsMotion.handoffLead { return -1 }
         var anchor = min(max(0, scrollCue ?? 0), max(0, rows.count - 1))
         guard isPlaying else { return anchor }
-        // Early scroll publications and overlapping timestamps must never
-        // carry away the line whose final words are still being sung.
+        // Early scroll publications must respect the selected handoff lead,
+        // even when the next line's voice overlaps the previous line.
         while anchor > 0 && time < handoffStart(for: anchor) { anchor -= 1 }
         while anchor + 1 < rows.count && time >= handoffStart(for: anchor + 1) { anchor += 1 }
         if anchor == rows.count - 1, let end = completionTime(for: anchor), time >= end {
@@ -632,9 +724,10 @@ final class PlaybackLyricsCanvas: NSView {
     }
 
     private func anchorTop(for index: Int) -> CGFloat {
+        if index == -1 { return -introHeight }
         if rows.indices.contains(index) { return rows[index].top }
         // A virtual following row lets the final lyric leave the reading line.
-        return rows.last.map { $0.top + $0.height + 26 } ?? 0
+        return rows.last.map { $0.top + $0.height + 24 } ?? 0
     }
 
     private func positionRows(animated: Bool, at now: TimeInterval = CACurrentMediaTime()) {
@@ -648,19 +741,26 @@ final class PlaybackLyricsCanvas: NSView {
             && !document.cues[positionedAnchor].words.isEmpty
         let adjacent = closelyFollowsPreviousCue(positionedAnchor)
         let followsWordTiming = animated && isPlaying && !browsing
-            && positionedAnchor == previousAnchor + 1 && (incomingTimed || outgoingEnd != nil || adjacent)
+            && positionedAnchor == previousAnchor + 1
+            && (previousAnchor == -1 || incomingTimed || outgoingEnd != nil || adjacent)
         let incomingTime = document.cues.indices.contains(positionedAnchor)
             ? document.cues[positionedAnchor].time : time
         let incomingLead = max(0, incomingTime - time)
-        // A real gap uses its final 500 ms. Adjoining lines get a longer,
-        // softer transition only after the outgoing voice has finished.
-        let timedDuration = adjacent ? LyricsMotion.incomingDuration : LyricsMotion.gapTransition
-        let incomingDuration = adjacent ? timedDuration : min(timedDuration, max(0.18, incomingLead))
-        let incomingStart = now + (adjacent ? max(0, handoffStart(for: positionedAnchor) - time)
-            : max(0, incomingLead - incomingDuration))
-        let outgoingDuration = min(LyricsMotion.outgoingDuration, incomingDuration)
-        let outgoingStart = incomingStart
+        // Keep the 1000 ms preparation lead independently of the scroll duration.
+        // Every line uses the same preparation lead and compact handoff.
+        let totalDuration = transitionDuration(for: positionedAnchor)
+        let outgoingStart = now + (adjacent ? max(0, handoffStart(for: positionedAnchor) - time)
+            : max(0, incomingLead - LyricsMotion.handoffLead))
+        // The reading row lands within the handoff; subsequent rows retain
+        // the same travel time and settle in sequence instead of catching up.
+        let followDelay = LyricsMotion.followDelay
+        let incomingStart = outgoingStart + followDelay
+        let incomingDuration = totalDuration - followDelay
+        // Let the previous line clear a little sooner, while the incoming
+        // line keeps the full handoff duration for a gentler entrance.
+        let outgoingDuration = min(incomingDuration, totalDuration * 0.72)
         let outgoingHighlightEnd = outgoingStart
+        let firstVisibleRow = rows.firstIndex { $0.y + $0.height > 0 } ?? 0
         for (index, row) in rows.enumerated() {
             row.fromY = row.y
             // Preserve the reading position below the titlebar while allowing
@@ -668,16 +768,23 @@ final class PlaybackLyricsCanvas: NSView {
             row.targetY = readingAnchor + row.top - anchorTop
             let departing = index < positionedAnchor
             row.departing = departing
+            // Each visible row starts after the one above it. Smoothly bound
+            // the stagger without a hard cap that starts later rows together.
+            let leavingDelay = 0.04 * (1 - exp(-Double(max(0, index - firstVisibleRow)) * 0.8))
+            let followingDelay = 0.20 * (1 - exp(-Double(max(0, index - positionedAnchor)) * 0.22))
             let delay = departing || index == positionedAnchor ? 0
                 : min(0.025 + Double(index - positionedAnchor) * 0.022, 0.135)
             let animates = animated && !reduceMotion
             // Keep a visible soft transition even when the clock update
-            // arrives just after the outgoing voice finishes.
+            // arrives just after the handoff boundary.
             row.referenceHandoff = followsWordTiming
             row.highlightUntil = followsWordTiming && index == previousAnchor ? outgoingHighlightEnd : 0
             if animates && followsWordTiming {
                 let leaving = index <= previousAnchor
-                row.start = leaving ? outgoingStart : incomingStart + delay
+                let stagger = leaving ? leavingDelay : followingDelay
+                row.start = (leaving ? outgoingStart : incomingStart) + stagger
+                // Equal travel times preserve the delayed rolling rhythm at
+                // both ends; lower rows never accelerate to a shared deadline.
                 row.duration = leaving ? outgoingDuration : incomingDuration
             } else {
                 row.start = animates ? now + 0.18 + delay : now
@@ -715,6 +822,31 @@ final class PlaybackLyricsCanvas: NSView {
         lastTimestamp = timestamp
         let manualBlend = reduceMotion ? 1 : 1 - exp(-dt / 0.025)
         let lyricTime = playbackTime()
+        // Rebuild row heights only when a parenthetical reaches its lead-in
+        // window. Before that point it contributes no blank space at all.
+        if rows.indices.contains(where: { index in
+            subtitleShouldReserveSpace(for: document.cues[index]) != rows[index].subtitleSpaceVisible
+        }) {
+            let wasLaidOut = layoutSize != .zero
+            let oldPositions = rows.map(\.y)
+            preservingSubtitleMotion = true
+            layoutSize = .zero
+            needsLayout = true
+            layoutSubtreeIfNeeded()
+            preservingSubtitleMotion = false
+            // Expanding a parenthetical changes every following row's target.
+            // Carry the old positions into a short handoff instead of letting
+            // layout snap the entire column in one frame.
+            for (index, row) in rows.enumerated() where wasLaidOut && index < oldPositions.count {
+                row.fromY = oldPositions[index]
+                row.y = oldPositions[index]
+                row.start = timestamp
+                row.duration = 0.22
+                row.departing = false
+                row.referenceHandoff = true
+            }
+            lastTimestamp = timestamp
+        }
         if isPlaying && !browsing && automaticAnchor(at: lyricTime) != positionedAnchor {
             positionRows(animated: true, at: timestamp)
         }
@@ -726,21 +858,36 @@ final class PlaybackLyricsCanvas: NSView {
         let awaitingCue = isPlaying && scrollCue.map {
             document.cues.indices.contains($0) && lyricTime < document.cues[$0].time
         } == true
+        let waitingForIntro = introEnd.map { lyricTime < $0 } == true
+        let subtitleAnimating = document.cues.contains { cue in
+            guard !cue.subtitle.isEmpty else { return false }
+            let subtitleEnd = cue.words.filter(\.isSublyric).map(\.end).max() ?? cue.time
+            let enters = lyricTime >= cue.time - LyricsMotion.handoffLead
+                && lyricTime < cue.time - LyricsMotion.handoffLead + LyricsMotion.subtitleEntrance
+            let retracts = subtitleEnd > cue.time
+                && lyricTime >= subtitleEnd
+                && lyricTime < subtitleEnd + LyricsMotion.subtitleReturn
+            return enters || retracts
+        }
         var moving = abs(manualOffset - displayedManualOffset) > 0.1 || activeKaraokeRunning || awaitingCue
+            || subtitleAnimating
+            || (isPlaying && waitingForIntro && !browsing)
         if !moving { displayedManualOffset = manualOffset }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for (index, row) in rows.enumerated() {
             let progress = row.duration == 0 ? 1 : min(1, max(0, (timestamp - row.start) / row.duration))
-            // A critically damped response gives incoming lines a brief
-            // acceleration and a soft tail without bouncing past the anchor.
+            // Use one bounded curve for both directions. Its first two
+            // derivatives are zero at the endpoints, so staggered rows do
+            // not jerk when starting or snap when reaching their baselines.
             let eased: Double
-            if row.departing {
-                eased = 1 - pow(1 - progress, 3)
+            if row.referenceHandoff || row.departing {
+                eased = progress * progress * progress * (10 + progress * (-15 + 6 * progress))
             } else {
-                let decay = row.referenceHandoff ? 6.0 : 8.0
-                let phase = decay * progress
-                eased = (1 - (1 + phase) * exp(-phase)) / (1 - (1 + decay) * exp(-decay))
+                // Keep non-handoff/manual entrances gently responsive while
+                // avoiding the long critically-damped tail for lyric rolls.
+                let smooth = progress * progress * progress * (10 + progress * (-15 + 6 * progress))
+                eased = smooth
             }
             row.y = row.fromY + (row.targetY - row.fromY) * eased
             if progress < 1 && row.fromY != row.targetY { moving = true }
@@ -774,8 +921,8 @@ final class PlaybackLyricsCanvas: NSView {
                 if row.targetOpacity != desiredOpacity {
                     row.fromOpacity = row.opacity
                     row.targetOpacity = desiredOpacity
-                    row.opacityStart = timestamp
-                    row.opacityDuration = row.referenceHandoff && desiredOpacity < row.opacity ? 0.12
+                    row.opacityStart = row.referenceHandoff ? max(timestamp, row.start) : timestamp
+                    row.opacityDuration = row.referenceHandoff ? row.duration
                         : desiredOpacity > row.opacity ? 0.24 : 0.34
                 }
                 let fade = row.opacityDuration == 0 ? 1
@@ -788,7 +935,10 @@ final class PlaybackLyricsCanvas: NSView {
             if (!cue.words.isEmpty && (index == activeCue || index == scrollCue || finishing
                                       || row.opacity != desiredOpacity)) || preparing
                 || hovered || row.hoverActive {
-                let karaoke = cueText(cue, at: lyricTime, layout: row.text.lyricLayout, displayOpacity: row.opacity)
+                let karaoke = cueText(cue, at: lyricTime,
+                                      revealSubtitle: subtitleShouldShow(for: cue),
+                                      reserveSubtitle: subtitleShouldReserveSpace(for: cue),
+                                      layout: row.text.lyricLayout, displayOpacity: row.opacity)
                 if hovered {
                     let preview = NSMutableAttributedString(attributedString: karaoke)
                     let full = NSRange(location: 0, length: preview.length)
@@ -798,19 +948,18 @@ final class PlaybackLyricsCanvas: NSView {
                         }
                     }
                     preview.removeAttribute(.lyricsSweep, range: full)
-                    row.text.string = preview
-                    row.softText.string = preview
+                    row.setText(preview)
                 } else {
-                    row.text.string = karaoke
-                    row.softText.string = karaoke
+                    row.setText(karaoke)
                 }
                 row.karaokeActive = true
                 if (finishing || preparing) && isPlaying { moving = true }
             } else if row.karaokeActive {
-                let normal = cueText(cue, at: lyricTime, revealSubtitle: false, layout: row.text.lyricLayout,
+                let normal = cueText(cue, at: lyricTime,
+                                     revealSubtitle: subtitleShouldShow(for: cue),
+                                     reserveSubtitle: subtitleShouldReserveSpace(for: cue), layout: row.text.lyricLayout,
                                      displayOpacity: row.opacity)
-                row.text.string = normal
-                row.softText.string = normal
+                row.setText(normal)
                 row.karaokeActive = false
             }
             row.hoverActive = hovered
@@ -823,6 +972,26 @@ final class PlaybackLyricsCanvas: NSView {
             let softness = browsing || hovered || increasedContrast ? 0 : max(upperSoftness, lowerSoftness)
             row.text.opacity = Float(1 - softness)
             row.softText.opacity = Float(softness)
+            let introPlaceholder = introEnd != nil && index < (firstVocalIndex ?? 0)
+            row.text.isHidden = introPlaceholder
+            row.softText.isHidden = introPlaceholder
+        }
+        let introVisible = waitingForIntro && !browsing && !rows.isEmpty
+        if introVisible, let end = introEnd, let first = rows.first {
+            introIndicator.position = CGPoint(x: 24,
+                y: first.y + displayedManualOffset - (hasIntroSpacer ? introHeight : 0))
+            introIndicator.update(time: lyricTime, start: hasIntroSpacer ? 0 : (document.cues.first?.time ?? 0),
+                                  end: end, reduceMotion: reduceMotion, increasedContrast: increasedContrast)
+            if let window {
+                introAccessibility.setAccessibilityFrame(window.convertToScreen(
+                    convert(introIndicator.frame, to: nil)))
+            }
+        }
+        if introIndicator.isHidden == introVisible {
+            introIndicator.isHidden = !introVisible
+            var children: [Any] = accessibleRows
+            if introVisible { children.insert(introAccessibility, at: 0) }
+            setAccessibilityChildren(children)
         }
         snapAppearance = false
         CATransaction.commit()
@@ -831,6 +1000,7 @@ final class PlaybackLyricsCanvas: NSView {
 
     private func cueText(_ cue: PlaybackLyricsDocument.Cue,
                          at time: TimeInterval?, revealSubtitle: Bool? = nil,
+                         reserveSubtitle: Bool = false,
                          layout: LyricsTextLayout? = nil, displayOpacity: CGFloat = 1) -> NSAttributedString {
         let fontSize = PlaybackLyricsTypography.fontSize(for: bounds.width)
         let font = PlaybackLyricsTypography.font(for: bounds.width)
@@ -867,11 +1037,11 @@ final class PlaybackLyricsCanvas: NSView {
         let subtitleWords = cue.words.filter(\.isSublyric)
         let subtitleEnd = subtitleWords.map(\.end).max()
         let subtitleRange = NSRange(location: mainText.utf16.count + 1, length: cue.subtitle.utf16.count)
-        if !cue.subtitle.isEmpty {
+        if !cue.subtitle.isEmpty && (showSubtitle || reserveSubtitle) {
             let subtitleParagraph = paragraph.mutableCopy() as! NSMutableParagraphStyle
             subtitleParagraph.paragraphSpacingBefore = LyricsMotion.subtitleGap
             result.append(NSAttributedString(string: "\n" + cue.subtitle, attributes: [
-                .font: PlaybackLyricsTypography.font(for: bounds.width, scale: 0.58),
+                .font: PlaybackLyricsTypography.font(for: bounds.width, scale: 0.68),
                 .foregroundColor: showSubtitle ? bright.withAlphaComponent(0.38) : NSColor.clear,
                 .paragraphStyle: subtitleParagraph
             ]))
@@ -941,12 +1111,12 @@ final class PlaybackLyricsCanvas: NSView {
                     let length = String(character).utf16.count
                     let prefix = advance(NSRange(location: phrase.range.location,
                         length: location - phrase.range.location)) / width
-                    // Keep almost the whole phrase inside one overlapping
-                    // wave. Short phrases continue into the next phrase's
-                    // entrance, avoiding a separate impulse for every letter.
-                    let onset = start + duration * 0.12 * prefix
-                    let phase = min(1, max(0, (time - onset) / max(0.28, duration * 0.88)))
-                    let rise = CGFloat(0.5 - 0.5 * cos(.pi * phase))
+                    // Carry the rise across the following phrase's entrance.
+                    // A broad wave and zero acceleration at either end keep
+                    // short consecutive words from becoming separate impulses.
+                    let onset = start + duration * 0.08 * prefix
+                    let phase = min(1, max(0, (time - onset) / max(0.42, duration * 1.08)))
+                    let rise = CGFloat(phase * phase * phase * (10 + phase * (-15 + 6 * phase)))
                     result.addAttribute(.baselineOffset,
                         value: reduceMotion ? 0 : LyricsMotion.rise * rise * returnAmount + retract,
                         range: NSRange(location: location, length: length))
@@ -962,7 +1132,7 @@ final class PlaybackLyricsCanvas: NSView {
                 let wordDuration = max(0.001, word.end - word.start)
                 let glowStart = word.start
                 let approachDuration = wordDuration * 0.42
-                let phaseSpread = wordDuration * 0.12
+                let phaseSpread = wordDuration * 0.14
                 let glowEnd = word.end + LyricsMotion.glowTail
                 let preparation = eased((time - glowStart) / min(LyricsMotion.glowPreparation, approachDuration))
                 let wordPhase = min(1, max(0, (time - word.start) / approachDuration))
@@ -1051,14 +1221,18 @@ final class PlaybackLyricsCanvas: NSView {
         }
         if showSubtitle {
             let retract = subtitleEnd.map { eased((time - $0) / LyricsMotion.subtitleReturn) } ?? 0
+            let subtitleStart = cue.time - LyricsMotion.handoffLead
             let entrance = !cue.subtitleFollowsMain || reduceMotion ? 1
-                : eased((time - cue.time) / LyricsMotion.subtitleEntrance)
+                : eased((time - subtitleStart) / LyricsMotion.subtitleEntrance)
             let subtitleLine = layout?.lines.first { NSLocationInRange(subtitleRange.location, $0.range) }
             let mainLine = layout?.lines.last { $0.range.location < mainText.utf16.count }
             let slideDistance = subtitleLine.flatMap { subtitleLine in
                 mainLine.map { subtitleLine.baseline - $0.baseline }
             } ?? (fontSize + LyricsMotion.subtitleGap)
-            let entranceOffset = slideDistance * (1 - entrance)
+            // The subtitle already has a real paragraph position below the
+            // main lyric. Only add a short visual lift during entrance;
+            // using the full line distance creates a large temporary gap.
+            let entranceOffset = min(slideDistance, fontSize * 0.42) * (1 - entrance)
             let returnOffset = (fontSize + LyricsMotion.subtitleGap + LyricsMotion.rise) * retract
             let offset = entranceOffset * (1 - retract) + returnOffset
             let visibility = entrance * (1 - retract)
@@ -1077,7 +1251,7 @@ final class PlaybackLyricsCanvas: NSView {
     private func clampedOffset(_ proposed: CGFloat) -> CGFloat {
         guard let last = rows.last else { return 0 }
         let anchorTop = anchorTop(for: positionedAnchor)
-        return min(anchorTop, max(anchorTop - last.top, proposed))
+        return min(anchorTop + (hasIntroSpacer ? introHeight : 0), max(anchorTop - last.top, proposed))
     }
 
     func scroll(by delta: CGFloat) {

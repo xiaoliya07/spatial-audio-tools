@@ -9,12 +9,14 @@ private final class LyricsPlaybackState: ObservableObject {
     private var subscription: AnyCancellable?
 
     init(clock: PlaybackClockState, document: PlaybackLyricsDocument, preDelay: TimeInterval) {
-        cues = CueState(active: document.activeCueIndex(at: clock.elapsed),
-                        scroll: document.scrollCueIndex(at: clock.elapsed, preDelay: preDelay))
+        let time = PlaybackLyricsTiming.presentationTime(at: clock.elapsed)
+        cues = CueState(active: document.activeCueIndex(at: time),
+                        scroll: document.scrollCueIndex(at: time, preDelay: preDelay))
         subscription = clock.$elapsed
             .map { elapsed in
-                CueState(active: document.activeCueIndex(at: elapsed),
-                         scroll: document.scrollCueIndex(at: elapsed, preDelay: preDelay))
+                let time = PlaybackLyricsTiming.presentationTime(at: elapsed)
+                return CueState(active: document.activeCueIndex(at: time),
+                                scroll: document.scrollCueIndex(at: time, preDelay: preDelay))
             }
             .removeDuplicates()
             .sink { [weak self] state in
@@ -73,7 +75,9 @@ struct PlaybackTimedLyricsView: View {
                     scrollCue: playback.scrollCue, canSeek: canSeek, isPresented: isPresented,
                     isPlaying: isPlaying,
                     reduceMotion: reduceMotion, increasedContrast: contrast == .increased,
-                    playbackTime: { clock.lyricPresentationTime(isPlaying: isPlaying) }, seek: seek)
+                    playbackTime: {
+                        PlaybackLyricsTiming.presentationTime(at: clock.lyricPresentationTime(isPlaying: isPlaying))
+                    }, seek: seek)
             }
         }
     }

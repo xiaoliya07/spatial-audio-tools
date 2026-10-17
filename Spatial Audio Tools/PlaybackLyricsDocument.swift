@@ -1,7 +1,12 @@
 import Foundation
 
 enum PlaybackLyricsTiming {
-    static let scrollPreDelay: TimeInterval = 0.90
+    static let scrollPreDelay: TimeInterval = 1.40
+    static let presentationAdvance: TimeInterval = 0.10
+
+    static func presentationTime(at playbackTime: TimeInterval) -> TimeInterval {
+        playbackTime + presentationAdvance
+    }
 }
 
 /// A line-based lyric timeline with optional TTML word timings.
