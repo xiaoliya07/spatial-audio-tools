@@ -41,3 +41,10 @@ MPEGH_RESOURCES="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/MPEGH"
 for notice in LICENSE LICENSE2 README.md; do
     /bin/cp "$SRCROOT/EngineSources/Vendor/libmpegh/$notice" "$MPEGH_RESOURCES/$notice"
 done
+
+VIVID_BUILD="$DERIVED_FILE_DIR/AudioVivid"
+/bin/bash "$SRCROOT/script/build_vivid.sh" "$VIVID_BUILD"
+VIVID_RESOURCES="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/AudioVivid"
+/bin/mkdir -p "$VIVID_RESOURCES"
+/bin/cp "$VIVID_BUILD/vivid" "$VIVID_RESOURCES/vivid"
+/bin/cp "$SRCROOT/EngineSources/Vendor/avs3audio/UPSTREAM.md" "$VIVID_RESOURCES/UPSTREAM.md"

@@ -39,7 +39,33 @@ struct RASpeakerLayout: Identifiable, Hashable {
     ]
 
     static let standard22Point2 = all.first { $0.cicp == 13 }!
-    var fileTag: String { cicp == 13 ? "22.2" : "CICP\(cicp)" }
+    var fileTag: String { cicp < 0 ? (cicp == -1 ? "1.0" : title) : (cicp == 13 ? "22.2" : "CICP\(cicp)") }
+}
+
+enum SpatialDecodeFormat: Sendable {
+    case mpegH, audioVivid
+    var title: String { self == .audioVivid ? "Audio Vivid" : "MPEG-H 3D Audio" }
+}
+
+extension RASpeakerLayout {
+    // Negative IDs distinguish these channel layouts from MPEG-H CICP presets.
+    static let vividLayouts: [RASpeakerLayout] = [
+        .init(cicp: -1, title: "单声道", channelLabels: ["C"]),
+        .init(cicp: -2, title: "2.0", channelLabels: ["L", "R"]),
+        .init(cicp: -4, title: "4.0", channelLabels: ["L", "R", "Ls", "Rs"]),
+        .init(cicp: -31, title: "3.1", channelLabels: ["L", "R", "C", "LFE"]),
+        .init(cicp: -6, title: "5.1", channelLabels: ["L", "R", "C", "LFE", "Ls", "Rs"]),
+        .init(cicp: -8, title: "7.1", channelLabels: ["L", "R", "C", "LFE", "Ls", "Rs", "Lrs", "Rrs"]),
+        .init(cicp: -512, title: "5.1.2", channelLabels: ["L", "R", "C", "LFE", "Ls", "Rs", "Ltf", "Rtf"]),
+        .init(cicp: -10, title: "5.1.4", channelLabels: ["L", "R", "C", "LFE", "Ls", "Rs", "Ltf", "Rtf", "Ltr", "Rtr"]),
+        .init(cicp: -712, title: "7.1.2", channelLabels: ["L", "R", "C", "LFE", "Ls", "Rs", "Lrs", "Rrs", "Ltf", "Rtf"]),
+        .init(cicp: -12, title: "7.1.4", channelLabels: ["L", "R", "C", "LFE", "Ls", "Rs", "Lrs", "Rrs", "Ltf", "Rtf", "Ltr", "Rtr"])
+    ]
+
+    static func vividLayouts(for sources: [AudioVividDecoder.Info]) -> [RASpeakerLayout] {
+        guard !sources.isEmpty else { return [vividLayouts[0]] }
+        return vividLayouts.filter { layout in sources.allSatisfy { $0.supports(layout.channelLabels) } }
+    }
 }
 
 enum RAExportLocation: String, CaseIterable, Identifiable {
@@ -137,7 +163,14 @@ struct RASkippedImport: Identifiable {
 
 @MainActor
 final class RADecoderModel: ObservableObject {
-    @Published var jobs: [RAAudioJob] = []
+    let outputLog = DecoderOutputLog()
+    @Published var jobs: [RAAudioJob] = [] {
+        didSet {
+            if format == .audioVivid, !availableLayouts.contains(speakerLayout) {
+                selectVividLayoutAutomatically(availableLayouts.max { $0.channelLabels.count < $1.channelLabels.count }!)
+            }
+        }
+    }
     @Published var isDropTargeted = false
     @Published var isProcessing = false
     @Published var skippedImports: [RASkippedImport] = []
@@ -145,19 +178,40 @@ final class RADecoderModel: ObservableObject {
     @Published var exportLocation: RAExportLocation = .besideSource
     @Published var customFolder: URL?
     @Published var exportLayouts: Set<RAExportLayout> = [.multichannel]
-    @Published var speakerLayout: RASpeakerLayout = RASpeakerLayout.standard22Point2
+    @Published var speakerLayout: RASpeakerLayout = RASpeakerLayout.standard22Point2 {
+        didSet { if format == .audioVivid { preferredVividLayout = speakerLayout } }
+    }
     @Published var workerCount = 2
     @Published var scanMessage: String?
     private var reservedOutputPaths = Set<String>()
     private var processedFiles: Set<RAProcessedFile> = []
     private var batchCancellation: RAProcessCancellationController?
-    private let processedFilesDefaultsKey = "processedMPEGHFiles.v1"
+    private var preferredVividLayout: RASpeakerLayout?
+    let format: SpatialDecodeFormat
+    @Published private var vividSources: [URL: AudioVividDecoder.Info] = [:]
+    var availableLayouts: [RASpeakerLayout] {
+        guard format == .audioVivid else { return RASpeakerLayout.all }
+        let pending = jobs.filter { if case .completed = $0.state { false } else { true } }
+        let sources = (pending.isEmpty ? jobs : pending).compactMap { vividSources[$0.inputURL] }
+        return RASpeakerLayout.vividLayouts(for: sources)
+    }
+    private let processedFilesDefaultsKey: String
 
-    init() {
+    init(format: SpatialDecodeFormat = .mpegH) {
+        self.format = format
+        processedFilesDefaultsKey = format == .audioVivid ? "processedAudioVividFiles.v1" : "processedMPEGHFiles.v1"
+        if format == .audioVivid { selectVividLayoutAutomatically(RASpeakerLayout.vividLayouts[0]) }
+
         if let data = UserDefaults.standard.data(forKey: processedFilesDefaultsKey),
            let saved = try? JSONDecoder().decode([RAProcessedFile].self, from: data) {
             processedFiles = Set(saved)
         }
+    }
+
+    private func selectVividLayoutAutomatically(_ layout: RASpeakerLayout) {
+        let preferred = preferredVividLayout
+        speakerLayout = layout
+        preferredVividLayout = preferred
     }
 
     var pendingCount: Int { jobs.filter { if case .queued = $0.state { true } else { false } }.count }
@@ -185,7 +239,7 @@ final class RADecoderModel: ObservableObject {
         panel.canChooseDirectories = true
         panel.canChooseFiles = true
         panel.prompt = "添加"
-        panel.message = "选择 MPEG-H 3D Audio 文件或文件夹；其他编码会自动过滤"
+        panel.message = "选择 \(format.title) 文件或文件夹；其他编码会自动过滤"
         if panel.runModal() == .OK { importAudioOrFolders(panel.urls) }
     }
 
@@ -219,16 +273,23 @@ final class RADecoderModel: ObservableObject {
     private func importAudioOrFolders(_ locations: [URL]) {
         guard !locations.isEmpty else { return }
         skippedImports = []
-        scanMessage = "正在检查 MPEG-H 3D Audio 音轨…"
+        scanMessage = "正在检查 \(format.title) 音轨…"
         let model = self
+        let format = format
         Task.detached(priority: .userInitiated) {
-            let result = await Self.mpegHAudioFiles(in: locations)
+            let result = await Self.mpegHAudioFiles(in: locations, format: format)
             await model.finishImport(result)
         }
     }
 
-    private func finishImport(_ result: (matches: [URL], inspectedCount: Int, duplicates: [URL])) {
+    private func finishImport(_ result: (matches: [URL], inspectedCount: Int, duplicates: [URL], vividSources: [URL: AudioVividDecoder.Info])) {
+        let hadVividSources = jobs.contains { vividSources[$0.inputURL] != nil }
+        vividSources.merge(result.vividSources) { _, new in new }
         let added = addVerifiedFiles(result.matches)
+        if format == .audioVivid, !hadVividSources, added > 0 {
+            let preferred = preferredVividLayout.flatMap { availableLayouts.contains($0) ? $0 : nil }
+            selectVividLayoutAutomatically(preferred ?? availableLayouts.max { $0.channelLabels.count < $1.channelLabels.count }!)
+        }
         var listedPaths = Set(skippedImports.map { $0.url.standardizedFileURL.path })
         for url in result.duplicates {
             if listedPaths.insert(url.standardizedFileURL.path).inserted {
@@ -239,10 +300,10 @@ final class RADecoderModel: ObservableObject {
         if result.matches.isEmpty {
             scanMessage = result.inspectedCount == 0
                 ? "所选位置中没有可导入的文件。"
-                : "未找到 MPEG-H 3D Audio 文件；已过滤 \(rejected) 个其他文件。"
+                : "未找到 \(format.title) 文件；已过滤 \(rejected) 个其他文件。"
             return
         }
-        var messages = [added > 0 ? "已添加 \(added) 个 MPEG-H 3D Audio 文件" : "没有新文件加入队列"]
+        var messages = [added > 0 ? "已添加 \(added) 个 \(format.title) 文件" : "没有新文件加入队列"]
         if rejected > 0 { messages.append("自动过滤 \(rejected) 个其他编码文件") }
         if !skippedImports.isEmpty { messages.append("跳过 \(skippedImports.count) 个重复或已处理文件") }
         scanMessage = messages.joined(separator: "；")
@@ -355,6 +416,11 @@ final class RADecoderModel: ObservableObject {
 
     func startBatch() {
         guard !isProcessing, pendingCount > 0 else { return }
+        guard format != .audioVivid || availableLayouts.contains(speakerLayout) else {
+            scanMessage = "所选布局包含音源中不存在的扬声器，请选择可用布局。"
+            outputLog.append(scanMessage!, module: format.title, level: .error)
+            return
+        }
         guard !exportLayouts.isEmpty else {
             scanMessage = "至少勾选一种 WAV 输出方式。"
             return
@@ -368,9 +434,9 @@ final class RADecoderModel: ObservableObject {
             scanMessage = "内置 FFmpeg 缺失，请重新安装完整 App。"
             return
         }
-        let decoder = Bundle.main.resourceURL!.appendingPathComponent("MPEGH/ia_mpeghd_testbench")
+        let decoder = Bundle.main.resourceURL!.appendingPathComponent(format == .audioVivid ? "AudioVivid/vivid" : "MPEGH/ia_mpeghd_testbench")
         guard FileManager.default.isExecutableFile(atPath: decoder.path) else {
-            scanMessage = "内置 MPEG-H 解码器缺失，请重新安装完整 App。"
+            scanMessage = "内置 \(format.title) 解码器缺失，请重新安装完整 App。"
             return
         }
         isProcessing = true
@@ -407,6 +473,7 @@ final class RADecoderModel: ObservableObject {
     }
 
     func cancelBatch() {
+        if isProcessing { outputLog.append("请求取消解码队列", module: format.title, level: .warning) }
         batchCancellation?.cancel()
     }
 
@@ -429,7 +496,12 @@ final class RADecoderModel: ObservableObject {
         jobs[index].state = .decoding
         jobs[index].detail = nil
 
-        let result = await Self.runDecoder(input: job.inputURL, output: intermediate, decoder: decoder, cicp: speakerLayout.cicp, cancellation: cancellation) { [weak self] frames, total in
+        let module = "\(format.title) · \(job.inputURL.lastPathComponent)"
+        outputLog.append("输入：\(job.inputURL.path)\n目标布局：\(speakerLayout.title)；声道顺序：\(speakerLayout.channelLabels.joined(separator: ", "))", module: module)
+
+        let result = await Self.runDecoder(input: job.inputURL, output: intermediate, decoder: decoder, cicp: speakerLayout.cicp, channelOrder: speakerLayout.channelLabels.joined(separator: ","), cancellation: cancellation, log: { [weak self] text, level in
+            await self?.outputLog.append(text, module: module, level: level)
+        }) { [weak self] frames, total in
             await self?.update(id: id, frames: frames, total: total)
         }
         if cancellation.isCancelled {
@@ -437,6 +509,7 @@ final class RADecoderModel: ObservableObject {
             if let multichannelOutput { try? FileManager.default.removeItem(at: multichannelOutput) }
             if let channelFolder { try? FileManager.default.removeItem(at: channelFolder) }
             restoreQueuedJob(id)
+            outputLog.append("已取消；已清理未完成输出", module: module, level: .warning)
             return
         }
         guard let freshIndex = jobs.firstIndex(where: { $0.id == id }) else { return }
@@ -445,6 +518,7 @@ final class RADecoderModel: ObservableObject {
             let detail = result.error ?? Self.failureMessage(from: result.log)
             jobs[freshIndex].state = .failed(detail)
             jobs[freshIndex].detail = detail
+            outputLog.append(detail, module: module, level: .error)
             return
         }
 
@@ -458,13 +532,17 @@ final class RADecoderModel: ObservableObject {
                 channelFolder: channelFolder,
                 ffmpeg: ffmpeg,
                 layout: speakerLayout,
-                cancellation: cancellation
+                cancellation: cancellation,
+                log: { [weak self] text, level in
+                    await self?.outputLog.append(text, module: "FFmpeg · \(job.inputURL.lastPathComponent)", level: level)
+                }
             )
             if cancellation.isCancelled {
                 try? FileManager.default.removeItem(at: intermediate)
                 if let multichannelOutput { try? FileManager.default.removeItem(at: multichannelOutput) }
                 if let channelFolder { try? FileManager.default.removeItem(at: channelFolder) }
                 restoreQueuedJob(id)
+                outputLog.append("已取消；已清理未完成输出", module: module, level: .warning)
                 return
             }
             try? FileManager.default.removeItem(at: intermediate)
@@ -472,6 +550,8 @@ final class RADecoderModel: ObservableObject {
                 jobs[finalIndex].outputURLs = outputs
                 jobs[finalIndex].state = .completed
                 markProcessed(jobs[finalIndex].inputURL)
+                outputLog.append(outputs.map { "已保存并校验：\($0.path)" }.joined(separator: "\n"), module: module)
+                outputLog.flush()
             }
         } catch {
             try? FileManager.default.removeItem(at: intermediate)
@@ -479,11 +559,13 @@ final class RADecoderModel: ObservableObject {
             if let channelFolder { try? FileManager.default.removeItem(at: channelFolder) }
             if cancellation.isCancelled {
                 restoreQueuedJob(id)
+                outputLog.append("已取消；已清理未完成输出", module: module, level: .warning)
                 return
             }
             if let finalIndex = jobs.firstIndex(where: { $0.id == id }) {
                 jobs[finalIndex].state = .failed("WAV 输出失败：\(error.localizedDescription)")
                 jobs[finalIndex].detail = "WAV 输出失败：\(error.localizedDescription)"
+                outputLog.append(jobs[finalIndex].detail!, module: module, level: .error)
             }
         }
     }
@@ -528,7 +610,7 @@ final class RADecoderModel: ObservableObject {
         return candidate
     }
 
-    nonisolated private static func mpegHAudioFiles(in locations: [URL]) async -> (matches: [URL], inspectedCount: Int, duplicates: [URL]) {
+    nonisolated private static func mpegHAudioFiles(in locations: [URL], format: SpatialDecodeFormat = .mpegH) async -> (matches: [URL], inspectedCount: Int, duplicates: [URL], vividSources: [URL: AudioVividDecoder.Info]) {
         var candidates: [URL] = []
         var duplicates: [URL] = []
         var seen = Set<String>()
@@ -545,11 +627,19 @@ final class RADecoderModel: ObservableObject {
             }
         }
         var matches: [URL] = []
-        for url in candidates where await isMPEGHAudio(url) { matches.append(url) }
+        var vividSources: [URL: AudioVividDecoder.Info] = [:]
+        for url in candidates {
+            if format == .audioVivid {
+                if AudioVividDecoder.isCandidate(url) {
+                    matches.append(url)
+                    vividSources[url] = AudioVividDecoder.inspect(url)
+                }
+            } else if await isMPEGHAudio(url) { matches.append(url) }
+        }
         let matchPaths = Set(matches.map { $0.standardizedFileURL.path })
         let matchingDuplicates = duplicates.filter { matchPaths.contains($0.standardizedFileURL.path) }
         let sorted = matches.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-        return (sorted, candidates.count, matchingDuplicates)
+        return (sorted, candidates.count, matchingDuplicates, vividSources)
     }
 
     nonisolated private static func regularFiles(in folder: URL) -> [URL] {
@@ -614,15 +704,15 @@ final class RADecoderModel: ObservableObject {
         return candidate
     }
 
-    nonisolated private static func exportWAVs(from input: URL, sourceName: String, multichannelOutput: URL?, channelFolder: URL?, ffmpeg: URL, layout: RASpeakerLayout, cancellation: RAProcessCancellationController) async throws -> [URL] {
+    nonisolated private static func exportWAVs(from input: URL, sourceName: String, multichannelOutput: URL?, channelFolder: URL?, ffmpeg: URL, layout: RASpeakerLayout, cancellation: RAProcessCancellationController, log: @escaping @Sendable (String, OutputLogLevel) async -> Void) async throws -> [URL] {
         let labels = layout.channelLabels
         // The native testbench can return success after falling back from an invalid
         // configuration. Validate its PCM header before assigning output channels.
         let decoded = try AVAudioFile(forReading: input)
         guard decoded.length > 0,
               decoded.fileFormat.channelCount == labels.count,
-              (decoded.fileFormat.settings[AVLinearPCMBitDepthKey] as? NSNumber)?.intValue == 24 else {
-            throw RAWAVError.unsupported("解码结果与所选 CICP \(layout.cicp) 不符：需要 \(labels.count) 声道、24-bit PCM。")
+              (decoded.fileFormat.settings[AVLinearPCMBitDepthKey] as? NSNumber)?.intValue == (layout.cicp < 0 ? 32 : 24) else {
+            throw RAWAVError.unsupported("解码结果与所选 \(layout.cicp < 0 ? layout.title : "CICP \(layout.cicp)") 不符：需要 \(labels.count) 声道的 PCM。")
         }
         // CICP 13's native order differs from the user-facing 22.2 order. Other layouts
         // stay in the exact order selected from libmpegh's CICP speaker-set table.
@@ -646,15 +736,15 @@ final class RADecoderModel: ObservableObject {
         if !filters.isEmpty { arguments += ["-filter_complex", filters.joined(separator: ";")] }
 
         if let multichannelOutput {
-            arguments += ["-map", "[ordered]", "-c:a", "pcm_s24le", "-rf64", "auto",
-                          "-metadata", "comment=CICP \(layout.cicp); channel order: \(labels.joined(separator: ", "))", multichannelOutput.path]
+            arguments += ["-map", "[ordered]", "-c:a", layout.cicp < 0 ? "pcm_f32le" : "pcm_s24le", "-rf64", "auto",
+                          "-metadata", "comment=\(layout.cicp < 0 ? "Audio Vivid " + layout.title : "CICP \(layout.cicp)"); channel order: \(labels.joined(separator: ", "))", multichannelOutput.path]
         }
         if let channelFolder {
             try FileManager.default.createDirectory(at: channelFolder, withIntermediateDirectories: false)
             for channel in labels.indices {
                 let number = String(format: "%02d", channel + 1)
                 let output = channelFolder.appendingPathComponent("\(sourceName)_\(layout.fileTag)_\(number).\(labels[channel]).wav")
-                arguments += ["-map", "[mono\(channel)]", "-c:a", "pcm_s24le", "-rf64", "auto", output.path]
+                arguments += ["-map", "[mono\(channel)]", "-c:a", layout.cicp < 0 ? "pcm_f32le" : "pcm_s24le", "-rf64", "auto", output.path]
             }
         }
 
@@ -666,6 +756,7 @@ final class RADecoderModel: ObservableObject {
             process.standardOutput = pipe
             process.standardError = pipe
             do {
+                await log("启动：\(ffmpeg.path)\n参数：\(arguments)", .info)
                 try process.run()
                 guard cancellation.register(process) else {
                     process.terminate()
@@ -673,14 +764,23 @@ final class RADecoderModel: ObservableObject {
                     return (-1, "", Optional("cancelled"))
                 }
                 defer { cancellation.unregister(process) }
-                var log = ""
-                while let data = try pipe.fileHandleForReading.read(upToCount: 4096), !data.isEmpty {
-                    log.append(String(decoding: data, as: UTF8.self))
-                    if log.count > 64_000 { log.removeFirst(log.count - 64_000) }
+                var captured = ""
+                let stream = EngineLogStream()
+                while true {
+                    let data = pipe.fileHandleForReading.availableData
+                    let lines = stream.consume(data, final: data.isEmpty).joined(separator: "\n")
+                    if !lines.isEmpty {
+                        captured.append(lines + "\n")
+                        await log(lines, .info)
+                    }
+                    if captured.count > 64_000 { captured.removeFirst(captured.count - 64_000) }
+                    if data.isEmpty { break }
                 }
                 process.waitUntilExit()
-                return (Int(process.terminationStatus), log, Optional<String>.none)
+                await log("进程退出，退出码 \(process.terminationStatus)", cancellation.isCancelled ? .warning : (process.terminationStatus == 0 ? .info : .error))
+                return (Int(process.terminationStatus), captured, Optional<String>.none)
             } catch {
+                await log("无法启动 FFmpeg：\(error.localizedDescription)", .error)
                 return (-1, "", Optional(error.localizedDescription))
             }
         }.value
@@ -699,17 +799,18 @@ final class RADecoderModel: ObservableObject {
         return [multichannelOutput, channelFolder].compactMap { $0 }
     }
 
-    nonisolated private static func runDecoder(input: URL, output: URL, decoder: URL, cicp: Int, cancellation: RAProcessCancellationController, progress: @escaping @Sendable (Int, Int) async -> Void) async -> RADecodeResult {
+    nonisolated private static func runDecoder(input: URL, output: URL, decoder: URL, cicp: Int, channelOrder: String, cancellation: RAProcessCancellationController, log: @escaping @Sendable (String, OutputLogLevel) async -> Void, progress: @escaping @Sendable (Int, Int) async -> Void) async -> RADecodeResult {
         await Task.detached(priority: .userInitiated) {
             let scoped = input.startAccessingSecurityScopedResource()
             defer { if scoped { input.stopAccessingSecurityScopedResource() } }
             let process = Process()
             process.executableURL = decoder
-            process.arguments = ["-ifile:\(input.path)", "-ofile:\(output.path)", "-pcmsz:24", "-cicp:\(cicp)"]
+            process.arguments = cicp < 0 ? ["decode", input.path, channelOrder, output.path] : ["-ifile:\(input.path)", "-ofile:\(output.path)", "-pcmsz:24", "-cicp:\(cicp)"]
             let pipe = Pipe()
             process.standardOutput = pipe
             process.standardError = pipe
             do {
+                await log("启动：\(decoder.path)\n参数：\(process.arguments ?? [])", .info)
                 try process.run()
                 guard cancellation.register(process) else {
                     process.terminate()
@@ -721,8 +822,15 @@ final class RADecoderModel: ObservableObject {
                 var latestFrames = 0
                 var latestTotal = 0
                 var nativeFailure: String?
-                while let data = try pipe.fileHandleForReading.read(upToCount: 4096), !data.isEmpty {
-                    captured.append(String(decoding: data, as: UTF8.self))
+                let stream = EngineLogStream()
+                while true {
+                    let data = pipe.fileHandleForReading.availableData
+                    let lines = stream.consume(data, final: data.isEmpty).joined(separator: "\n")
+                    if !lines.isEmpty {
+                        captured.append(lines + "\n")
+                        await log(lines, .info)
+                    }
+                    if data.isEmpty { break }
                     // The upstream testbench does not propagate every fatal error
                     // through its exit code. Keep the error even as the log rolls.
                     if let range = captured.range(of: "\nfatal error:"), nativeFailure == nil {
@@ -730,7 +838,7 @@ final class RADecoderModel: ObservableObject {
                     }
                     if captured.count > 32_000 { captured.removeFirst(captured.count - 32_000) }
                     latestTotal = Self.lastInteger(after: "MPEGH_TOTAL_FRAMES:", in: captured) ?? latestTotal
-                    if let parsedFrames = Self.lastFrameCount(in: captured), parsedFrames > latestFrames {
+                    if let parsedFrames = (cicp < 0 ? Self.lastInteger(after: "frames=", in: captured) : Self.lastFrameCount(in: captured)), parsedFrames > latestFrames {
                         latestFrames = latestTotal > 0 ? min(parsedFrames, latestTotal) : parsedFrames
                         await progress(latestFrames, latestTotal)
                     } else if latestTotal > 0 {
@@ -738,6 +846,7 @@ final class RADecoderModel: ObservableObject {
                     }
                 }
                 process.waitUntilExit()
+                await log("进程退出，退出码 \(process.terminationStatus)", cancellation.isCancelled ? .warning : (process.terminationStatus == 0 && nativeFailure == nil ? .info : .error))
                 let byteCount = (try? FileManager.default.attributesOfItem(atPath: output.path)[.size] as? NSNumber)?.intValue ?? 0
                 if latestTotal > 0, latestFrames < latestTotal, nativeFailure == nil {
                     nativeFailure = "音轨未完整解码：\(latestFrames) / \(latestTotal) 帧。"
@@ -745,6 +854,7 @@ final class RADecoderModel: ObservableObject {
                 return RADecodeResult(status: nativeFailure == nil ? process.terminationStatus : -1,
                                      outputBytes: byteCount, log: captured, error: nativeFailure)
             } catch {
+                await log("无法启动解码器：\(error.localizedDescription)", .error)
                 return RADecodeResult(status: -1, outputBytes: 0, log: "", error: error.localizedDescription)
             }
         }.value

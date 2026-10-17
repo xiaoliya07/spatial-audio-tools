@@ -8,6 +8,18 @@ struct PlaybackTrackMetadata: Sendable {
     let duration: Double
     let artworkData: Data?
     let audioFormat: String?
+    var productionCredits: [String] = []
+    var audioVividInfo: AudioVividDecoder.Info?
+
+    var lyricCredits: [String] {
+        var names: [String] = []
+        for credit in productionCredits {
+            guard let separator = credit.range(of: "  ") else { continue }
+            let value = String(credit[separator.upperBound...])
+            if !names.contains(value) { names.append(value) }
+        }
+        return names.isEmpty ? [] : ["创作者：" + names.joined(separator: "，")]
+    }
 
     var durationText: String {
         guard duration.isFinite, duration > 0 else { return "--:--" }
@@ -34,8 +46,13 @@ enum PlaybackMetadataReader {
             }
         }
         let result = await probe
+        let vivid = await Task.detached(priority: .utility) {
+            AudioVividDecoder.isCandidate(url) ? AudioVividDecoder.probe(url) : nil
+        }.value
         let seconds: Double
-        if let value = result?.format?.duration.flatMap(Double.init), value.isFinite, value > 0 {
+        if let vivid {
+            seconds = vivid.duration
+        } else if let value = result?.format?.duration.flatMap(Double.init), value.isFinite, value > 0 {
             seconds = value
         } else {
             let time = try? await asset.load(.duration)
@@ -52,8 +69,24 @@ enum PlaybackMetadataReader {
             artist: text(.commonKeyArtist, tag: "artist", fallback: "未知歌手"),
             album: text(.commonKeyAlbumName, tag: "album", fallback: ""),
             duration: seconds, artworkData: artwork,
-            audioFormat: hasMHASSync(url) ? "MPEG-H 3D" : result?.streams?.first?.displayName
+            audioFormat: AudioVividDecoder.isCandidate(url) ? "Audio Vivid" : hasMHASSync(url) ? "MPEG-H 3D" : result?.streams?.first?.displayName,
+            productionCredits: productionCredits(from: tags), audioVividInfo: vivid
         )
+    }
+
+    static func productionCredits(from tags: [String: String]) -> [String] {
+        let normalized = tags.reduce(into: [String: String]()) { values, entry in
+            values[entry.key.lowercased().replacingOccurrences(of: "_", with: "")
+                .replacingOccurrences(of: "-", with: "").replacingOccurrences(of: " ", with: "")] = entry.value
+        }
+        let roles = [("制作人", ["producer", "producedby"]), ("作曲", ["composer"]),
+                     ("作词", ["lyricist", "writer"]), ("编曲", ["arranger"]),
+                     ("混音", ["mixer", "mixengineer"])]
+        return roles.compactMap { title, keys in
+            guard let value = keys.compactMap({ normalized[$0]?.trimmingCharacters(in: .whitespacesAndNewlines) })
+                .first(where: { !$0.isEmpty }) else { return nil }
+            return "\(title)  \(value)"
+        }
     }
 
     private struct Probe: Decodable, Sendable {
@@ -64,6 +97,7 @@ enum PlaybackMetadataReader {
 
             var displayName: String? {
                 if ["mha1", "mhm1", "mha2", "mhm2"].contains(codec_tag_string ?? "") || codec_name?.contains("mpegh") == true { return "MPEG-H 3D" }
+                if ["av3a", "avs3"].contains(codec_name ?? "") || codec_tag_string == "av3a" { return "Audio Vivid" }
                 guard let codec = codec_name else { return nil }
                 if codec == "eac3" {
                     let description = profile?.lowercased() ?? ""
@@ -84,7 +118,7 @@ enum PlaybackMetadataReader {
         let task = Process(), output = Pipe()
         task.executableURL = Bundle.main.resourceURL?.appendingPathComponent("OpenJOC/ffprobe")
         task.arguments = ["-v", "error", "-select_streams", "a:0", "-show_entries",
-                          "format=duration:format_tags=title,artist,album:stream=codec_name,profile,codec_tag_string", "-of", "json", url.path]
+                          "format=duration:format_tags:stream=codec_name,profile,codec_tag_string", "-of", "json", url.path]
         task.standardOutput = output
         task.standardError = FileHandle.nullDevice
         do {

@@ -11,7 +11,7 @@ done
 xcrun swiftc -O -parse-as-library -swift-version 6 "${SOURCES[@]}" \
     "$PROJECT_ROOT/Tests/SpecSeekDSPSmoke.swift" -o "$PROJECT_ROOT/build/JOCSeekPerformance/spec-seek-dsp-tests"
 "$PROJECT_ROOT/build/JOCSeekPerformance/spec-seek-dsp-tests" "$SOURCE"
-xcrun swiftc -O -parse-as-library -swift-version 6 \
+xcrun swiftc "$PROJECT_ROOT/Spatial Audio Tools/AudioVividDecoder.swift" -O -parse-as-library -swift-version 6 \
     "$PROJECT_ROOT/Spatial Audio Tools/ConversionModel.swift" \
     "$PROJECT_ROOT/Spatial Audio Tools/OutputLog.swift" \
     "$PROJECT_ROOT/Spatial Audio Tools/PlaybackDecodeSession.swift" \

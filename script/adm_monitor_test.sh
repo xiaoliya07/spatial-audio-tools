@@ -15,7 +15,7 @@ PLIST
 "$TEST_BUNDLE/Contents/Resources/OpenJOC/ffmpeg" -v error -y -f lavfi -i 'sine=frequency=440:duration=6' -ac 2 -c:a pcm_s16le "$TEST_DIR/no-objects.wav"
 "$TEST_BUNDLE/Contents/Resources/OpenJOC/ffmpeg" -v error -y -i "$SOURCE" -t 17 -map 0:a:0 -c:a copy -f mp4 "$TEST_DIR/reference-input.m4a"
 "$TEST_BUNDLE/Contents/Resources/OpenJOC/openjoc" export-adm "$TEST_DIR/reference-input.m4a" -o "$TEST_DIR/reference.wav" --adm-policy strict --no-progress
-xcrun swiftc -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
+xcrun swiftc "$PROJECT_ROOT/Spatial Audio Tools/AudioVividDecoder.swift" -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
   "$PROJECT_ROOT/Spatial Audio Tools/ConversionModel.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/OutputLog.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/PlaybackTrackMetadata.swift" \

@@ -1,6 +1,7 @@
 import Combine
 
 enum WorkspacePage: String, CaseIterable, Identifiable {
+    case home
     case spatialPlayback
     case atmosRendering
     case decode360RA
@@ -11,6 +12,7 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
+        case .home: "主页"
         case .spatialPlayback: "空间音频播放器"
         case .decode360RA: "360RA 解码"
         case .decodeAudioVivid: "Audio Vivid 解码"
@@ -21,6 +23,7 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
 
     var symbol: String {
         switch self {
+        case .home: "house"
         case .spatialPlayback: "play.circle"
         case .decode360RA: "waveform.circle"
         case .decodeAudioVivid: "waveform"
@@ -29,19 +32,14 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
         }
     }
 
-    var unsupportedFormat: String? {
-        switch self {
-        case .decodeAudioVivid: "Audio Vivid"
-        default: nil
-        }
-    }
+
 }
 
 @MainActor
 final class WorkspaceNavigation: ObservableObject {
     enum Inspector { case playlist, lyrics }
 
-    @Published var page: WorkspacePage = .spatialPlayback
+    @Published var page: WorkspacePage = .home
     @Published var atmosOutputMode: RenderOutputMode = .speakerLayout
     @Published var creditTaps = 0
     @Published var inspector: Inspector? = .playlist
@@ -59,4 +57,16 @@ final class WorkspaceNavigation: ObservableObject {
     }
     @Published var layoutGuidePresented = false
     @Published var objectMonitorFullscreen = false
+
+    func presentImportedAudio() {
+        objectMonitorFullscreen = false
+        layoutGuidePresented = false
+        page = .spatialPlayback
+        inspector = .lyrics
+    }
+
+    func toggleFullscreenMonitor() {
+        // The monitor overlays whichever page the user selected.
+        objectMonitorFullscreen.toggle()
+    }
 }

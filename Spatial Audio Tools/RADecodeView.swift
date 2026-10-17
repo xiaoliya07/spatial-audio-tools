@@ -29,6 +29,7 @@ private struct RAQueueProgressFill: View {
 
 struct RADecodeView: View {
     @ObservedObject var model: RADecoderModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 0) {
@@ -36,6 +37,7 @@ struct RADecodeView: View {
                 VStack(alignment: .leading, spacing: 20) {
                     exportPanel
                     queuePanel
+                    DecoderOutputLogView(log: model.outputLog)
                 }
                 .padding(.horizontal, 18)
                 .padding(.vertical, 8)
@@ -49,6 +51,8 @@ struct RADecodeView: View {
                 .padding(.bottom, 8)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .animation(AppMotion.transition(reduceMotion: reduceMotion), value: model.jobs.map(\.id))
+        .animation(AppMotion.transition(reduceMotion: reduceMotion), value: model.isProcessing)
         .onDrop(of: [UTType.fileURL], isTargeted: $model.isDropTargeted, perform: model.acceptDrop)
         .sheet(isPresented: $model.showsSkippedImportList) { skippedImportsSheet }
     }
@@ -61,10 +65,12 @@ struct RADecodeView: View {
 
             exportSettingRow("扬声器布局") {
                 Picker("目标声道布局", selection: $model.speakerLayout) {
-                    ForEach(RASpeakerLayout.all) { layout in Text(layout.displayName).tag(layout) }
+                    ForEach(model.availableLayouts) { layout in
+                        Text(model.format == .audioVivid ? "\(layout.title)（\(layout.channelLabels.count) 声道）" : layout.displayName).tag(layout)
+                    }
                 }
                 .labelsHidden()
-                .accessibilityLabel("360RA 扬声器布局")
+                .accessibilityLabel("\(model.format.title) 扬声器布局")
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .disabled(model.isProcessing)
             }
@@ -118,6 +124,10 @@ struct RADecodeView: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text(exportDescription)
                     .foregroundStyle(.secondary)
+                if model.format == .audioVivid {
+                    Text("支持 48 kHz AV3A 裸流和 TS／M2TS 中的声道编码。添加文件后可选择原始布局或下混布局；多个文件仅显示共同可用的布局。对象与 HOA 编码暂不支持。")
+                        .foregroundStyle(.secondary)
+                }
                 Text("两种 WAV 可同时导出；拆分声道使用同一次解码结果。已成功处理的源文件会自动跳过。")
                     .foregroundStyle(.tertiary)
             }
@@ -157,7 +167,7 @@ struct RADecodeView: View {
         let split = model.exportLayouts.contains(.splitChannels)
         let layout = model.speakerLayout
         let count = layout.channelLabels.count
-        let order = layout.cicp == 13 ? "FL、FR、FC…的 22.2 顺序" : "CICP 原生顺序"
+        let order = model.format == .audioVivid ? "\(layout.channelLabels.joined(separator: "、")) 顺序" : layout.cicp == 13 ? "FL、FR、FC…的 22.2 顺序" : "CICP 原生顺序"
         return switch (multi, split) {
         case (true, true): "同时导出 \(count) 声道 \(layout.title) WAV 和 \(count) 个单声道 WAV（\(order)）。"
         case (true, false): "导出 \(count) 声道 \(layout.title) WAV（\(order)）。"
@@ -192,7 +202,7 @@ struct RADecodeView: View {
                 VStack(spacing: 8) {
                     Image(systemName: "rectangle.stack.badge.plus").font(.system(size: 25)).foregroundStyle(.tertiary)
                     Text("添加文件或文件夹开始处理").font(.system(size: 13)).foregroundStyle(.secondary)
-                    Text("也可拖入文件或文件夹；按音轨内容识别 MPEG-H，不依赖扩展名")
+                    Text("也可拖入文件或文件夹；按音轨内容识别 \(model.format.title)，不依赖扩展名")
                         .font(.system(size: 11)).foregroundStyle(.tertiary)
                 }
                 .frame(maxWidth: .infinity, minHeight: 180)

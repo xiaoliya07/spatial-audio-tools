@@ -18,6 +18,7 @@ final class PlaybackDecodeSession: @unchecked Sendable {
     let pcmURL: URL
     let isIntegerPCM: Bool
     let mpegHLayout: RASpeakerLayout?
+    let isAudioVivid: Bool
     private let work: URL
     private let resources: URL
     private let expectedDuration: Double
@@ -33,10 +34,13 @@ final class PlaybackDecodeSession: @unchecked Sendable {
     private var failure: String?
     private var diagnostics = Data()
     private var timings: [String: TimeInterval] = [:]
+    private let onLog: (@Sendable (String, OutputLogLevel) -> Void)?
 
     var startupTimings: [String: TimeInterval] { lock.withLock { timings } }
 
-    init(file: URL, decoder: RenderEngine, layout: RenderLayout, duration: Double, resources: URL, startSeconds: Double = 0, mpegHLayout: RASpeakerLayout? = nil) {
+    init(file: URL, decoder: RenderEngine, layout: RenderLayout, duration: Double, resources: URL, startSeconds: Double = 0, mpegHLayout: RASpeakerLayout? = nil, isAudioVivid: Bool = false, onLog: (@Sendable (String, OutputLogLevel) -> Void)? = nil) {
+        self.onLog = onLog
+        self.isAudioVivid = isAudioVivid
         self.mpegHLayout = mpegHLayout
         self.startSeconds = startSeconds
         self.file = file
@@ -44,7 +48,7 @@ final class PlaybackDecodeSession: @unchecked Sendable {
         self.layout = layout
         self.resources = resources
         expectedDuration = duration
-        isIntegerPCM = mpegHLayout == nil && decoder == .dolbyReferencePlayer
+        isIntegerPCM = !isAudioVivid && mpegHLayout == nil && decoder == .dolbyReferencePlayer
         work = FileManager.default.temporaryDirectory.appendingPathComponent("Playback-\(UUID().uuidString)")
         pcmURL = work.appendingPathComponent("audio.pcm")
         DispatchQueue.global(qos: .userInitiated).async { self.decode() }
@@ -71,10 +75,17 @@ final class PlaybackDecodeSession: @unchecked Sendable {
     private func decode() {
         lock.withLock { timings["decodeWorker"] = Date.timeIntervalSinceReferenceDate }
         let task = Process(), output = Pipe(), errors = Pipe()
+        var diagnosticReader: DispatchGroup?
+        var reportedExit = false
         var writer: FileHandle?
         defer {
+            if task.isRunning { task.terminate(); task.waitUntilExit() }
+            if let range = lock.withLock({ rangeProcess }), range.isRunning { range.terminate(); range.waitUntilExit() }
+            diagnosticReader?.wait()
             try? writer?.close()
-            errors.fileHandleForReading.readabilityHandler = nil
+            if lock.withLock({ cancelled }) {
+                onLog?(task.processIdentifier > 0 ? "解码已取消；进程退出，退出码 \(task.terminationStatus)" : "解码已取消", .warning)
+            }
             lock.withLock {
                 process = nil; finished = true
                 if rangeProcess?.isRunning == true { rangeProcess?.terminate() }
@@ -92,7 +103,10 @@ final class PlaybackDecodeSession: @unchecked Sendable {
             }
             writer = try FileHandle(forWritingTo: pcmURL)
             let originURL = work.appendingPathComponent("audio-origin.json")
-            if let mpegHLayout {
+            if isAudioVivid {
+                task.executableURL = AudioVividDecoder.executable(in: resources)
+                task.arguments = ["stream", file.path, layout.channelOrder]
+            } else if let mpegHLayout {
                 task.executableURL = resources.appendingPathComponent("MPEGH/ia_mpeghd_testbench")
                 task.arguments = ["-ifile:\(file.path)", "-ofile:-", "-pcmsz:24", "-cicp:\(mpegHLayout.cicp)", "-stream:1"]
             } else if isIntegerPCM {
@@ -132,27 +146,37 @@ final class PlaybackDecodeSession: @unchecked Sendable {
             }
             task.standardOutput = output
             task.standardError = errors
-            errors.fileHandleForReading.readabilityHandler = { [weak self] handle in
-                let data = handle.availableData
-                self?.lock.withLock {
-                    self?.diagnostics.append(data)
-                    // The upstream native testbench can report fatal errors
-                    // without a failing exit code, including raw MHAS inputs.
-                    if self?.mpegHLayout != nil, let self, self.failure == nil,
-                       let range = String(decoding: self.diagnostics, as: UTF8.self).range(of: "\nfatal error:") {
-                        self.failure = String(String(decoding: self.diagnostics, as: UTF8.self)[range.lowerBound...])
-                    }
-                    if let count = self?.diagnostics.count, count > 8192 {
-                        self?.diagnostics.removeFirst(count - 8192)
-                    }
-                }
-            }
+            onLog?("输入：\(file.path)\n启动：\(task.executableURL?.path ?? "")\n参数：\(task.arguments ?? [])", .info)
             try lock.withLock {
                 if cancelled { throw CancellationError() }
                 timings["processLaunch"] = Date.timeIntervalSinceReferenceDate
                 try task.run()
                 timings["processLaunched"] = Date.timeIntervalSinceReferenceDate
                 process = task
+            }
+            let drain = DispatchGroup()
+            drain.enter(); diagnosticReader = drain
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                defer { drain.leave() }
+                let stream = EngineLogStream()
+                while true {
+                    let data = errors.fileHandleForReading.availableData
+                    self?.lock.withLock {
+                        self?.diagnostics.append(data)
+                        // The upstream native testbench can report fatal errors
+                        // without a failing exit code, including raw MHAS inputs.
+                        if self?.mpegHLayout != nil, let self, self.failure == nil,
+                           let range = String(decoding: self.diagnostics, as: UTF8.self).range(of: "\nfatal error:") {
+                            self.failure = String(String(decoding: self.diagnostics, as: UTF8.self)[range.lowerBound...])
+                        }
+                        if let count = self?.diagnostics.count, count > 8192 {
+                            self?.diagnostics.removeFirst(count - 8192)
+                        }
+                    }
+                    let lines = stream.consume(data, final: data.isEmpty)
+                    if !lines.isEmpty { self?.onLog?(lines.joined(separator: "\n"), .info) }
+                    if data.isEmpty { break }
+                }
             }
             let reader = output.fileHandleForReading
             var header = Data()
@@ -168,6 +192,7 @@ final class PlaybackDecodeSession: @unchecked Sendable {
             guard (8000...192000).contains(sampleRate), channels == layout.channels else {
                 throw CocoaError(.fileReadCorruptFile)
             }
+            onLog?("PCM header rate=\(sampleRate) channels=\(channels)", .info)
             if lock.withLock({ rangeProcess != nil }), isIntegerPCM {
                 // The wrapper emits its header before reading compressed input.
                 // Wait for the exact indexed source origin, never guess -ss PTS.
@@ -201,6 +226,9 @@ final class PlaybackDecodeSession: @unchecked Sendable {
             }
             if lock.withLock({ cancelled }) { return }
             task.waitUntilExit()
+            diagnosticReader?.wait()
+            onLog?("进程退出，退出码 \(task.terminationStatus)", task.terminationStatus == 0 ? .info : .error)
+            reportedExit = true
             let seconds = Double(committed + origin) / Double(sampleRate)
             guard task.terminationStatus == 0, pending.isEmpty, committed > 0 else {
                 throw NSError(domain: "PlaybackDecoder", code: Int(task.terminationStatus),
@@ -211,13 +239,20 @@ final class PlaybackDecodeSession: @unchecked Sendable {
                     String(format: "解码不完整：源文件 %.3f 秒，PCM 仅 %.3f 秒。", expectedDuration, seconds)])
             }
         } catch {
+            if task.isRunning { task.terminate(); task.waitUntilExit() }
+            if let range = lock.withLock({ rangeProcess }), range.isRunning { range.terminate(); range.waitUntilExit() }
+            diagnosticReader?.wait()
+            if task.processIdentifier > 0, !reportedExit, !lock.withLock({ cancelled }) {
+                onLog?("进程退出，退出码 \(task.terminationStatus)", .error)
+            }
             lock.withLock {
-                if task.isRunning { task.terminate() }
                 if !cancelled {
                     failure = error.localizedDescription + "\n" + String(decoding: diagnostics, as: UTF8.self)
                 }
             }
-            if task.isRunning { task.waitUntilExit() }
+            if !lock.withLock({ cancelled }) {
+                onLog?(lock.withLock { failure } ?? error.localizedDescription, .error)
+            }
         }
     }
 }

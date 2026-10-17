@@ -3,7 +3,7 @@ set -euo pipefail
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 TEST_DIR="$(mktemp -d /tmp/SpatialMonitorLifecycle.XXXXXX)"
-xcrun swiftc -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
+xcrun swiftc "$PROJECT_ROOT/Spatial Audio Tools/AudioVividDecoder.swift" -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
   "$PROJECT_ROOT/Spatial Audio Tools/ConversionModel.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/OutputLog.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/PlaybackTrackMetadata.swift" \
@@ -28,6 +28,7 @@ xcrun swiftc -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
   "$PROJECT_ROOT/Spatial Audio Tools/ADMObjectListView.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/ADMObjectXYView.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/PlaybackObjectMonitorView.swift" \
+  "$PROJECT_ROOT/Spatial Audio Tools/AppMotion.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/PlaybackSection.swift" \
   "$PROJECT_ROOT/Tests/MonitorLifecycleSmoke.swift" -o "$TEST_DIR/MonitorLifecycleSmoke"
 "$TEST_DIR/MonitorLifecycleSmoke"

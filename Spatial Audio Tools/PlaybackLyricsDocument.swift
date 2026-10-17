@@ -3,6 +3,7 @@ import Foundation
 enum PlaybackLyricsTiming {
     static let scrollPreDelay: TimeInterval = 1.40
     static let presentationAdvance: TimeInterval = 0.10
+    static let arrivalReserve: TimeInterval = 0.05
 
     static func presentationTime(at playbackTime: TimeInterval) -> TimeInterval {
         playbackTime + presentationAdvance
@@ -29,6 +30,7 @@ struct PlaybackLyricsDocument: Sendable, Equatable {
 
     let cues: [Cue]
     let plainLines: [String]
+    var productionCredits: [String] = []
 
     init(_ source: String) {
         if source.range(of: #"<\s*(?:[\w.-]+:)?tt(?:\s|>)"#,

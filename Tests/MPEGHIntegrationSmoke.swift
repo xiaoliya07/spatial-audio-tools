@@ -25,10 +25,10 @@ struct MPEGHIntegrationSmoke {
         if !condition { throw Failure(message: message) }
     }
 
-    @MainActor static func wait(_ condition: () -> Bool) async throws {
+    @MainActor static func wait(_ condition: () -> Bool, line: Int = #line) async throws {
         let deadline = Date().addingTimeInterval(45)
         while !condition() {
-            try require(Date() < deadline, "360RA operation timed out")
+            try require(Date() < deadline, "360RA operation timed out at line \(line)")
             try await Task.sleep(for: .milliseconds(20))
         }
     }

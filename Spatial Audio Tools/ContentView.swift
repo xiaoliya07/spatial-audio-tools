@@ -14,6 +14,7 @@ struct ContentView: View {
     @State private var player = PlaybackModel()
     @StateObject private var navigation = WorkspaceNavigation()
     @StateObject private var raDecoder = RADecoderModel()
+    @StateObject private var vividDecoder = RADecoderModel(format: .audioVivid)
     @State private var decodeSidebarDropTargeted = false
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var dolbyMonitorOrbit = SpeakerMonitorOrbitState()
@@ -25,10 +26,17 @@ struct ContentView: View {
             SplitColumnHost(content: sidebarContent, idealSize: CGSize(width: 220, height: 680))
                 .frame(minWidth: 150, minHeight: 540)
                 .navigationSplitViewColumnWidth(min: 150, ideal: 220, max: 220)
+                .toolbar(removing: .sidebarToggle)
         } detail: {
             SplitColumnHost(content: detailContent, idealSize: CGSize(width: 760, height: 680))
                 .frame(minWidth: 480, minHeight: 540)
         }
+            // An empty toolbar is discarded after removing the sidebar toggle.
+            // Keep its native titlebar spacing with a noninteractive layout item.
+            .toolbar {
+                titlebarSpacing
+            }
+            .toolbar(.visible, for: .windowToolbar)
             .background(PlaybackKeyboardBridge(player: player).frame(width: 0, height: 0))
             .inspector(isPresented: Binding(
                 get: { navigation.inspectorPresented },
@@ -38,7 +46,26 @@ struct ContentView: View {
                     .ignoresSafeArea(.container, edges: .top)
                     .inspectorColumnWidth(min: 230, ideal: 260, max: 380)
             }
+            .animation(AppMotion.transition(reduceMotion: reduceMotion), value: navigation.inspectorPresented)
+            .onReceive(player.filesImported) {
+                navigation.presentImportedAudio()
+            }
             .accessibilityHidden(navigation.objectMonitorFullscreen)
+    }
+
+    @ToolbarContentBuilder private var titlebarSpacing: some ToolbarContent {
+        if #available(macOS 26.0, *) {
+            ToolbarItem(placement: .principal) { titlebarSpacer }
+                .sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: .principal) { titlebarSpacer }
+        }
+    }
+
+    private var titlebarSpacer: some View {
+        Color.clear.frame(width: 1, height: 1)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 
     @ViewBuilder private var playbackInspector: some View {
@@ -55,23 +82,23 @@ struct ContentView: View {
                 .allowsHitTesting(navigation.inspector == .lyrics)
                 .accessibilityHidden(navigation.inspector != .lyrics)
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: navigation.inspector)
+        .animation(AppMotion.transition(reduceMotion: reduceMotion), value: navigation.inspector)
     }
 
     private var detailContent: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top) {
-                Text(navigation.layoutGuidePresented ? "扬声器布局" : pageTitle)
-                    .font(.largeTitle.weight(.semibold))
-                Spacer(minLength: 12)
-                Button { navigation.playlistPresented.toggle() } label: {
-                    Image(systemName: "sidebar.right").frame(width: 28, height: 28)
+                if navigation.layoutGuidePresented || navigation.page != .home {
+                    Text(navigation.layoutGuidePresented ? "扬声器布局" : pageTitle)
+                        .font(.largeTitle.weight(.semibold))
+                        .contentTransition(.opacity)
+                        .transition(.opacity)
                 }
-                .buttonStyle(.plain)
-                .help("显示或隐藏播放列表")
-                .accessibilityLabel("显示或隐藏播放列表")
-                .keyboardShortcut("l", modifiers: [.command, .option])
+                Spacer(minLength: 12)
             }
+            .frame(minHeight: 41)
+            .animation(AppMotion.transition(reduceMotion: reduceMotion), value: navigation.page)
+            .animation(AppMotion.transition(reduceMotion: reduceMotion), value: navigation.layoutGuidePresented)
             ZStack(alignment: .topLeading) {
                 PlaybackView(player: player, exportCurrentFile: exportPlaybackFile,
                              showLayoutGuide: { navigation.layoutGuidePresented = true },
@@ -83,19 +110,26 @@ struct ContentView: View {
                     .accessibilityHidden(navigation.layoutGuidePresented || navigation.page != .spatialPlayback)
                 if navigation.layoutGuidePresented {
                     SpeakerLayoutGuideView { navigation.layoutGuidePresented = false }
+                        .transition(.opacity)
+                } else if navigation.page == .home {
+                    WorkspaceHomeView()
+                        .transition(.opacity)
                 } else if navigation.page == .decode360RA {
                     RADecodeView(model: raDecoder)
-                } else if let format = navigation.page.unsupportedFormat {
-                    UnsupportedDecodeView(format: format)
+                        .transition(.opacity)
+                } else if navigation.page == .decodeAudioVivid {
+                    RADecodeView(model: vividDecoder)
+                        .transition(.opacity)
                 } else if navigation.page != .spatialPlayback {
                     exportContent
+                        .id(navigation.page)
+                        .transition(.opacity)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            // Page replacement is immediate; local controls and disclosures
-            // retain their own motion without animating the Metal view bounds.
-            .animation(nil, value: navigation.page)
-            .animation(nil, value: navigation.layoutGuidePresented)
+            // Crossfade pages while retaining the player's native 3D host.
+            .animation(AppMotion.transition(reduceMotion: reduceMotion), value: navigation.page)
+            .animation(AppMotion.transition(reduceMotion: reduceMotion), value: navigation.layoutGuidePresented)
             GeometryReader { geometry in
                 transport
                     .frame(width: min(geometry.size.width, max(420, geometry.size.width * 0.88)))
@@ -114,11 +148,12 @@ struct ContentView: View {
         .padding(.bottom, 20)
         .padding(.horizontal, 24)
         .onAppear {
-            registerShutdown(shutdownID) { [player, model, raDecoder] in
+            registerShutdown(shutdownID) { [player, model, raDecoder, vividDecoder] in
                 player.stop()
                 player.cancelDecodedSessions()
                 player.cancelObjectSessions()
                 raDecoder.cancelBatch()
+                vividDecoder.cancelBatch()
                 if model.isBusy || model.canCancelRender { model.cancel() }
             }
             configurePage(navigation.page)
@@ -151,8 +186,7 @@ struct ContentView: View {
                 navigation.lyricsPresented = presented
             }
         ), showFullscreenMonitor: {
-            if navigation.objectMonitorFullscreen { navigation.objectMonitorFullscreen = false }
-            else { enterFullscreenMonitor() }
+            navigation.toggleFullscreenMonitor()
         })
     }
 
@@ -166,14 +200,19 @@ struct ContentView: View {
         }
     }
 
-    private func enterFullscreenMonitor() {
-        navigation.layoutGuidePresented = false
-        navigation.page = .spatialPlayback
-        // Let page setup finish before expanding across the existing window.
-        DispatchQueue.main.async { navigation.objectMonitorFullscreen = true }
-    }
-
     private func exportPlaybackFile(_ url: URL) {
+        if player.isAudioVivid {
+            vividDecoder.speakerLayout = RASpeakerLayout.vividLayouts.first { $0.title == player.layout.name } ?? vividDecoder.speakerLayout
+            vividDecoder.addDroppedURL(url)
+            navigation.page = .decodeAudioVivid
+            return
+        }
+        if player.isMPEGH {
+            raDecoder.speakerLayout = player.mpegHLayout
+            raDecoder.addDroppedURL(url)
+            navigation.page = .decode360RA
+            return
+        }
         model.setOutputMode(.speakerLayout)
         model.engine = player.decoder
         model.layout = player.layout
@@ -187,6 +226,7 @@ struct ContentView: View {
     private var sidebarContent: some View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 22) {
+                sidebarButton(.home)
                 sidebarSection("播放器", pages: [.spatialPlayback])
                 sidebarSection("解码", pages: [.atmosRendering, .decode360RA, .decodeAudioVivid])
                 sidebarSection("渲染", pages: [.admRendering])
@@ -213,6 +253,7 @@ struct ContentView: View {
             }
             .frame(height: navigation.creditTaps >= 5 ? 174 : 38)
             .defaultScrollAnchor(.bottom)
+            .animation(AppMotion.transition(reduceMotion: reduceMotion), value: navigation.creditTaps >= 5)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 12)
@@ -233,7 +274,7 @@ struct ContentView: View {
 
     private func sidebarButton(_ tab: WorkspacePage) -> some View {
         Button {
-            withAnimation(.easeInOut(duration: 0.22)) { navigation.page = tab }
+            navigation.page = tab
         } label: {
             Label {
                 Text(tab.title)
@@ -250,13 +291,15 @@ struct ContentView: View {
             .padding(.horizontal, 9)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AppPressButtonStyle())
         .background {
             if navigation.page == tab || (tab == .atmosRendering && decodeSidebarDropTargeted) {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(Color.primary.opacity(0.11))
             }
         }
+        .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: navigation.page == tab)
+        .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: decodeSidebarDropTargeted)
         .onDrop(of: tab == .atmosRendering ? [UTType.fileURL] : [],
                 isTargeted: tab == .atmosRendering ? $decodeSidebarDropTargeted : nil) { providers in
             acceptInputDrop(providers, navigateToDecode: true)
@@ -472,7 +515,7 @@ struct ContentView: View {
                                         Rectangle()
                                             .fill(Color(red: 0.70, green: 1.0, blue: 0.68).opacity(0.24))
                                             .frame(width: geometry.size.width * itemProgress, height: geometry.size.height)
-                                            .animation(.linear(duration: 0.3), value: itemProgress)
+                                            .animation(reduceMotion ? nil : .linear(duration: 0.3), value: itemProgress)
                                     }
                                     .clipShape(RoundedRectangle(cornerRadius: 10))
                                 }
@@ -481,6 +524,8 @@ struct ContentView: View {
                                 RoundedRectangle(cornerRadius: 10)
                                     .strokeBorder(item.id == model.selectedQueueItemID ? Color.accentColor.opacity(0.5) : Color.secondary.opacity(0.15), lineWidth: 1)
                             }
+                            .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: item.id == model.selectedQueueItemID)
+                            .transition(.opacity)
                         }
                         if model.tracks.count > 1 {
                             Picker("音轨", selection: $model.selectedTrack) {
@@ -535,6 +580,10 @@ struct ContentView: View {
             .formStyle(.grouped)
             .frame(maxWidth: .infinity)
             .scrollContentBackground(.hidden)
+            .animation(AppMotion.transition(reduceMotion: reduceMotion), value: model.outputMode)
+            .animation(AppMotion.transition(reduceMotion: reduceMotion), value: model.engine)
+            .animation(AppMotion.transition(reduceMotion: reduceMotion), value: model.queueItems.map(\.id))
+            .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: windowState.isDropTargeted)
             outputLogPanel
             HStack(alignment: .center, spacing: 16) {
                 Spacer()
@@ -563,11 +612,10 @@ struct ContentView: View {
 
     private var pageTitle: String {
         switch navigation.page {
+        case .home: return navigation.page.title
         case .spatialPlayback: return "空间音频播放器"
         case .atmosRendering:
-            return navigation.atmosOutputMode == .speakerLayout
-                ? "将 Dolby Atmos 按照扬声器布局渲染"
-                : "将 Dolby Atmos 重构到 ADM BWF 主文档"
+            return "Dolby Atmos 解码"
         case .admRendering: return "将 ADM BWF 编码为空间音频"
         case .decode360RA, .decodeAudioVivid: return navigation.page.title
         }

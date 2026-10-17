@@ -59,25 +59,30 @@ private struct PlaybackMetersView: View {
         HStack(spacing: 10) {
             HStack(spacing: 6) {
                 Text("渲染引擎").fixedSize()
-                Picker("渲染引擎", selection: $player.decoder) {
-                    Text("Dolby Reference Player").tag(RenderEngine.dolbyReferencePlayer)
-                    Text("Cavernize").tag(RenderEngine.cavernRenderer)
+                if player.isAudioVivid {
+                    Text("Audio Vivid · AVS3").foregroundStyle(.secondary)
+                } else {
+                    Picker("渲染引擎", selection: $player.decoder) {
+                        Text("Dolby Reference Player").tag(RenderEngine.dolbyReferencePlayer)
+                        Text("Cavernize").tag(RenderEngine.cavernRenderer)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(minWidth: 190, alignment: .leading)
+                    .help("Dolby Reference Player / Cavernize")
+                    .disabled(player.isADMBWF)
                 }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .fixedSize(horizontal: true, vertical: false)
-                .frame(minWidth: 190, alignment: .leading)
-                .help("Dolby Reference Player / Cavernize")
-                .disabled(player.isADMBWF)
             }
             .foregroundStyle(player.isADMBWF ? Color.secondary : Color.primary)
             .fixedSize(horizontal: true, vertical: false)
             HStack(spacing: 5) {
                 Text("扬声器布局").fixedSize()
                 Picker("扬声器布局", selection: Binding(get: { meterLayout }, set: { player.layout = $0 })) {
-                    ForEach(player.isADMBWF ? [meterLayout] : RenderLayout.supported) { Text($0.name).tag($0) }
+                    ForEach(player.isADMBWF ? [meterLayout] : player.availableSpeakerLayouts) { Text($0.name).tag($0) }
                 }
                 .labelsHidden()
+                .disabled(player.isClassifyingInput)
                 .frame(width: 68)
                 .disabled(player.isADMBWF)
                 layoutHelpButton
@@ -89,12 +94,12 @@ private struct PlaybackMetersView: View {
                 Button {
                     player.audioOutput = player.audioOutput == .speakerLayout ? .admBWF : .speakerLayout
                 } label: {
-                    Text(player.isADMBWF ? PlaybackAudioOutput.admBWF.rawValue : player.audioOutput.rawValue).frame(width: 130)
+                    Text(player.isAudioVivid ? PlaybackAudioOutput.speakerLayout.rawValue : (player.isADMBWF ? PlaybackAudioOutput.admBWF.rawValue : player.audioOutput.rawValue)).frame(width: 130)
                 }
                 .accessibilityLabel("音频输出")
-                .accessibilityValue(player.isADMBWF ? PlaybackAudioOutput.admBWF.rawValue : player.audioOutput.rawValue)
+                .accessibilityValue(player.isAudioVivid ? PlaybackAudioOutput.speakerLayout.rawValue : (player.isADMBWF ? PlaybackAudioOutput.admBWF.rawValue : player.audioOutput.rawValue))
                 .help("跟随 ADM BWF 或跟随扬声器布局")
-                .disabled(player.isADMBWF)
+                .disabled(player.isADMBWF || player.isAudioVivid)
             }
             .foregroundStyle(player.isADMBWF ? Color.secondary : Color.primary)
             Spacer(minLength: 8)
@@ -118,7 +123,7 @@ private struct PlaybackMetersView: View {
         .popover(isPresented: $layoutHelpPresented) {
             VStack(alignment: .leading, spacing: 10) {
                 Text("什么是声道布局？").font(.headline)
-                Text("声道布局决定 Dolby Atmos 解码后的扬声器声道数量与位置。数字依次表示地面声道、低频声道和高度声道。")
+                Text("声道布局决定空间音频解码后的扬声器声道数量与位置。数字依次表示地面声道、低频声道和高度声道。")
                 Text("例如 9.1.6 表示 9 个地面声道、1 个低频声道和 6 个高度声道；5.1 表示 5 个地面声道和 1 个低频声道。")
                 Text("电平表按所选布局显示，当前系统设备使用立体声折叠监听。")
                     .foregroundStyle(.secondary)
@@ -159,7 +164,7 @@ private struct PlaybackMetersView: View {
                     .frame(height: 28)
                     ScrollView(.horizontal, showsIndicators: false) {
                         meterSurface(width: max(surfaceWidth, viewport.size.width))
-                            .opacity(!mode360RA && !player.isADMBWF && player.audioOutput == .admBWF ? 0.5 : 1)
+                            .opacity(!mode360RA && !player.isADMBWF && !player.isAudioVivid && player.audioOutput == .admBWF ? 0.5 : 1)
                             .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: player.audioOutput)
                     }
                 }

@@ -8,8 +8,25 @@ import SwiftUI
 
     @MainActor static func run() async throws {
         precondition(WorkspacePage.allCases.map(\.title) == [
-            "空间音频播放器", "Dolby Atmos 解码", "360RA 解码", "Audio Vivid 解码", "ADM BWF 渲染"
+            "主页", "空间音频播放器", "Dolby Atmos 解码", "360RA 解码", "Audio Vivid 解码", "ADM BWF 渲染"
         ])
+        let navigation = WorkspaceNavigation()
+        precondition(navigation.page == .home && navigation.inspector == .playlist,
+                     "Launch must show Home with the playlist available for importing")
+        for page in WorkspacePage.allCases {
+            navigation.page = page
+            navigation.layoutGuidePresented = page == .spatialPlayback
+            navigation.inspector = .lyrics
+            for _ in 0..<3 {
+                navigation.toggleFullscreenMonitor()
+                precondition(navigation.objectMonitorFullscreen && navigation.page == page)
+                navigation.toggleFullscreenMonitor()
+                precondition(!navigation.objectMonitorFullscreen && navigation.page == page &&
+                             navigation.layoutGuidePresented == (page == .spatialPlayback) && navigation.inspector == .lyrics,
+                             "Opening and closing the monitor must preserve the page, guide and inspector")
+            }
+        }
+        print("PASS Home on launch and monitor round trips preserve every selected page")
         let player = PlaybackModel()
         player.volume = 0
         let dolbyOrbit = SpeakerMonitorOrbitState(), raOrbit = RAMonitorOrbitState()
@@ -25,8 +42,41 @@ import SwiftUI
         let raw = suite.appendingPathComponent("inp/sine_1khz_cicp6.mhas")
         let mp4 = suite.appendingPathComponent("inp/sine_1khz_cicp6.mp4")
         let eac3 = Bundle.main.url(forResource: "PlaybackWarmup", withExtension: "ec3")!
+        let vivid = URL(fileURLWithPath: CommandLine.arguments[2])
         let adm = try makeADM()
         defer { try? FileManager.default.removeItem(at: adm) }
+        var importCount = 0
+        let imports = player.filesImported.sink {
+            importCount += 1
+            navigation.presentImportedAudio()
+        }
+        defer { imports.cancel() }
+        navigation.page = .atmosRendering
+        navigation.layoutGuidePresented = true
+        navigation.inspector = nil
+        navigation.objectMonitorFullscreen = true
+        player.addFiles([adm])
+        try await finishImport(player)
+        precondition(importCount == 1 && player.file == adm && navigation.page == .spatialPlayback &&
+                     navigation.inspector == .lyrics && !navigation.layoutGuidePresented && !navigation.objectMonitorFullscreen,
+                     "A successful import must select the player, reveal lyrics and dismiss overlays")
+        player.stop()
+        navigation.page = .decode360RA
+        navigation.inspector = .playlist
+        player.select(adm, autoplay: false)
+        player.addFiles([adm])
+        try await finishImport(player)
+        player.addFiles([adm.deletingLastPathComponent().appendingPathComponent("missing-\(UUID()).m4a")])
+        try await finishImport(player)
+        precondition(importCount == 1 && navigation.page == .decode360RA && navigation.inspector == .playlist,
+                     "Track selection, duplicate imports and invalid imports must preserve navigation")
+        player.clearPlaylist()
+        player.addFiles([adm])
+        player.clearPlaylist()
+        try await finishImport(player)
+        precondition(importCount == 1 && player.files.isEmpty && navigation.page == .decode360RA,
+                     "Cancelling an import by clearing the playlist must not navigate")
+        print("PASS successful imports reveal player and lyrics; selection, duplicates, invalid and cancelled imports keep the page")
         for fullscreen in [false, true] {
             if fullscreen {
                 window.contentView = NSHostingView(rootView: FullWindowPlaybackMonitorView(player: player,
@@ -38,24 +88,39 @@ import SwiftUI
             let hosting = window.contentView!
             // Both directions, including MP4's asynchronous content probe.
             // No engine is launched merely to test visual selection.
-            for (url, mpegH, isADM) in [(raw, true, false), (eac3, false, false),
-                                      (mp4, true, false), (adm, false, true), (raw, true, false)] {
+            for (url, mpegH, isADM, isVivid) in [(raw, true, false, false), (vivid, false, false, true),
+                                      (eac3, false, false, false), (mp4, true, false, false),
+                                      (adm, false, true, false), (vivid, false, false, true), (raw, true, false, false)] {
                 player.select(url, autoplay: false)
                 let deadline = Date().addingTimeInterval(5)
                 while player.isClassifyingInput && Date() < deadline {
                     try await Task.sleep(for: .milliseconds(20))
                 }
-                try await Task.sleep(for: .milliseconds(160))
-                precondition(!player.isClassifyingInput && player.isMPEGH == mpegH && player.isADMBWF == isADM)
-                precondition(contains(RASphericalMonitorHost.self, in: hosting) == mpegH,
-                             "MPEG-H must select WalkMix in both player presentations")
-                precondition(contains(SpeakerRoomSceneHost.self, in: hosting) != mpegH,
+                let speakerMonitor = mpegH || isVivid
+                while Date() < deadline {
+                    hosting.layoutSubtreeIfNeeded()
+                    if contains(RASphericalMonitorHost.self, in: hosting) == speakerMonitor &&
+                        contains(SpeakerRoomSceneHost.self, in: hosting) != speakerMonitor { break }
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+                precondition(!player.isClassifyingInput && player.isMPEGH == mpegH && player.isADMBWF == isADM && player.isAudioVivid == isVivid)
+                precondition(contains(RASphericalMonitorHost.self, in: hosting) == speakerMonitor,
+                             "\(url.lastPathComponent) fullscreen=\(fullscreen): speaker input must select WalkMix")
+                precondition(contains(SpeakerRoomSceneHost.self, in: hosting) != speakerMonitor,
                              "E-AC-3 / ADM must select the object monitor")
                 precondition(window.contentView === hosting,
                              "Changing format must update the unified player without replacing its page")
             }
-            print("PASS \(fullscreen ? "full-window" : "normal") player automatically routes raw MPEG-H, MP4, E-AC-3 and ADM BWF")
+            print("PASS \(fullscreen ? "full-window" : "normal") player automatically routes raw MPEG-H, MP4, Audio Vivid, E-AC-3 and ADM BWF")
         }
+    }
+
+    @MainActor static func finishImport(_ player: PlaybackModel) async throws {
+        let deadline = Date().addingTimeInterval(10)
+        while player.isImporting && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        precondition(!player.isImporting, "Import did not finish")
     }
 
     static func makeADM() throws -> URL {

@@ -42,6 +42,10 @@ OpenJOC 默认优先准备前 15 秒；跳转到尚未解码的位置或切回 O
 
 Xcode 适配包含显式 Combine 导入、应用入口命名、资源打包及与原项目一致的 Swift 6 / macOS 14 编译设置。播放列表按用户要求使用原生侧栏和异步元数据缓存；清空/移除会使未完成读取失效，删除当前曲目时保留暂停状态。Swift 6 的音频回调改为在 nonisolated 工厂中创建，避免 Core Audio 线程触发 MainActor 断言。应用图标由 Resources/eac3decoder.icon 经 Xcode 原生编译，启动时显式加载编译后的 icns 作为 Dock 兼容图标，避免通用图标缓存。应用沿用原项目的非沙盒进程模型，以访问用户文件和启动嵌入的解码引擎。
 
+## Audio Vivid
+
+已接入参考 `nilaoda/av3a_decoder` 流程的原生 AVS3 声道解码，支持本地 AV3A／TS 播放、原始扬声器布局及下混、电平与 M/S，以及多声道／单声道 WAV 导出。布局按音源实际声道筛选，不补静音声道；目前完整验证到 5.1.4。适用范围为 48 kHz 声道编码；对象／HOA 编码需要额外空间渲染器，当前明确拒绝。来源、输出精度、布局映射规则及验证方法见 [Audio Vivid 集成说明](docs/AUDIO-VIVID-INTEGRATION.md)。
+
 ## 验证与回滚
 
 实际验证记录见 `docs/VERIFICATION.md`。OpenJOC 的 strict ADM 策略和原版本支持范围保持不变；对于未通过动态对象绑定验证的输入，原模型会拒绝导出并保留明确错误，不伪造 ADM。

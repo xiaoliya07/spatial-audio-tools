@@ -6,6 +6,7 @@ struct PlaybackLyricsView: View {
     @State private var loadedFile: URL?
     @State private var lyrics: PlaybackLyricsDocument?
     @State private var loading = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 0) {
@@ -14,7 +15,7 @@ struct PlaybackLyricsView: View {
                     ProgressView("读取歌词…")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let lyrics {
-                    PlaybackTimedLyricsView(document: lyrics, clock: player.clock,
+                    PlaybackTimedLyricsView(document: documentWithCredits(lyrics, file: file), clock: player.clock,
                                             canSeek: player.duration > 0, isPlaying: player.playing && !player.paused,
                                             isPresented: isPresented, seek: player.seek)
                         .id(file)
@@ -26,6 +27,7 @@ struct PlaybackLyricsView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .animation(AppMotion.transition(reduceMotion: reduceMotion), value: loading)
         .task(id: player.file) {
             let file = player.file
             lyrics = nil
@@ -38,6 +40,12 @@ struct PlaybackLyricsView: View {
             loadedFile = file
             loading = false
         }
+    }
+
+    private func documentWithCredits(_ lyrics: PlaybackLyricsDocument, file: URL) -> PlaybackLyricsDocument {
+        var document = lyrics
+        document.productionCredits = player.metadata[file]?.lyricCredits ?? []
+        return document
     }
 
     private func placeholder(_ text: String) -> some View {

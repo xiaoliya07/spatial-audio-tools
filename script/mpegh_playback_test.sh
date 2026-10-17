@@ -18,6 +18,6 @@ for name in ConversionModel OutputLog PlaybackTrackMetadata PlaybackSliderValues
     ADMObjectTimeline ADMBWFInput ADMVisualizationSession ADMObjectAudio; do
     SOURCES+=("$PROJECT_ROOT/Spatial Audio Tools/$name.swift")
 done
-xcrun swiftc -O -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
+xcrun swiftc "$PROJECT_ROOT/Spatial Audio Tools/AudioVividDecoder.swift" -O -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
     "${SOURCES[@]}" "$PROJECT_ROOT/Tests/MPEGHPlaybackSmoke.swift" -o "$TEST_APP/Contents/MacOS/MPEGHPlayback"
 "$TEST_APP/Contents/MacOS/MPEGHPlayback" "$PROJECT_ROOT/EngineSources/Vendor/libmpegh/smoke_test_suite"

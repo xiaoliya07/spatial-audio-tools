@@ -5,6 +5,7 @@ struct PlaybackPlaylistView: View {
     @ObservedObject var player: PlaybackModel
     @Binding var isPresented: Bool
     @State private var dropTargeted = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 0) {
@@ -40,6 +41,7 @@ struct PlaybackPlaylistView: View {
                             LazyVStack(spacing: 2) {
                                 ForEach(player.files, id: \.self) { url in
                                     PlaybackPlaylistRow(player: player, url: url)
+                                        .transition(.opacity)
                                 }
                             }
                             .padding(8)
@@ -66,6 +68,8 @@ struct PlaybackPlaylistView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .animation(AppMotion.transition(reduceMotion: reduceMotion), value: player.files)
+        .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: player.isImporting)
         .overlay {
             if dropTargeted {
                 Rectangle().fill(Color.accentColor.opacity(0.1))
@@ -73,6 +77,7 @@ struct PlaybackPlaylistView: View {
                     .allowsHitTesting(false)
             }
         }
+        .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: dropTargeted)
         .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
             guard !providers.isEmpty else { return false }
             Task { @MainActor in
@@ -99,6 +104,7 @@ private struct PlaybackPlaylistRow: View {
     @ObservedObject var player: PlaybackModel
     let url: URL
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let deleteAreaWidth: CGFloat = 40
 
     var body: some View {
@@ -117,6 +123,7 @@ private struct PlaybackPlaylistRow: View {
         }
         .padding(8)
         .background(player.file == url ? Color.accentColor.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 8))
+        .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: player.file == url)
         .overlay {
             PlaylistTrackDragSource(url: url, excludedTrailingWidth: deleteAreaWidth,
                                     onSelect: { player.select(url) }, preview: dragPreview)

@@ -178,7 +178,7 @@ struct PlaylistSmoke {
             defer { player.clearPlaylist() }
             let start = Date()
             player.select(a)
-            try await wait { player.elapsed > 0.15 || !player.playing }
+            try await wait { !player.isClassifyingInput && (player.elapsed > 0.15 || !player.playing) }
             try check(player.playing, "\(decoder.title) startup failed: \(player.status)")
             let startup = Date().timeIntervalSince(start)
             let baseline = player.startupTimings["requested"] ?? 0
@@ -193,7 +193,7 @@ struct PlaylistSmoke {
             player.seek(to: 2)
             try await wait { !player.seeking }
             let seekSeconds = Date().timeIntervalSince(seekStart)
-            try check(player.paused && abs(player.elapsed - 2) < 0.1, "Cached paused seek moved the playback clock")
+            try check(player.paused && abs(player.elapsed - 2) < 0.1, "Cached paused seek moved the playback clock: paused=\(player.paused), elapsed=\(player.elapsed), status=\(player.status)")
             try check(seekSeconds < 2, "Cached seek was slow: \(seekSeconds)s")
             player.toggleOutput(0, soloMode: false)
             try check(player.outputMuted == [0], "Model output mute disconnected")

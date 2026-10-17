@@ -18,7 +18,7 @@ for name in ConversionModel OutputLog PlaybackTrackMetadata PlaybackSliderValues
     SpeakerMonitorLayout SpeakerMonitorViewpoint MonitorCameraTransition SpeakerRoomGeometry SpeakerRoomSceneView RASphericalMonitorSceneView; do
     SOURCES+=("$PROJECT_ROOT/Spatial Audio Tools/$name.swift")
 done
-xcrun swiftc -O -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
+xcrun swiftc "$PROJECT_ROOT/Spatial Audio Tools/AudioVividDecoder.swift" -O -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
     "${SOURCES[@]}" "$PROJECT_ROOT/Tests/MonitorPerformanceSmoke.swift" \
     -o "$TEST_APP/Contents/MacOS/MonitorPerformance"
 "$TEST_APP/Contents/MacOS/MonitorPerformance"

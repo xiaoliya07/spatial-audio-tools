@@ -1216,7 +1216,7 @@ struct PlaybackLyricsSmoke {
             time = end
             canvas.displayFrame(at: start + end - 3.8)
             if scenario == "reduced" {
-                require(row.position.y < anchor - 20, "Reduced motion must snap completed lyrics upward")
+                require(abs(row.position.y - anchor) < 0.01, "Reduced motion must retain the completed final lyric")
             }
             time = end + 0.7
             canvas.displayFrame(at: start + end - 3.8 + 0.7)
@@ -1230,9 +1230,9 @@ struct PlaybackLyricsSmoke {
                         "Completion must not pull the list away during manual browsing")
                 continue
             }
-            require(row.position.y < anchor - 20,
-                    "The final lyric must still depart after completion")
-            require(row.opacity < 0.6, "A departed lyric must fade even when its active cue index has not changed")
+            require(abs(row.position.y - anchor) < 0.01,
+                    "The final lyric must remain at its reading position after completion")
+            require(row.opacity > 0.99, "The retained final lyric must remain readable after completion")
             time = 2
             configure()
             let returnAt = CACurrentMediaTime()
@@ -1240,7 +1240,7 @@ struct PlaybackLyricsSmoke {
             require(abs(row.position.y - anchor) < 0.01,
                     "Seeking backward must restore a completed lyric to the reading anchor")
         }
-        print("PASS final cue departure; subtitle retraction, pause, browsing, reduced motion and backward seek")
+        print("PASS final cue retention; pause, browsing, reduced motion and backward seek")
     }
 
     @MainActor private static func verifyGapHandoff() throws {

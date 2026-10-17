@@ -48,7 +48,7 @@ struct RAPlaybackMonitorView: View {
                 Text("监视器样式")
                 Text("WalkMix Creator").foregroundStyle(.secondary)
                 Spacer(minLength: 0)
-                Text("CICP \(player.mpegHLayout.cicp) · \(player.mpegHLayout.title)")
+                Text(player.isAudioVivid ? "Audio Vivid · \(player.layout.name)" : "CICP \(player.mpegHLayout.cicp) · \(player.mpegHLayout.title)")
                     .foregroundStyle(.secondary)
             }.font(.callout).controlSize(.small)
             monitor
@@ -78,7 +78,7 @@ struct RAPlaybackMonitorView: View {
             .padding(.horizontal, 12).frame(height: 34)
             RASphericalMonitorSceneView(positions: [], top: false, yaw: yaw, pitch: pitch,
                 orbitRevision: orbitRevision, animates: !reduceMotion,
-                playing: active && player.isMPEGH && player.playing && !player.paused,
+                playing: active && player.isSpeakerOnly && player.playing && !player.paused,
                 onRotate: { dx, dy in
                     yaw -= dx * 0.008
                     pitch = SpeakerMonitorViewpoint.boundedPitch(pitch + dy * 0.006)
@@ -86,7 +86,7 @@ struct RAPlaybackMonitorView: View {
                     yaw = currentYaw
                     pitch = currentPitch
                 }, frameProvider: { positions })
-                .accessibilityLabel("360RA 球形 3D 监视器")
+                .accessibilityLabel(player.isAudioVivid ? "Audio Vivid 扬声器 3D 监视器" : "360RA 球形 3D 监视器")
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(monitorBackground)
@@ -115,11 +115,11 @@ struct RAPlaybackMonitorView: View {
     }
 
     private var positions: [ADMObjectPosition] {
-        player.mpegHLayout.speakerPositions.map { speaker in
+        (player.isAudioVivid ? player.layout.vividSpeakerPositions : player.mpegHLayout.speakerPositions).map { speaker in
             var item = speaker
             let index = item.ordinal - 1
-            let level = player.isMPEGH && player.levels.indices.contains(index) ? player.levels[index] : 0
-            let enabled = player.isMPEGH && player.playing && !player.paused && player.channelEnabled(index)
+            let level = player.isSpeakerOnly && player.levels.indices.contains(index) ? player.levels[index] : 0
+            let enabled = player.isSpeakerOnly && player.playing && !player.paused && player.channelEnabled(index)
             // Match the meter's -60 dBFS floor. Muted/solo-excluded channels
             // retain source peaks in the meter, but produce no audible output.
             let signal: Float = enabled && level.isFinite && level > 0.001 ? level : 0
@@ -128,7 +128,7 @@ struct RAPlaybackMonitorView: View {
             let visible = height > 0.0001 ? orbit.showUpper
                 : (height < -0.0001 ? orbit.showLower : orbit.showMiddle)
             item.visibility = visible && signal > 0 ? 1 : 0
-            item.bedMuted = player.isMPEGH && !player.channelEnabled(index)
+            item.bedMuted = player.isSpeakerOnly && !player.channelEnabled(index)
             return item
         }
     }

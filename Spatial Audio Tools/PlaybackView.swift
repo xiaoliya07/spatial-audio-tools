@@ -7,7 +7,7 @@ struct PlaybackView: View {
     var showLayoutGuide: () -> Void = {}
     var active = true
     // The classified input selects the visualizer, independently of navigation.
-    private var mode360RA: Bool { player.isMPEGH }
+    private var usesSpeakerMonitor: Bool { player.isSpeakerOnly }
     var dolbyOrbit: SpeakerMonitorOrbitState? = nil
     var raOrbit: RAMonitorOrbitState? = nil
     @Binding var objectMonitorFullscreen: Bool
@@ -16,12 +16,12 @@ struct PlaybackView: View {
         GeometryReader { viewport in
             ScrollView {
               VStack(alignment: .leading, spacing: objectMonitorFullscreen ? 0 : 14) {
-                  PlaybackSection(title: mode360RA ? "3D 扬声器监视器" : "3D 对象监视器", expanded: Binding(
+                  PlaybackSection(title: usesSpeakerMonitor ? "3D 扬声器监视器" : "3D 对象监视器", expanded: Binding(
                       get: { objectMonitorExpanded || objectMonitorFullscreen },
                       set: { objectMonitorExpanded = $0 }
                   ), fullscreen: objectMonitorFullscreen,
                   toggleFullscreen: { objectMonitorFullscreen.toggle() }) {
-                      if mode360RA {
+                      if usesSpeakerMonitor {
                           RAPlaybackMonitorView(player: player, fullscreen: objectMonitorFullscreen,
                                                 active: active && (objectMonitorExpanded || objectMonitorFullscreen), sharedOrbit: raOrbit)
                               .frame(height: objectMonitorFullscreen ? max(320, viewport.size.height - 28) : nil)
@@ -41,6 +41,9 @@ struct PlaybackView: View {
                       .clipped()
                       .allowsHitTesting(!objectMonitorFullscreen)
                       .accessibilityHidden(objectMonitorFullscreen)
+                  if player.isAudioVivid, !objectMonitorFullscreen {
+                      DecoderOutputLogView(log: player.outputLog)
+                  }
               }
               .padding(.trailing, 2)
           }
@@ -56,7 +59,7 @@ struct PlaybackView: View {
     @State private var objectMonitorExpanded = true
 
     @ViewBuilder private var meterModule: some View {
-        if mode360RA {
+        if player.isMPEGH {
             RAPlaybackMetersView(player: player)
         } else {
             DolbyPlaybackMetersView(player: player, showLayoutGuide: showLayoutGuide)
@@ -68,16 +71,16 @@ struct PlaybackView: View {
 /// Metal never resizes on individual animation frames.
 struct FullWindowPlaybackMonitorView: View {
     @ObservedObject var player: PlaybackModel
-    private var mode360RA: Bool { player.isMPEGH }
+    private var usesSpeakerMonitor: Bool { player.isSpeakerOnly }
     var active: Bool
     var dolbyOrbit: SpeakerMonitorOrbitState
     var raOrbit: RAMonitorOrbitState
     var exit: () -> Void
 
     var body: some View {
-        PlaybackSection(title: mode360RA ? "3D 扬声器监视器" : "3D 对象监视器",
+        PlaybackSection(title: usesSpeakerMonitor ? "3D 扬声器监视器" : "3D 对象监视器",
                         expanded: .constant(true), fullscreen: true, toggleFullscreen: exit) {
-            if mode360RA {
+            if usesSpeakerMonitor {
                 RAPlaybackMonitorView(player: player, fullscreen: true, active: active, sharedOrbit: raOrbit)
             } else {
                 PlaybackObjectMonitorView(state: player.objectMonitor, renderer: $player.objectRenderer,

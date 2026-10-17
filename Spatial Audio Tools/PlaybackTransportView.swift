@@ -45,11 +45,13 @@ struct PlaybackTransportView: View {
                     if player.playing { player.pause() } else { player.play() }
                 } label: {
                     Image(systemName: player.playing && !player.paused ? "pause.fill" : "play.fill")
+                        .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                        .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: player.playing && !player.paused)
                         .font(.system(size: 22, weight: .semibold))
                         .frame(width: 32, height: 34)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(AppPressButtonStyle())
                 .help(player.playing && !player.paused ? "暂停" : "播放")
                 .accessibilityLabel(player.playing && !player.paused ? "暂停" : "播放")
                 .disabled(player.file == nil)
@@ -59,7 +61,7 @@ struct PlaybackTransportView: View {
 
             HStack(spacing: 14) {
                 Button(action: showFullscreenMonitor) { artwork }
-                    .buttonStyle(.plain)
+                    .buttonStyle(AppPressButtonStyle())
                     .disabled(player.file == nil)
                     .help("全窗口显示 3D 监视器")
                     .accessibilityLabel("全窗口显示 3D 监视器")
@@ -84,12 +86,12 @@ struct PlaybackTransportView: View {
             .overlay(alignment: .bottom) { seekTrack.offset(y: 8) }
             .contentShape(Rectangle())
             .onHover { hovering in
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) { progressHovered = hovering }
+                withAnimation(AppMotion.feedback(reduceMotion: reduceMotion)) { progressHovered = hovering }
             }
 
             HStack(spacing: 8) {
                 Button {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
+                    withAnimation(AppMotion.transition(reduceMotion: reduceMotion)) {
                         lyricsPresented.toggle()
                     }
                 } label: {
@@ -99,13 +101,14 @@ struct PlaybackTransportView: View {
                         .frame(width: 28, height: 30)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(AppPressButtonStyle())
+                .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: lyricsPresented)
                 .help("显示或隐藏歌词")
                 .accessibilityLabel("歌词")
                 .accessibilityValue(lyricsPresented ? "已展开" : "已隐藏")
 
                 Button {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
+                    withAnimation(AppMotion.transition(reduceMotion: reduceMotion)) {
                         playlistPresented.toggle()
                     }
                 } label: {
@@ -115,18 +118,22 @@ struct PlaybackTransportView: View {
                         .frame(width: 28, height: 30)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(AppPressButtonStyle())
+                .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: playlistPresented)
                 .help("显示或隐藏播放列表")
                 .accessibilityLabel("播放列表")
                 .accessibilityValue(playlistPresented ? "已展开" : "已隐藏")
+                .keyboardShortcut("l", modifiers: [.command, .option])
 
                 Button { volumePresented.toggle() } label: {
                     Image(systemName: volumeSymbol)
+                        .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                        .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: volumeSymbol)
                         .font(.system(size: 15, weight: .medium))
                         .frame(width: 28, height: 30)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(AppPressButtonStyle())
                 .help("音量 \(volumePercent)%")
                 .accessibilityLabel("音量")
                 .accessibilityValue("\(volumePercent)%")
@@ -246,7 +253,7 @@ struct PlaybackTransportView: View {
                 .frame(width: 28, height: 30)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AppPressButtonStyle())
         .help(title)
         .accessibilityLabel(title)
     }

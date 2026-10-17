@@ -1,6 +1,7 @@
 import Foundation
+import Combine
 
-enum OutputLogLevel: String, CaseIterable, Identifiable {
+enum OutputLogLevel: String, CaseIterable, Identifiable, Sendable {
     case debug = "DEBUG", info = "INFO", warning = "WARN", error = "ERROR"
     var id: String { rawValue }
     var priority: Int { Self.allCases.firstIndex(of: self)! }
@@ -87,5 +88,39 @@ final class OutputLogStore {
 
     func text(minimum: OutputLogLevel) -> String {
         entries.lazy.filter { $0.level.priority >= minimum.priority }.map(\.text).joined(separator: "\n")
+    }
+}
+
+/// Observe logs separately so decoder output never invalidates meter hosts.
+@MainActor
+final class DecoderOutputLog: ObservableObject {
+    @Published private(set) var text = ""
+    @Published private(set) var hasEntries = false
+    @Published var minimumLevel: OutputLogLevel = .info {
+        didSet { flush() }
+    }
+    private let store = OutputLogStore()
+    private var refresh: Task<Void, Never>?
+
+    func append(_ message: String, module: String, level: OutputLogLevel = .info) {
+        store.append(message, module: module, level: level)
+        if !hasEntries { hasEntries = true }
+        if level == .error { flush(); return }
+        guard refresh == nil else { return }
+        refresh = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !Task.isCancelled else { return }
+            self?.flush()
+        }
+    }
+
+    func flush() {
+        refresh?.cancel(); refresh = nil
+        text = store.text(minimum: minimumLevel)
+    }
+
+    func clear() {
+        refresh?.cancel(); refresh = nil
+        store.clear(); text = ""; hasEntries = false
     }
 }

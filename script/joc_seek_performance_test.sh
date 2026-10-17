@@ -9,7 +9,7 @@ for name in ConversionModel OutputLog PlaybackTrackMetadata PlaybackSliderValues
     PlaybackEngineWarmup PlaybackPCM PlaybackModel RADecoderModel RASpeakerLayout+Playback ADMObjectTimeline ADMBWFInput ADMVisualizationSession ADMObjectAudio; do
     SOURCES+=("$PROJECT_ROOT/Spatial Audio Tools/$name.swift")
 done
-xcrun swiftc -O -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
+xcrun swiftc "$PROJECT_ROOT/Spatial Audio Tools/AudioVividDecoder.swift" -O -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
     "${SOURCES[@]}" "$PROJECT_ROOT/Tests/JOCSeekPerformanceSmoke.swift" \
     -o "$PROJECT_ROOT/build/JOCSeekPerformance/joc-seek-performance-tests"
 "$PROJECT_ROOT/build/JOCSeekPerformance/joc-seek-performance-tests" "$SOURCE" "$PROJECT_ROOT/build/Spatial Audio Tools.app/Contents/Resources"

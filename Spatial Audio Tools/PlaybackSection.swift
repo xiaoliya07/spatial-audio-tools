@@ -13,7 +13,7 @@ struct PlaybackSection<Content: View>: View {
             HStack {
                 Button {
                     guard !fullscreen else { return }
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { expanded.toggle() }
+                    withAnimation(AppMotion.transition(reduceMotion: reduceMotion)) { expanded.toggle() }
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "chevron.right")
