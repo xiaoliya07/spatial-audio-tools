@@ -16,9 +16,18 @@ struct JOCPCMDecoder {
     private var configuration: (Int, Int)?
 
     mutating func decode(pcm: EAC3PCMFrame, coefficients: JOCCoefficients, metadata: OAMDFrameState) throws -> [[Double]] {
+        var candidate = self
+        let result = try candidate.reconstruct(pcm: pcm, coefficients: coefficients, metadata: metadata)
+        self = candidate
+        return result
+    }
+
+    private mutating func reconstruct(pcm: EAC3PCMFrame, coefficients: JOCCoefficients, metadata: OAMDFrameState) throws -> [[Double]] {
         let side = coefficients.side
         let clipGain = side.clipGain
-        guard pcm.channels.allSatisfy({ $0.count == 1536 }) else { throw SpecError.unsupported("non-six-block JOC PCM") }
+        guard pcm.channels.count == pcm.labels.count,
+              Set(pcm.labels).count == pcm.labels.count,
+              pcm.channels.allSatisfy({ $0.count == 1536 }) else { throw SpecError.unsupported("non-six-block JOC PCM") }
         guard side.downmixConfiguration == 0 || side.downmixConfiguration == 3 else { throw SpecError.unsupported("seven-channel JOC input assembly") }
         let order = ["L","R","C","Ls","Rs"]
         let inputIndices = try order.map { label in
@@ -28,7 +37,9 @@ struct JOCPCMDecoder {
         let bedIndices = metadata.identities.indices.filter {
             if case .bed(_, "RC_LFE") = metadata.identities[$0] { return true }; return false
         }
-        guard bedIndices.count == (lfeIndex == nil ? 0 : 1), metadata.identities.count == side.objectCount + bedIndices.count else { throw SpecError.unsupported("JOC/OAMD entity binding") }
+        guard bedIndices.count == (lfeIndex == nil ? 0 : 1),
+              metadata.identities.count == side.objectCount + bedIndices.count,
+              metadata.updates.count == metadata.identities.count else { throw SpecError.unsupported("JOC/OAMD entity binding") }
         if let configuration, configuration.0 != side.inputChannels || configuration.1 != side.objectCount { throw SpecError.unsupported("JOC topology changed") }
         if analysis.isEmpty {
             configuration = (side.inputChannels, side.objectCount)

@@ -19,6 +19,7 @@ PLIST
 xcrun swiftc "$PROJECT_ROOT/Spatial Audio Tools/AudioVividDecoder.swift" -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
   "$PROJECT_ROOT/Spatial Audio Tools/ConversionModel.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/OutputLog.swift" \
+  "$PROJECT_ROOT/Spatial Audio Tools/ChannelAudioInfo.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/PlaybackTrackMetadata.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/PlaybackSliderValues.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/PlaybackDecodeSession.swift" \

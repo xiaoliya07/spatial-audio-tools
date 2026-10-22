@@ -40,14 +40,16 @@ struct PlaybackTimedLyricsView: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @StateObject private var playback: LyricsPlaybackState
     var isPresented = true
+    var immersive = false
 
     init(document: PlaybackLyricsDocument, clock: PlaybackClockState, canSeek: Bool, isPlaying: Bool = false,
-         isPresented: Bool = true, seek: @escaping (Double) -> Void) {
+         isPresented: Bool = true, immersive: Bool = false, seek: @escaping (Double) -> Void) {
         self.document = document
         self.clock = clock
         self.canSeek = canSeek
         self.isPlaying = isPlaying
         self.isPresented = isPresented
+        self.immersive = immersive
         self.seek = seek
         self._playback = StateObject(wrappedValue: LyricsPlaybackState(clock: clock, document: document,
                                                                         preDelay: PlaybackLyricsTiming.scrollPreDelay))
@@ -65,7 +67,7 @@ struct PlaybackTimedLyricsView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
-                    .font(Font(PlaybackLyricsTypography.font(for: geometry.size.width)))
+                    .font(Font(PlaybackLyricsTypography.font(for: geometry.size.width, scale: immersive ? 1.2 : 1)))
                     .padding(.horizontal, 24)
                     .padding(.top, geometry.size.height * 0.06)
                 }
@@ -73,7 +75,7 @@ struct PlaybackTimedLyricsView: View {
             } else {
                 PlaybackLyricsSurface(document: document, activeCue: playback.activeCue,
                     scrollCue: playback.scrollCue, canSeek: canSeek, isPresented: isPresented,
-                    isPlaying: isPlaying,
+                    isPlaying: isPlaying, immersive: immersive,
                     reduceMotion: reduceMotion, increasedContrast: contrast == .increased,
                     playbackTime: {
                         PlaybackLyricsTiming.presentationTime(at: clock.lyricPresentationTime(isPlaying: isPlaying))

@@ -62,9 +62,8 @@ struct PlaybackTransportView: View {
             HStack(spacing: 14) {
                 Button(action: showFullscreenMonitor) { artwork }
                     .buttonStyle(AppPressButtonStyle())
-                    .disabled(player.file == nil)
-                    .help("全窗口显示 3D 监视器")
-                    .accessibilityLabel("全窗口显示 3D 监视器")
+                    .help("全窗口播放")
+                    .accessibilityLabel("全窗口播放")
                 trackProgress
                     // Keep the transport and seek track geometry independent
                     // of the format label appearing or changing on selection.
@@ -72,13 +71,24 @@ struct PlaybackTransportView: View {
                     .frame(maxWidth: .infinity)
                     .overlay(alignment: .trailing) {
                         if let format = player.inputFormat {
-                            Text(format)
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(.secondary)
-                                .fixedSize()
-                                .accessibilityLabel("文件类型")
-                                .accessibilityValue(format)
-                                .allowsHitTesting(false)
+                            VStack(spacing: 2) {
+                                if let logo = formatLogo {
+                                    Image(logo.asset)
+                                        .renderingMode(.template)
+                                        .resizable().scaledToFit()
+                                        .frame(width: 24, height: 18)
+                                        .foregroundStyle(.secondary)
+                                        .accessibilityLabel(logo.label)
+                                }
+                                Text(format)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .fixedSize()
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("文件类型")
+                            .accessibilityValue([formatLogo?.label, format].compactMap { $0 }.joined(separator: " · "))
+                            .allowsHitTesting(false)
                         }
                     }
             }
@@ -226,6 +236,10 @@ struct PlaybackTransportView: View {
         guard let file = player.file else { return "从播放列表添加音频" }
         guard let info = player.metadata[file] else { return "正在读取曲目信息…" }
         return [info.artist, info.album].filter { !$0.isEmpty }.joined(separator: " — ")
+    }
+
+    private var formatLogo: (asset: String, label: String)? {
+        PlaybackFormatLogo.resolve(player.inputFormat)
     }
 
     private var volumeControl: some View {

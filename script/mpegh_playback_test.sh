@@ -13,7 +13,7 @@ cat > "$TEST_APP/Contents/Info.plist" <<'PLIST'
 PLIST
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 SOURCES=()
-for name in ConversionModel OutputLog PlaybackTrackMetadata PlaybackSliderValues PlaybackDecodeSession \
+for name in ConversionModel OutputLog ChannelAudioInfo PlaybackTrackMetadata PlaybackSliderValues PlaybackDecodeSession \
     PlaybackEngineWarmup PlaybackPCM PlaybackModel PlaybackMeterBarsView RADecoderModel RASpeakerLayout+Playback \
     ADMObjectTimeline ADMBWFInput ADMVisualizationSession ADMObjectAudio; do
     SOURCES+=("$PROJECT_ROOT/Spatial Audio Tools/$name.swift")

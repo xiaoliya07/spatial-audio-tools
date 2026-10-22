@@ -42,6 +42,7 @@ final class EngineLogStream: @unchecked Sendable {
 @MainActor
 final class OutputLogStore {
     private var entries: [OutputLogEntry] = []
+    var hasEntries: Bool { !entries.isEmpty }
     private var characterCount = 0
     private let formatter: DateFormatter = {
         let formatter = DateFormatter()

@@ -26,6 +26,8 @@ struct PlaybackLyricsDocument: Sendable, Equatable {
         var subtitle = ""
         var subtitleFollowsMain = false
         var words: [Word] = []
+        var end: TimeInterval? = nil
+        var vocalEnd: TimeInterval? { (words.map(\.end) + [end].compactMap { $0 }).max() }
     }
 
     let cues: [Cue]
@@ -91,6 +93,39 @@ struct PlaybackLyricsDocument: Sendable, Equatable {
         plainLines = plain
     }
 
+    struct Interlude: Equatable {
+        let start: TimeInterval
+        let end: TimeInterval
+        let previousIndex: Int
+        let nextIndex: Int
+        // Negative anchors distinguish a virtual pause row from real cues.
+        var anchor: Int { -nextIndex - 2 }
+    }
+
+    /// Require an explicit vocal ending or blank timestamp. A long gap between
+    /// LRC starts alone cannot distinguish a held note from instrumental music.
+    var interludes: [Interlude] {
+        var result: [Interlude] = []
+        var previous: Int?
+        var latestVocalEnd: TimeInterval = 0
+        for (index, cue) in cues.enumerated() where !cue.text.isEmpty || !cue.subtitle.isEmpty {
+            if let previous {
+                let prior = cues[previous]
+                let blankTime = previous + 1 < index ? cues[previous + 1].time : nil
+                if let ending = prior.vocalEnd ?? blankTime {
+                    let start = max(prior.time, ending, latestVocalEnd)
+                    if cue.time - start >= 5 {
+                        result.append(Interlude(start: start, end: cue.time,
+                                                previousIndex: previous, nextIndex: index))
+                    }
+                }
+            }
+            latestVocalEnd = max(latestVocalEnd, cue.vocalEnd ?? cue.time)
+            previous = index
+        }
+        return result
+    }
+
     /// Binary search also handles backward seeks and explicit blank/interlude cues.
     func activeCueIndex(at seconds: TimeInterval) -> Int? {
         guard seconds.isFinite else { return nil }
@@ -129,18 +164,29 @@ struct PlaybackLyricsDocument: Sendable, Equatable {
 }
 
 private final class TTMLLyricsParser: NSObject, XMLParserDelegate {
+    private struct Context: Equatable {
+        var start: TimeInterval?
+        var end: TimeInterval?
+        var timingID: Int?
+        var background = false
+        var ignored = false
+    }
+
+    private struct Fragment {
+        var text: String
+        let context: Context
+    }
+
     private struct Line {
         let start: TimeInterval
-        var text = ""
-        var words: [PlaybackLyricsDocument.Cue.Word] = []
+        let end: TimeInterval?
+        var fragments: [Fragment] = []
     }
 
     private var lines: [Line] = []
     private var line: Line?
-    private var wordStart: TimeInterval?
-    private var wordEnd: TimeInterval?
-    private var wordText = ""
-    private var ignoredRoleDepth = 0
+    private var contexts: [Context] = []
+    private var nextTimingID = 0
 
     static func parse(_ source: String) -> [PlaybackLyricsDocument.Cue]? {
         guard let data = source.data(using: .utf8) else { return nil }
@@ -148,99 +194,127 @@ private final class TTMLLyricsParser: NSObject, XMLParserDelegate {
         let parser = XMLParser(data: data)
         parser.delegate = delegate
         parser.shouldProcessNamespaces = false
+        parser.shouldResolveExternalEntities = false
         guard parser.parse(), !delegate.lines.isEmpty else { return nil }
-        return delegate.lines.enumerated().map { index, line in
-            let rawText = line.text.replacingOccurrences(of: #"\s+"#, with: " ",
-                options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
-            let nsText = rawText as NSString
-            let matches = (try? NSRegularExpression(pattern: #"\([^)]*\)|（[^）]*）"#))?
-                .matches(in: rawText, range: NSRange(location: 0, length: nsText.length)) ?? []
-            var subtitleParts: [String] = []
-            var mainText = rawText
-            for match in matches.reversed() {
-                let full = nsText.substring(with: match.range)
-                let content = String(full.dropFirst().dropLast())
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if !content.isEmpty { subtitleParts.insert(content, at: 0) }
-                if let range = Range(match.range, in: mainText) {
-                    mainText.replaceSubrange(range, with: " ")
+        // Binary-search consumers require chronological cues and dense IDs.
+        return delegate.lines.enumerated().sorted {
+            $0.element.start == $1.element.start ? $0.offset < $1.offset : $0.element.start < $1.element.start
+        }.enumerated().map { index, entry in
+            makeCue(entry.element, id: index)
+        }
+    }
+
+    private static func normalized(_ text: String) -> String {
+        text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func makeCue(_ line: Line, id: Int) -> PlaybackLyricsDocument.Cue {
+        let raw = line.fragments.map(\.text).joined()
+        // Legacy TTML sometimes conveys backing vocals only through brackets.
+        // Track matched pairs across span boundaries, without stripping literal
+        // unmatched punctuation or guessing a word's position by its spelling.
+        var stack: [(character: Character, location: Int)] = []
+        var brackets: [NSRange] = []
+        var offset = 0
+        for character in raw {
+            if character == "(" || character == "（" {
+                stack.append((character, offset))
+            } else if let opening = stack.last,
+                      (opening.character == "(" && character == ")")
+                        || (opening.character == "（" && character == "）") {
+                brackets.append(NSRange(location: opening.location,
+                    length: offset + String(character).utf16.count - opening.location))
+                stack.removeLast()
+            }
+            offset += String(character).utf16.count
+        }
+        var main = "", subtitle = ""
+        var runs: [Fragment] = []
+        var lastBackground: Bool?
+        offset = 0
+        for fragment in line.fragments {
+            for character in fragment.text {
+                let inBrackets = brackets.contains { NSLocationInRange(offset, $0) }
+                offset += String(character).utf16.count
+                if inBrackets && "()（）".contains(character) { continue }
+                var context = fragment.context
+                context.background = context.background || inBrackets
+                // Removing an inline backing voice must not concatenate two
+                // main words; adjacent syllable spans still remain joined.
+                if lastBackground != nil && lastBackground != context.background {
+                    if context.background { subtitle += " " } else { main += " " }
+                }
+                if context.background { subtitle.append(character) } else { main.append(character) }
+                if !character.isWhitespace { lastBackground = context.background }
+                if runs.last?.context == context {
+                    runs[runs.count - 1].text.append(character)
+                } else {
+                    runs.append(Fragment(text: String(character), context: context))
                 }
             }
-            mainText = mainText.replacingOccurrences(of: #"\s+"#, with: " ",
-                options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
-            let subtitle = subtitleParts.joined(separator: " ")
-            let subtitleFollowsMain = matches.first.map { first in
-                let prefix = nsText.substring(to: first.range.location)
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                let suffix = nsText.substring(from: first.range.location)
-                    .replacingOccurrences(of: #"\([^)]*\)|（[^）]*）"#, with: "", options: .regularExpression)
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                return !prefix.isEmpty && suffix.isEmpty
-            } ?? false
-
-            var searchLocation = 0
-            let words = line.words.map { word -> PlaybackLyricsDocument.Cue.Word in
-                let range = nsText.range(of: word.text, options: [],
-                    range: NSRange(location: min(searchLocation, nsText.length),
-                                   length: max(0, nsText.length - min(searchLocation, nsText.length))))
-                let isSublyric = range.location != NSNotFound
-                    && matches.contains { NSLocationInRange(range.location, $0.range) }
-                if range.location != NSNotFound { searchLocation = NSMaxRange(range) }
-                let displayText = word.text.replacingOccurrences(of: #"[()（）]"#,
-                    with: "", options: .regularExpression)
-                return .init(text: displayText, start: word.start, end: word.end,
-                             isSublyric: isSublyric)
-            }.filter { !$0.text.isEmpty }
-            return PlaybackLyricsDocument.Cue(id: index, time: line.start,
-                text: mainText.isEmpty && subtitle.isEmpty ? rawText : mainText,
-                subtitle: subtitle, subtitleFollowsMain: subtitleFollowsMain, words: words)
         }
+        let words = runs.compactMap { run -> PlaybackLyricsDocument.Cue.Word? in
+            let text = normalized(run.text)
+            guard !text.isEmpty, run.context.timingID != nil,
+                  let start = run.context.start, let end = run.context.end, end >= start else { return nil }
+            return .init(text: text, start: start, end: end, isSublyric: run.context.background)
+        }
+        return .init(id: id, time: line.start, text: normalized(main), subtitle: normalized(subtitle),
+                     subtitleFollowsMain: !normalized(main).isEmpty && lastBackground == true, words: words, end: line.end)
     }
 
     func parser(_ parser: XMLParser, didStartElement elementName: String,
                 namespaceURI: String?, qualifiedName qName: String?, attributes: [String: String]) {
         let name = Self.localName(elementName)
         if name == "p" {
-            if let line { lines.append(line) }
+            contexts = []
             guard let start = Self.timestamp(attributes["begin"]) else { line = nil; return }
-            line = Line(start: start)
+            let end = Self.timestamp(attributes["end"])
+                ?? Self.timestamp(attributes["dur"]).map { start + $0 }
+            line = Line(start: start, end: end)
+            contexts = [Context(start: start, end: end)]
             return
         }
-        guard line != nil else { return }
-        if name == "span", let role = attributes.first(where: { Self.localName($0.key) == "role" })?.value,
-           role == "x-translation" || role == "x-roman" {
-            ignoredRoleDepth += 1
+        guard line != nil, var context = contexts.last else { return }
+        let role = attributes.first { Self.localName($0.key) == "role" }?.value
+        context.ignored = context.ignored || role == "x-translation" || role == "x-roman"
+        context.background = context.background || role == "x-bg"
+        if name == "span", attributes["begin"] != nil || attributes["end"] != nil || attributes["dur"] != nil {
+            context.start = Self.timestamp(attributes["begin"]) ?? context.start
+            context.end = Self.timestamp(attributes["end"])
+                ?? Self.timestamp(attributes["dur"]).flatMap { duration in context.start.map { $0 + duration } }
+                ?? context.end
+            context.timingID = nextTimingID
+            nextTimingID += 1
         }
-        guard ignoredRoleDepth == 0, name == "span",
-              let start = Self.timestamp(attributes["begin"]),
-              let end = Self.timestamp(attributes["end"]), end >= start else { return }
-        wordStart = start
-        wordEnd = end
-        wordText = ""
+        if context.background && context.timingID == nil && context.end != nil {
+            context.timingID = nextTimingID
+            nextTimingID += 1
+        }
+        contexts.append(context)
+        if name == "br" { self.parser(parser, foundCharacters: " ") }
     }
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {
-        guard ignoredRoleDepth == 0, line != nil else { return }
-        line?.text += string
-        if wordStart != nil { wordText += string }
+        guard line != nil, let context = contexts.last, !context.ignored else { return }
+        if line?.fragments.last?.context == context {
+            let index = line!.fragments.count - 1
+            line!.fragments[index].text += string
+        } else {
+            line?.fragments.append(Fragment(text: string, context: context))
+        }
     }
 
     func parser(_ parser: XMLParser, didEndElement elementName: String,
                 namespaceURI: String?, qualifiedName qName: String?) {
-        let name = Self.localName(elementName)
-        if ignoredRoleDepth > 0 {
-            if name == "span" { ignoredRoleDepth -= 1 }
-            return
-        }
-        if name == "span", let start = wordStart, let end = wordEnd {
-            let text = wordText.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !text.isEmpty { line?.words.append(.init(text: text, start: start, end: end)) }
-            wordStart = nil
-            wordEnd = nil
-            wordText = ""
-        } else if name == "p", let line {
+        guard let line else { return }
+        if Self.localName(elementName) == "p" {
             lines.append(line)
             self.line = nil
+            contexts = []
+        } else if contexts.count > 1 {
+            contexts.removeLast()
         }
     }
 

@@ -3,6 +3,7 @@ import SwiftUI
 struct PlaybackLyricsView: View {
     @ObservedObject var player: PlaybackModel
     var isPresented = true
+    var immersive = false
     @State private var loadedFile: URL?
     @State private var lyrics: PlaybackLyricsDocument?
     @State private var loading = false
@@ -17,13 +18,20 @@ struct PlaybackLyricsView: View {
                 } else if let lyrics {
                     PlaybackTimedLyricsView(document: documentWithCredits(lyrics, file: file), clock: player.clock,
                                             canSeek: player.duration > 0, isPlaying: player.playing && !player.paused,
-                                            isPresented: isPresented, seek: player.seek)
+                                            isPresented: isPresented, immersive: immersive, seek: player.seek)
                         .id(file)
                 } else {
                     placeholder("此音频文件未内嵌歌词")
                 }
             } else {
-                placeholder("选择歌曲以查看歌词")
+                if immersive {
+                    Text("播放歌曲并在此处查看歌词。")
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.85))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    placeholder("选择歌曲以查看歌词")
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

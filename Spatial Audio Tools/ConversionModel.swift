@@ -2,6 +2,15 @@ import AVFoundation
 import Combine
 import Foundation
 import Darwin
+import Dispatch
+
+/// Album companion videos are presentation assets, never queue entries.
+enum AudioImportFiles {
+    static func isArtworkVideo(_ url: URL) -> Bool {
+        ["square_animated_artwork.mp4", "tall_animated_artwork.mp4"]
+            .contains(url.lastPathComponent.lowercased())
+    }
+}
 
 struct RenderLayout: Identifiable, Hashable {
     let name: String
@@ -9,6 +18,47 @@ struct RenderLayout: Identifiable, Hashable {
     let channelOrder: String
     let hasStandardWaveMask: Bool
     var id: String { name }
+
+    var channelNames: [String] {
+        channelOrder.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+
+    /// Names describe physical speakers; indices always retain the renderer's order.
+    var exportChannelNames: [String] {
+        let aliases = ["FL": "L", "FR": "R", "FC": "C", "Lb": "Lrs", "Rb": "Rrs",
+                       "TFL": "Ltf", "TFR": "Rtf", "TBL": "Ltr", "TBR": "Rtr"]
+        let names = channelNames.map { aliases[$0] ?? $0 }
+        // Five-speaker render targets have one surround pair. Keep the
+        // decoder's channel indices/protocol intact, but name that pair Lrs/Rrs.
+        guard name == "5.1" || name.hasPrefix("5.1.") else { return names }
+        return names.map { $0 == "Ls" ? "Lrs" : ($0 == "Rs" ? "Rrs" : $0) }
+    }
+
+    func pairedExportChannel(for name: String) -> String? {
+        let pairs = [
+            ["L", "R"], ["C", "LFE"], ["Ls", "Rs"], ["Lrs", "Rrs"], ["Lw", "Rw"],
+            ["Ltf", "Rtf"], ["Ltm", "Rtm"], ["Ltr", "Rtr"],
+            ["BL", "BR"], ["FLc", "FRc"], ["SiL", "SiR"], ["LFE1", "LFE2"],
+            ["TpFL", "TpFR"], ["TpBL", "TpBR"], ["TpSiL", "TpSiR"], ["BtFL", "BtFR"]
+        ]
+        guard exportChannelNames.contains(name),
+              let pair = pairs.first(where: { $0.contains(name) }),
+              let partner = pair.first(where: { $0 != name }),
+              exportChannelNames.contains(partner) else { return nil }
+        return partner
+    }
+
+    var exportChannelPairs: [[String]] {
+        var visited = Set<String>()
+        return exportChannelNames.compactMap { name in
+            guard visited.insert(name).inserted else { return nil }
+            if let partner = pairedExportChannel(for: name) {
+                visited.insert(partner)
+                return [name, partner]
+            }
+            return [name]
+        }
+    }
 
     /// Speaker layouts and channel counts supported by the renderer.
     static let supported: [RenderLayout] = [
@@ -67,7 +117,7 @@ enum RenderEngine: String, CaseIterable, Identifiable {
 enum RenderFileNaming {
     static func channelFiles(input: URL, layout: RenderLayout) -> [URL] {
         let stem = input.deletingPathExtension().lastPathComponent
-        let names = layout.channelOrder.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        let names = layout.exportChannelNames
         return names.enumerated().map { index, channel in
             input.deletingLastPathComponent()
                 .appendingPathComponent("\(stem)_\(String(format: "%02d", index + 1)).\(channel).wav")
@@ -75,7 +125,7 @@ enum RenderFileNaming {
     }
 }
 
-struct AudioTrackSummary: Identifiable, Hashable {
+struct AudioTrackSummary: Identifiable, Hashable, Sendable {
     let index: Int
     let channels: Int
     let codec: String
@@ -88,6 +138,20 @@ struct AudioQueueItem: Identifiable, Equatable {
     let url: URL
     var status: String
     var artworkData: Data?
+    var codec = "编码未知"
+    var durationSeconds: Double = 0
+    var skipReason: String?
+    var audioTracks: [AudioTrackSummary] = []
+    var sampleRate: Int = 0
+    var preferredTrack = 0
+    var isRenderable: Bool { skipReason == nil }
+    var durationText: String {
+        guard durationSeconds.isFinite, durationSeconds > 0, durationSeconds < Double(Int.max) else { return "时长未知" }
+        let total = Int(durationSeconds)
+        let minutes = total / 60 % 60
+        let seconds = total % 60
+        return total >= 3600 ? "\(total / 3600)小时\(minutes)分\(seconds)秒" : "\(minutes)分\(seconds)秒"
+    }
     init(url: URL, status: String = "待渲染", artworkData: Data? = nil) {
         id = UUID()
         self.url = url
@@ -129,8 +193,12 @@ final class ConversionModel: ObservableObject {
     @Published var outputMode: RenderOutputMode = .speakerLayout
     @Published var engine: RenderEngine = .dolbyReferencePlayer
     @Published var dolbyResearchCompatibility = true
-    @Published var outputMultichannel = false
+    @Published var outputMultichannel = true
     @Published var outputMonoFiles = true
+    @Published var outputADM = true { didSet { updateOutputNames() } }
+    @Published var admEngine: RenderEngine = .openJOC { didSet { updateOutputNames() } }
+    /// nil means all channels, preserving the existing split-all export API.
+    @Published var selectedMonoChannels: Set<String>?
     @Published var progress = 0.0
     @Published var selectedTrack = 0
     @Published var tracks: [AudioTrackSummary] = []
@@ -139,7 +207,7 @@ final class ConversionModel: ObservableObject {
     @Published var sampleRate = ""
     @Published var duration = ""
     @Published var phase: Phase = .idle
-    @Published var status = "请选择源音频开始。"
+    @Published var status = ""
     @Published private(set) var outputLog = ""
     @Published var minimumLogLevel = OutputLogLevel(rawValue: UserDefaults.standard.string(forKey: "minimumLogLevel") ?? "INFO") ?? .info {
         didSet {
@@ -148,6 +216,12 @@ final class ConversionModel: ObservableObject {
         }
     }
     private let logStore = OutputLogStore()
+    var hasOutputLogEntries: Bool { logStore.hasEntries }
+
+    func clearOutputLog() {
+        logStore.clear()
+        outputLog = ""
+    }
     @Published var showOverwriteConfirmation = false
     @Published var durationSeconds: Double = 0
 
@@ -166,12 +240,17 @@ final class ConversionModel: ObservableObject {
     private var activeAttemptNotes: [String] = []
     private var customOutputFolderURL: URL?
     private var filteringInputURLs: Set<URL> = []
+    private var inputImportGeneration = UUID()
     private var batchQueue: [UUID] = []
     private var batchIndex = 0
     private var batchSucceeded = 0
     private var batchFailed: [(name: String, details: String)] = []
     private var batchReplacingExistingFiles = false
     private var isBatchRendering = false
+    private var itemPasses: [RenderOutputMode] = []
+    private var itemPassIndex = 0
+    private var itemTransactionDirectory: URL?
+    private var pendingOutputs: [(source: URL, destination: URL)] = []
     private var openJOCProgressStart = Date()
     private var openJOCLastLog = Date.distantPast
     private var openJOCExpectedOutputBytes: Int64 = 0
@@ -199,6 +278,72 @@ final class ConversionModel: ObservableObject {
         engine == .openJOC ? RenderLayout.openJOCSupported : RenderLayout.supported
     }
 
+    var selectedMonoIndices: [Int] {
+        guard outputMonoFiles else { return [] }
+        return layout.exportChannelNames.indices.filter {
+            selectedMonoChannels?.contains(layout.exportChannelNames[$0]) ?? true
+        }
+    }
+
+    func monoChannelSelected(_ name: String) -> Bool {
+        outputMonoFiles && (selectedMonoChannels?.contains(name) ?? true)
+    }
+
+    func setMonoChannel(_ name: String, selected: Bool) {
+        var names = Set(selectedMonoIndices.map { layout.exportChannelNames[$0] })
+        guard layout.exportChannelNames.contains(name) else { return }
+        if selected {
+            names.insert(name)
+        } else {
+            if names.contains(name), let partner = layout.pairedExportChannel(for: name), names.contains(partner) {
+                names.remove(partner)
+            }
+            names.remove(name)
+        }
+        selectedMonoChannels = names
+        outputMonoFiles = !names.isEmpty
+        updateOutputNames()
+    }
+
+    func setMultichannelOutput(_ selected: Bool) {
+        outputMultichannel = selected
+        updateOutputNames()
+    }
+
+    func setADMOutput(_ selected: Bool) {
+        outputADM = selected
+        updateOutputNames()
+    }
+
+    func selectAllMonoChannels(_ selected: Bool) {
+        selectedMonoChannels = selected ? nil : []
+        outputMonoFiles = selected
+        updateOutputNames()
+    }
+
+    private var configuredPasses: [RenderOutputMode] {
+        if outputMode == .admBWFAtmos { return [.admBWFAtmos] }
+        var passes: [RenderOutputMode] = []
+        if outputMultichannel || !selectedMonoIndices.isEmpty { passes.append(.speakerLayout) }
+        if outputADM { passes.append(.admBWFAtmos) }
+        return passes
+    }
+
+    private var renderOutputMode: RenderOutputMode {
+        isBatchRendering && itemPassIndex < itemPasses.count ? itemPasses[itemPassIndex] : outputMode
+    }
+
+    private func engine(for mode: RenderOutputMode) -> RenderEngine {
+        mode == .admBWFAtmos && outputMode == .speakerLayout ? admEngine : engine
+    }
+
+    private var renderEngine: RenderEngine { engine(for: renderOutputMode) }
+
+    private func setPassProgress(_ fraction: Double) {
+        let itemProgress = (Double(itemPassIndex) + min(0.99, max(0, fraction))) / Double(max(itemPasses.count, 1))
+        progress = max(progress, (Double(batchIndex) + itemProgress) / Double(max(batchQueue.count, 1)))
+    }
+
     var speakerOutputExtension: String {
         engine == .openJOC && !layout.hasStandardWaveMask && layout.name != "22.2" ? "caf" : "wav"
     }
@@ -214,6 +359,10 @@ final class ConversionModel: ObservableObject {
     /// 当前选中引擎对应的可执行文件。Dolby 内核缺失时明确报告缺失，
     /// 不把 Dolby 选择静默改成另一套渲染参数。
     var activeEngineURL: URL? {
+        engineURL(for: engine)
+    }
+
+    private func engineURL(for engine: RenderEngine) -> URL? {
         switch engine {
         case .dolbyReferencePlayer:
             guard let dolbyEngineURL,
@@ -237,23 +386,29 @@ final class ConversionModel: ObservableObject {
 
     var isBusy: Bool { phase == .inspecting || phase == .preparing || phase == .rendering }
     var isFilteringInputs: Bool { !filteringInputURLs.isEmpty }
+    var renderableQueueItems: [AudioQueueItem] { queueItems.filter(\.isRenderable) }
+    var skippedTaskCount: Int { queueItems.filter { !$0.isRenderable }.count }
     var canCancelRender: Bool { isBatchRendering || phase == .preparing || phase == .rendering }
-    var failedTaskCount: Int { queueItems.filter { $0.status.contains("失败") }.count }
+    var failedTaskCount: Int { renderableQueueItems.filter { $0.status.contains("失败") }.count }
     var completedTaskCount: Int { queueItems.filter { $0.status == "已完成" }.count }
     var runningTaskCount: Int {
         queueItems.filter { ["渲染中", "重试中", "读取信息…"].contains($0.status) || $0.status.hasPrefix("自动重试") }.count
     }
-    var waitingTaskCount: Int { max(0, queueItems.count - completedTaskCount - runningTaskCount - failedTaskCount) }
+    var waitingTaskCount: Int { max(0, renderableQueueItems.count - completedTaskCount - runningTaskCount - failedTaskCount) }
     var canClearCompletedTasks: Bool { completedTaskCount > 0 && !isBusy }
     var hasInput: Bool { inputURL != nil && !tracks.isEmpty && phase != .inspecting }
     var canRender: Bool {
-        hasInput && activeEngineURL != nil && outputFolderURL != nil &&
+        hasInput && !renderableQueueItems.isEmpty && outputFolderURL != nil &&
         !isBusy && !isFilteringInputs && validOutputSelection &&
-        !([RenderEngine.openJOC, .dolbyJOC].contains(engine) && selectedTrack != 0) &&
-        (outputMode == .admBWFAtmos ? RenderEngine.admEngines : RenderEngine.speakerEngines).contains(engine)
+        configuredPasses.allSatisfy { mode in
+            let selectedEngine = engine(for: mode)
+            return (mode == .admBWFAtmos ? RenderEngine.admEngines : RenderEngine.speakerEngines).contains(selectedEngine)
+                && engineURL(for: selectedEngine).map { FileManager.default.isExecutableFile(atPath: $0.path) } == true
+                && !([RenderEngine.openJOC, .dolbyJOC].contains(selectedEngine) && selectedTrack != 0)
+        }
     }
     var validOutputSelection: Bool {
-        (outputMode == .admBWFAtmos && canProduceAdmBWF) || outputMultichannel || outputMonoFiles
+        !configuredPasses.isEmpty
     }
     var progressIsDeterminate: Bool { phase == .rendering }
 
@@ -270,18 +425,17 @@ final class ConversionModel: ObservableObject {
         if inputURL == nil { return "先选择一个音频文件。" }
         if phase == .inspecting { return "正在读取音轨信息。" }
         if tracks.isEmpty { return "没有找到可读取的音轨。请选择 E-AC-3 JOC、ADM BWF、LAF 或 WAV 文件。" }
-        if outputMode == .admBWFAtmos && !canProduceAdmBWF {
-            return "所选 ADM BWF 引擎缺失。请重新安装完整 App 包。"
-        }
-        if activeEngineURL == nil {
-            let missing = engine == .dolbyReferencePlayer ? "Dolby 解码内核" : "\(engine.title) 引擎"
-            return "内置\(missing)缺失。请重新安装完整 App 包。"
-        }
-        if [RenderEngine.openJOC, .dolbyJOC].contains(engine), selectedTrack != 0 {
-            return "\(engine.title) 当前直接读取源文件，暂不支持指定音轨；请选择音轨 1。"
+        for mode in configuredPasses {
+            let selectedEngine = engine(for: mode)
+            if engineURL(for: selectedEngine).map({ FileManager.default.isExecutableFile(atPath: $0.path) }) != true {
+                return "内置 \(selectedEngine.title) 引擎缺失。请重新安装完整 App 包。"
+            }
+            if [RenderEngine.openJOC, .dolbyJOC].contains(selectedEngine), selectedTrack != 0 {
+                return "\(selectedEngine.title) 当前直接读取源文件，暂不支持指定音轨；请选择音轨 1。"
+            }
         }
         if outputFolderURL == nil { return "请选择输出文件夹。" }
-        if outputMode == .speakerLayout && !validOutputSelection { return "至少选择一种扬声器音频输出。" }
+        if !validOutputSelection { return "至少选择一个导出选项。" }
         return nil
     }
 
@@ -289,6 +443,7 @@ final class ConversionModel: ObservableObject {
 
     func addInputURLs(_ urls: [URL], selectingFirst: Bool = false) {
         guard !isBusy else { status = "渲染期间不能更改任务列表。"; return }
+        let importGeneration = inputImportGeneration
         let preferredURL = selectingFirst ? urls.first?.standardizedFileURL : nil
         let existingSelection = preferredURL.flatMap { preferred in
             queueItems.first { $0.url.standardizedFileURL == preferred }
@@ -308,6 +463,7 @@ final class ConversionModel: ObservableObject {
             let candidates = await Task.detached(priority: .userInitiated) {
                 Self.collectAudioCandidates(from: requested)
             }.value
+            guard inputImportGeneration == importGeneration else { return }
             filteringInputURLs.subtract(requested.map(\.standardizedFileURL))
             var known = Set(queueItems.map { $0.url.standardizedFileURL })
             known.formUnion(filteringInputURLs)
@@ -319,55 +475,60 @@ final class ConversionModel: ObservableObject {
                 return
             }
             filteringInputURLs.formUnion(additions.map(\.standardizedFileURL))
-            status = "正在检查 \(additions.count) 个文件，只保留含 E-AC-3 JOC 音轨的音频…"
-            let acceptedByURL = await withTaskGroup(of: (URL, Bool).self) { group in
-                var results: [URL: Bool] = [:]
+            status = "正在读取 \(additions.count) 个文件的编码和时长…"
+            let probeURL = Bundle.main.resourceURL?.appendingPathComponent("OpenJOC/ffprobe")
+            let inspectedByURL = await withTaskGroup(of: (URL, QueueAudioInspection).self) { group in
+                var results: [URL: QueueAudioInspection] = [:]
                 var nextIndex = 0
                 let initialCount = min(4, additions.count)
                 for _ in 0..<initialCount {
                     let url = additions[nextIndex]
                     nextIndex += 1
-                    group.addTask { (url, await Self.containsEAC3Audio(url)) }
+                    group.addTask { (url, await QueueAudioInspection.inspect(url, executable: probeURL)) }
                 }
-                while let (url, accepted) = await group.next() {
-                    results[url.standardizedFileURL] = accepted
+                while let (url, inspection) = await group.next() {
+                    results[url.standardizedFileURL] = inspection
                     if nextIndex < additions.count {
                         let nextURL = additions[nextIndex]
                         nextIndex += 1
-                        group.addTask { (nextURL, await Self.containsEAC3Audio(nextURL)) }
+                        group.addTask { (nextURL, await QueueAudioInspection.inspect(nextURL, executable: probeURL)) }
                     }
                 }
                 return results
             }
+            guard inputImportGeneration == importGeneration else { return }
             filteringInputURLs.subtract(additions.map(\.standardizedFileURL))
-            let accepted = additions.filter { acceptedByURL[$0.standardizedFileURL] == true }
-            let rejectedCount = additions.count - accepted.count
-            queueItems.append(contentsOf: accepted.map { AudioQueueItem(url: $0) })
+            let items = additions.map { url -> AudioQueueItem in
+                let info = inspectedByURL[url.standardizedFileURL] ?? .unreadable
+                var item = AudioQueueItem(url: url, status: info.skipReason == nil ? "待渲染" : "已跳过")
+                item.codec = info.codec
+                item.durationSeconds = info.duration
+                item.skipReason = info.skipReason
+                item.audioTracks = info.tracks
+                item.sampleRate = info.sampleRate
+                item.preferredTrack = info.preferredTrack
+                return item
+            }
+            queueItems.append(contentsOf: items)
 
-            if let preferredURL, let preferred = queueItems.first(where: { $0.url.standardizedFileURL == preferredURL }) {
+            if let preferredURL, let preferred = renderableQueueItems.first(where: { $0.url.standardizedFileURL == preferredURL }) {
                 selectQueueItem(preferred.id)
-            } else if selectedQueueItemID == nil, let first = queueItems.first {
+            } else if selectedQueueItemID == nil, let first = renderableQueueItems.first {
                 selectQueueItem(first.id)
             }
-            if accepted.isEmpty {
-                status = "已过滤 \(rejectedCount) 个非 E-AC-3 JOC 文件，没有新增任务。"
-            } else if rejectedCount > 0 {
-                status = "已添加 \(accepted.count) 个 E-AC-3 JOC 任务，自动过滤 \(rejectedCount) 个非 E-AC-3 JOC 文件。"
-            } else {
-                status = "已添加 \(accepted.count) 个 E-AC-3 JOC 任务。"
-            }
-            for item in accepted {
+            status = ""
+            for item in additions {
                 let artwork = await Self.audioArtwork(for: item)
+                guard inputImportGeneration == importGeneration else { return }
                 if let index = queueItems.firstIndex(where: { $0.url.standardizedFileURL == item.standardizedFileURL }) {
                     queueItems[index].artworkData = artwork
                 }
             }
-            if isFilteringInputs { status += " 仍有文件正在筛选。" }
         }
     }
 
     private nonisolated static func collectAudioCandidates(from urls: [URL]) -> [URL] {
-        let extensions: Set<String> = ["m4a", "mp4", "mov", "wav", "wave", "ec3", "eac3", "ac3", "aiff", "aif", "caf"]
+        let extensions: Set<String> = ["m4a", "m4b", "mp4", "mov", "wav", "wave", "ec3", "eac3", "ac3", "aiff", "aif", "caf", "flac", "mp3", "aac", "ogg", "opus", "mkv", "mka", "webm", "ts", "m2ts", "truehd", "thd", "mlp", "ac4", "av3a"]
         var candidates: [URL] = []
         for url in urls {
             var isDirectory: ObjCBool = false
@@ -379,23 +540,38 @@ final class ConversionModel: ObservableObject {
                     options: [.skipsHiddenFiles]
                 ) else { continue }
                 for case let file as URL in enumerator {
-                    guard extensions.contains(file.pathExtension.lowercased()),
+                    guard !AudioImportFiles.isArtworkVideo(file), extensions.contains(file.pathExtension.lowercased()),
                           let values = try? file.resourceValues(forKeys: [.isRegularFileKey]),
                           values.isRegularFile == true else { continue }
                     candidates.append(file)
                 }
-            } else if extensions.contains(url.pathExtension.lowercased()) {
-                candidates.append(url)
+            } else {
+                if !AudioImportFiles.isArtworkVideo(url) { candidates.append(url) }
             }
         }
         return candidates.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
     }
 
     func selectQueueItem(_ id: UUID) {
-        guard !isBusy, let item = queueItems.first(where: { $0.id == id }) else { return }
+        guard !isBusy, !canCancelRender, let item = queueItems.first(where: { $0.id == id }), item.isRenderable else { return }
         guard selectedQueueItemID != id else { return }
         selectedQueueItemID = id
         inspectInput(item.url, preserveTaskStatus: inputURL != nil)
+    }
+
+    func moveQueueItem(_ id: UUID, to targetID: UUID) {
+        guard !isBusy, !canCancelRender, id != targetID,
+              let source = queueItems.firstIndex(where: { $0.id == id }),
+              let target = queueItems.firstIndex(where: { $0.id == targetID }) else { return }
+        let item = queueItems.remove(at: source)
+        queueItems.insert(item, at: target)
+    }
+
+    func moveQueueItem(_ id: UUID, to targetID: UUID, afterTarget: Bool) {
+        guard let source = queueItems.firstIndex(where: { $0.id == id }),
+              let target = queueItems.firstIndex(where: { $0.id == targetID }), id != targetID else { return }
+        let destination = target + (afterTarget ? 1 : 0) - (source < target ? 1 : 0)
+        moveQueueItem(id, to: queueItems[destination].id)
     }
 
     func removeQueueItem(_ id: UUID) {
@@ -405,8 +581,8 @@ final class ConversionModel: ObservableObject {
             status = "已从任务列表移除该任务。"
             return
         }
-        selectedQueueItemID = queueItems.first?.id
-        if let next = queueItems.first {
+        selectedQueueItemID = renderableQueueItems.first?.id
+        if let next = renderableQueueItems.first {
             inspectInput(next.url)
         } else {
             inspectionID = UUID()
@@ -418,8 +594,32 @@ final class ConversionModel: ObservableObject {
             duration = ""
             progress = 0
             phase = .idle
-            status = "任务列表为空。添加音频或文件夹以开始。"
+            status = ""
         }
+    }
+
+    var canClearQueue: Bool { (!queueItems.isEmpty || isFilteringInputs) && !canCancelRender }
+
+    func clearQueue() {
+        guard canClearQueue else { return }
+        inputImportGeneration = UUID()
+        inspectionID = UUID()
+        filteringInputURLs.removeAll()
+        queueItems.removeAll()
+        selectedQueueItemID = nil
+        inputURL = nil
+        outputURL = nil
+        outputFolderURL = outputLocation == .customFolder ? customOutputFolderURL : nil
+        tracks = []
+        selectedTrack = 0
+        sampleRate = ""
+        duration = ""
+        durationSeconds = 0
+        progress = 0
+        showOverwriteConfirmation = false
+        batchQueue = []
+        phase = .idle
+        status = ""
     }
 
     func clearCompletedTasks() {
@@ -457,6 +657,19 @@ final class ConversionModel: ObservableObject {
         if markQueueAsReading { updateQueueStatus(for: url, to: "读取信息…") }
 
         Task {
+            if let item = queueItems.first(where: { $0.url == url }), !item.audioTracks.isEmpty, item.isRenderable {
+                guard currentID == inspectionID else { return }
+                tracks = item.audioTracks
+                selectedTrack = item.preferredTrack
+                sampleRate = item.sampleRate > 0 ? "\(item.sampleRate / 1000) kHz" : "采样率未知"
+                duration = Self.timeString(item.durationSeconds)
+                durationSeconds = item.durationSeconds
+                phase = .idle
+                if markQueueAsReading { updateQueueStatus(for: url, to: "待渲染") }
+                if !preserveTaskStatus { status = "" }
+                if isBatchRendering { launchCurrentBatchItem() }
+                return
+            }
             let asset = AVURLAsset(url: url)
             do {
                 let assetTracks = try await asset.load(.tracks)
@@ -489,7 +702,7 @@ final class ConversionModel: ObservableObject {
                 if !preserveTaskStatus {
                     status = summaries.isEmpty
                         ? "未发现音轨。请换用受支持的音频文件。"
-                        : "已读取 \(summaries.count) 条音轨。选择渲染目标和输出文件。"
+                        : ""
                 }
                 if self.isBatchRendering { self.launchCurrentBatchItem() }
             } catch {
@@ -533,31 +746,20 @@ final class ConversionModel: ObservableObject {
 
     private func refreshOutputURL() {
         guard let inputURL else { outputURL = nil; return }
-        let folder = outputFolderURL ?? inputURL.deletingLastPathComponent()
-        let suffix = outputSuffix
-        outputURL = folder.appendingPathComponent(inputURL.deletingPathExtension().lastPathComponent + suffix + "." + outputFileExtension)
-    }
-
-    private var outputSuffix: String {
-        if outputMode == .speakerLayout { return "_\(layout.name)" }
-        return engine == .dolbyJOC ? "_Dolby_ADM" : (engine == .openJOC ? "_OpenJOC_ADM" : "_Atmos")
+        outputURL = plannedOutputURL(for: inputURL, mode: configuredPasses.first ?? outputMode)
     }
 
     func requestRender() {
         guard canRender else { return }
         guard !queueItems.isEmpty else { status = "任务列表为空。请先添加音频。"; return }
-        let planned = queueItems.flatMap { item -> [URL] in
-            let target = plannedOutputURL(for: item.url)
-            return expectedOutputs(outputURL: target, inputURL: item.url)
-        }
+        let planned = renderableQueueItems.flatMap { plannedExportURLs(for: $0.url) }
         let uniquePaths = Set(planned.map { $0.standardizedFileURL })
         guard uniquePaths.count == planned.count else {
             status = "多个任务会生成同名输出文件。请将输出位置设为原文件夹，或整理源文件名后再渲染。"
             return
         }
         for item in queueItems {
-            let outputs = expectedOutputs(outputURL: plannedOutputURL(for: item.url), inputURL: item.url)
-            guard !outputs.contains(where: { $0.standardizedFileURL == item.url.standardizedFileURL }) else {
+            guard !planned.contains(where: { $0.standardizedFileURL == item.url.standardizedFileURL }) else {
                 status = "输出文件与源音频重名：\(item.url.lastPathComponent)。请选择其他输出位置。"
                 return
             }
@@ -570,22 +772,24 @@ final class ConversionModel: ObservableObject {
     }
 
     func render(replacingExistingFile: Bool) {
-        guard canRender, !queueItems.isEmpty, activeEngineURL != nil else { return }
-        batchQueue = queueItems.map(\.id)
+        guard canRender, !queueItems.isEmpty else { return }
+        batchQueue = renderableQueueItems.map(\.id)
         batchIndex = 0
         batchSucceeded = 0
         batchFailed = []
         batchReplacingExistingFiles = replacingExistingFile
         isBatchRendering = true
-        logStore.clear()
-        outputLog = ""
+        clearOutputLog()
+        for item in queueItems where !item.isRenderable {
+            appendLog("跳过 \(item.url.lastPathComponent)：\(item.skipReason ?? item.codec)", module: "Queue", level: .warning)
+        }
         status = "准备渲染 \(batchQueue.count) 个任务…"
         beginCurrentBatchItem()
     }
 
     func retryFailedTasks() {
-        guard canRender, activeEngineURL != nil else { return }
-        let failedIDs = queueItems.filter { $0.status.contains("失败") }.map(\.id)
+        guard canRender else { return }
+        let failedIDs = renderableQueueItems.filter { $0.status.contains("失败") }.map(\.id)
         guard !failedIDs.isEmpty else { return }
         batchQueue = failedIDs
         batchIndex = 0
@@ -593,7 +797,7 @@ final class ConversionModel: ObservableObject {
         batchFailed = []
         batchReplacingExistingFiles = true
         isBatchRendering = true
-        status = "仅重试 (batchQueue.count) 个失败任务…"
+        status = "仅重试 \(batchQueue.count) 个失败任务…"
         beginCurrentBatchItem()
     }
 
@@ -607,6 +811,18 @@ final class ConversionModel: ObservableObject {
         progress = Double(batchIndex) / Double(max(batchQueue.count, 1))
         activeItemAttempt = 0
         activeAttemptNotes = []
+        itemPasses = configuredPasses
+        itemPassIndex = 0
+        pendingOutputs = []
+        let transaction = outputFolder(for: item)
+            .appendingPathComponent(".SpatialAudio-exports-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: transaction, withIntermediateDirectories: true)
+            itemTransactionDirectory = transaction
+        } catch {
+            finishBatchItem(success: false, details: "无法创建输出临时文件夹：\(error.localizedDescription)")
+            return
+        }
         selectedQueueItemID = item.id
         inspectInput(item.url, markQueueAsReading: true)
         status = "读取任务 \(batchIndex + 1)/\(batchQueue.count)：\(item.url.lastPathComponent)…"
@@ -614,6 +830,12 @@ final class ConversionModel: ObservableObject {
 
     private func finishBatchItem(success: Bool, details: String = "") {
         guard isBatchRendering else { return }
+        if let transaction = itemTransactionDirectory { try? FileManager.default.removeItem(at: transaction) }
+        itemTransactionDirectory = nil
+        pendingOutputs = []
+        if let item = queueItems.first(where: { $0.id == batchQueue[batchIndex] }) {
+            updateQueueStatus(for: item.url, to: success ? "已完成" : "渲染失败")
+        }
         appendLog(success ? "任务完成" : "任务失败：\(details)", module: "Queue", level: success ? .info : .error)
         if success { batchSucceeded += 1 }
         else if let item = queueItems.first(where: { $0.id == batchQueue[batchIndex] }) {
@@ -640,15 +862,18 @@ final class ConversionModel: ObservableObject {
         // A batch has exactly one renderer process at a time. The next item is
         // launched only after the current process exits and outputs are committed.
         guard process == nil else { return }
+        let engine = renderEngine
+        let outputMode = renderOutputMode
         guard isBatchRendering,
               batchIndex < batchQueue.count,
               let inputURL,
-              let outputURL,
-              let engineURL = activeEngineURL,
+              let engineURL = engineURL(for: engine),
+              let transaction = itemTransactionDirectory,
               !tracks.isEmpty else {
             if isBatchRendering { finishBatchItem(success: false, details: "无法读取音轨或启动渲染引擎。") }
             return
         }
+        let outputURL = plannedOutputURL(for: inputURL, mode: outputMode)
         if selectedTrack >= tracks.count { selectedTrack = 0 }
         let outputs = expectedOutputs(outputURL: outputURL, inputURL: inputURL)
         // OpenJOC's diagnostic sidecar is not an application output. Remove
@@ -663,11 +888,12 @@ final class ConversionModel: ObservableObject {
             return
         }
         phase = .preparing
-        progress = Double(batchIndex) / Double(max(batchQueue.count, 1))
+        setPassProgress(0)
         let retryLabel = activeItemAttempt > 0 ? "（自动重试 \(activeItemAttempt)/10）" : ""
         status = "正在渲染任务 \(batchIndex + 1)/\(batchQueue.count)：\(inputURL.lastPathComponent)\(retryLabel)…"
         updateQueueStatus(for: inputURL, to: activeItemAttempt > 0 ? "重试中" : "渲染中")
         appendLog("[准备] \(inputURL.lastPathComponent)：正在启动 \(engine.title)…")
+        appendLog("导出阶段 \(itemPassIndex + 1)/\(itemPasses.count)：\(outputMode == .admBWFAtmos ? "ADM BWF" : layout.name)\n目标：\(outputs.map(\.lastPathComponent).joined(separator: "、"))", module: "Export")
         let task = Process()
         task.executableURL = engineURL
         if engine == .openJOC, let openJOCURL {
@@ -676,7 +902,7 @@ final class ConversionModel: ObservableObject {
             environment["PATH"] = "\(bundledToolDirectory):\(environment["PATH"] ?? "/usr/bin:/bin")"
             task.environment = environment
         }
-        let stagedOutputURL = stagingURL(for: outputURL)
+        let stagedOutputURL = stagingURL(for: transaction.appendingPathComponent(outputURL.lastPathComponent))
 
         let isDolbyEngine = engine == .dolbyReferencePlayer
             && (dolbyEngineURL.map { FileManager.default.isExecutableFile(atPath: $0.path) } ?? false)
@@ -788,12 +1014,12 @@ final class ConversionModel: ObservableObject {
             Task { @MainActor in
                 guard let self, self.activeJobID == jobID else { return }
                 self.appendLog(lines.joined(separator: "\n"), module: logModule)
-                if self.engine == .dolbyJOC,
+                if self.renderEngine == .dolbyJOC,
                    let percent = lines.reversed().compactMap({ line -> Double? in
                        guard line.hasPrefix("progress=") else { return nil }
                        return Double(line.dropFirst(9))
                    }).first {
-                    self.progress = (Double(self.batchIndex) + min(95, max(0, percent)) / 100) / Double(max(self.batchQueue.count, 1))
+                    self.setPassProgress(min(95, max(0, percent)) / 100)
                     self.status = "Dolby 正在重构对象 PCM 和 ADM BWF… \(Int(percent))%"
                 }
             }
@@ -816,7 +1042,7 @@ final class ConversionModel: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 guard self.activeJobID == jobID else { return }
-                self.progress = (Double(self.batchIndex) + latest / 100) / Double(max(self.batchQueue.count, 1))
+                self.setPassProgress(latest / 100)
             }
         }
         process = task
@@ -900,11 +1126,16 @@ final class ConversionModel: ObservableObject {
                             self.appendLog("[验证 ADM] RIFF/RF64、AXML、CHNA、DBMD 结构验证通过，正在保存输出…\n")
                         }
                         try self.finishOutputs(stagedURL: stagedOutputURL, outputURL: outputURL)
-                        self.phase = .finished
-                        self.progress = 1
-                        self.updateQueueStatus(for: inputURL, to: "已完成")
-                        self.status = "已完成 \(self.batchIndex + 1)/\(self.batchQueue.count)：\(inputURL.lastPathComponent)"
-                        self.finishBatchItem(success: true)
+                        self.itemPassIndex += 1
+                        if self.itemPassIndex < self.itemPasses.count {
+                            self.activeItemAttempt = 0
+                            self.activeAttemptNotes = []
+                            self.phase = .preparing
+                            self.launchCurrentBatchItem()
+                        } else {
+                            try self.commitPendingOutputs()
+                            self.finishBatchItem(success: true)
+                        }
                     } catch {
                         self.removeStagedOutput(at: stagedOutputURL)
                         self.phase = .preparing
@@ -947,19 +1178,19 @@ final class ConversionModel: ObservableObject {
                         details = "错误代码：DOLBY_ADM_INVALID（\(issue)）。已丢弃未通过校验的输出。"
                     } else if let speakerIssue {
                         details = "错误代码：OPENJOC_PCM_INVALID（\(speakerIssue)）。已丢弃不完整输出。"
-                    } else if self.engine == .openJOC,
+                    } else if self.renderEngine == .openJOC,
                        engineLog.contains("strict ADM export requires a verified audio-to-spatial-metadata binding") {
                         details = "错误代码：OPENJOC_ADM_AUTOMATION_UNAVAILABLE（当前 JOC/OAMD 配置未通过 OpenJOC 动态对象绑定校验）。为避免导出没有运动自动化的静态 ADM，已拒绝并丢弃输出。\n\(engineLog)"
-                    } else if self.engine == .openJOC, !outputExists,
+                    } else if self.renderEngine == .openJOC, !outputExists,
                               !engineLog.isEmpty {
                         details = "错误代码：OPENJOC_EXPORT_FAILED（OpenJOC 在生成或校验阶段失败，未留下输出文件）。\n\(engineLog)"
                     } else if !outputExists || outputSize == 0 {
                         let engineDetails = engineLog.isEmpty ? "引擎未提供更多错误信息。" : engineLog
-                        let engineName = self.engine.title
+                        let engineName = self.renderEngine.title
                         details = "错误代码：OUTPUT_FILE_MISSING（\(engineName)，进程退出码 \(process.terminationStatus)，退出原因：\(self.terminationReasonText(process.terminationReason))）。渲染进程没有生成输出文件。\n\(engineDetails)"
                     } else if requiresADMMetadata, let admMetadataIssue {
                         details = "错误代码：ADM_METADATA_INCOMPLETE（\(admMetadataIssue)）。渲染进程退出码 \(process.terminationStatus)，退出原因：\(self.terminationReasonText(process.terminationReason))。已丢弃未完成文件。"
-                    } else if self.engine == .openJOC, let openJOCValidationIssue {
+                    } else if self.renderEngine == .openJOC, let openJOCValidationIssue {
                         details = "错误代码：OPENJOC_ADM_INVALID（OpenJOC validate-adm 未通过：\(openJOCValidationIssue)）。已丢弃未通过结构校验的文件。"
                     } else if !outputIsComplete {
                         let attempts = (self.activeAttemptNotes + [attemptSummary]).joined(separator: "；")
@@ -1013,8 +1244,8 @@ final class ConversionModel: ObservableObject {
                     ? min(0.90, Double(bytes) / Double(self.openJOCExpectedOutputBytes) * 0.90)
                     : 0
                 let itemFraction = min(0.95, 0.05 + outputFraction)
-                self.progress = (Double(self.batchIndex) + itemFraction) / Double(max(self.batchQueue.count, 1))
-                let target = self.outputMode == .admBWFAtmos ? "ADM BWF" : self.layout.name
+                self.setPassProgress(itemFraction)
+                let target = self.renderOutputMode == .admBWFAtmos ? "ADM BWF" : self.layout.name
                 let stage = bytes > 0 ? "写入 PCM" : "解析输入"
                 let now = Date()
                 if now.timeIntervalSince(self.openJOCLastLog) >= 2 {
@@ -1078,6 +1309,10 @@ final class ConversionModel: ObservableObject {
         activeJobID = UUID()
         inspectionID = UUID()
         isBatchRendering = false
+        if let transaction = itemTransactionDirectory { try? FileManager.default.removeItem(at: transaction) }
+        itemTransactionDirectory = nil
+        pendingOutputs = []
+        itemPasses = []
         batchQueue = []
         process = nil
         if let activeOutputURL, FileManager.default.fileExists(atPath: activeOutputURL.path) {
@@ -1094,81 +1329,79 @@ final class ConversionModel: ObservableObject {
         status = "已取消渲染。"
     }
 
-    private func plannedOutputURL(for inputURL: URL) -> URL {
+    private func plannedOutputURL(for inputURL: URL, mode: RenderOutputMode) -> URL {
         let folder = outputLocation == .sourceFolder ? inputURL.deletingLastPathComponent() : (customOutputFolderURL ?? inputURL.deletingLastPathComponent())
-        let suffix = outputSuffix
-        return folder.appendingPathComponent(inputURL.deletingPathExtension().lastPathComponent + suffix + "." + outputFileExtension)
+        let renderer = engine(for: mode)
+        let suffix = mode == .speakerLayout ? "_\(layout.name)"
+            : (renderer == .dolbyJOC ? "_Dolby_ADM" : (renderer == .openJOC ? "_OpenJOC_ADM" : "_Atmos"))
+        let ext = mode == .speakerLayout ? speakerOutputExtension : "wav"
+        return folder.appendingPathComponent(inputURL.deletingPathExtension().lastPathComponent + suffix + "." + ext)
     }
 
-    private func expectedOutputs(outputURL: URL, inputURL: URL) -> [URL] {
-        guard outputMode == .speakerLayout else {
-            return [outputURL]
+    /// Includes every selected artifact, including the independent ADM pass.
+    func plannedExportURLs(for inputURL: URL) -> [URL] {
+        configuredPasses.flatMap { mode in
+            expectedOutputs(outputURL: plannedOutputURL(for: inputURL, mode: mode), inputURL: inputURL, mode: mode)
         }
+    }
+
+    private func expectedOutputs(outputURL: URL, inputURL: URL, mode: RenderOutputMode? = nil) -> [URL] {
+        guard (mode ?? renderOutputMode) == .speakerLayout else { return [outputURL] }
         var urls: [URL] = []
         if outputMultichannel { urls.append(outputURL) }
-        if outputMonoFiles { urls += RenderFileNaming.channelFiles(input: inputURL, layout: layout).map { outputURL.deletingLastPathComponent().appendingPathComponent($0.lastPathComponent) } }
+        let mono = RenderFileNaming.channelFiles(input: inputURL, layout: layout)
+        urls += selectedMonoIndices.map { outputURL.deletingLastPathComponent().appendingPathComponent(mono[$0].lastPathComponent) }
         return urls
     }
 
+    /// Prepare all passes before publishing any artifact for this source file.
     private func finishOutputs(stagedURL: URL, outputURL: URL) throws {
-        if outputMode == .admBWFAtmos {
-            if engine == .dolbyJOC {
-                try? FileManager.default.removeItem(at: stagedURL.appendingPathExtension("report.json"))
-                try commit(stagedURL, to: outputURL)
-                return
-            }
+        let engine = renderEngine
+        if renderOutputMode == .admBWFAtmos {
             if engine == .cavernRenderer {
                 try ADMOutputValidator.normalizeRIFFChunkPadding(at: stagedURL)
                 try validateAudioSignal(at: stagedURL)
-            } else {
-                let stagedReport = admReportURL(for: stagedURL)
-                let finalReport = admReportURL(for: outputURL)
-                // OpenJOC may create an auxiliary report beside the WAV. The
-                // app publishes only the ADM BWF and removes that sidecar.
-                try? FileManager.default.removeItem(at: stagedReport)
-                try? FileManager.default.removeItem(at: finalReport)
-                try commit(stagedURL, to: outputURL)
-                try? FileManager.default.removeItem(at: finalReport)
-                return
             }
-            try commit(stagedURL, to: outputURL)
+            try? FileManager.default.removeItem(at: stagedURL.appendingPathExtension("report.json"))
+            try? FileManager.default.removeItem(at: admReportURL(for: stagedURL))
+            pendingOutputs.append((stagedURL, outputURL))
             return
         }
-        guard outputMonoFiles else {
-            try commit(stagedURL, to: outputURL)
-            return
+        guard let transaction = itemTransactionDirectory else { throw CocoaError(.fileWriteUnknown) }
+        let indices = selectedMonoIndices
+        let names = RenderFileNaming.channelFiles(input: inputURL ?? outputURL, layout: layout)
+        let finalMonoURLs = indices.map { outputURL.deletingLastPathComponent().appendingPathComponent(names[$0].lastPathComponent) }
+        let temporaryMonoURLs = finalMonoURLs.map { transaction.appendingPathComponent($0.lastPathComponent) }
+        if !indices.isEmpty {
+            appendLog("拆分声道：\(indices.map { layout.exportChannelNames[$0] }.joined(separator: "、"))", module: "Export")
+            if engine == .openJOC {
+                try Self.splitOpenJOCPCM(stagedURL, channels: layout.channels, indices: indices, outputs: temporaryMonoURLs)
+            } else {
+                try splitPCMWAV(stagedURL, channels: layout.channels, indices: indices, outputs: temporaryMonoURLs)
+            }
         }
+        if outputMultichannel { pendingOutputs.append((stagedURL, outputURL)) }
+        pendingOutputs += zip(temporaryMonoURLs, finalMonoURLs).map { ($0, $1) }
+        if !outputMultichannel { try FileManager.default.removeItem(at: stagedURL) }
+    }
 
-        let finalMonoURLs = expectedOutputs(outputURL: outputURL, inputURL: inputURL ?? outputURL)
-            .filter { $0 != outputURL }
-        let transactionDirectory = outputURL.deletingLastPathComponent()
-            .appendingPathComponent("CavernizeSwift-outputs-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: transactionDirectory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: transactionDirectory) }
-
-        let temporaryMonoURLs = finalMonoURLs.map { transactionDirectory.appendingPathComponent($0.lastPathComponent) }
-        if engine == .openJOC {
-            appendLog("[拆分声道] 正在写入 \(layout.channels) 个单声道 WAV…\n")
-            try Self.splitOpenJOCPCM(stagedURL, channels: layout.channels, outputs: temporaryMonoURLs)
-        } else {
-            try splitPCMWAV(stagedURL, channels: layout.channels, outputs: temporaryMonoURLs)
+    private func commitPendingOutputs() throws {
+        guard let transaction = itemTransactionDirectory else { throw CocoaError(.fileWriteUnknown) }
+        // Recheck destinations after both render passes, protecting files created
+        // by another application while a long export was running.
+        if !batchReplacingExistingFiles,
+           pendingOutputs.contains(where: { FileManager.default.fileExists(atPath: $0.destination.path) }) {
+            throw CocoaError(.fileWriteFileExists)
         }
-
-        // Render and split into temporary files first. Commit the set only after
-        // every channel has been written, and roll back if any final move fails.
-        var operations: [(source: URL, destination: URL)] = []
-        if outputMultichannel { operations.append((stagedURL, outputURL)) }
-        operations += zip(temporaryMonoURLs, finalMonoURLs).map { ($0, $1) }
-        try FileManager.default.createDirectory(at: outputURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         var backups: [(backup: URL, destination: URL)] = []
         var committed: [URL] = []
         do {
-            for operation in operations where FileManager.default.fileExists(atPath: operation.destination.path) {
-                let backup = transactionDirectory.appendingPathComponent("backup-\(UUID().uuidString)")
+            for operation in pendingOutputs where FileManager.default.fileExists(atPath: operation.destination.path) {
+                let backup = transaction.appendingPathComponent("backup-\(UUID().uuidString)")
                 try FileManager.default.moveItem(at: operation.destination, to: backup)
                 backups.append((backup, operation.destination))
             }
-            for operation in operations {
+            for operation in pendingOutputs {
                 try FileManager.default.moveItem(at: operation.source, to: operation.destination)
                 committed.append(operation.destination)
             }
@@ -1177,7 +1410,10 @@ final class ConversionModel: ObservableObject {
             for backup in backups { try? FileManager.default.moveItem(at: backup.backup, to: backup.destination) }
             throw error
         }
-        if !outputMultichannel { try? FileManager.default.removeItem(at: stagedURL) }
+        for output in committed {
+            let size = (try? output.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            appendLog("已保存：\(output.path)（\(size) 字节）", module: "Export")
+        }
     }
 
     private func admReportURL(for outputURL: URL) -> URL {
@@ -1254,9 +1490,10 @@ final class ConversionModel: ObservableObject {
 
     /// Read WAV/RF64 or CAF in bounded blocks, preserving OpenJOC's float32
     /// samples and canonical channel order in the named mono WAV files.
-    private nonisolated static func splitOpenJOCPCM(_ source: URL, channels: Int, outputs: [URL]) throws {
+    private nonisolated static func splitOpenJOCPCM(_ source: URL, channels: Int, indices: [Int], outputs: [URL]) throws {
         let input = try AVAudioFile(forReading: source, commonFormat: .pcmFormatFloat32, interleaved: false)
-        guard input.processingFormat.channelCount == channels, outputs.count == channels,
+        guard input.processingFormat.channelCount == channels, outputs.count == indices.count,
+              indices.allSatisfy({ (0..<channels).contains($0) }),
               input.length > 0 else { throw CocoaError(.fileReadCorruptFile) }
         guard input.length <= (Int64(UInt32.max) - 4096) / 4 else {
             throw NSError(domain: "CavernizeSwift", code: 1002, userInfo: [NSLocalizedDescriptionKey:
@@ -1286,9 +1523,9 @@ final class ConversionModel: ObservableObject {
             guard buffer.frameLength > 0, let planes = buffer.floatChannelData,
                   let destination = mono.floatChannelData?[0] else { throw CocoaError(.fileReadCorruptFile) }
             mono.frameLength = buffer.frameLength
-            for channel in 0..<channels {
+            for (writer, channel) in zip(writers, indices) {
                 destination.update(from: planes[channel], count: Int(buffer.frameLength))
-                try writers[channel].write(from: mono)
+                try writer.write(from: mono)
             }
             copied += AVAudioFramePosition(buffer.frameLength)
         }
@@ -1302,9 +1539,10 @@ final class ConversionModel: ObservableObject {
     ///   - Dolby 内核输出 S32LE（32bit）→ 单声道文件也是 32bit
     ///   - Cavern 输出 Int24（24bit）→ 单声道文件也是 24bit
     /// 32bit 输入若源为 IEEE float（subformat=3）会输出 32bit float WAV。
-    private func splitPCMWAV(_ source: URL, channels: Int, outputs: [URL]) throws {
+    private func splitPCMWAV(_ source: URL, channels: Int, indices: [Int], outputs: [URL]) throws {
         let data = try Data(contentsOf: source, options: .mappedIfSafe)
-        guard data.count >= 44, channels > 0, outputs.count == channels else { throw CocoaError(.fileReadCorruptFile) }
+        guard data.count >= 44, channels > 0, outputs.count == indices.count,
+              indices.allSatisfy({ (0..<channels).contains($0) }) else { throw CocoaError(.fileReadCorruptFile) }
         func u32(_ offset: Int) -> UInt32 { data[offset..<(offset + 4)].enumerated().reduce(0) { $0 | UInt32($1.element) << (8 * $1.offset) } }
         func u16(_ offset: Int) -> UInt16 { UInt16(data[offset]) | UInt16(data[offset + 1]) << 8 }
         guard String(data: data[0..<4], encoding: .ascii) == "RIFF", String(data: data[8..<12], encoding: .ascii) == "WAVE" else { throw CocoaError(.fileReadCorruptFile) }
@@ -1337,7 +1575,7 @@ final class ConversionModel: ObservableObject {
         let frameCount = audioSize / bytesPerFrame
         try FileManager.default.createDirectory(at: outputs[0].deletingLastPathComponent(), withIntermediateDirectories: true)
 
-        for channel in 0..<channels {
+        for (output, channel) in zip(outputs, indices) {
             var pcm = Data(capacity: frameCount * bytesPerSample)
             for frame in 0..<frameCount {
                 let start = audioOffset + frame * bytesPerFrame + channel * bytesPerSample
@@ -1354,7 +1592,7 @@ final class ConversionModel: ObservableObject {
             append16(isFloat ? 3 : 1); append16(1); append32(sampleRate)
             append32(byteRate); append16(blockAlign); append16(UInt16(bits))
             appendASCII("data"); append32(UInt32(pcm.count)); wav.append(pcm)
-            try wav.write(to: outputs[channel], options: .atomic)
+            try wav.write(to: output, options: .atomic)
         }
     }
 
@@ -1368,25 +1606,7 @@ final class ConversionModel: ObservableObject {
     private func removeStagedOutput(at url: URL) {
         try? FileManager.default.removeItem(at: url)
         try? FileManager.default.removeItem(at: url.appendingPathExtension("report.json"))
-        if engine == .openJOC { try? FileManager.default.removeItem(at: admReportURL(for: url)) }
-    }
-
-    private func commit(_ stagedURL: URL, to destinationURL: URL) throws {
-        let manager = FileManager.default
-        guard manager.fileExists(atPath: destinationURL.path) else {
-            try manager.moveItem(at: stagedURL, to: destinationURL)
-            return
-        }
-        let backupURL = destinationURL.deletingLastPathComponent()
-            .appendingPathComponent(".\(destinationURL.lastPathComponent).\(UUID().uuidString).backup")
-        try manager.moveItem(at: destinationURL, to: backupURL)
-        do {
-            try manager.moveItem(at: stagedURL, to: destinationURL)
-            try? manager.removeItem(at: backupURL)
-        } catch {
-            try? manager.moveItem(at: backupURL, to: destinationURL)
-            throw error
-        }
+        try? FileManager.default.removeItem(at: admReportURL(for: url))
     }
 
     private nonisolated static func timeString(_ seconds: Double) -> String {
@@ -1409,23 +1629,92 @@ final class ConversionModel: ObservableObject {
         }
     }
 
-    private nonisolated static func containsEAC3Audio(_ url: URL) async -> Bool {
-        let asset = AVURLAsset(url: url)
-        guard let tracks = try? await asset.load(.tracks) else { return false }
-        for track in tracks where track.mediaType == .audio {
-            guard let descriptions = try? await track.load(.formatDescriptions) else { continue }
-            if descriptions.contains(where: { fourCC(CMFormatDescriptionGetMediaSubType($0)) == "ec-3" }) {
-                return true
-            }
-        }
-        return false
-    }
-
     nonisolated static func audioArtwork(for url: URL) async -> Data? {
         let asset = AVURLAsset(url: url)
         guard let metadata = try? await asset.load(.commonMetadata) else { return nil }
         guard let artwork = metadata.first(where: { $0.commonKey == .commonKeyArtwork }) else { return nil }
         return try? await artwork.load(.dataValue)
+    }
+}
+
+/// Codec identity comes from the stream header, independently of current rendering support.
+private struct QueueAudioInspection: Sendable {
+    let codec: String
+    let duration: Double
+    let skipReason: String?
+    let tracks: [AudioTrackSummary]
+    let sampleRate: Int
+    let preferredTrack: Int
+
+    static let unreadable = Self(codec: "编码未知", duration: 0, skipReason: "无法读取音轨信息",
+                                 tracks: [], sampleRate: 0, preferredTrack: 0)
+
+    private struct Probe: Decodable {
+        struct Stream: Decodable {
+            let codec_name: String?
+            let profile: String?
+            let channels: Int?
+            let sample_rate: String?
+            let duration: String?
+
+            var title: String {
+                switch codec_name ?? "" {
+                case "eac3": return profile?.lowercased().contains("atmos") == true ? "E-AC-3 JOC" : "E-AC-3"
+                case "truehd": return "Dolby TrueHD"
+                case "ac4": return "AC-4"
+                case "ac3": return "AC-3"
+                case "aac": return "AAC"
+                case "flac": return "FLAC"
+                case "mp3": return "MP3"
+                case "alac": return "ALAC"
+                case let name where name.hasPrefix("pcm_"): return "PCM"
+                case "": return "编码未知"
+                default: return codec_name!.uppercased()
+                }
+            }
+        }
+        struct Format: Decodable { let duration: String? }
+        let streams: [Stream]?
+        let format: Format?
+    }
+
+    static func inspect(_ url: URL, executable: URL?) async -> Self {
+        await Task.detached(priority: .userInitiated) {
+            guard let executable, FileManager.default.isExecutableFile(atPath: executable.path) else { return .unreadable }
+            let process = Process()
+            let pipe = Pipe()
+            process.executableURL = executable
+            process.arguments = ["-v", "error", "-select_streams", "a", "-show_entries",
+                                 "stream=codec_name,profile,channels,sample_rate,duration:format=duration", "-of", "json", url.path]
+            process.standardOutput = pipe
+            process.standardError = FileHandle.nullDevice
+            do {
+                try process.run()
+                let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
+                DispatchQueue.global().asyncAfter(deadline: .now() + 15, execute: timeout)
+                defer { timeout.cancel() }
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                guard process.terminationStatus == 0,
+                      let probe = try? JSONDecoder().decode(Probe.self, from: data) else { return .unreadable }
+                let streams = probe.streams ?? []
+                let preferred = streams.firstIndex { $0.codec_name == "eac3" }
+                let track = streams.isEmpty ? nil : streams[preferred ?? 0]
+                let seconds = Double(track?.duration ?? "") ?? Double(probe.format?.duration ?? "") ?? 0
+                var seen: Set<String> = []
+                let codec = streams.map(\.title).filter { seen.insert($0).inserted }.joined(separator: " / ")
+                let summaries = streams.enumerated().map {
+                    AudioTrackSummary(index: $0.offset, channels: $0.element.channels ?? 0, codec: $0.element.title)
+                }
+                return Self(codec: codec.isEmpty ? "无音频" : codec,
+                            duration: seconds.isFinite && seconds > 0 ? seconds : 0,
+                            skipReason: preferred != nil ? nil : streams.isEmpty ? "未发现音轨"
+                                : streams.contains(where: { ["truehd", "ac4"].contains($0.codec_name ?? "") })
+                                    ? "\(codec)（暂不支持）" : "\(codec)（非杜比全景声音频）",
+                            tracks: summaries, sampleRate: Int(track?.sample_rate ?? "") ?? 0,
+                            preferredTrack: preferred ?? 0)
+            } catch { return .unreadable }
+        }.value
     }
 }
 

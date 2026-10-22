@@ -1,5 +1,46 @@
 # Public-spec decoder audit — 2026-10-14
 
+## Wider regression audit — 2026-10-20
+
+Boundary and state-rollback hardening, deterministic malformed-input tests,
+all 64 asymmetric basic/render mask combinations, 1,601-file prefix checks
+with real object PCM synthesis, and 20 full-track syntax/metadata/interpolation
+checks are recorded in [the regression audit](DECODER-REGRESSION-AUDIT.md).
+The report distinguishes these checks from full-track PCM validation and
+preserves existing unsupported-profile and renderer-trim limitations.
+
+## Trim presence flag order correction — 2026-10-20
+
+Cruel Summer reproduced `Truncated bitstream at bit 571` in the independent
+object monitor. Its audio-block carrier, frame CRC, JOC coefficients, OAMD
+structure and complete object element were valid. The failure occurred in the
+following bounded trim element, not in the audio payload or object positions.
+
+The parser incorrectly consumed `trim_balance_presence[]` as a five-bit
+unsigned integer. It now reads the transmitted flags in array index order,
+0 first, then consumes each present field using its index in TS 103 420
+5.5.12 / 5.6.5.5 Table 34. For example, the transmitted `00110` flags indicate
+surround and height, whose values each occupy four bits. The old integer
+interpretation consumed a four-bit height plus a five-bit balance, losing the
+next configuration boundary. There is one corrected interpretation, with no
+heuristic retry, ignored syntax or decoder fallback.
+
+The first real trim body has 47 bits:
+`01001010000110011110001100001100110011011110000`.
+It decodes to warp 1, global custom mode, configuration 1 surround −4.5 dB and
+height −6 dB, configuration 4 surround/height −3 dB, and default trim for the
+other seven configurations. All per-object trim-disable flags are false.
+All 5,592 frames now pass property parsing. The monitor preserves this renderer
+state and retains its existing notice that raw object monitoring does not
+apply layout trim or warp. Strict ADM export still refuses this conversion.
+
+Regression coverage includes all 32 presence combinations (an all-ones mask
+cannot reveal reversed order), the exact bounded real trim body, state reuse,
+unchanged object gain/position updates and strict-export rejection. The real
+application regression removes Cavern and OpenJOC decoder executables from its
+resources and validates complete reconstruction, Core Audio playback, pause,
+explicit compatibility retry and indexed seek. See [verification](VERIFICATION.md).
+
 This is an independent Swift implementation, not Dolby's implementation, SDK or
 certified decoder. The screenshots supplied from a friend's Claude conversation
 describe a plausible architecture but do not establish conformance of that code

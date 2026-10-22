@@ -1,6 +1,26 @@
 import AVFoundation
 import Foundation
 
+enum PlaybackFormatLogo {
+    static func resolve(_ format: String?) -> (asset: String, label: String)? {
+        guard let format else { return nil }
+        let key = format.lowercased().filter { $0.isLetter || $0.isNumber }
+        switch key {
+        case "flac", "alac", "applelossless":
+            return ("SidebarLossless", "无损 · \(format)")
+        case "eac3", "eac3joc", "dolbyatmos", "truehd", "dolbytruehd",
+             "truehdwithdolbyatmos", "dolbytruehdwithdolbyatmos", "admbwf", "ac4":
+            return ("SidebarAtmos", "Dolby · \(format)")
+        case "mpegh3d":
+            return ("Sidebar360RA", "360 Reality Audio")
+        case "audiovivid", "av3a":
+            return ("SidebarAudioVivid", "Audio Vivid · av3a")
+        default:
+            return nil
+        }
+    }
+}
+
 struct PlaybackTrackMetadata: Sendable {
     let title: String
     let artist: String
@@ -10,6 +30,8 @@ struct PlaybackTrackMetadata: Sendable {
     let audioFormat: String?
     var productionCredits: [String] = []
     var audioVividInfo: AudioVividDecoder.Info?
+    var channelAudioInfo: ChannelAudioInfo?
+    var animatedArtworkURL: URL?
 
     var lyricCredits: [String] {
         var names: [String] = []
@@ -31,7 +53,9 @@ struct PlaybackTrackMetadata: Sendable {
 
 enum PlaybackMetadataReader {
     static func read(_ url: URL) async -> PlaybackTrackMetadata {
-        async let probe = Task.detached(priority: .utility) { probeFile(url) }.value
+        async let probe = Task.detached(priority: .utility) {
+            (probeFile(url), ADMBWFInput.containsADM(url))
+        }.value
         let asset = AVURLAsset(url: url)
         let common = (try? await asset.load(.commonMetadata)) ?? []
         var strings: [AVMetadataKey: String] = [:]
@@ -45,7 +69,7 @@ enum PlaybackMetadataReader {
                 strings[key] = value
             }
         }
-        let result = await probe
+        let (result, isADM) = await probe
         let vivid = await Task.detached(priority: .utility) {
             AudioVividDecoder.isCandidate(url) ? AudioVividDecoder.probe(url) : nil
         }.value
@@ -69,9 +93,22 @@ enum PlaybackMetadataReader {
             artist: text(.commonKeyArtist, tag: "artist", fallback: "未知歌手"),
             album: text(.commonKeyAlbumName, tag: "album", fallback: ""),
             duration: seconds, artworkData: artwork,
-            audioFormat: AudioVividDecoder.isCandidate(url) ? "Audio Vivid" : hasMHASSync(url) ? "MPEG-H 3D" : result?.streams?.first?.displayName,
-            productionCredits: productionCredits(from: tags), audioVividInfo: vivid
+            audioFormat: isADM ? "ADM BWF" : AudioVividDecoder.isCandidate(url) ? "Audio Vivid" : hasMHASSync(url) ? "MPEG-H 3D" : result?.streams?.first?.displayName,
+            productionCredits: productionCredits(from: tags), audioVividInfo: vivid,
+            channelAudioInfo: isADM ? nil : result?.streams?.first?.channelAudioInfo,
+            animatedArtworkURL: adjacentAnimatedArtwork(for: url)
         )
+    }
+
+    static func isAnimatedArtwork(_ url: URL) -> Bool {
+        AudioImportFiles.isArtworkVideo(url)
+    }
+
+    static func adjacentAnimatedArtwork(for audio: URL) -> URL? {
+        let candidate = audio.deletingLastPathComponent().appendingPathComponent("square_animated_artwork.mp4")
+        guard let values = try? candidate.resourceValues(forKeys: [.isRegularFileKey, .isReadableKey]),
+              values.isRegularFile == true, values.isReadable == true else { return nil }
+        return candidate
     }
 
     static func productionCredits(from tags: [String: String]) -> [String] {
@@ -94,6 +131,20 @@ enum PlaybackMetadataReader {
             let codec_name: String?
             let profile: String?
             let codec_tag_string: String?
+            let channels: Int?
+            let sample_rate: String?
+            let channel_layout: String?
+
+            var channelAudioInfo: ChannelAudioInfo? {
+                // Atmos must retain its object decoder, rather than playing
+                // only the backwards-compatible core. ADM is checked by the player.
+                let description = profile?.lowercased() ?? ""
+                guard codec_name != nil, !description.contains("atmos"), !description.contains("joc"),
+                      !["MPEG-H 3D", "Audio Vivid"].contains(displayName ?? ""),
+                      let channels, (1...64).contains(channels),
+                      let rate = sample_rate.flatMap(Int.init), (8000...768000).contains(rate) else { return nil }
+                return ChannelAudioInfo(sampleRate: rate, channels: channels, sourceLayout: channel_layout)
+            }
 
             var displayName: String? {
                 if ["mha1", "mhm1", "mha2", "mhm2"].contains(codec_tag_string ?? "") || codec_name?.contains("mpegh") == true { return "MPEG-H 3D" }
@@ -118,7 +169,7 @@ enum PlaybackMetadataReader {
         let task = Process(), output = Pipe()
         task.executableURL = Bundle.main.resourceURL?.appendingPathComponent("OpenJOC/ffprobe")
         task.arguments = ["-v", "error", "-select_streams", "a:0", "-show_entries",
-                          "format=duration:format_tags:stream=codec_name,profile,codec_tag_string", "-of", "json", url.path]
+                          "format=duration:format_tags:stream=codec_name,profile,codec_tag_string,channels,sample_rate,channel_layout", "-of", "json", url.path]
         task.standardOutput = output
         task.standardError = FileHandle.nullDevice
         do {
@@ -128,6 +179,12 @@ enum PlaybackMetadataReader {
             guard task.terminationStatus == 0 else { return nil }
             return try JSONDecoder().decode(Probe.self, from: data)
         } catch { return nil }
+    }
+
+    /// Fast classification independent of cover artwork and common tags.
+    static func audioInput(_ url: URL) -> (format: String?, channels: ChannelAudioInfo?) {
+        let stream = probeFile(url)?.streams?.first
+        return (stream?.displayName, stream?.channelAudioInfo)
     }
 
     static func hasMHASSync(_ url: URL) -> Bool {

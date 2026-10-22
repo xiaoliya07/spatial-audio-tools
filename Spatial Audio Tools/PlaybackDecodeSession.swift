@@ -1,5 +1,165 @@
 import Foundation
 
+struct AudioVividPlaybackFrame: Sendable {
+    let beds: [ADMObjectPosition]
+    let objects: [ADMObjectPosition]
+    /// Source-channel order used by the raw PCM sidecar. Display rows keep
+    /// independent bed/object ordinals, while this list uses one global index.
+    let mixPositions: [ADMObjectPosition]
+
+    /// Dolby's object monitor shows objects as the primary moving layer. A
+    /// pure sound-bed AV3A stream still gets a useful spatial view by showing
+    /// its admitted bed channels in that layer.
+    var visible: [ADMObjectPosition] { objects.isEmpty ? beds : objects }
+}
+
+/// Reads the append-only AVS3 playback sidecar without blocking the decoder.
+/// The native helper commits one metadata record for every decoded 1024-sample
+/// frame, so a partial record simply remains unavailable until the next tick.
+final class AudioVividPlaybackTimeline: @unchecked Sendable {
+    private struct Header {
+        let rate: Double
+        let bedChannels: Int
+        let objectChannels: Int
+        let config: Int
+        let frameLength: Int
+    }
+
+    private static let magic: UInt32 = 0x314d5656 // "VVM1" in little endian
+    private let url: URL
+    private let lock = NSLock()
+    private var handle: FileHandle?
+    private var header: Header?
+
+    init(url: URL) { self.url = url }
+
+    deinit { try? handle?.close() }
+
+    var sourceChannelNames: [String] {
+        lock.withLock {
+            guard let header = readHeader() else { return [] }
+            return Self.channelNames(for: header)
+        }
+    }
+
+    var sourceChannelCount: Int { sourceChannelNames.count }
+
+    func frame(at seconds: Double) -> AudioVividPlaybackFrame? {
+        lock.withLock {
+            guard let header = readHeader() else { return nil }
+            guard seconds.isFinite, seconds >= 0, header.rate > 0 else { return nil }
+            let frameIndex = Int64(floor(seconds * header.rate / Double(header.frameLength)))
+            let channels = header.bedChannels + header.objectChannels
+            guard channels > 0 else { return nil }
+            let recordBytes = channels * 5 * MemoryLayout<Float>.size
+            let offset = 24 + UInt64(max(0, frameIndex)) * UInt64(recordBytes)
+            do {
+                guard let handle else { return nil }
+                let end = try handle.seekToEnd()
+                guard end >= offset + UInt64(recordBytes) else { return nil }
+                try handle.seek(toOffset: offset)
+                guard let data = try handle.read(upToCount: recordBytes), data.count == recordBytes else { return nil }
+
+                var beds: [ADMObjectPosition] = []
+                var objects: [ADMObjectPosition] = []
+                var mixPositions: [ADMObjectPosition] = []
+                beds.reserveCapacity(header.bedChannels)
+                objects.reserveCapacity(header.objectChannels)
+                mixPositions.reserveCapacity(channels)
+                let names = Self.channelNames(for: header)
+                for channel in 0..<channels {
+                    let base = channel * 5 * MemoryLayout<Float>.size
+                    let x = clamp(float(in: data, at: base), lower: -1, upper: 1)
+                    let y = clamp(float(in: data, at: base + 4), lower: -1, upper: 1)
+                    let z = clamp(float(in: data, at: base + 8), lower: 0, upper: 1)
+                    let peak = max(0, finite(float(in: data, at: base + 12)))
+                    let isObject = channel >= header.bedChannels
+                    let index = isObject ? channel - header.bedChannels : channel
+                    var position = ADMObjectPosition(
+                        id: "AudioVivid.\(isObject ? "Object" : "Bed").\(index)",
+                        name: names.indices.contains(channel) ? names[channel] : "\(isObject ? "Object" : "Bed") \(index + 1)",
+                        x: x, y: y, z: z, level: peak, signalLevel: peak,
+                        ordinal: index + 1)
+                    if isObject {
+                        objects.append(position)
+                    } else {
+                        beds.append(position)
+                    }
+                    position.ordinal = channel + 1
+                    mixPositions.append(position)
+                }
+                return AudioVividPlaybackFrame(beds: beds, objects: objects, mixPositions: mixPositions)
+            } catch {
+                return nil
+            }
+        }
+    }
+
+    private func readHeader() -> Header? {
+        if let header { return header }
+        do {
+            if handle == nil { handle = try FileHandle(forReadingFrom: url) }
+            guard let handle else { return nil }
+            try handle.seek(toOffset: 0)
+            guard let data = try handle.read(upToCount: 24), data.count == 24 else { return nil }
+            guard uint32(in: data, at: 0) == Self.magic else { return nil }
+            let rate = Double(uint32(in: data, at: 4))
+            let bedChannels = Int(uint32(in: data, at: 8))
+            let objectChannels = Int(uint32(in: data, at: 12))
+            let config = Int(uint32(in: data, at: 16))
+            let frameLength = Int(uint32(in: data, at: 20))
+            guard (8_000...192_000).contains(Int(rate)), (0...32).contains(bedChannels),
+                  (0...32).contains(objectChannels), (1...16_384).contains(frameLength),
+                  bedChannels + objectChannels > 0 else { return nil }
+            let value = Header(rate: rate, bedChannels: bedChannels,
+                               objectChannels: objectChannels, config: config,
+                               frameLength: frameLength)
+            header = value
+            return value
+        } catch {
+            return nil
+        }
+    }
+
+    private static func channelNames(for header: Header) -> [String] {
+        let known: [String]
+        switch header.config {
+        case 0: known = ["C"]
+        case 1: known = ["L", "R"]
+        case 2: known = ["L", "R", "C", "LFE", "Ls", "Rs"]
+        case 3: known = ["L", "R", "C", "LFE", "Ls", "Rs", "Lrs", "Rrs"]
+        case 6: known = ["L", "R", "Ls", "Rs"]
+        case 7: known = ["L", "R", "C", "LFE", "Ls", "Rs", "Ltm", "Rtm"]
+        case 8: known = ["L", "R", "C", "LFE", "Ls", "Rs", "Ltf", "Rtf", "Ltr", "Rtr"]
+        case 9: known = ["L", "R", "C", "LFE", "Ls", "Rs", "Lrs", "Rrs", "Ltf", "Rtf"]
+        case 10: known = ["L", "R", "C", "LFE", "Ls", "Rs", "Lrs", "Rrs", "Ltf", "Rtf", "Ltr", "Rtr"]
+        default: known = []
+        }
+        let beds = (0..<header.bedChannels).map { index in
+            known.indices.contains(index) && !known[index].isEmpty ? known[index] : "Bed \(index + 1)"
+        }
+        return beds + (0..<header.objectChannels).map { "Object \($0 + 1)" }
+    }
+
+    private func float(in data: Data, at offset: Int) -> Float {
+        data.withUnsafeBytes { raw in
+            raw.loadUnaligned(fromByteOffset: offset, as: Float.self)
+        }
+    }
+
+    private func uint32(in data: Data, at offset: Int) -> UInt32 {
+        data.withUnsafeBytes { raw in
+            UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: offset, as: UInt32.self))
+        }
+    }
+
+    private func finite(_ value: Float) -> Float { value.isFinite ? value : 0 }
+
+    private func clamp(_ value: Float, lower: Float, upper: Float) -> Double {
+        Double(min(upper, max(lower, finite(value))))
+    }
+}
+
 /// Decodes ahead into a temporary PCM file. Playback reads only committed frames,
 /// so starting and seeking never wait for the whole song to finish decoding.
 final class PlaybackDecodeSession: @unchecked Sendable {
@@ -19,7 +179,12 @@ final class PlaybackDecodeSession: @unchecked Sendable {
     let isIntegerPCM: Bool
     let mpegHLayout: RASpeakerLayout?
     let isAudioVivid: Bool
+    let rawAudioVividSource: Bool
+    let channelAudioInfo: ChannelAudioInfo?
+    let vividTimeline: AudioVividPlaybackTimeline?
     private let work: URL
+    private let vividTimelineURL: URL?
+    let vividSourcePCMURL: URL?
     private let resources: URL
     private let expectedDuration: Double
     private let lock = NSLock()
@@ -38,9 +203,11 @@ final class PlaybackDecodeSession: @unchecked Sendable {
 
     var startupTimings: [String: TimeInterval] { lock.withLock { timings } }
 
-    init(file: URL, decoder: RenderEngine, layout: RenderLayout, duration: Double, resources: URL, startSeconds: Double = 0, mpegHLayout: RASpeakerLayout? = nil, isAudioVivid: Bool = false, onLog: (@Sendable (String, OutputLogLevel) -> Void)? = nil) {
+    init(file: URL, decoder: RenderEngine, layout: RenderLayout, duration: Double, resources: URL, startSeconds: Double = 0, mpegHLayout: RASpeakerLayout? = nil, isAudioVivid: Bool = false, rawAudioVividSource: Bool = false, channelAudioInfo: ChannelAudioInfo? = nil, onLog: (@Sendable (String, OutputLogLevel) -> Void)? = nil) {
         self.onLog = onLog
+        self.channelAudioInfo = channelAudioInfo
         self.isAudioVivid = isAudioVivid
+        self.rawAudioVividSource = rawAudioVividSource
         self.mpegHLayout = mpegHLayout
         self.startSeconds = startSeconds
         self.file = file
@@ -48,9 +215,12 @@ final class PlaybackDecodeSession: @unchecked Sendable {
         self.layout = layout
         self.resources = resources
         expectedDuration = duration
-        isIntegerPCM = !isAudioVivid && mpegHLayout == nil && decoder == .dolbyReferencePlayer
+        isIntegerPCM = channelAudioInfo == nil && !isAudioVivid && mpegHLayout == nil && decoder == .dolbyReferencePlayer
         work = FileManager.default.temporaryDirectory.appendingPathComponent("Playback-\(UUID().uuidString)")
         pcmURL = work.appendingPathComponent("audio.pcm")
+        vividTimelineURL = isAudioVivid ? work.appendingPathComponent("vivid.timeline") : nil
+        vividSourcePCMURL = isAudioVivid ? work.appendingPathComponent("vivid-source.pcm") : nil
+        vividTimeline = vividTimelineURL.map(AudioVividPlaybackTimeline.init(url:))
         DispatchQueue.global(qos: .userInitiated).async { self.decode() }
     }
 
@@ -103,9 +273,16 @@ final class PlaybackDecodeSession: @unchecked Sendable {
             }
             writer = try FileHandle(forWritingTo: pcmURL)
             let originURL = work.appendingPathComponent("audio-origin.json")
-            if isAudioVivid {
+            if let channelAudioInfo {
+                task.executableURL = resources.appendingPathComponent("OpenJOC/ffmpeg")
+                task.arguments = ["-hide_banner", "-nostdin", "-v", "info", "-guess_layout_max", "0", "-i", file.path,
+                                  "-map", "0:a:0", "-vn", "-sn", "-dn", "-c:a", "pcm_f32le", "-f", "f32le", "pipe:1"]
+                onLog?("按源声道播放：\(channelAudioInfo.sourceLayout ?? "未声明布局") · \(layout.channelOrder)；\(channelAudioInfo.sampleRate) Hz", .info)
+            } else if isAudioVivid {
                 task.executableURL = AudioVividDecoder.executable(in: resources)
-                task.arguments = ["stream", file.path, layout.channelOrder]
+                task.arguments = ["stream", file.path, rawAudioVividSource ? "source" : layout.channelNames.joined(separator: ","),
+                                  vividTimelineURL?.path ?? work.appendingPathComponent("vivid.timeline").path,
+                                  vividSourcePCMURL?.path ?? work.appendingPathComponent("vivid-source.pcm").path]
             } else if let mpegHLayout {
                 task.executableURL = resources.appendingPathComponent("MPEGH/ia_mpeghd_testbench")
                 task.arguments = ["-ifile:\(file.path)", "-ofile:-", "-pcmsz:24", "-cicp:\(mpegHLayout.cicp)", "-stream:1"]
@@ -180,6 +357,14 @@ final class PlaybackDecodeSession: @unchecked Sendable {
             }
             let reader = output.fileHandleForReading
             var header = Data()
+            if let channelAudioInfo {
+                // FFmpeg emits raw float PCM, with the input's channel count,
+                // rate and order. No -ac, pan, upmix or target layout is applied.
+                for value in [Int32(channelAudioInfo.sampleRate), Int32(channelAudioInfo.channels)] {
+                    var word = value.littleEndian
+                    withUnsafeBytes(of: &word) { header.append(contentsOf: $0) }
+                }
+            }
             while header.count < 8 {
                 let block = try reader.read(upToCount: 8 - header.count) ?? Data()
                 if block.isEmpty { break }
@@ -189,7 +374,7 @@ final class PlaybackDecodeSession: @unchecked Sendable {
             lock.withLock { timings["header"] = Date.timeIntervalSinceReferenceDate }
             let sampleRate = header.withUnsafeBytes { Int32(littleEndian: $0.loadUnaligned(as: Int32.self)) }
             let channels = header.withUnsafeBytes { Int32(littleEndian: $0.loadUnaligned(fromByteOffset: 4, as: Int32.self)) }
-            guard (8000...192000).contains(sampleRate), channels == layout.channels else {
+            guard (8000...(channelAudioInfo == nil ? 192000 : 768000)).contains(sampleRate), channels == layout.channels else {
                 throw CocoaError(.fileReadCorruptFile)
             }
             onLog?("PCM header rate=\(sampleRate) channels=\(channels)", .info)

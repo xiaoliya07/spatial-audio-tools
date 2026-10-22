@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 enum RAExportLayout: String, CaseIterable, Identifiable {
     case multichannel = "单个多声道 WAV"
     case splitChannels = "按声道拆分为单声道"
+    case objects = "音频对象"
     var id: String { rawValue }
 }
 
@@ -14,6 +15,7 @@ struct RASpeakerLayout: Identifiable, Hashable {
     let cicp: Int
     let title: String
     let channelLabels: [String]
+    var objectCount = 0
     var id: Int { cicp }
     var displayName: String { "CICP \(cicp) · \(title)（\(channelLabels.count) 声道）" }
     static let all: [RASpeakerLayout] = [
@@ -40,6 +42,39 @@ struct RASpeakerLayout: Identifiable, Hashable {
 
     static let standard22Point2 = all.first { $0.cicp == 13 }!
     var fileTag: String { cicp < 0 ? (cicp == -1 ? "1.0" : title) : (cicp == 13 ? "22.2" : "CICP\(cicp)") }
+
+    func pairedExportChannel(for name: String) -> String? {
+        let centerLFE = channelLabels.first { $0.hasPrefix("LFE") } ?? "LFE1"
+        let pairs = [["L", "R"], ["C", "LFE"], ["Ls", "Rs"], ["Lrs", "Rrs"],
+                     ["Ltf", "Rtf"], ["Ltm", "Rtm"], ["Ltr", "Rtr"],
+                     ["FL", "FR"], ["FC", centerLFE], ["BL", "BR"], ["BLc", "BRc"],
+                     ["FLc", "FRc"], ["SiL", "SiR"], ["SiL_screen", "SiR_screen"],
+                     ["TpFL", "TpFR"], ["TpBL", "TpBR"], ["TpSiL", "TpSiR"],
+                     ["TpFLc", "TpFRc"], ["TpBLc", "TpBRc"], ["BtFL", "BtFR"]]
+        let exportableLabels = Array(channelLabels.prefix(max(0, channelLabels.count - objectCount)))
+        guard exportableLabels.contains(name), let pair = pairs.first(where: { $0.contains(name) }),
+              let partner = pair.first(where: { $0 != name }), exportableLabels.contains(partner) else { return nil }
+        return partner
+    }
+
+    var exportChannelPairs: [[String]] {
+        let exportableLabels = Array(channelLabels.prefix(max(0, channelLabels.count - objectCount)))
+        var visited = Set<String>()
+        return exportableLabels.compactMap { name in
+            guard visited.insert(name).inserted else { return nil }
+            if let partner = pairedExportChannel(for: name) {
+                visited.insert(partner)
+                return [name, partner]
+            }
+            return [name]
+        }
+    }
+
+    func exportDisplayName(_ name: String) -> String {
+        ["FL": "L", "FR": "R", "FC": "C", "LFE1": "LFE", "BL": "Ls", "BR": "Rs",
+         "BLc": "Lrs", "BRc": "Rrs", "TpFL": "Ltf", "TpFR": "Rtf",
+         "TpBL": "Ltr", "TpBR": "Rtr", "TpSiL": "Ltm", "TpSiR": "Rtm"][name] ?? name
+    }
 }
 
 enum SpatialDecodeFormat: Sendable {
@@ -63,8 +98,24 @@ extension RASpeakerLayout {
     ]
 
     static func vividLayouts(for sources: [AudioVividDecoder.Info]) -> [RASpeakerLayout] {
-        guard !sources.isEmpty else { return [vividLayouts[0]] }
-        return vividLayouts.filter { layout in sources.allSatisfy { $0.supports(layout.channelLabels) } }
+        guard !sources.isEmpty else { return vividLayouts }
+        if sources.contains(where: { ($0.objectCount ?? 0) > 0 }) {
+            guard let first = sources.first,
+                  (first.objectCount ?? 0) > 0,
+                  sources.allSatisfy({
+                      ($0.objectCount ?? 0) > 0 && $0.sourceChannelNames == first.sourceChannelNames
+                  }) else { return [] }
+            let bedCount = first.channels - (first.objectCount ?? 0)
+            let bedNames = Array(first.sourceChannelNames.prefix(max(0, bedCount)))
+            let bedTitle = vividLayouts.first { $0.channelLabels == bedNames }?.title ?? "AV3A \(bedCount)ch"
+            let objectCount = first.objectCount ?? 0
+            return [.init(cicp: -10_000 - first.channels * 100 - objectCount,
+                          title: bedTitle, channelLabels: first.sourceChannelNames,
+                          objectCount: objectCount)]
+        }
+        return vividLayouts.filter { layout in
+            sources.allSatisfy { $0.supports(layout.channelLabels) }
+        }
     }
 }
 
@@ -96,6 +147,17 @@ struct RAAudioJob: Identifiable {
     var totalFrames = 0
     var outputURLs: [URL] = []
     var detail: String?
+    var codec = "编码未知"
+    var durationSeconds: Double = 0
+    var skipReason: String?
+    var canClearRecord = false
+    var isRenderable: Bool { skipReason == nil }
+    var durationText: String {
+        guard durationSeconds.isFinite, durationSeconds > 0 else { return "时长未知" }
+        let seconds = Int(durationSeconds)
+        let body = "\(seconds / 60 % 60)分\(seconds % 60)秒"
+        return seconds >= 3600 ? "\(seconds / 3600)小时" + body : body
+    }
 
     var progress: Double? {
         guard totalFrames > 0 else { return nil }
@@ -166,8 +228,9 @@ final class RADecoderModel: ObservableObject {
     let outputLog = DecoderOutputLog()
     @Published var jobs: [RAAudioJob] = [] {
         didSet {
-            if format == .audioVivid, !availableLayouts.contains(speakerLayout) {
-                selectVividLayoutAutomatically(availableLayouts.max { $0.channelLabels.count < $1.channelLabels.count }!)
+            if format == .audioVivid, !availableLayouts.contains(speakerLayout),
+               let highest = availableLayouts.max(by: { $0.channelLabels.count < $1.channelLabels.count }) {
+                selectVividLayoutAutomatically(highest)
             }
         }
     }
@@ -177,23 +240,41 @@ final class RADecoderModel: ObservableObject {
     @Published var showsSkippedImportList = false
     @Published var exportLocation: RAExportLocation = .besideSource
     @Published var customFolder: URL?
-    @Published var exportLayouts: Set<RAExportLayout> = [.multichannel]
+    @Published var exportLayouts: Set<RAExportLayout> = [.multichannel, .splitChannels]
+    @Published var selectedMonoChannels: Set<String>?
+    @Published private(set) var isImporting = false
+    private var importGeneration = UUID()
+    private var importsInFlight = 0
+    private var importTasks: [UUID: Task<Void, Never>] = [:]
     @Published var speakerLayout: RASpeakerLayout = RASpeakerLayout.standard22Point2 {
-        didSet { if format == .audioVivid { preferredVividLayout = speakerLayout } }
+        didSet {
+            if format == .audioVivid, !availableLayouts.contains(speakerLayout), let highest = availableLayouts.max(by: { $0.channelLabels.count < $1.channelLabels.count }) {
+                selectVividLayoutAutomatically(highest)
+            }
+        }
     }
     @Published var workerCount = 2
     @Published var scanMessage: String?
     private var reservedOutputPaths = Set<String>()
     private var processedFiles: Set<RAProcessedFile> = []
     private var batchCancellation: RAProcessCancellationController?
-    private var preferredVividLayout: RASpeakerLayout?
     let format: SpatialDecodeFormat
     @Published private var vividSources: [URL: AudioVividDecoder.Info] = [:]
     var availableLayouts: [RASpeakerLayout] {
         guard format == .audioVivid else { return RASpeakerLayout.all }
-        let pending = jobs.filter { if case .completed = $0.state { false } else { true } }
-        let sources = (pending.isEmpty ? jobs : pending).compactMap { vividSources[$0.inputURL] }
+        let pending = jobs.filter { $0.isRenderable && $0.state != .completed }
+        let sourceJobs = pending.isEmpty ? jobs.filter(\.isRenderable) : pending
+        guard !sourceJobs.isEmpty else { return RASpeakerLayout.vividLayouts }
+        let sources = sourceJobs.compactMap { vividSources[$0.inputURL] }
+        guard sources.count == sourceJobs.count else { return [] }
         return RASpeakerLayout.vividLayouts(for: sources)
+    }
+    var hasObjectSources: Bool {
+        jobs.contains { $0.isRenderable && (vividSources[$0.inputURL]?.objectCount ?? 0) > 0 }
+    }
+    var isWaitingForSourceLayout: Bool {
+        let renderable = jobs.filter(\.isRenderable)
+        return !renderable.isEmpty && renderable.contains { vividSources[$0.inputURL] == nil }
     }
     private let processedFilesDefaultsKey: String
 
@@ -209,18 +290,60 @@ final class RADecoderModel: ObservableObject {
     }
 
     private func selectVividLayoutAutomatically(_ layout: RASpeakerLayout) {
-        let preferred = preferredVividLayout
         speakerLayout = layout
-        preferredVividLayout = preferred
     }
 
-    var pendingCount: Int { jobs.filter { if case .queued = $0.state { true } else { false } }.count }
+    var pendingCount: Int { jobs.filter { $0.isRenderable && $0.state == .queued }.count }
+    var skippedCount: Int { jobs.filter { !$0.isRenderable }.count }
+    var failedCount: Int { jobs.filter { if case .failed = $0.state { true } else { false } }.count }
+    var renderableJobs: [RAAudioJob] { jobs.filter(\.isRenderable) }
+    var canClearQueue: Bool { (!jobs.isEmpty || isImporting) && !isProcessing }
+    var selectedMonoIndices: [Int] {
+        guard exportLayouts.contains(.splitChannels) else { return [] }
+        return (0..<max(0, speakerLayout.channelLabels.count - speakerLayout.objectCount)).filter { index in
+            selectedMonoChannels?.contains(speakerLayout.channelLabels[index]) ?? true
+        }
+    }
+    var selectedObjectIndices: [Int] {
+        guard exportLayouts.contains(.objects), speakerLayout.objectCount > 0 else { return [] }
+        return Array((speakerLayout.channelLabels.count - speakerLayout.objectCount)..<speakerLayout.channelLabels.count)
+    }
+    var validOutputSelection: Bool { exportLayouts.contains(.multichannel) || !selectedMonoIndices.isEmpty || !selectedObjectIndices.isEmpty }
+    func monoChannelSelected(_ name: String) -> Bool {
+        exportLayouts.contains(.splitChannels) && (selectedMonoChannels?.contains(name) ?? true)
+    }
+    func setMonoChannel(_ name: String, selected: Bool) {
+        guard !isProcessing, speakerLayout.channelLabels.contains(name) else { return }
+        var names = Set(selectedMonoIndices.map { speakerLayout.channelLabels[$0] })
+        if selected { names.insert(name) }
+        else {
+            if names.contains(name), let partner = speakerLayout.pairedExportChannel(for: name), names.contains(partner) {
+                names.remove(partner)
+            }
+            names.remove(name)
+        }
+        selectedMonoChannels = names
+        if names.isEmpty { exportLayouts.remove(.splitChannels) } else { exportLayouts.insert(.splitChannels) }
+    }
+    func selectAllMonoChannels(_ selected: Bool) {
+        guard !isProcessing else { return }
+        selectedMonoChannels = selected ? nil : []
+        if selected { exportLayouts.insert(.splitChannels) } else { exportLayouts.remove(.splitChannels) }
+    }
+    func setMultichannelOutput(_ selected: Bool) {
+        guard !isProcessing else { return }
+        if selected { exportLayouts.insert(.multichannel) } else { exportLayouts.remove(.multichannel) }
+    }
+    func setObjectOutput(_ selected: Bool) {
+        guard !isProcessing else { return }
+        if selected { exportLayouts.insert(.objects) } else { exportLayouts.remove(.objects) }
+    }
     var completedCount: Int { jobs.filter { if case .completed = $0.state { true } else { false } }.count }
     var activeCount: Int { jobs.filter { if case .decoding = $0.state { true } else if case .arranging = $0.state { true } else { false } }.count }
     var overallProgress: Double? {
-        guard !jobs.isEmpty else { return nil }
+        guard !renderableJobs.isEmpty else { return nil }
         var aggregate = 0.0
-        for job in jobs {
+        for job in renderableJobs {
             switch job.state {
             case .completed, .failed: aggregate += 1
             case .decoding:
@@ -230,7 +353,7 @@ final class RADecoderModel: ObservableObject {
             case .queued: break
             }
         }
-        return aggregate / Double(jobs.count)
+        return aggregate / Double(renderableJobs.count)
     }
 
     func chooseAudioOrFolder() {
@@ -239,7 +362,7 @@ final class RADecoderModel: ObservableObject {
         panel.canChooseDirectories = true
         panel.canChooseFiles = true
         panel.prompt = "添加"
-        panel.message = "选择 \(format.title) 文件或文件夹；其他编码会自动过滤"
+        panel.message = "选择音频文件或文件夹"
         if panel.runModal() == .OK { importAudioOrFolders(panel.urls) }
     }
 
@@ -270,86 +393,57 @@ final class RADecoderModel: ObservableObject {
         importAudioOrFolders([url])
     }
 
-    private func importAudioOrFolders(_ locations: [URL]) {
-        guard !locations.isEmpty else { return }
-        skippedImports = []
-        scanMessage = "正在检查 \(format.title) 音轨…"
-        let model = self
-        let format = format
-        Task.detached(priority: .userInitiated) {
-            let result = await Self.mpegHAudioFiles(in: locations, format: format)
-            await model.finishImport(result)
-        }
-    }
-
-    private func finishImport(_ result: (matches: [URL], inspectedCount: Int, duplicates: [URL], vividSources: [URL: AudioVividDecoder.Info])) {
-        let hadVividSources = jobs.contains { vividSources[$0.inputURL] != nil }
-        vividSources.merge(result.vividSources) { _, new in new }
-        let added = addVerifiedFiles(result.matches)
-        if format == .audioVivid, !hadVividSources, added > 0 {
-            let preferred = preferredVividLayout.flatMap { availableLayouts.contains($0) ? $0 : nil }
-            selectVividLayoutAutomatically(preferred ?? availableLayouts.max { $0.channelLabels.count < $1.channelLabels.count }!)
-        }
-        var listedPaths = Set(skippedImports.map { $0.url.standardizedFileURL.path })
-        for url in result.duplicates {
-            if listedPaths.insert(url.standardizedFileURL.path).inserted {
-                skippedImports.append(RASkippedImport(url: url, reason: "本次选择中重复出现", canClearRecord: false))
+    func importAudioOrFolders(_ locations: [URL]) {
+        guard !locations.isEmpty, !isProcessing else { return }
+        let generation = importGeneration
+        let importID = UUID()
+        importsInFlight += 1
+        isImporting = true
+        scanMessage = "正在读取编码和时长…"
+        importTasks[importID] = Task {
+            let inspection = Task.detached(priority: .userInitiated) {
+                await Self.inspectAudioFiles(in: locations, format: self.format)
             }
+            let result = await withTaskCancellationHandler {
+                await inspection.value
+            } onCancel: { inspection.cancel() }
+            guard !Task.isCancelled, generation == importGeneration else { return }
+            importTasks[importID] = nil
+            finishImport(result)
+            importsInFlight -= 1
+            isImporting = importsInFlight > 0
+            scanMessage = isImporting ? "正在读取编码和时长…" : nil
         }
-        let rejected = result.inspectedCount - result.matches.count
-        if result.matches.isEmpty {
-            scanMessage = result.inspectedCount == 0
-                ? "所选位置中没有可导入的文件。"
-                : "未找到 \(format.title) 文件；已过滤 \(rejected) 个其他文件。"
-            return
-        }
-        var messages = [added > 0 ? "已添加 \(added) 个 \(format.title) 文件" : "没有新文件加入队列"]
-        if rejected > 0 { messages.append("自动过滤 \(rejected) 个其他编码文件") }
-        if !skippedImports.isEmpty { messages.append("跳过 \(skippedImports.count) 个重复或已处理文件") }
-        scanMessage = messages.joined(separator: "；")
     }
 
-    @discardableResult
-    private func addVerifiedFiles(_ urls: [URL]) -> Int {
-        let existingByPath = Dictionary(jobs.map { ($0.inputURL.standardizedFileURL.path, $0) }, uniquingKeysWith: { first, _ in first })
-        var seen = Set<String>()
+    private func finishImport(_ result: (items: [RAInspectedInput], duplicates: [URL])) {
+        var known = Set(jobs.map { $0.inputURL.standardizedFileURL.path })
         var additions: [RAAudioJob] = []
         var skipped: [RASkippedImport] = []
-        var reportedPaths = Set<String>()
-
-        func recordSkip(_ url: URL, reason: String, canClearRecord: Bool = false) {
-            let path = url.standardizedFileURL.path
-            guard reportedPaths.insert(path).inserted else { return }
-            skipped.append(RASkippedImport(url: url, reason: reason, canClearRecord: canClearRecord))
+        for info in result.items {
+            guard known.insert(info.url.standardizedFileURL.path).inserted else {
+                skipped.append(RASkippedImport(url: info.url, reason: "已在队列中", canClearRecord: false))
+                continue
+            }
+            var job = RAAudioJob(inputURL: info.url)
+            job.codec = info.codec
+            job.durationSeconds = info.duration
+            job.skipReason = info.skipReason
+            if let source = info.vividSource { vividSources[info.url] = source }
+            if job.isRenderable && wasProcessed(info.url) {
+                job.skipReason = "此前已处理过，或已存在导出文件"
+                job.canClearRecord = true
+                skipped.append(RASkippedImport(url: info.url, reason: job.skipReason!, canClearRecord: true))
+            }
+            additions.append(job)
         }
-
-        for url in urls where url.isFileURL && FileManager.default.fileExists(atPath: url.path) {
-            let path = url.standardizedFileURL.path
-            if let existingJob = existingByPath[path] {
-                let reason: String
-                switch existingJob.state {
-                case .queued: reason = "已在队列等待"
-                case .decoding, .arranging: reason = "正在处理中"
-                case .completed: reason = "本次运行已处理完成"
-                case .failed: reason = "本次运行处理失败，可在队列中重试"
-                }
-                recordSkip(url, reason: reason)
-                continue
-            }
-            guard seen.insert(path).inserted else {
-                recordSkip(url, reason: "本次导入中重复出现")
-                continue
-            }
-            if wasProcessed(url) {
-                recordSkip(url, reason: "此前已处理过，或已存在导出文件", canClearRecord: true)
-                continue
-            }
-            additions.append(RAAudioJob(inputURL: url))
-        }
+        skipped += result.duplicates.map { RASkippedImport(url: $0, reason: "本次选择中重复出现", canClearRecord: false) }
         skippedImports = skipped
-        guard !additions.isEmpty else { return 0 }
         enqueue(additions)
-        return additions.count
+        if format == .audioVivid, additions.contains(where: \.isRenderable),
+           let highest = availableLayouts.max(by: { $0.channelLabels.count < $1.channelLabels.count }) {
+            selectVividLayoutAutomatically(highest)
+        }
     }
 
     func clearRecordAndRequeue(_ skipped: RASkippedImport) {
@@ -361,25 +455,61 @@ final class RADecoderModel: ObservableObject {
         let path = skipped.url.standardizedFileURL.path
         processedFiles = Set(processedFiles.filter { $0.path != path })
         saveProcessedFiles()
-        let job = RAAudioJob(inputURL: skipped.url)
-        enqueue([job])
-        skippedImports.removeAll { $0.id == skipped.id }
-        scanMessage = "已清除记录并重新加入：\(skipped.url.lastPathComponent)"
-        if skippedImports.isEmpty { showsSkippedImportList = false }
+        if let index = jobs.firstIndex(where: { $0.inputURL.standardizedFileURL.path == path && $0.canClearRecord }) {
+            jobs[index].skipReason = nil
+            jobs[index].canClearRecord = false
+            jobs[index].state = .queued
+        }
+        skippedImports.removeAll { $0.url.standardizedFileURL.path == path }
+        scanMessage = nil
+    }
+
+    func requeue(_ job: RAAudioJob) {
+        clearRecordAndRequeue(RASkippedImport(url: job.inputURL, reason: job.skipReason ?? "", canClearRecord: job.canClearRecord))
     }
 
     private func enqueue(_ additions: [RAAudioJob]) {
         jobs.append(contentsOf: additions)
-        let ids = Set(additions.map(\.id))
-        Task.detached(priority: .utility) {
+        Task {
             for job in additions {
                 let cover = await Self.readArtwork(from: job.inputURL)
-                await MainActor.run {
-                    guard let index = self.jobs.firstIndex(where: { ids.contains($0.id) && $0.id == job.id }) else { return }
-                    self.jobs[index].artwork = cover
-                }
+                guard let index = jobs.firstIndex(where: { $0.id == job.id }) else { continue }
+                jobs[index].artwork = cover
             }
         }
+    }
+
+    func clearQueue() {
+        guard canClearQueue else { return }
+        importGeneration = UUID()
+        for task in importTasks.values { task.cancel() }
+        importTasks.removeAll()
+        importsInFlight = 0
+        isImporting = false
+        jobs = []
+        vividSources = [:]
+        skippedImports = []
+        scanMessage = nil
+        showsSkippedImportList = false
+    }
+
+    func moveJob(_ id: UUID, to targetID: UUID) {
+        guard !isProcessing, id != targetID,
+              let source = jobs.firstIndex(where: { $0.id == id }),
+              let target = jobs.firstIndex(where: { $0.id == targetID }) else { return }
+        let job = jobs.remove(at: source)
+        jobs.insert(job, at: target)
+    }
+
+    func moveJob(_ id: UUID, to targetID: UUID, afterTarget: Bool) {
+        guard let source = jobs.firstIndex(where: { $0.id == id }),
+              let target = jobs.firstIndex(where: { $0.id == targetID }), id != targetID else { return }
+        let destination = target + (afterTarget ? 1 : 0) - (source < target ? 1 : 0)
+        moveJob(id, to: jobs[destination].id)
+    }
+
+    func outputFolder(for job: RAAudioJob) -> URL {
+        exportLocation == .custom ? customFolder ?? job.inputURL.deletingLastPathComponent() : job.inputURL.deletingLastPathComponent()
     }
 
     private func wasProcessed(_ url: URL) -> Bool {
@@ -415,13 +545,17 @@ final class RADecoderModel: ObservableObject {
     }
 
     func startBatch() {
-        guard !isProcessing, pendingCount > 0 else { return }
+        guard !isProcessing, !isImporting, pendingCount > 0 else { return }
         guard format != .audioVivid || availableLayouts.contains(speakerLayout) else {
-            scanMessage = "所选布局包含音源中不存在的扬声器，请选择可用布局。"
+            scanMessage = availableLayouts.isEmpty
+                ? (isWaitingForSourceLayout
+                    ? "正在读取 Audio Vivid 源声道结构，请稍后再开始。"
+                    : "队列中的 Audio Vivid 源声床或对象声道结构不同，请按相同源结构分批解码。")
+                : "所选布局不匹配音源结构，请选择可用布局。"
             outputLog.append(scanMessage!, module: format.title, level: .error)
             return
         }
-        guard !exportLayouts.isEmpty else {
+        guard validOutputSelection else {
             scanMessage = "至少勾选一种 WAV 输出方式。"
             return
         }
@@ -443,24 +577,28 @@ final class RADecoderModel: ObservableObject {
         scanMessage = nil
         let cancellation = RAProcessCancellationController()
         batchCancellation = cancellation
-        let concurrency = workerCount
+        let concurrency = format == .audioVivid ? 1 : workerCount
         let layouts = exportLayouts
         let speakerLayout = speakerLayout
+        let monoIndices = selectedMonoIndices
+        for job in jobs where !job.isRenderable {
+            outputLog.append("跳过 \(job.inputURL.lastPathComponent)：\(job.skipReason ?? "")", module: format.title, level: .warning)
+        }
         Task { [weak self] in
             guard let self else { return }
-            let queuedIDs = self.jobs.filter { if case .queued = $0.state { true } else { false } }.map(\.id)
+            let queuedIDs = self.jobs.filter { $0.isRenderable && $0.state == .queued }.map(\.id)
             await withTaskGroup(of: Void.self) { group in
                 var nextIndex = 0
                 for _ in 0..<min(concurrency, queuedIDs.count) {
                     let id = queuedIDs[nextIndex]
                     nextIndex += 1
-                    group.addTask { await self.process(id: id, decoder: decoder, ffmpeg: ffmpeg, layouts: layouts, speakerLayout: speakerLayout, cancellation: cancellation) }
+                    group.addTask { await self.process(id: id, decoder: decoder, ffmpeg: ffmpeg, layouts: layouts, speakerLayout: speakerLayout, monoIndices: monoIndices, cancellation: cancellation) }
                 }
                 while await group.next() != nil {
                     if !cancellation.isCancelled, nextIndex < queuedIDs.count {
                         let id = queuedIDs[nextIndex]
                         nextIndex += 1
-                        group.addTask { await self.process(id: id, decoder: decoder, ffmpeg: ffmpeg, layouts: layouts, speakerLayout: speakerLayout, cancellation: cancellation) }
+                        group.addTask { await self.process(id: id, decoder: decoder, ffmpeg: ffmpeg, layouts: layouts, speakerLayout: speakerLayout, monoIndices: monoIndices, cancellation: cancellation) }
                     }
                 }
             }
@@ -482,24 +620,39 @@ final class RADecoderModel: ObservableObject {
         NSWorkspace.shared.activateFileViewerSelecting(job.outputURLs)
     }
 
-    private func process(id: UUID, decoder: URL, ffmpeg: URL?, layouts: Set<RAExportLayout>, speakerLayout: RASpeakerLayout, cancellation: RAProcessCancellationController) async {
+    private func process(id: UUID, decoder: URL, ffmpeg: URL?, layouts: Set<RAExportLayout>, speakerLayout: RASpeakerLayout, monoIndices: [Int], cancellation: RAProcessCancellationController) async {
         guard !cancellation.isCancelled else { return }
         guard let index = jobs.firstIndex(where: { $0.id == id }) else { return }
         let job = jobs[index]
+        let jobSourceInfo = vividSources[job.inputURL]
+        var jobLayout = speakerLayout
+        if format == .audioVivid, let jobSourceInfo, (jobSourceInfo.objectCount ?? 0) > 0,
+           let sourceLayout = RASpeakerLayout.vividLayouts(for: [jobSourceInfo]).first {
+            jobLayout = sourceLayout
+        }
+        let jobMonoIndices = monoIndices.compactMap { index -> Int? in
+            guard speakerLayout.channelLabels.indices.contains(index) else { return nil }
+            let name = speakerLayout.channelLabels[index]
+            return jobLayout.channelLabels.firstIndex(of: name)
+        }
         let destination = exportLocation == .custom ? customFolder! : job.inputURL.deletingLastPathComponent()
         let stem = job.inputURL.deletingPathExtension().lastPathComponent
         let keepMultichannel = layouts.contains(.multichannel)
-        let splitChannels = layouts.contains(.splitChannels)
-        let intermediate = reserveURL(in: destination, name: "\(stem)_\(speakerLayout.fileTag)_working", extension: "wav")
-        let multichannelOutput = keepMultichannel ? reserveURL(in: destination, name: "\(stem)_\(speakerLayout.fileTag)", extension: "wav") : nil
-        let channelFolder = splitChannels ? reserveURL(in: destination, name: "\(stem)_\(speakerLayout.fileTag)_channels", extension: nil) : nil
+        let splitChannels = !jobMonoIndices.isEmpty
+        let jobObjectIndices = layouts.contains(.objects) && jobLayout.objectCount > 0
+            ? Array((jobLayout.channelLabels.count - jobLayout.objectCount)..<jobLayout.channelLabels.count) : []
+        let intermediate = reserveURL(in: destination, name: "\(stem)_\(jobLayout.fileTag)_working", extension: "wav")
+        let multichannelOutput = keepMultichannel ? reserveURL(in: destination, name: "\(stem)_\(jobLayout.fileTag)", extension: "wav") : nil
+        let channelFolder = splitChannels ? reserveURL(in: destination, name: "\(stem)_\(jobLayout.fileTag)_channels", extension: nil) : nil
+        let objectFolder = !jobObjectIndices.isEmpty ? reserveURL(in: destination, name: "\(stem)_objects", extension: nil) : nil
         jobs[index].state = .decoding
         jobs[index].detail = nil
 
         let module = "\(format.title) · \(job.inputURL.lastPathComponent)"
-        outputLog.append("输入：\(job.inputURL.path)\n目标布局：\(speakerLayout.title)；声道顺序：\(speakerLayout.channelLabels.joined(separator: ", "))", module: module)
+        let rawSource = format == .audioVivid && (jobSourceInfo?.objectCount ?? 0) > 0
+        outputLog.append("输入：\(job.inputURL.path)\n\(rawSource ? "保留源声道" : "目标布局：\(jobLayout.title)")；声道顺序：\(jobLayout.channelLabels.joined(separator: ", "))", module: module)
 
-        let result = await Self.runDecoder(input: job.inputURL, output: intermediate, decoder: decoder, cicp: speakerLayout.cicp, channelOrder: speakerLayout.channelLabels.joined(separator: ","), cancellation: cancellation, log: { [weak self] text, level in
+        let result = await Self.runDecoder(input: job.inputURL, output: intermediate, decoder: decoder, cicp: jobLayout.cicp, channelOrder: jobLayout.channelLabels.joined(separator: ","), rawSource: rawSource, cancellation: cancellation, log: { [weak self] text, level in
             await self?.outputLog.append(text, module: module, level: level)
         }) { [weak self] frames, total in
             await self?.update(id: id, frames: frames, total: total)
@@ -508,6 +661,7 @@ final class RADecoderModel: ObservableObject {
             try? FileManager.default.removeItem(at: intermediate)
             if let multichannelOutput { try? FileManager.default.removeItem(at: multichannelOutput) }
             if let channelFolder { try? FileManager.default.removeItem(at: channelFolder) }
+            if let objectFolder { try? FileManager.default.removeItem(at: objectFolder) }
             restoreQueuedJob(id)
             outputLog.append("已取消；已清理未完成输出", module: module, level: .warning)
             return
@@ -530,8 +684,11 @@ final class RADecoderModel: ObservableObject {
                 sourceName: stem,
                 multichannelOutput: multichannelOutput,
                 channelFolder: channelFolder,
+                objectFolder: objectFolder,
                 ffmpeg: ffmpeg,
-                layout: speakerLayout,
+                layout: jobLayout,
+                monoIndices: jobMonoIndices,
+                objectIndices: jobObjectIndices,
                 cancellation: cancellation,
                 log: { [weak self] text, level in
                     await self?.outputLog.append(text, module: "FFmpeg · \(job.inputURL.lastPathComponent)", level: level)
@@ -541,6 +698,7 @@ final class RADecoderModel: ObservableObject {
                 try? FileManager.default.removeItem(at: intermediate)
                 if let multichannelOutput { try? FileManager.default.removeItem(at: multichannelOutput) }
                 if let channelFolder { try? FileManager.default.removeItem(at: channelFolder) }
+                if let objectFolder { try? FileManager.default.removeItem(at: objectFolder) }
                 restoreQueuedJob(id)
                 outputLog.append("已取消；已清理未完成输出", module: module, level: .warning)
                 return
@@ -557,6 +715,7 @@ final class RADecoderModel: ObservableObject {
             try? FileManager.default.removeItem(at: intermediate)
             if let multichannelOutput { try? FileManager.default.removeItem(at: multichannelOutput) }
             if let channelFolder { try? FileManager.default.removeItem(at: channelFolder) }
+            if let objectFolder { try? FileManager.default.removeItem(at: objectFolder) }
             if cancellation.isCancelled {
                 restoreQueuedJob(id)
                 outputLog.append("已取消；已清理未完成输出", module: module, level: .warning)
@@ -610,42 +769,46 @@ final class RADecoderModel: ObservableObject {
         return candidate
     }
 
-    nonisolated private static func mpegHAudioFiles(in locations: [URL], format: SpatialDecodeFormat = .mpegH) async -> (matches: [URL], inspectedCount: Int, duplicates: [URL], vividSources: [URL: AudioVividDecoder.Info]) {
+    nonisolated private static func inspectAudioFiles(in locations: [URL], format: SpatialDecodeFormat) async -> (items: [RAInspectedInput], duplicates: [URL]) {
         var candidates: [URL] = []
         var duplicates: [URL] = []
         var seen = Set<String>()
         for location in locations {
+            guard !Task.isCancelled else { break }
             var isDirectory: ObjCBool = false
             guard FileManager.default.fileExists(atPath: location.path, isDirectory: &isDirectory) else { continue }
-            let files = isDirectory.boolValue ? regularFiles(in: location) : [location]
-            for file in files {
-                if seen.insert(file.standardizedFileURL.path).inserted {
-                    candidates.append(file)
-                } else {
-                    duplicates.append(file)
-                }
+            for file in isDirectory.boolValue ? regularFiles(in: location) : [location] {
+                guard !AudioImportFiles.isArtworkVideo(file) else { continue }
+                let url = file.standardizedFileURL
+                if seen.insert(url.path).inserted { candidates.append(url) } else { duplicates.append(url) }
             }
         }
-        var matches: [URL] = []
-        var vividSources: [URL: AudioVividDecoder.Info] = [:]
-        for url in candidates {
-            if format == .audioVivid {
-                if AudioVividDecoder.isCandidate(url) {
-                    matches.append(url)
-                    vividSources[url] = AudioVividDecoder.inspect(url)
+        let sorted = candidates.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+        let items = await withTaskGroup(of: (Int, RAInspectedInput).self) { group in
+            var results: [Int: RAInspectedInput] = [:]
+            var next = 0
+            for _ in 0..<min(4, sorted.count) {
+                let index = next; next += 1
+                group.addTask { (index, await RAInspectedInput.inspect(sorted[index], format: format)) }
+            }
+            while let (index, info) = await group.next() {
+                if Task.isCancelled { group.cancelAll(); break }
+                results[index] = info
+                if next < sorted.count {
+                    let index = next; next += 1
+                    group.addTask { (index, await RAInspectedInput.inspect(sorted[index], format: format)) }
                 }
-            } else if await isMPEGHAudio(url) { matches.append(url) }
+            }
+            return sorted.indices.compactMap { results[$0] }
         }
-        let matchPaths = Set(matches.map { $0.standardizedFileURL.path })
-        let matchingDuplicates = duplicates.filter { matchPaths.contains($0.standardizedFileURL.path) }
-        let sorted = matches.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-        return (sorted, candidates.count, matchingDuplicates, vividSources)
+        return (items, duplicates)
     }
 
     nonisolated private static func regularFiles(in folder: URL) -> [URL] {
         guard let enumerator = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey, .isHiddenKey], options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return [] }
         var files: [URL] = []
         for case let url as URL in enumerator {
+            guard !Task.isCancelled else { break }
             guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isHiddenKey]), values.isRegularFile == true, values.isHidden != true else { continue }
             files.append(url)
         }
@@ -704,8 +867,9 @@ final class RADecoderModel: ObservableObject {
         return candidate
     }
 
-    nonisolated private static func exportWAVs(from input: URL, sourceName: String, multichannelOutput: URL?, channelFolder: URL?, ffmpeg: URL, layout: RASpeakerLayout, cancellation: RAProcessCancellationController, log: @escaping @Sendable (String, OutputLogLevel) async -> Void) async throws -> [URL] {
+    nonisolated private static func exportWAVs(from input: URL, sourceName: String, multichannelOutput: URL?, channelFolder: URL?, objectFolder: URL?, ffmpeg: URL, layout: RASpeakerLayout, monoIndices: [Int], objectIndices: [Int], cancellation: RAProcessCancellationController, log: @escaping @Sendable (String, OutputLogLevel) async -> Void) async throws -> [URL] {
         let labels = layout.channelLabels
+        let multichannelLabels = Array(labels.prefix(labels.count - layout.objectCount))
         // The native testbench can return success after falling back from an invalid
         // configuration. Validate its PCM header before assigning output channels.
         let decoded = try AVAudioFile(forReading: input)
@@ -725,26 +889,39 @@ final class RADecoderModel: ObservableObject {
         var arguments = ["-hide_banner", "-nostdin", "-y", "-channel_layout", "\(labels.count)C", "-i", input.path]
 
         if multichannelOutput != nil {
-            let assignments = sourceChannels.enumerated().map { "c\($0.offset)=c\($0.element)" }.joined(separator: "|")
-            filters.append("[0:a]pan=\(labels.count)C|\(assignments)[ordered]")
+            let assignments = sourceChannels.prefix(multichannelLabels.count).enumerated().map { "c\($0.offset)=c\($0.element)" }.joined(separator: "|")
+            filters.append("[0:a]pan=\(multichannelLabels.count)C|\(assignments)[ordered]")
         }
         if channelFolder != nil {
-            for channel in labels.indices {
+            for channel in monoIndices {
                 filters.append("[0:a]pan=mono|c0=c\(sourceChannels[channel])[mono\(channel)]")
+            }
+        }
+        if objectFolder != nil {
+            for channel in objectIndices {
+                filters.append("[0:a]pan=mono|c0=c\(sourceChannels[channel])[object\(channel)]")
             }
         }
         if !filters.isEmpty { arguments += ["-filter_complex", filters.joined(separator: ";")] }
 
         if let multichannelOutput {
             arguments += ["-map", "[ordered]", "-c:a", layout.cicp < 0 ? "pcm_f32le" : "pcm_s24le", "-rf64", "auto",
-                          "-metadata", "comment=\(layout.cicp < 0 ? "Audio Vivid " + layout.title : "CICP \(layout.cicp)"); channel order: \(labels.joined(separator: ", "))", multichannelOutput.path]
+                          "-metadata", "comment=\(layout.cicp < 0 ? "Audio Vivid " + layout.title : "CICP \(layout.cicp)"); channel order: \(multichannelLabels.joined(separator: ", "))", multichannelOutput.path]
         }
         if let channelFolder {
             try FileManager.default.createDirectory(at: channelFolder, withIntermediateDirectories: false)
-            for channel in labels.indices {
+            for channel in monoIndices {
                 let number = String(format: "%02d", channel + 1)
                 let output = channelFolder.appendingPathComponent("\(sourceName)_\(layout.fileTag)_\(number).\(labels[channel]).wav")
                 arguments += ["-map", "[mono\(channel)]", "-c:a", layout.cicp < 0 ? "pcm_f32le" : "pcm_s24le", "-rf64", "auto", output.path]
+            }
+        }
+        if let objectFolder {
+            try FileManager.default.createDirectory(at: objectFolder, withIntermediateDirectories: false)
+            for channel in objectIndices {
+                let objectNumber = channel - (labels.count - layout.objectCount) + 1
+                let output = objectFolder.appendingPathComponent("\(sourceName)_Object_\(String(format: "%02d", objectNumber)).wav")
+                arguments += ["-map", "[object\(channel)]", "-c:a", layout.cicp < 0 ? "pcm_f32le" : "pcm_s24le", "-rf64", "auto", output.path]
             }
         }
 
@@ -794,18 +971,22 @@ final class RADecoderModel: ObservableObject {
         }
         if let channelFolder {
             let outputURLs = try FileManager.default.contentsOfDirectory(at: channelFolder, includingPropertiesForKeys: nil)
-            guard outputURLs.count == labels.count else { throw RAWAVError.write("FFmpeg 未生成完整的 \(labels.count) 个声道文件。\(result.1.suffix(300))") }
+            guard outputURLs.count == monoIndices.count else { throw RAWAVError.write("FFmpeg 未生成完整的 \(monoIndices.count) 个声道文件。\(result.1.suffix(300))") }
         }
-        return [multichannelOutput, channelFolder].compactMap { $0 }
+        if let objectFolder {
+            let outputURLs = try FileManager.default.contentsOfDirectory(at: objectFolder, includingPropertiesForKeys: nil)
+            guard outputURLs.count == objectIndices.count else { throw RAWAVError.write("FFmpeg 未生成完整的 \(objectIndices.count) 个音频对象文件。\(result.1.suffix(300))") }
+        }
+        return [multichannelOutput, channelFolder, objectFolder].compactMap { $0 }
     }
 
-    nonisolated private static func runDecoder(input: URL, output: URL, decoder: URL, cicp: Int, channelOrder: String, cancellation: RAProcessCancellationController, log: @escaping @Sendable (String, OutputLogLevel) async -> Void, progress: @escaping @Sendable (Int, Int) async -> Void) async -> RADecodeResult {
+    nonisolated private static func runDecoder(input: URL, output: URL, decoder: URL, cicp: Int, channelOrder: String, rawSource: Bool, cancellation: RAProcessCancellationController, log: @escaping @Sendable (String, OutputLogLevel) async -> Void, progress: @escaping @Sendable (Int, Int) async -> Void) async -> RADecodeResult {
         await Task.detached(priority: .userInitiated) {
             let scoped = input.startAccessingSecurityScopedResource()
             defer { if scoped { input.stopAccessingSecurityScopedResource() } }
             let process = Process()
             process.executableURL = decoder
-            process.arguments = cicp < 0 ? ["decode", input.path, channelOrder, output.path] : ["-ifile:\(input.path)", "-ofile:\(output.path)", "-pcmsz:24", "-cicp:\(cicp)"]
+            process.arguments = cicp < 0 ? ["decode", input.path, rawSource ? "source" : channelOrder, output.path] : ["-ifile:\(input.path)", "-ofile:\(output.path)", "-pcmsz:24", "-cicp:\(cicp)"]
             let pipe = Pipe()
             process.standardOutput = pipe
             process.standardError = pipe
@@ -879,6 +1060,66 @@ final class RADecoderModel: ObservableObject {
         return trimmed.isEmpty ? "无法读取 MPEG-H 3D Audio 音轨。请确认内容是受支持的 MP4 或 MHAS。" : String(trimmed.suffix(500))
     }
 
+}
+
+/// Queue labels come from content inspection, independently of renderer eligibility.
+private struct RAInspectedInput: Sendable {
+    let url: URL
+    let codec: String
+    let duration: Double
+    let skipReason: String?
+    let vividSource: AudioVividDecoder.Info?
+
+    static func inspect(_ url: URL, format: SpatialDecodeFormat) async -> Self {
+        let vividCandidate = AudioVividDecoder.isCandidate(url)
+        let vivid = vividCandidate ? AudioVividDecoder.probe(url) : nil
+        let mpegH = vividCandidate ? false : await RADecoderModel.isMPEGHAudio(url)
+        let metadata = probe(url)
+        let codec = vividCandidate ? "AV3A" : mpegH ? "MPEG-H 3D Audio" : metadata.codec
+        let matches = format == .audioVivid ? vividCandidate : mpegH
+        let reason = matches ? nil : codec == "编码未知" ? "无法读取音轨信息"
+            : "\(codec)（非\(format == .audioVivid ? "Audio Vivid" : "360 Reality Audio")音频）"
+        let seconds = vivid?.duration ?? metadata.duration
+        return Self(url: url, codec: codec, duration: seconds.isFinite && seconds > 0 ? seconds : 0,
+                    skipReason: reason, vividSource: vivid)
+    }
+
+    private static func probe(_ url: URL) -> (codec: String, duration: Double) {
+        guard let executable = Bundle.main.resourceURL?.appendingPathComponent("OpenJOC/ffprobe") else { return ("编码未知", 0) }
+        let process = Process(), pipe = Pipe()
+        process.executableURL = executable
+        process.arguments = ["-v", "error", "-select_streams", "a", "-show_entries",
+                             "stream=codec_name,codec_tag_string,profile,duration:format=duration", "-of", "json", url.path]
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 15, execute: timeout)
+            defer { timeout.cancel() }
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0,
+                  let result = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return ("编码未知", 0) }
+            let streams = result["streams"] as? [[String: Any]] ?? []
+            let names = streams.compactMap { stream -> String? in
+                guard let name = stream["codec_name"] as? String else { return nil }
+                switch name {
+                case "eac3": return (stream["profile"] as? String)?.lowercased().contains("atmos") == true ? "E-AC-3 JOC" : "E-AC-3"
+                case "truehd": return "Dolby TrueHD"
+                case "ac4": return "AC-4"
+                case let value where value.hasPrefix("pcm_"): return "PCM"
+                default: return name.uppercased()
+                }
+            }
+            var seen = Set<String>()
+            let codec = names.filter { seen.insert($0).inserted }.joined(separator: " / ")
+            let container = result["format"] as? [String: Any]
+            let duration = Double(container?["duration"] as? String ?? "")
+                ?? streams.compactMap { Double($0["duration"] as? String ?? "") }.max() ?? 0
+            return (codec.isEmpty ? "编码未知" : codec, duration)
+        } catch { return ("编码未知", 0) }
+    }
 }
 
 private struct RADecodeResult {

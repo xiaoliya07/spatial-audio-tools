@@ -18,6 +18,7 @@ struct PlaybackLyricsTextPreparation {
     }
 
     let width: CGFloat
+    let fontScale: CGFloat
     let mainText: String
     let mainLength: Int
     let subtitleRange: NSRange
@@ -27,17 +28,20 @@ struct PlaybackLyricsTextPreparation {
     let subtitleEnd: TimeInterval?
     private static let tokenExpression = try! NSRegularExpression(pattern: #"\S+"#)
 
-    init(cue: PlaybackLyricsDocument.Cue, width: CGFloat, subtitleGap: CGFloat) {
+    init(cue: PlaybackLyricsDocument.Cue, width: CGFloat, subtitleGap: CGFloat, fontScale: CGFloat = 1) {
         self.width = width
+        self.fontScale = fontScale
         mainText = cue.text.isEmpty && cue.subtitle.isEmpty ? "•••" : cue.text
         mainLength = mainText.utf16.count
-        subtitleRange = NSRange(location: mainLength + 1, length: cue.subtitle.utf16.count)
+        let subtitleSeparator = mainText.isEmpty ? "" : "\n"
+        subtitleRange = NSRange(location: mainLength + subtitleSeparator.utf16.count,
+                                length: cue.subtitle.utf16.count)
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = 3
         paragraph.lineBreakMode = .byWordWrapping
-        let fontSize = PlaybackLyricsTypography.fontSize(for: width)
+        let fontSize = PlaybackLyricsTypography.fontSize(for: width) * fontScale
         let text = NSMutableAttributedString(string: mainText, attributes: [
-            .font: PlaybackLyricsTypography.font(for: width), .paragraphStyle: paragraph
+            .font: PlaybackLyricsTypography.font(pointSize: fontSize), .paragraphStyle: paragraph
         ])
         func applyCJKFont(_ value: String, offset: Int, pointSize: CGFloat) {
             let source = value as NSString
@@ -53,9 +57,9 @@ struct PlaybackLyricsTextPreparation {
         applyCJKFont(mainText, offset: 0, pointSize: fontSize)
         if !cue.subtitle.isEmpty {
             let subtitleParagraph = paragraph.mutableCopy() as! NSMutableParagraphStyle
-            subtitleParagraph.paragraphSpacingBefore = subtitleGap
-            text.append(NSAttributedString(string: "\n" + cue.subtitle, attributes: [
-                .font: PlaybackLyricsTypography.font(for: width, scale: 0.68),
+            subtitleParagraph.paragraphSpacingBefore = mainText.isEmpty ? 0 : subtitleGap
+            text.append(NSAttributedString(string: subtitleSeparator + cue.subtitle, attributes: [
+                .font: PlaybackLyricsTypography.font(pointSize: fontSize * 0.68),
                 .paragraphStyle: subtitleParagraph
             ]))
             applyCJKFont(cue.subtitle, offset: subtitleRange.location, pointSize: fontSize * 0.58)
@@ -103,10 +107,13 @@ struct PlaybackLyricsTextPreparation {
                 defer { location += length }
                 return NSRange(location: location, length: length)
             }
+            let start = group.parts.map { $0.word.start }.min()!
+            let end = group.parts.map { $0.word.end }.max()!
             return Phrase(range: group.range, parts: group.parts, characters: characters,
-                start: group.parts.map { $0.word.start }.min()!,
-                end: group.parts.map { $0.word.end }.max()!,
-                sustained: group.parts.contains { $0.word.end - $0.word.start >= 2 })
+                start: start, end: end,
+                // A held lexical word can be split into several shorter
+                // TTML syllables. Sum actual vocal time, excluding silent gaps.
+                sustained: group.parts.reduce(0) { $0 + max(0, $1.word.end - $1.word.start) } >= 2)
         }
     }
 }

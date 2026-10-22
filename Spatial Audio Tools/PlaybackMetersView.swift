@@ -59,8 +59,10 @@ private struct PlaybackMetersView: View {
         HStack(spacing: 10) {
             HStack(spacing: 6) {
                 Text("渲染引擎").fixedSize()
-                if player.isAudioVivid {
-                    Text("Audio Vivid · AVS3").foregroundStyle(.secondary)
+                if player.isChannelAudio {
+                    Text("普通播放 · FFmpeg").foregroundStyle(.secondary)
+                } else if player.isAudioVivid {
+                    Text("AV3A · AVS3").foregroundStyle(.secondary)
                 } else {
                     Picker("渲染引擎", selection: $player.decoder) {
                         Text("Dolby Reference Player").tag(RenderEngine.dolbyReferencePlayer)
@@ -76,32 +78,53 @@ private struct PlaybackMetersView: View {
             }
             .foregroundStyle(player.isADMBWF ? Color.secondary : Color.primary)
             .fixedSize(horizontal: true, vertical: false)
-            HStack(spacing: 5) {
-                Text("扬声器布局").fixedSize()
-                Picker("扬声器布局", selection: Binding(get: { meterLayout }, set: { player.layout = $0 })) {
-                    ForEach(player.isADMBWF ? [meterLayout] : player.availableSpeakerLayouts) { Text($0.name).tag($0) }
+            if player.audioVividHasObjects {
+                HStack(spacing: 5) {
+                    Text("源声道").fixedSize()
+                    Text(player.layout.name)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 180, alignment: .leading)
                 }
-                .labelsHidden()
-                .disabled(player.isClassifyingInput)
-                .frame(width: 68)
-                .disabled(player.isADMBWF)
-                layoutHelpButton
-            }
-            .foregroundStyle(player.isADMBWF ? Color.secondary : Color.primary)
-            .fixedSize(horizontal: true, vertical: false)
-            HStack(spacing: 6) {
-                Text("音频输出").fixedSize()
-                Button {
-                    player.audioOutput = player.audioOutput == .speakerLayout ? .admBWF : .speakerLayout
-                } label: {
-                    Text(player.isAudioVivid ? PlaybackAudioOutput.speakerLayout.rawValue : (player.isADMBWF ? PlaybackAudioOutput.admBWF.rawValue : player.audioOutput.rawValue)).frame(width: 130)
+                .foregroundStyle(player.isADMBWF ? Color.secondary : Color.primary)
+                .fixedSize(horizontal: true, vertical: false)
+            } else {
+                HStack(spacing: 5) {
+                    Text("扬声器布局").fixedSize()
+                    Picker("扬声器布局", selection: Binding(get: { meterLayout }, set: { player.layout = $0 })) {
+                        ForEach(player.isADMBWF ? [meterLayout] : player.availableSpeakerLayouts) { Text($0.name).tag($0) }
+                    }
+                    .labelsHidden()
+                    .disabled(player.isClassifyingInput)
+                    .frame(width: player.isChannelAudio ? 180 : 68)
+                    .disabled(player.isADMBWF || player.isChannelAudio)
+                    layoutHelpButton
                 }
-                .accessibilityLabel("音频输出")
-                .accessibilityValue(player.isAudioVivid ? PlaybackAudioOutput.speakerLayout.rawValue : (player.isADMBWF ? PlaybackAudioOutput.admBWF.rawValue : player.audioOutput.rawValue))
-                .help("跟随 ADM BWF 或跟随扬声器布局")
-                .disabled(player.isADMBWF || player.isAudioVivid)
+                .foregroundStyle(player.isADMBWF ? Color.secondary : Color.primary)
+                .fixedSize(horizontal: true, vertical: false)
             }
-            .foregroundStyle(player.isADMBWF ? Color.secondary : Color.primary)
+            if player.audioVividHasObjects {
+                HStack(spacing: 6) {
+                    Text("音频输出").fixedSize()
+                    Text("源声道 · 立体声监听").foregroundStyle(.secondary).frame(width: 180, alignment: .leading)
+                }
+                .foregroundStyle(player.isADMBWF ? Color.secondary : Color.primary)
+                .fixedSize(horizontal: true, vertical: false)
+            } else {
+                HStack(spacing: 6) {
+                    Text("音频输出").fixedSize()
+                    Button {
+                        player.audioOutput = player.audioOutput == .speakerLayout ? .admBWF : .speakerLayout
+                    } label: {
+                        Text(player.isChannelAudio ? "跟随文件声道" : (player.isADMBWF ? PlaybackAudioOutput.admBWF.rawValue : player.audioOutput.rawValue)).frame(width: 130)
+                    }
+                    .accessibilityLabel("音频输出")
+                    .accessibilityValue(player.isChannelAudio ? "跟随文件声道" : (player.isADMBWF ? PlaybackAudioOutput.admBWF.rawValue : player.audioOutput.rawValue))
+                    .help("在扬声器布局与 ADM/对象声道之间切换；设备仍按当前硬件输出格式播放")
+                    .disabled(player.isADMBWF || player.isChannelAudio)
+                }
+                .foregroundStyle(player.isADMBWF ? Color.secondary : Color.primary)
+                .fixedSize(horizontal: true, vertical: false)
+            }
             Spacer(minLength: 8)
         }
         .font(.callout)
@@ -125,14 +148,14 @@ private struct PlaybackMetersView: View {
                 Text("什么是声道布局？").font(.headline)
                 Text("声道布局决定空间音频解码后的扬声器声道数量与位置。数字依次表示地面声道、低频声道和高度声道。")
                 Text("例如 9.1.6 表示 9 个地面声道、1 个低频声道和 6 个高度声道；5.1 表示 5 个地面声道和 1 个低频声道。")
-                Text("电平表按所选布局显示，当前系统设备使用立体声折叠监听。")
+                Text("电平表按所选布局显示；当前系统设备输出为立体声折叠，9.1.6 不会直接变成 16 个硬件输出声道。")
                     .foregroundStyle(.secondary)
                 Button("查看各个扬声器布局长什么样？") {
                     layoutHelpPresented = false
                     showLayoutGuide()
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(.blue)
+                .foregroundStyle(Color.accentColor)
             }
             .font(.callout)
             .padding(18)
@@ -164,7 +187,7 @@ private struct PlaybackMetersView: View {
                     .frame(height: 28)
                     ScrollView(.horizontal, showsIndicators: false) {
                         meterSurface(width: max(surfaceWidth, viewport.size.width))
-                            .opacity(!mode360RA && !player.isADMBWF && !player.isAudioVivid && player.audioOutput == .admBWF ? 0.5 : 1)
+                            .opacity(!mode360RA && !player.isADMBWF && !player.isSpeakerOnly && player.audioOutput == .admBWF ? 0.5 : 1)
                             .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: player.audioOutput)
                     }
                 }
@@ -211,7 +234,7 @@ private struct PlaybackMetersView: View {
         .padding(.vertical, 12)
         .padding(.horizontal, 14)
         .frame(width: width)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.82), in: RoundedRectangle(cornerRadius: 12))
+        .background(WorkspacePanelSurface(fallback: Color(nsColor: .controlBackgroundColor).opacity(0.82), cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.18), lineWidth: 1))
     }
 
@@ -235,7 +258,7 @@ private struct PlaybackMetersView: View {
                     .frame(width: channelWidth).disabled(!sourceMatches || !player.channelControlsAvailable(index))
             }
         }.contentShape(Rectangle())
-        .highPriorityGesture(DragGesture(minimumDistance: 0).onChanged { value in
+        .simultaneousGesture(DragGesture(minimumDistance: 4).onChanged { value in
             let first = Int(value.startLocation.x / channelPitch)
             guard sourceMatches, meterNames.indices.contains(first) else { return }
             if interaction.dragEnabled == nil { interaction.dragEnabled = !(sourceMatches ? (soloMode ? player.solo : player.muted) : []).contains(first); interaction.visited = [] }
@@ -256,7 +279,7 @@ private struct PlaybackMetersView: View {
             }
         }
         .contentShape(Rectangle())
-        .highPriorityGesture(DragGesture(minimumDistance: 0).onChanged { value in
+        .simultaneousGesture(DragGesture(minimumDistance: 4).onChanged { value in
             let first = Int(value.startLocation.x / channelPitch)
             guard sourceMatches, (0..<2).contains(first) else { return }
             if interaction.dragEnabled == nil {

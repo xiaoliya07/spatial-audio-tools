@@ -70,6 +70,7 @@ import Foundation
         do { try operation(); fatalError("Expected rejection") } catch { }
     }
     static func main() throws {
+        try SpecDecoderBoundaryChecks.run()
         try SpecPipelineChecks.run()
         try SpecAudioChecks.run()
         var reader = try BitReader(Data([0xa5, 0x5a]), start: 3, length: 10)

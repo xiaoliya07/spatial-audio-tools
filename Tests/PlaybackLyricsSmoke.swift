@@ -5,7 +5,7 @@ import QuartzCore
 import SwiftUI
 
 private extension CALayer {
-    var lyricCueLayers: [CALayer] { (sublayers ?? []).filter { $0.name != "lyricsIntro" } }
+    var lyricCueLayers: [CALayer] { (sublayers ?? []).filter { $0.sublayers?.first is LyricsTextLayer } }
 }
 
 @main
@@ -160,7 +160,8 @@ struct PlaybackLyricsSmoke {
         func configure(_ index: Int, presented: Bool = true, reduced: Bool = false) {
             canvas.configure(document: document, activeCue: index, scrollCue: index,
                 canSeek: true, isPresented: presented, reduceMotion: reduced,
-                increasedContrast: false, seek: { seeks.append($0) })
+                increasedContrast: false, seek: { seeks.append($0) },
+                playbackTime: { document.cues[index].time }, isPlaying: true)
             canvas.layoutSubtreeIfNeeded()
         }
         defer { canvas.suspend(); window.close() }
@@ -282,10 +283,12 @@ struct PlaybackLyricsSmoke {
         require(Set(outgoingPositions).count > 12, "Outgoing lyrics need visible intermediate motion")
         require(zip(outgoingPositions, outgoingPositions.dropFirst()).allSatisfy { $1 <= $0 },
                      "Outgoing lyrics must move continuously toward their destination")
-        require(abs(outgoingPositions[8] - outgoingPositions[0]) < 0.1 && outgoingBrightness[8] < 0.9,
-                     "The previous cue must dim before the rows start moving")
+        require(outgoingPositions[8] < outgoingPositions[0] && outgoingBrightness[8] < 1,
+                     "The previous cue must move and dim together during the handoff")
+        // Incoming brightness follows its 35 ms stagger and entrance lead;
+        // sample near the outgoing row's 550 ms completion, not at 500 ms.
         require(incomingBrightness[16] > incomingBrightness[0] && outgoingBrightness[16] > outgoingBrightness.last!
-                && incomingBrightness[30] > 0.9,
+                && incomingBrightness[34] > 0.9,
                      "Incoming brightening and outgoing dimming must overlap without a dark pause")
         require(abs(outgoingPositions[34] - outgoingPositions.last!) < 0.1,
                      "Outgoing lyrics must clear their space ahead of incoming lyrics")
@@ -293,7 +296,7 @@ struct PlaybackLyricsSmoke {
                      "Previous lyrics must remain visible above the current cue")
         require(Set(incomingBrightness).count > 12 && Set(outgoingBrightness).count > 8,
                      "Both brightening and dimming need visible intermediate frames")
-        require(incomingBrightness[6] < 0.65 && outgoingBrightness[6] > 0.4 && outgoingBrightness[6] < 0.9,
+        require(incomingBrightness[6] < 0.65 && outgoingBrightness[6] > 0.4 && outgoingBrightness[6] < 1,
                      "Cue changes must ease brightness over time instead of switching abruptly")
         require(zip(incomingBrightness, incomingBrightness.dropFirst()).allSatisfy { $1 >= $0 }
                      && zip(outgoingBrightness, outgoingBrightness.dropFirst()).allSatisfy { $1 <= $0 },
@@ -316,10 +319,9 @@ struct PlaybackLyricsSmoke {
                      && followingProgress[0][17] > followingProgress[1][17] + 0.04,
                      "Each following lyric must start after the row above it")
         func arrivalFrame(_ samples: [CGFloat]) -> Int { samples.firstIndex { $0 >= 0.99 }! }
-        // The second following row starts 69 ms later: at 60 Hz that can
-        // occupy five frame boundaries, depending on phase alignment.
-        require(arrivalFrame(followingProgress[1]) - arrivalFrame(progress) <= 5,
-                     "Staggered rows must settle within their 69 ms delay plus one display frame")
+        // Two following rows add 90 ms; allow the next 60 Hz frame boundary.
+        require(arrivalFrame(followingProgress[1]) - arrivalFrame(progress) <= 6,
+                     "Staggered rows must settle within their 90 ms delay plus one display frame")
         print("PASS lyric transitions have an early lift, soft landing and ordered row stagger")
         let highRefreshBeforeY = retainedLayers[32].position.y
         let highRefreshStart = CACurrentMediaTime()
@@ -365,7 +367,8 @@ struct PlaybackLyricsSmoke {
         canvas.displayFrame(at: CACurrentMediaTime())
         require(abs(retainedLayers[40].position.y - canvas.bounds.height * 0.025) < 0.1)
         canvas.configure(document: document, activeCue: 40, scrollCue: 40, canSeek: false,
-            isPresented: true, reduceMotion: true, increasedContrast: true, seek: { seeks.append($0) })
+            isPresented: true, reduceMotion: true, increasedContrast: true, seek: { seeks.append($0) },
+            playbackTime: { document.cues[40].time })
         require(!canvas.activateCue(0) && seeks == [21, 21])
         print("PASS hidden-panel recovery, reduced motion and disabled lyric seeking")
     }
@@ -373,7 +376,8 @@ struct PlaybackLyricsSmoke {
     @MainActor private static func verifyLyricsTitlebarLayout() async throws {
         let document = PlaybackLyricsDocument("[00:00.00]Previous lyric\n[00:03.00]Current lyric\n[00:06.00]Next lyric")
         let surface = PlaybackLyricsSurface(document: document, activeCue: 1, scrollCue: 1,
-            canSeek: false, isPresented: true, reduceMotion: false, increasedContrast: false, seek: { _ in })
+            canSeek: false, isPresented: true, reduceMotion: false, increasedContrast: false,
+            playbackTime: { 3 }, seek: { _ in })
         let host = NSHostingView(rootView: SplitColumnHost(content:
             surface.ignoresSafeArea(.container, edges: .top))
                 .ignoresSafeArea(.container, edges: .top))
@@ -440,37 +444,37 @@ struct PlaybackLyricsSmoke {
                 && waitingPosition > readingPosition + 40 && document.cues.count == 2,
                 "A timed intro must reserve a three-dot row without adding fake seekable lyrics")
         let initialOpacity = indicator.sublayers!.map(\.opacity)
-        time = 0.55
+        time = 3.0
         canvas.displayFrame(at: CACurrentMediaTime())
         require(indicator.sublayers!.map(\.opacity) != initialOpacity,
-                "The three dots must pulse in sequence during playback")
+                "The three dots must brighten in sequence during playback")
         configure(playing: false)
         let pausedOpacity = indicator.sublayers!.map(\.opacity)
         canvas.displayFrame(at: CACurrentMediaTime() + 1)
         require(indicator.sublayers!.map(\.opacity) == pausedOpacity,
                 "Pausing must freeze the intro indicator on the audio clock")
-        time = 4.999
+        time = 5.2
         configure()
         require(abs(first.position.y - waitingPosition) < 0.01 && indicator.opacity == 1,
-                "The intro must retain its position until the final second")
+                "The intro must retain its position until the final contraction and handoff")
         let start = CACurrentMediaTime()
-        time = 5.0
+        time = 5.5
         canvas.displayFrame(at: start)
-        time = 5.025
+        time = 5.525
         canvas.displayFrame(at: start + 0.025)
-        require(abs(first.position.y - waitingPosition) < 0.01,
-                "The intro must leave room for the outgoing dots before the first lyric follows")
-        time = 5.15
+        require(first.position.y < waitingPosition && first.position.y > readingPosition,
+                "The first lyric must start following when the dots leave")
+        time = 5.65
         canvas.displayFrame(at: start + 0.15)
         require(first.position.y < waitingPosition && first.position.y > readingPosition
-                && indicator.opacity == 1,
-                "The first lyric must scroll a second early while the intro retains its voice-aligned fade")
-        time = 6
-        canvas.displayFrame(at: start + 1.0)
-        require(indicator.isHidden && abs(first.position.y - readingPosition) < 0.01,
-                "The first lyric must finish its compact scroll before voice onset")
+                && indicator.isHidden,
+                "The first lyric must follow the dots' exit during the handoff")
         time = 6.1
-        canvas.displayFrame(at: start + 1.1)
+        canvas.displayFrame(at: start + 0.6)
+        require(indicator.isHidden && abs(first.position.y - readingPosition) < 0.01,
+                "The first lyric must settle within the handoff travel time")
+        time = 6.2
+        canvas.displayFrame(at: start + 0.7)
         require(abs(first.position.y - readingPosition) < 0.01,
                 "The first lyric must remain settled after the intro finishes")
         time = 1
@@ -510,7 +514,7 @@ struct PlaybackLyricsSmoke {
         window.isReleasedWhenClosed = false
         let canvas = PlaybackLyricsCanvas(frame: NSRect(x: 0, y: 0, width: 340, height: 500))
         window.contentView = canvas
-        var time = 10.2
+        var time = 9.7
         canvas.configure(document: document, activeCue: 0, scrollCue: 0,
             canSeek: false, isPresented: true, reduceMotion: false, increasedContrast: false,
             seek: { _ in }, playbackTime: { time }, isPlaying: true)
@@ -521,19 +525,16 @@ struct PlaybackLyricsSmoke {
         guard let rendered = (canvas.layer?.lyricCueLayers.first?.sublayers?.first as? CATextLayer)?.string as? NSAttributedString else {
             fatalError("TTML lyrics must render as timed attributed text")
         }
-        let subtitleRange = (rendered.string as NSString).range(of: "hold me")
-        let hiddenColor = rendered.attribute(.foregroundColor, at: subtitleRange.location, effectiveRange: nil) as? NSColor
-        require(rendered.string.contains("\n") && rendered.string.contains("hold me")
-                && !rendered.string.hasPrefix("(hold me)") && (hiddenColor?.alphaComponent ?? 1) == 0,
-                "Parenthetical TTML text must stay hidden until its main lyric appears")
+        require(!rendered.string.contains("hold me"),
+                "Parenthetical lyrics must reserve no text canvas before pre-roll")
 
         time = 10.9
         canvas.displayFrame(at: CACurrentMediaTime() + 0.02)
         guard let rendered = (canvas.layer?.lyricCueLayers.first?.sublayers?.first as? CATextLayer)?.string as? NSAttributedString else {
             fatalError("TTML lyrics must render as timed attributed text")
         }
-        let subtitleRangeLater = (rendered.string as NSString).range(of: "hold me")
-        let subtitleColor = rendered.attribute(.foregroundColor, at: subtitleRangeLater.location, effectiveRange: nil) as? NSColor
+        let subtitleRange = (rendered.string as NSString).range(of: "hold me")
+        let subtitleColor = rendered.attribute(.foregroundColor, at: subtitleRange.location, effectiveRange: nil) as? NSColor
         require((subtitleColor?.alphaComponent ?? 1) > 0 && (subtitleColor?.alphaComponent ?? 1) < 0.5,
                 "The subtitle must appear dimly with the main lyric before its own timing")
         let initialLayout = rendered.string
@@ -578,9 +579,8 @@ struct PlaybackLyricsSmoke {
             at: subtitleRange.location, effectiveRange: nil) as? Double ?? 0
         require((activeSubtitleColor?.alphaComponent ?? 0) > 0
                 && (subtitleBright?.alphaComponent ?? 0) > 0.6
-                && subtitleSweep > 0.8 && maximumLift(rendered, in: subtitleRange) > 1.3
-                && maximumLift(rendered, in: subtitleRange) <= 1.5
-                    + (rendered.attribute(.font, at: subtitleRange.location, effectiveRange: nil) as! NSFont).pointSize * 0.16,
+                && subtitleSweep > 0.8 && maximumLift(rendered, in: subtitleRange) > 1.2
+                && maximumLift(rendered, in: subtitleRange) <= 1.3,
                 "Parenthetical lyrics must use the same continuous brush and upward character motion")
         let mainFont = rendered.attribute(.font, at: longWord.location, effectiveRange: nil) as! NSFont
         let subtitleFont = rendered.attribute(.font, at: subtitleRange.location, effectiveRange: nil) as! NSFont
@@ -599,8 +599,8 @@ struct PlaybackLyricsSmoke {
         let mainLine = initialLines.last { NSMaxRange($0.range) <= subtitleRange.location }!
         let subtitleBaselineGap = subtitleLine.baseline - mainLine.baseline
         let subtitleInkGap = subtitleBaselineGap - subtitleFont.ascender - abs(mainFont.descender)
-        require(subtitleInkGap >= 15 && subtitleInkGap < 16,
-                "The subtitle must preserve a clear 15 pt separation below the main lyric's descenders")
+        require(subtitleInkGap >= 7 && subtitleInkGap < 8,
+                "The subtitle must preserve a 4 pt paragraph gap plus 3 pt line spacing below the main lyric's descenders (actual \(subtitleInkGap))")
 
         time = 13.2
         canvas.displayFrame(at: CACurrentMediaTime() + 0.06)
@@ -613,21 +613,20 @@ struct PlaybackLyricsSmoke {
         require(retractingSubtitleOffset > activeSubtitleOffset && (retractingSubtitleColor?.alphaComponent ?? 1) < 0.6
                 && retractingMainOffset > 0.5,
                 "The subtitle must retract while the main lyric retains its upward lift")
-        time = 13.26
+        time = 13.75
         canvas.displayFrame(at: CACurrentMediaTime() + 0.07)
         let quicklyReturned = textLayer.string as! NSAttributedString
-        require((quicklyReturned.attribute(.foregroundColor, at: subtitleRange.location,
-                    effectiveRange: nil) as! NSColor).alphaComponent == 0,
-                "The parenthetical return must finish within 0.14 seconds")
+        require(!quicklyReturned.string.contains("hold me"),
+                "The parenthetical must release its canvas after its voice and exit finish")
 
         time = 14.05
         canvas.displayFrame(at: CACurrentMediaTime() + 0.08)
         let glowingWord = textLayer.string as! NSAttributedString
         require((longWord.location..<NSMaxRange(longWord)).allSatisfy {
             glowingWord.attribute(.shadow, at: $0, effectiveRange: nil) is NSShadow
-        } && (glowingWord.attribute(.baselineOffset, at: longWord.location, effectiveRange: nil) as? CGFloat ?? 0) > 1.5
-            && (glowingWord.attribute(.baselineOffset, at: NSMaxRange(longWord) - 1, effectiveRange: nil) as? CGFloat ?? 0) > 1.5,
-                "The held word must return together through the glow tail above the sung baseline")
+        } && (glowingWord.attribute(.baselineOffset, at: longWord.location, effectiveRange: nil) as? CGFloat ?? 0) > 1.2
+            && (glowingWord.attribute(.baselineOffset, at: NSMaxRange(longWord) - 1, effectiveRange: nil) as? CGFloat ?? 0) <= 1.3,
+                "The held word must retain its completed lift during the shared glow tail")
 
         time = 14.4
         canvas.displayFrame(at: CACurrentMediaTime() + 0.08)
@@ -635,7 +634,7 @@ struct PlaybackLyricsSmoke {
             fatalError("The main lyric must remain rendered after settling")
         }
         let returningMainOffset = returningMain.attribute(.baselineOffset, at: longWord.location, effectiveRange: nil) as? CGFloat ?? 0
-        require(abs(returningMainOffset - 1.5) < 0.01,
+        require(abs(returningMainOffset - 1.3) < 0.01,
                 "The held lyric must settle back after the subtitle retracts")
 
         time = 14.5
@@ -644,12 +643,11 @@ struct PlaybackLyricsSmoke {
             fatalError("Completed TTML words must remain rendered")
         }
         let completedWord = (completed.string as NSString).range(of: "lasting")
-        require(abs((completed.attribute(.baselineOffset, at: completedWord.location, effectiveRange: nil) as? CGFloat ?? 0) - 1.5) < 0.01
+        require(abs((completed.attribute(.baselineOffset, at: completedWord.location, effectiveRange: nil) as? CGFloat ?? 0) - 1.3) < 0.01
                 && completed.attribute(.shadow, at: completedWord.location, effectiveRange: nil) == nil,
                 "After the halo fades, the held lyric must align with the other sung words")
-        let completedSubtitleColor = completed.attribute(.foregroundColor, at: subtitleRange.location, effectiveRange: nil) as? NSColor
-        require((completedSubtitleColor?.alphaComponent ?? 1) == 0,
-                "The completed subtitle must retract into the main lyric")
+        require(!completed.string.contains("hold me"),
+                "The completed subtitle must leave no empty canvas")
     }
 
     @MainActor private static func verifyTrailingParentheticalEntrance() throws {
@@ -664,7 +662,7 @@ struct PlaybackLyricsSmoke {
         window.isReleasedWhenClosed = false
         let canvas = PlaybackLyricsCanvas(frame: NSRect(x: 0, y: 0, width: 300, height: 400))
         window.contentView = canvas
-        var time = 0.9
+        var time = 0.465
         canvas.configure(document: document, activeCue: 0, scrollCue: 0, canSeek: false,
             isPresented: true, reduceMotion: false, increasedContrast: false, seek: { _ in },
             playbackTime: { time }, isPlaying: true)
@@ -683,23 +681,23 @@ struct PlaybackLyricsSmoke {
             return ((text.attribute(.foregroundColor, at: echo.location, effectiveRange: nil) as! NSColor).alphaComponent,
                     text.attribute(.baselineOffset, at: echo.location, effectiveRange: nil) as? CGFloat ?? 0)
         }
-        require(sample(0.9).alpha == 0, "Trailing parenthetical lyrics must stay hidden before their main cue")
-        let beginning = sample(1)
-        let early = sample(1.06)
-        let middle = sample(1.12)
-        let settled = sample(1.3)
-        require(beginning.alpha == 0 && beginning.rise > 10
+        require(sample(0.465).alpha < 0.0001, "The parenthetical entrance must start transparent at pre-roll")
+        let beginning = sample(0.465)
+        let early = sample(0.525)
+        let middle = sample(0.585)
+        let settled = sample(0.81)
+        require(beginning.alpha < 0.0001 && beginning.rise > 0
                 && early.alpha > 0 && early.alpha < middle.alpha && middle.alpha < settled.alpha
                 && beginning.rise > early.rise && early.rise > middle.rise
                 && middle.rise > settled.rise && abs(settled.rise) < 0.001,
                 "Trailing parentheses must slide downward from the main baseline while fading into their secondary line")
         let mainLine = lines.first!
         let echoLine = lines.first { NSLocationInRange(echo.location, $0.range) }!
-        require(abs(beginning.rise - (echoLine.baseline - mainLine.baseline)) < 0.001,
-                "The sliding text must originate at the actual main lyric baseline")
+        require(beginning.rise < echoLine.baseline - mainLine.baseline,
+                "The subtitle entrance must use a short lift within its own line")
         require(sample(2.3).rise > 0, "After entering, the parenthetical must still float at its own line timing")
-        require(sample(3.65).alpha == 0, "The fast return animation must still hide the completed parenthetical")
-        time = 1.06
+        require(sample(3.65).alpha > 0, "Completed backing vocals stay readable until the next handoff")
+        time = 0.525
         canvas.configure(document: document, activeCue: 0, scrollCue: 0, canSeek: false,
             isPresented: true, reduceMotion: true, increasedContrast: false, seek: { _ in },
             playbackTime: { time }, isPlaying: true)
@@ -757,14 +755,14 @@ struct PlaybackLyricsSmoke {
         require(layout.count == 2 && NSLocationInRange(really.location, layout[0].range)
                 && NSLocationInRange(make.location, layout[1].range), "The fixture must wrap between really and make")
         let halfway = sample(1.65)
-        require(abs(lift(halfway, at: damn.location) - 1.5) < 0.01
+        require(abs(lift(halfway, at: damn.location) - 1.3) < 0.01
                 && lift(halfway, at: damn.location) >= lift(halfway, at: really.location)
                 && lift(halfway, at: really.location) > lift(halfway, at: NSMaxRange(really) - 1)
                 && lift(halfway, at: make.location) == 0 && lift(halfway, at: easy.location) == 0,
                 "Completed characters must stay raised, the brush must lift current characters, and future words must stay still")
         let beforeReally = sample(1.49)
         require(lift(beforeReally, at: really.location) == 0
-                && lift(beforeReally, at: damn.location) == 1.5,
+                && lift(beforeReally, at: damn.location) == 1.3,
                 "Future characters must not lift before the highlight reaches their word")
         let later = sample(1.96)
         require(lift(later, at: damn.location) == lift(halfway, at: damn.location)
@@ -773,13 +771,13 @@ struct PlaybackLyricsSmoke {
         let phraseOverlap = sample(1.35)
         let i = source.range(of: " I ").location + 1
         require(lift(phraseOverlap, at: NSMaxRange(damn) - 1) > 1
-                && lift(phraseOverlap, at: NSMaxRange(damn) - 1) < 1.5
+                && lift(phraseOverlap, at: NSMaxRange(damn) - 1) < 1.3
                 && lift(phraseOverlap, at: i) > 0,
                 "The next ordinary phrase must start rising before the previous phrase's wave settles")
         let atPhraseBoundary = sample(2)
         let finished = sample(2.15)
-        require(lift(atPhraseBoundary, at: NSMaxRange(really) - 1) < 1.5
-                && abs(lift(finished, at: NSMaxRange(really) - 1) - 1.5) < 0.01,
+        require(lift(atPhraseBoundary, at: NSMaxRange(really) - 1) < 1.3
+                && abs(lift(finished, at: NSMaxRange(really) - 1) - 1.3) < 0.01,
                 "The phrase rise must flow through the next entrance before settling at the shared baseline")
         let liftingWord = sample(3.12)
         require(lift(liftingWord, at: easy.location) > lift(liftingWord, at: NSMaxRange(easy) - 1)
@@ -788,23 +786,23 @@ struct PlaybackLyricsSmoke {
         let overlapping = sample(4.10)
         let wordPeak = sample(4.4)
         let peakLifts = (easy.location..<NSMaxRange(easy)).map { lift(wordPeak, at: $0) }
-        require(peakLifts.allSatisfy { $0 > 4.6 }
-                && peakLifts.max()! - peakLifts.min()! < 0.5,
-                "The complete word must approach together with only a small traveling wave")
-        let wordReturn = sample(5.4)
+        require(peakLifts.allSatisfy { $0 >= 0 && $0 <= 1.3 }
+                && peakLifts.first! > peakLifts.last!,
+                "The held-word rise must travel in character order without a large bounce")
+        let wordReturn = sample(6.4)
         let returnLifts = (easy.location..<NSMaxRange(easy)).map { lift(wordReturn, at: $0) }
-        require(returnLifts.allSatisfy { $0 > 1.5 && $0 < 4.2 }
-                && returnLifts.max()! - returnLifts.min()! < 0.8,
-                "All letters must settle as one word instead of separate character pulses")
+        require(returnLifts.allSatisfy { $0 >= 1.2 && $0 <= 1.3 }
+                && returnLifts.max()! - returnLifts.min()! < 0.1,
+                "All letters must finish at the shared raised baseline")
         require((really.location..<NSMaxRange(really)).allSatisfy {
-            lift(halfway, at: $0) > 0 && lift(halfway, at: $0) < 1.5
+            lift(halfway, at: $0) > 0 && lift(halfway, at: $0) < 1.3
         } && lift(halfway, at: really.location) - lift(halfway, at: NSMaxRange(really) - 1) < 0.5,
                 "Ordinary phrases need a broad overlapping wave, not isolated letter impulses")
         let emphasisKey = NSAttributedString.Key("SpatialLyricsEmphasis")
         let sizePeak = sample(4.26)
-        let sizeReleased = sample(6.28)
+        let sizeReleased = sample(6.4)
         let look = (sizeReleased.string as NSString).range(of: "look")
-        require((sizePeak.attribute(emphasisKey, at: easy.location, effectiveRange: nil) as? Double ?? 1) > 1.09
+        require((sizePeak.attribute(emphasisKey, at: easy.location, effectiveRange: nil) as? Double ?? 1) > 1.001
                 && (easy.location..<NSMaxRange(easy)).allSatisfy {
                     (sizeReleased.attribute(emphasisKey, at: $0, effectiveRange: nil) as? Double ?? 0) == 1
                         && lift(sizeReleased, at: $0) == lift(sizeReleased, at: look.location)
@@ -895,11 +893,11 @@ struct PlaybackLyricsSmoke {
         let sub = heldSample(6.75)
         let one = (sub.string as NSString).range(of: "one")
         let two = (sub.string as NSString).range(of: "two")
-        require(lift(sub, at: one.location) == 1.5
+        require(lift(sub, at: one.location) == 1.3
                 && lift(sub, at: two.location) > lift(sub, at: two.location + 1)
-                && lift(sub, at: two.location) < 1.5
+                && lift(sub, at: two.location) < 1.3
                 && lift(sub, at: two.location + 1) > 0
-                && lift(sub, at: two.location + 1) < 1.5
+                && lift(sub, at: two.location + 1) < 1.3
                 && lift(sub, at: two.location + 1) > lift(sub, at: NSMaxRange(two) - 1)
                 && (sub.attribute(NSAttributedString.Key("SpatialLyricsSweep"), at: two.location,
                                   effectiveRange: nil) as? Double ?? 0) > 0,
@@ -1026,14 +1024,14 @@ struct PlaybackLyricsSmoke {
         let initial = rows.map { $0.position.y }
         let travel = initial[2] - initial[1]
         let start = CACurrentMediaTime()
-        time = 1.999
+        time = 2.464
         canvas.displayFrame(at: start)
         require(zip(rows, initial).allSatisfy { abs($0.0.position.y - $0.1) < 0.01 })
         var starts = [Int?](repeating: nil, count: rows.count)
         var finishes = [Int?](repeating: nil, count: rows.count)
-        for frame in 0...750 {
+        for frame in 0...900 {
             let elapsed = Double(frame) / 1000
-            time = 2 + elapsed
+            time = 2.465 + elapsed
             canvas.displayFrame(at: start + 0.001 + elapsed)
             for index in rows.indices {
                 if starts[index] == nil && initial[index] - rows[index].position.y > 0.00001 {
@@ -1104,7 +1102,7 @@ struct PlaybackLyricsSmoke {
         let anchor = rows[1].position.y
         let oldSpacing = rows[1].position.y - rows[0].position.y
         let upcomingY = rows[2].position.y
-        time = 2.0
+        time = 2.465
         configure(2)
         let start = CACurrentMediaTime()
         let context = CGContext(data: nil, width: Int(next.bounds.width * 2), height: Int(next.bounds.height * 2),
@@ -1116,7 +1114,7 @@ struct PlaybackLyricsSmoke {
         var positions: [CGFloat] = []
         for frame in 0...216 {
             let offset = Double(frame) / 120
-            time = 2.0 + offset
+            time = 2.465 + offset
             let begin = CACurrentMediaTime()
             canvas.displayFrame(at: start + offset)
             context.clear(next.bounds)
@@ -1147,7 +1145,7 @@ struct PlaybackLyricsSmoke {
                         && abs(rows[2].position.y - upcomingY) < 0.01,
                         "The previous row must visibly lead while the next row waits to follow")
             }
-            if frame == 60 {
+            if frame == 72 {
                 require(abs(rows[2].position.y - anchor) < 0.01 && time < 3.4,
                         "The next lyric must land before voice onset even when the previous voice has not finished")
             }
@@ -1160,7 +1158,7 @@ struct PlaybackLyricsSmoke {
         require(zip(positions, positions.dropFirst()).allSatisfy { $1 <= $0 }
                 && abs(positions[3] - upcomingY) < 0.01 && abs(positions.last! - anchor) < 0.01
                 && next.lyricLayout!.lines == originalLines,
-                "The word-timed handoff must preserve wrapping and the 500 ms reading-row deadline")
+                "The word-timed handoff must preserve wrapping and the 585 ms reading-row deadline")
         let p95 = costs.sorted()[Int(Double(costs.count - 1) * 0.95)] * 1000
         require(p95 < 1000 / 120, String(format: "Word animation updates and glyph drawing must fit the 120 Hz frame budget; p95 %.3f ms", p95))
         // Return to an earlier cue while the former incoming row is still
@@ -1173,7 +1171,7 @@ struct PlaybackLyricsSmoke {
             require(abs(baseBrightness() - 0.48) < 0.001,
                     "Returning a previewed lyric to its resting state must not leave a double-dimmed cached row")
         }
-        print(String(format: "PASS voice-aligned handoff: overlapping lyrics land at the next voice within 500 ms total; draw p95 %.3f ms", p95))
+        print(String(format: "PASS voice-aligned handoff: overlapping lyrics land at the next voice within 585 ms total; draw p95 %.3f ms", p95))
     }
 
     @MainActor private static func verifyCompletedCueDeparture() throws {
@@ -1244,8 +1242,8 @@ struct PlaybackLyricsSmoke {
     }
 
     @MainActor private static func verifyGapHandoff() throws {
-        for gap in [0.5001, 0.51, 0.8, 1.199, 1.2, 6.0] {
-            let duration = 0.5
+        for gap in [0.5001, 0.51, 0.8, 1.199, 1.2, 4.999] {
+            let duration = 0.585
             let nextTime = 4 + gap
             let document = PlaybackLyricsDocument("""
             <tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="1"><span begin="1" end="4">Before</span></p><p begin="\(nextTime)"><span begin="\(nextTime)" end="\(nextTime + 3)">After</span></p></div></body></tt>
@@ -1270,19 +1268,19 @@ struct PlaybackLyricsSmoke {
             time = nextTime - 1.4
             configure(1)
             let started = CACurrentMediaTime()
-            time = nextTime - 1.001
-            canvas.displayFrame(at: started + 0.399)
+            time = nextTime - 0.536
+            canvas.displayFrame(at: started + 0.864)
             require(abs(rows[0].position.y - anchor) < 0.01 && abs(rows[1].position.y - upcoming) < 0.01,
-                    "A gap between lyric lines must preserve both lyric positions until the final 1000 ms")
-            time = nextTime - 1.0
-            canvas.displayFrame(at: started + 0.4)
+                    "A gap between lyric lines must preserve both lyric positions until the final 535 ms")
+            time = nextTime - 0.535
+            canvas.displayFrame(at: started + 0.865)
             var positions: [CGFloat] = []
-            let followDelay = 0.06
-            let frameCount = Int((duration * 120).rounded())
+            let followDelay = 0.035
+            let frameCount = Int(ceil(duration * 120))
             for frame in 0...frameCount {
                 let elapsed = Double(frame) / 120
-                time = nextTime - 1.0 + elapsed
-                canvas.displayFrame(at: started + 0.4 + elapsed)
+                time = nextTime - 0.535 + elapsed
+                canvas.displayFrame(at: started + 0.865 + elapsed)
                 positions.append(rows[1].position.y)
                 require(rows[1].position.y - rows[0].position.y >= upcoming - anchor - 0.01,
                         "The outgoing row must remain ahead of the incoming row throughout the scroll")
@@ -1296,11 +1294,11 @@ struct PlaybackLyricsSmoke {
             require(abs(positions.first! - upcoming) < 0.01 && abs(positions.last! - anchor) < 0.01
                     && zip(positions, positions.dropFirst()).allSatisfy { $1 <= $0 }
                     && Set(positions.filter { $0 > anchor + 0.01 && $0 < upcoming - 0.01 }).count >= Int(travelDuration * 120) - 8
-                    && abs(positions[midpointFrame] - (upcoming + anchor) / 2) < (upcoming - anchor) * 0.025
+                    && abs(positions[midpointFrame] - (upcoming + (anchor - upcoming) * 0.8125)) < (upcoming - anchor) * 0.025
                     && abs((rows[1].position.y - rows[0].position.y) - (upcoming - anchor)) < 0.01,
                     "Gap handoffs must retain the preparation lead, stagger the next row and restore their final spacing")
         }
-        print("PASS all gap lengths: 1000 ms preparation lead and a 500 ms sequential scroll")
+        print("PASS all gap lengths: 535 ms preparation lead and a 585 ms sequential scroll")
     }
 
     @MainActor private static func verifyAdjacentCueDepartureSpeed() throws {
@@ -1327,38 +1325,48 @@ struct PlaybackLyricsSmoke {
         time = 1.60
         configure(1)
         let started = CACurrentMediaTime()
-        time = 1.999
-        canvas.displayFrame(at: started + 0.399)
+        time = 2.464
+        canvas.displayFrame(at: started + 0.864)
         require(abs(rows[0].position.y - anchor) < 0.01 && rows[0].opacity > 0.99
                 && abs(rows[1].position.y - incomingY) < 0.01,
-                "The outgoing lyric must remain in position until 1000 ms before the next voice")
-        time = 2.0
-        canvas.displayFrame(at: started + 0.4)
+                "The outgoing lyric must remain in position until 535 ms before the next voice")
+        time = 2.465
+        canvas.displayFrame(at: started + 0.865)
         var positions: [CGFloat] = []
-        for frame in 0...60 {
+        for frame in 0...72 {
             let elapsed = Double(frame) / 120
-            time = 2.0 + elapsed
-            canvas.displayFrame(at: started + 0.4 + elapsed)
+            time = 2.465 + elapsed
+            canvas.displayFrame(at: started + 0.865 + elapsed)
             positions.append(rows[1].position.y)
-            if frame == 26 {
+            if frame == 33 {
                 let outgoingTravel = (anchor - rows[0].position.y) / (incomingY - anchor)
-                require(abs(outgoingTravel - 0.5) < 0.025,
-                        "The outgoing row must complete its travel within the 500 ms handoff")
+                require(abs(outgoingTravel - 0.8125) < 0.025,
+                        "The outgoing row must complete its travel with a smooth ease-out over 550 ms")
             }
-            if frame == 7 {
+            if frame == 4 {
                 require(rows[0].position.y < anchor - 0.5 && abs(rows[1].position.y - incomingY) < 0.01,
-                        "Consecutive lyrics must let the first row move up for 60 ms before the second follows")
+                        "Consecutive lyrics must let the first row move up for 35 ms before the second follows")
             }
             require(rows[1].position.y - rows[0].position.y >= incomingY - anchor - 0.01,
                     "The next lyric must smoothly follow the first row without overtaking it")
         }
         require(abs(positions[0] - incomingY) < 0.1 && abs(positions.last! - anchor) < 0.1
                 && Set(positions.filter { $0 > anchor + 0.1 && $0 < incomingY - 0.1 }).count >= 28
-                && positions[48] > anchor + 0.1 && abs(positions[60] - anchor) < 0.1
+                && positions[60] > anchor + 0.1 && abs(positions[72] - anchor) < 0.1
                 && zip(positions, positions.dropFirst()).allSatisfy { $1 <= $0 },
-                "The incoming row must follow 60 ms later and land before the next voice within 500 ms total")
-        require(rows[0].opacity < 0.6, "The outgoing row must dim after its voice finishes")
-        print("PASS adjoining lyrics: 500 ms total including the 60 ms follow delay; next row lands before voice onset")
+                "The incoming row must follow 35 ms later and land before the next voice within 585 ms total")
+        require(rows[0].opacity < 1 && rows[0].opacity > 0.48,
+                "The outgoing row must begin fading after its voice finishes without an abrupt opacity jump")
+        // The outgoing voice ends at 2.9 s, after scrolling has begun.
+        // Its fade must start at voice completion and retain the full duration.
+        for frame in 73...132 {
+            let elapsed = Double(frame) / 120
+            time = 2.465 + elapsed
+            canvas.displayFrame(at: started + 0.865 + elapsed)
+        }
+        require(abs(rows[0].opacity - 0.48) < 0.01,
+                "The outgoing row must settle at resting brightness after its post-vocal fade")
+        print("PASS adjoining lyrics: 585 ms total including the 35 ms follow delay; next row lands before voice onset")
     }
 
     @MainActor private static func verifyStableGlyphDrawing() throws {
@@ -1502,43 +1510,33 @@ struct PlaybackLyricsSmoke {
         let early = sample(1.5)
         let middle = sample(2.8)
         let release = sample(3.9)
-        require(bloomAlpha(early, 0) > bloomAlpha(early, 3)
+        require(bloomAlpha(early, 0) == bloomAlpha(early, 3)
                 && bloomAlpha(middle, 2) > bloomAlpha(early, 2)
                 && bloomAlpha(release, 0) < bloomAlpha(middle, 0),
-                "A held word must bloom from left to right and start releasing before its end")
+                "A held word shares one bloom envelope and releases before its end")
         var previousLifts = [CGFloat](repeating: 0, count: 4)
-        var peakLifts = previousLifts
-        var descending = [Bool](repeating: false, count: 4)
+        var previousScales = [CGFloat](repeating: 1, count: 4)
         let emphasisKey = NSAttributedString.Key("SpatialLyricsEmphasis")
-        let depthHeight = (early.attribute(.font, at: 0, effectiveRange: nil) as! NSFont).pointSize * 0.16
         for frame in 0...480 {
             let text = sample(0.6 + Double(frame) / 120)
             for index in 0..<4 {
                 let lift = text.attribute(.baselineOffset, at: index, effectiveRange: nil) as? CGFloat ?? 0
                 let scale = text.attribute(emphasisKey, at: index, effectiveRange: nil) as? CGFloat ?? 1
-                require(scale >= 1 && scale <= 1.1001 && lift >= 0 && lift <= depthHeight + 1.5001,
-                        "The coherent word wave must stay within its size and height bounds")
-                if descending[index] {
-                    require(abs((scale - 1) / 0.10 - (lift - 1.5) / depthHeight) < 0.001,
-                            "Size and height must settle together onto the sung baseline")
-                }
-                require(abs(lift - previousLifts[index]) < 0.16,
-                        "The approach and return must remain smooth at 120 Hz")
-                if lift < previousLifts[index] - 0.0001 { descending[index] = true }
-                if descending[index] {
-                    require(lift <= previousLifts[index] + 0.0001,
-                            "A settled character must not bounce back up")
-                }
-                peakLifts[index] = max(peakLifts[index], lift)
+                require(scale >= 1 && scale <= 1.007 && lift >= 0 && lift <= 1.3001,
+                        "Held glyphs use subtle perspective and a bounded baseline lift")
+                require(lift >= previousLifts[index] - 0.0001
+                        && abs(lift - previousLifts[index]) < 0.16
+                        && abs(scale - previousScales[index]) < 0.001,
+                        "Character lift and perspective release must remain continuous at 120 Hz")
                 previousLifts[index] = lift
+                previousScales[index] = scale
             }
-            require(previousLifts.max()! - previousLifts.min()! < 2.2,
-                    "The word must retain a coherent silhouette throughout its wave")
+            require(previousLifts[0] >= previousLifts[3],
+                    "The last character must not overtake the first character's rise")
         }
-        require(previousLifts.allSatisfy { abs($0 - 1.5) < 0.01 }
-                && peakLifts.allSatisfy { abs($0 - depthHeight - 1.5) < 0.01 }
-                && descending.allSatisfy { $0 },
-                "Every held character must approach once and settle onto the same baseline as other sung lyrics")
+        require(previousLifts.allSatisfy { abs($0 - 1.3) < 0.01 }
+                && previousScales.allSatisfy { abs($0 - 1) < 0.0001 },
+                "Completed characters keep their raised baseline and release all perspective")
         require(bloomAlpha(sample(4.29), 0) == 0 && glyphLayer.drawingPadding >= 12
                 && glyphLayer.frame.minX < 0 && glyphLayer.frame.minY < 0,
                 "The bloom must finish its tail and have room outside the measured text bounds")

@@ -12,7 +12,7 @@ cat > "$TEST_APP/Contents/Info.plist" <<'PLIST'
 <plist version="1.0"><dict><key>CFBundleExecutable</key><string>MonitorPerformance</string><key>CFBundleIdentifier</key><string>com.xiaoliya.spatools.monitorperformance</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>
 PLIST
 SOURCES=()
-for name in ConversionModel OutputLog PlaybackTrackMetadata PlaybackSliderValues PlaybackDecodeSession \
+for name in ConversionModel OutputLog ChannelAudioInfo PlaybackTrackMetadata PlaybackSliderValues PlaybackDecodeSession \
     PlaybackEngineWarmup PlaybackPCM PlaybackModel RADecoderModel RASpeakerLayout+Playback \
     ADMObjectTimeline ADMBWFInput ADMVisualizationSession ADMObjectAudio ADMObjectColors \
     SpeakerMonitorLayout SpeakerMonitorViewpoint MonitorCameraTransition SpeakerRoomGeometry SpeakerRoomSceneView RASphericalMonitorSceneView; do
@@ -21,4 +21,4 @@ done
 xcrun swiftc "$PROJECT_ROOT/Spatial Audio Tools/AudioVividDecoder.swift" -O -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
     "${SOURCES[@]}" "$PROJECT_ROOT/Tests/MonitorPerformanceSmoke.swift" \
     -o "$TEST_APP/Contents/MacOS/MonitorPerformance"
-"$TEST_APP/Contents/MacOS/MonitorPerformance"
+"$TEST_APP/Contents/MacOS/MonitorPerformance" "$@"

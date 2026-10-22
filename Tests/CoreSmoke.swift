@@ -73,12 +73,14 @@ struct CoreSmoke {
         let root = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
         let rejected = URL(fileURLWithPath: CommandLine.arguments[3])
         let model = ConversionModel()
+        model.outputADM = false
         try require(RenderEngine.speakerEngines.map(\.title) == ["Dolby Reference Player", "Cavernize", "OpenJOC"], "Original speaker engines changed")
         try require(RenderLayout.supported.contains { $0.name == "7.1.4" && $0.channels == 12 }, "Missing 7.1.4")
         try require(RenderLayout.supported.contains { $0.name == "5.1" }, "5.1 label changed")
         model.addInputURLs([input, input, rejected])
         try await wait("JOC inspection") { !model.isFilteringInputs && !model.isBusy }
-        try require(model.queueItems.count == 1, "JOC filtering or duplicate protection failed: \(model.status)")
+        try require(model.queueItems.count == 2 && model.renderableQueueItems.count == 1 && model.skippedTaskCount == 1,
+                    "JOC retention or duplicate protection failed: \(model.status)")
         try require(model.tracks.first?.codec.contains("E-AC-3") == true, "Missing real input track: \(model.tracks)")
         try require(model.durationSeconds > 10 && model.sampleRate == "48 kHz", "Input metadata failed: \(model.durationSeconds)s / \(model.sampleRate)")
         let duration = model.durationSeconds
@@ -178,7 +180,8 @@ struct CoreSmoke {
             }
         }
         model.clearCompletedTasks()
-        try require(model.queueItems.isEmpty && model.inputURL == nil && model.tracks.isEmpty, "Queue clear failed")
+        try require(model.queueItems.count == 1 && model.skippedTaskCount == 1 && model.inputURL == nil && model.tracks.isEmpty,
+                    "Queue clear must retain skipped imports")
         print("PASS original queue lifecycle")
     }
 }

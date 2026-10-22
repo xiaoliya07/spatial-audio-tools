@@ -11,7 +11,9 @@ struct MPEGHIntegrationSmoke {
         Task { @MainActor in
             do {
                 try await run()
-                print("PASS 360RA import, native PCM, 24-bit multichannel/split output, parallel naming, cancellation and 22.2 channel order")
+                if !CommandLine.arguments.contains("--reorder-only") {
+                    print("PASS 360RA import, native PCM, 24-bit multichannel/split output, parallel naming, cancellation and 22.2 channel order")
+                }
                 exit(0)
             } catch {
                 print("FAIL \(error)")
@@ -80,7 +82,50 @@ struct MPEGHIntegrationSmoke {
     }
 
     @MainActor static func run() async throws {
+        for format in [SpatialDecodeFormat.mpegH, .audioVivid] {
+            let queue = RADecoderModel(format: format)
+            let a = RAAudioJob(inputURL: URL(fileURLWithPath: "/tmp/reorder-a"), codec: "av3a")
+            let b = RAAudioJob(inputURL: URL(fileURLWithPath: "/tmp/reorder-b"), state: .completed, codec: "av3a")
+            let c = RAAudioJob(inputURL: URL(fileURLWithPath: "/tmp/reorder-c"), skipReason: "不匹配")
+            queue.jobs = [a, b, c]
+            queue.moveJob(a.id, to: c.id, afterTarget: true)
+            try require(queue.jobs.map(\.id) == [b.id, c.id, a.id], "Drop after the last row did not move downward")
+            queue.moveJob(a.id, to: c.id, afterTarget: true)
+            try require(queue.jobs.map(\.id) == [b.id, c.id, a.id], "Dropping at the current insertion point changed order")
+            queue.moveJob(a.id, to: b.id, afterTarget: false)
+            try require(queue.jobs.map(\.id) == [a.id, b.id, c.id], "Drop before the first row did not move upward")
+            try require(queue.jobs[1].state == .completed && queue.jobs[2].skipReason == c.skipReason,
+                        "Reordering changed completed or skipped task state")
+            queue.isProcessing = true
+            queue.moveJob(a.id, to: c.id, afterTarget: true)
+            try require(queue.jobs.map(\.id) == [a.id, b.id, c.id], "Running queue permitted reordering")
+        }
+        print("PASS 360RA / Audio Vivid before/after insertion, first/last boundaries, no-op, task state and processing lock")
+        if CommandLine.arguments.contains("--reorder-only") { return }
         UserDefaults.standard.removeObject(forKey: "processedMPEGHFiles.v1")
+        for requestedLayout in RASpeakerLayout.all + RASpeakerLayout.vividLayouts {
+            let selection = RADecoderModel(format: requestedLayout.cicp < 0 ? .audioVivid : .mpegH)
+            selection.speakerLayout = requestedLayout
+            // Vivid constrains the layout to the imported source. Without a
+            // source, selection remains at its supported fallback layout.
+            let layout = selection.speakerLayout
+            try require(selection.availableLayouts.contains(layout), "Export layout escaped the source-supported choices")
+            try require(selection.selectedMonoIndices.count == layout.channelLabels.count, "Default must select every mono output")
+            let flattened = layout.exportChannelPairs.flatMap { $0 }
+            try require(flattened.count == layout.channelLabels.count && Set(flattened) == Set(layout.channelLabels), "Pairing duplicated or lost a speaker")
+            for pair in layout.exportChannelPairs where pair.count == 2 {
+                selection.selectAllMonoChannels(true)
+                selection.setMonoChannel(pair[0], selected: false)
+                try require(!selection.monoChannelSelected(pair[0]) && !selection.monoChannelSelected(pair[1]), "Pair did not turn off together")
+                selection.setMonoChannel(pair[0], selected: true)
+                try require(selection.monoChannelSelected(pair[0]) && !selection.monoChannelSelected(pair[1]), "Reopening a channel enabled its partner")
+            }
+            selection.selectAllMonoChannels(false)
+            selection.setMultichannelOutput(false)
+            try require(!selection.validOutputSelection, "Empty export selection remained valid")
+            selection.selectAllMonoChannels(true)
+            try require(selection.validOutputSelection && !selection.exportLayouts.contains(.multichannel), "Mono selection changed the independent multichannel option")
+        }
         let suite = URL(fileURLWithPath: CommandLine.arguments[1])
         let destination = URL(fileURLWithPath: CommandLine.arguments[2])
         let model = RADecoderModel()
@@ -161,8 +206,10 @@ struct MPEGHIntegrationSmoke {
         try Data("Other content must be filtered".utf8).write(to: folder.appendingPathComponent("not-audio.txt"))
         let recursive = RADecoderModel()
         recursive.addDroppedURL(folder.deletingLastPathComponent())
-        try await wait { recursive.jobs.count == 1 }
-        try require(recursive.jobs[0].inputURL.resolvingSymlinksInPath() == recursiveInput.resolvingSymlinksInPath(), "Recursive content recognition failed")
+        try await wait { !recursive.isImporting }
+        try require(recursive.jobs.count == 2 && recursive.pendingCount == 1 && recursive.skippedCount == 1 && recursive.scanMessage == nil,
+                    "Recursive imports must retain filtered rows without an import summary")
+        try require(recursive.renderableJobs[0].inputURL.resolvingSymlinksInPath() == recursiveInput.resolvingSymlinksInPath(), "Recursive content recognition failed")
         model.clearFinished()
         model.addDroppedURL(mhas)
         try await wait { model.skippedImports.contains { $0.canClearRecord } }
@@ -171,6 +218,53 @@ struct MPEGHIntegrationSmoke {
         try require(model.jobs.count == 1 && model.pendingCount == 1, "Processed record could not be cleared and requeued")
         try require(Set(try FileManager.default.contentsOfDirectory(at: destination, includingPropertiesForKeys: nil)) == Set(previous),
                     "Requeue changed existing exports")
+
+        let sparseInput = destination.appendingPathComponent("sparse.mhas")
+        try FileManager.default.copyItem(at: input, to: sparseInput)
+        let sparse = RADecoderModel()
+        sparse.exportLocation = .custom; sparse.customFolder = destination; sparse.workerCount = 1
+        sparse.importAudioOrFolders([sparseInput, suite.appendingPathComponent("ref/sine_1khz_cicp6.wav")])
+        try await wait { !sparse.isImporting }
+        try require(sparse.pendingCount == 1 && sparse.skippedCount == 1 && sparse.scanMessage == nil, "Mixed queue eligibility or summary")
+        let sourceID = sparse.renderableJobs[0].id
+        let rejectedID = sparse.jobs.first { !$0.isRenderable }!.id
+        sparse.moveJob(rejectedID, to: sourceID)
+        try require(sparse.jobs.first?.id == rejectedID, "Skipped rows cannot reorder")
+        sparse.moveJob(rejectedID, to: sourceID, afterTarget: true)
+        try require(sparse.jobs.last?.id == rejectedID, "Drop after the final RA row did not move downward")
+        sparse.moveJob(rejectedID, to: sourceID, afterTarget: true)
+        try require(sparse.jobs.last?.id == rejectedID, "RA drop at the current position changed order")
+        sparse.moveJob(rejectedID, to: sourceID, afterTarget: false)
+        try require(sparse.jobs.first?.id == rejectedID, "Drop before the first RA row did not move upward")
+        sparse.selectAllMonoChannels(false)
+        for name in ["FL", "TpFR", "BtFR"] { sparse.setMonoChannel(name, selected: true) }
+        sparse.startBatch()
+        sparse.clearQueue(); sparse.moveJob(sourceID, to: rejectedID)
+        try require(sparse.jobs.count == 2 && sparse.jobs.first?.id == rejectedID, "Running queue allowed clearing or reordering")
+        try await wait { !sparse.isProcessing }
+        try require(sparse.completedCount == 1 && sparse.skippedCount == 1 && sparse.failedCount == 0, "Skipped files reached a renderer")
+        let exported = sparse.renderableJobs[0].outputURLs
+        let multi = try pcm(exported.first { $0.pathExtension == "wav" }!, channels: 24)
+        let singles = try FileManager.default.contentsOfDirectory(at: exported.first { $0.pathExtension != "wav" }!, includingPropertiesForKeys: nil)
+        try require(singles.count == 3, "Sparse selection exported unselected channels")
+        for (name, index) in [("FL", 0), ("TpFR", 13), ("BtFR", 23)] {
+            let single = try pcm(singles.first { $0.lastPathComponent.hasSuffix(".\(name).wav") }!, channels: 1)
+            for sample in 0..<Int(single.frameLength) {
+                try require(single.floatChannelData![0][sample] == multi.floatChannelData![index][sample], "Sparse CICP 13 channel mapping changed")
+            }
+        }
+        sparse.outputLog.flush()
+        try require(sparse.outputLog.text.contains("跳过 sine_1khz_cicp6.wav"), "Skipped rows missing actual log")
+        sparse.clearFinished()
+        try require(sparse.jobs.count == 1 && sparse.skippedCount == 1, "Clear completed removed rejected rows")
+        sparse.clearQueue()
+        try require(sparse.jobs.isEmpty && FileManager.default.fileExists(atPath: sparseInput.path), "Clear all deleted source")
+        sparse.importAudioOrFolders([suite])
+        sparse.clearQueue()
+        sparse.addDroppedURL(sparseInput)
+        try await wait { !sparse.isImporting }
+        try require(sparse.jobs.count == 1, "Old asynchronous import refilled a cleared queue")
+        print("PASS shared paired selection for all layouts, retained skips, reorder/clear locks, sparse 22.2 output with exact original channel samples, clear completed/all and pending-import invalidation")
         try require(try FileManager.default.contentsOfDirectory(at: destination, includingPropertiesForKeys: nil).allSatisfy { !$0.lastPathComponent.contains("working") }, "Temporary PCM was left behind")
     }
 }

@@ -267,16 +267,17 @@ import QuartzCore
         let paragraph = (text.string as! NSAttributedString).attribute(.paragraphStyle,
             at: subtitleRange.location, effectiveRange: nil) as! NSParagraphStyle
         precondition(paragraph.paragraphSpacingBefore == 4, "Main and parenthetical lyrics must use the compact paragraph gap")
-        let returning = (0..<71).map { sample((5.2 - 0.535) + Double($0) / 120) }
+        let returnStart = max(5.2 - 0.535, subtitleEnd)
+        let returning = (0..<71).map { sample(returnStart + Double($0) / 120) }
         precondition(returning.first!.alpha > 0.379 && returning.last!.alpha < 0.001,
-                     "An overlapping parenthetical must complete its fade after handoff")
+                     "A parenthetical fades after both the handoff and its own vocal end")
         for (previous, next) in zip(returning, returning.dropFirst()) {
             precondition(next.alpha <= previous.alpha && previous.alpha - next.alpha < 0.025,
                          "Subtitle return must fade without a hard cut")
             precondition(abs(next.offset - previous.offset) < 1.0, "Return travel must remain gentle")
         }
         let positions = rows.map(\.position.y)
-        time = 5.26
+        time = returnStart + 0.595
         canvas.displayFrame(at: began + time - 1.455)
         precondition(zip(positions, rows).allSatisfy { abs($0 - $1.position.y) < 4 },
                      "Removing a faded subtitle paragraph must not snap the column")
@@ -475,6 +476,9 @@ import QuartzCore
         precondition(row.isHidden)
         let original = text.string as! NSAttributedString
         let timestamp = CACurrentMediaTime()
+        // Freeze following before advancing the clock: paused seeks now
+        // correctly reposition the reading anchor too.
+        canvas.scroll(by: 1)
         time = 20.5
         canvas.displayFrame(at: timestamp)
         precondition(original.isEqual(to: text.string as! NSAttributedString),

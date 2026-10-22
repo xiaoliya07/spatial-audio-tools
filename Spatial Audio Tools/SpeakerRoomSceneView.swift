@@ -12,15 +12,15 @@ enum ObjectMonitorStyle: String, CaseIterable, Identifiable {
     var usesRendererRoom: Bool { self != .logicPro }
 
     /// Input object Z is normalized to 0...1; Person uses only the upper half.
-    func roomZ(_ z: Double) -> Double {
+    func roomZ(_ z: Double, absolute: Bool = false) -> Double {
         let bounded = min(1, max(0, z))
-        return self == .dolbyReferencePlayerPerson ? 0.5 + bounded * 0.5 : bounded
+        return self == .dolbyReferencePlayerPerson && !absolute ? 0.5 + bounded * 0.5 : bounded
     }
     var displayName: String {
         switch self {
         case .logicPro: "Logic Pro"
-        case .dolbyAtmosRenderer: "Dolby Atmos Renderer - Room"
-        case .dolbyReferencePlayerPerson: "Dolby Atmos Renderer - Person"
+        case .dolbyAtmosRenderer: "Dolby Reference Player - Room"
+        case .dolbyReferencePlayerPerson: "Dolby Reference Player - Person"
         }
     }
 }
@@ -35,6 +35,7 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
     let highlightedSpeaker: String?
     var showsSpeakers = true
     var objects: [ADMObjectPosition] = []
+    var transparentBackground = false
     var roundsBottomCorners = false
     var objectFrameProvider: (() -> [ADMObjectPosition])?
     var objectsAnimating = false
@@ -49,11 +50,12 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
     var onRotate: (Double, Double) -> Void
     var onZoom: ((Double) -> Void)?
     var onInteractionBegan: () -> Void
+    var cameraInteractionEnabled = true
 
     func makeNSView(context: Context) -> SpeakerRoomSceneHost {
         let host = SpeakerRoomSceneHost(frame: .zero)
         host.canvas.updateMonitorStyle(monitorStyle)
-        host.canvas.updateSurfaceColor(for: colorScheme)
+        host.canvas.updateSurfaceColor(for: colorScheme, transparent: transparentBackground)
         return host
     }
 
@@ -62,7 +64,7 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
             ? [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
             : [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         let view = host.canvas
-        view.updateSurfaceColor(for: colorScheme)
+        view.updateSurfaceColor(for: colorScheme, transparent: transparentBackground)
         view.updateMonitorStyle(monitorStyle)
         view.smoothsObjectMotion = smoothsObjectMotion
         view.updateObjectSeek(revision: objectSeekRevision, preparing: objectsPreparingSeek)
@@ -74,6 +76,7 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
         view.onOrbitChanged = onOrbitChanged
         view.onZoom = onZoom
         view.onInteractionBegan = onInteractionBegan
+        view.cameraInteractionEnabled = cameraInteractionEnabled
         view.objectFrameProvider = objectFrameProvider
         view.objectsAnimating = objectsAnimating
         view.updateOrbitTransition(orbitTransition)
@@ -290,9 +293,12 @@ final class SpeakerRoomSceneCanvas: SCNView {
         return resolved
     }
 
-    func updateSurfaceColor(for colorScheme: ColorScheme) {
-        let color = Self.surfaceColor(for: colorScheme, style: monitorStyle)
-        guard displayedColorScheme != colorScheme else { return }
+    private var transparentSurface = false
+
+    func updateSurfaceColor(for colorScheme: ColorScheme, transparent: Bool = false) {
+        let color = transparent ? NSColor.clear : Self.surfaceColor(for: colorScheme, style: monitorStyle)
+        guard displayedColorScheme != colorScheme || transparentSurface != transparent else { return }
+        transparentSurface = transparent
         displayedColorScheme = colorScheme
         SCNTransaction.begin()
         SCNTransaction.disableActions = true
@@ -368,7 +374,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
     }
 
     private func updateRoomAppearance() {
-        let surface = Self.surfaceColor(for: displayedColorScheme, style: monitorStyle)
+        let surface = transparentSurface ? NSColor.clear : Self.surfaceColor(for: displayedColorScheme, style: monitorStyle)
         scene?.background.contents = surface
         backgroundColor = surface
         layer?.backgroundColor = surface.cgColor
@@ -409,6 +415,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         didSet { pitch = SpeakerMonitorViewpoint.boundedPitch(pitch) }
     }
     var zoom = 1.0
+    var cameraInteractionEnabled = true
     var onRotate: ((Double, Double) -> Void)?
     var onZoom: ((Double) -> Void)?
     var onInteractionBegan: (() -> Void)?
@@ -538,9 +545,9 @@ final class SpeakerRoomSceneCanvas: SCNView {
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:options:)") }
 
-    override var isOpaque: Bool { true }
+    override var isOpaque: Bool { !transparentSurface }
 
-    override var acceptsFirstResponder: Bool { true }
+    override var acceptsFirstResponder: Bool { cameraInteractionEnabled }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -598,6 +605,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        guard cameraInteractionEnabled else { return }
         cancelOrbitTransition()
         dragPosition = convert(event.locationInWindow, from: nil)
         onOrbitChanged?(SpeakerMonitorViewpoint.Orbit(yaw: yaw, pitch: pitch, zoom: zoom), true)
@@ -607,6 +615,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        guard cameraInteractionEnabled else { return }
         let point = convert(event.locationInWindow, from: nil)
         if let previous = dragPosition {
             yaw -= Double(point.x - previous.x) * 0.008
@@ -620,6 +629,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        guard cameraInteractionEnabled else { return }
         dragPosition = nil
         updateCamera()
         onOrbitChanged?(SpeakerMonitorViewpoint.Orbit(yaw: yaw, pitch: pitch, zoom: zoom), true)
@@ -659,12 +669,13 @@ final class SpeakerRoomSceneCanvas: SCNView {
     }
 
     override func magnify(with event: NSEvent) {
-        guard let onZoom else { return }
+        guard cameraInteractionEnabled, let onZoom else { return }
         onInteractionBegan?()
         onZoom(max(0.1, 1 + Double(event.magnification)))
     }
 
     override func scrollWheel(with event: NSEvent) {
+        guard cameraInteractionEnabled else { super.scrollWheel(with: event); return }
         guard let onZoom else {
             super.scrollWheel(with: event)
             return
@@ -674,6 +685,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
     }
 
     override func keyDown(with event: NSEvent) {
+        guard cameraInteractionEnabled else { super.keyDown(with: event); return }
         onInteractionBegan?()
         switch event.keyCode {
         case 123: onRotate?(-12.5, 0)
@@ -1162,7 +1174,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
                 objectNodes[object.id] = node
             }
             let target = SIMD3<Float>(Float(min(1, max(-1, object.x)) * roomHalfWidth),
-                                      Float(monitorStyle.roomZ(object.z) * roomHeight),
+                                      Float(monitorStyle.roomZ(object.z, absolute: object.roomHeightIsAbsolute) * roomHeight),
                                       Float(-min(1, max(-1, object.y)) * roomHalfDepth))
             let origin = seekOrigins[object.id] ?? target
             if seeking {
@@ -1188,9 +1200,10 @@ final class SpeakerRoomSceneCanvas: SCNView {
             if let marker = node.childNode(withName: "ADMObjectSphere", recursively: false) {
                 marker.simdPosition = Self.clearanceCenter(node.simdPosition, style: monitorStyle) - node.simdPosition
                 let db = object.level > 0 ? Double(20 * log10(object.level)) : -100
-                let opacity = monitorStyle.usesRendererRoom
+                var opacity = monitorStyle.usesRendererRoom
                     ? Double(object.visibility ?? (ADMMonitorState.visibleSignal(object.signalLevel ?? object.level) > 0 ? 1 : 0))
                     : min(1, max(0, (db + 65) / 40))
+                if object.roomHeightIsAbsolute { opacity *= Double(object.visibility ?? 1) }
                 marker.opacity = CGFloat(opacity)
                 marker.isHidden = opacity <= 0.001
 
@@ -1219,8 +1232,10 @@ final class SpeakerRoomSceneCanvas: SCNView {
             material.setValue(0.0, forKey: "logicCoreLift")
         } else {
             material.lightingModel = .blinn
-            material.specular.contents = NSColor(calibratedWhite: 0.9, alpha: 1)
-            material.shininess = 65
+            // Keep the renderer sphere shaded, but prevent its highlight from
+            // turning a low-level gray object white against the room surface.
+            material.specular.contents = NSColor(calibratedWhite: 0.08, alpha: 1)
+            material.shininess = 24
             material.shaderModifiers = nil
         }
     }

@@ -89,7 +89,9 @@ struct ADMObjectListView: View {
     }
 
     private func displayName(_ name: String) -> String {
-        name.replacingOccurrences(of: "OpenJOC Reconstructed JOC Object ", with: "Object ")
+        let normalized = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty else { return "未命名轨道" }
+        return normalized.replacingOccurrences(of: "OpenJOC Reconstructed JOC Object ", with: "Object ")
             .replacingOccurrences(of: "OpenJOC Reconstructed Signal ", with: "Signal ")
     }
 
@@ -127,7 +129,7 @@ struct ADMObjectListView: View {
             Color.clear.preference(key: ObjectControlFrames.self,
                                    value: [ObjectControlKey(id: object.id, solo: solo): geometry.frame(in: .named("objectControls"))])
         })
-        .highPriorityGesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("objectControls"))
+        .simultaneousGesture(DragGesture(minimumDistance: 4, coordinateSpace: .named("objectControls"))
             .onChanged { value in
                 if dragValue == nil {
                     dragSolo = solo; dragValue = !active; visited = []

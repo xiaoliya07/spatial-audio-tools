@@ -18,6 +18,7 @@ private final class MonitorFrameProbe: NSObject, SCNSceneRendererDelegate, @unch
 @main struct MonitorPerformanceSmoke {
     static func report(_ message: String) { FileHandle.standardOutput.write(Data((message + "\n").utf8)) }
     @MainActor static func run() async throws {
+        verifyFixedCameras()
         let player = PlaybackModel()
         var pageInvalidations = 0, clockUpdates = 0
         let pageObserver = player.objectWillChange.sink { pageInvalidations += 1 }
@@ -38,6 +39,39 @@ private final class MonitorFrameProbe: NSObject, SCNSceneRendererDelegate, @unch
         NSApp.activate(ignoringOtherApps: true)
         defer { canvas.stopSignalUpdates(); canvas.isPlaying = false; window.close() }
         let speakers = RASpeakerLayout.standard22Point2.speakerPositions
+        let matrix = speakers.map(RASpeakerMatrix.position)
+        precondition(matrix.count == speakers.count && Set(matrix.map(\.z)) == Set([0, 0.5, 1]),
+                     "22.2 matrix must retain every non-LFE channel and all three height bands")
+        let matrixRoom = SpeakerRoomSceneCanvas(frame: CGRect(x: 0, y: 0, width: 600, height: 450))
+        matrixRoom.smoothsObjectMotion = false
+        matrixRoom.updateSpeakers(SpeakerMonitorLayout(), visible: false)
+        for style in ObjectMonitorStyle.allCases {
+            matrixRoom.updateMonitorStyle(style)
+            matrixRoom.updateObjects(matrix)
+            let height: Float = style.usesRendererRoom ? 2 : 2.5
+            for (source, mapped) in zip(speakers, matrix) {
+                let node = matrixRoom.scene!.rootNode.childNode(withName: mapped.name, recursively: false)!
+                let expected: Float = source.z > 0.2001 ? 1 : source.z < 0.1999 ? 0 : 0.5
+                precondition(abs(node.simdPosition.y / height - expected) < 0.0001,
+                             "Every native room style must place RA floor/listener/ceiling at 0/50/100")
+                precondition(mapped.id == source.id && mapped.ordinal == source.ordinal &&
+                    mapped.level == source.level && mapped.signalLevel == source.signalLevel,
+                    "Matrix projection must preserve channel identity and signal levels")
+                let extent = max(abs(mapped.x), abs(mapped.y))
+                precondition(extent < 0.0001 || abs(extent - 1) < 0.0001,
+                             "Azimuths project to the room perimeter, with zenith at the center")
+            }
+            var hidden = matrix[0]
+            hidden.visibility = 0
+            matrixRoom.updateObjects([hidden])
+            let node = matrixRoom.scene!.rootNode.childNode(withName: hidden.name, recursively: false)!
+            precondition(node.childNode(withName: "ADMObjectSphere", recursively: false)!.isHidden,
+                         "Layer visibility must hide RA speakers in every room style")
+        }
+        let person = ObjectMonitorStyle.dolbyReferencePlayerPerson
+        precondition(person.roomZ(0) == 0.5 && person.roomZ(1) == 1,
+                     "Atmos Person height mapping must remain unchanged")
+        print("PASS native 22.2 matrix in Logic/Room/Person: three exact heights, azimuth perimeter, channel identity, visibility; Atmos mapping retained")
         var points = speakers.map { speaker in
             var point = speaker
             point.level = 0.1; point.visibility = 1
@@ -46,6 +80,65 @@ private final class MonitorFrameProbe: NSObject, SCNSceneRendererDelegate, @unch
         let yaw = -Double.pi / 4, pitch = 15.0 * Double.pi / 180
         canvas.update(points, yaw: yaw, pitch: pitch, revision: 0, animates: false, playing: false)
         try await Task.sleep(for: .milliseconds(100))
+        // The immersive side pane is taller than it is wide. Check actual
+        // SceneKit projection (including label/halo bounds), not the formula.
+        for size in [CGSize(width: 530, height: 640), CGSize(width: 320, height: 760),
+                     CGSize(width: 700, height: 700), CGSize(width: 1100, height: 340)] {
+            window.setContentSize(size)
+            canvas.layoutSubtreeIfNeeded()
+            for (revision, angles) in [(yaw, pitch), (0.0, 0.0), (0.0, Double.pi / 2)].enumerated() {
+                canvas.update(points, yaw: angles.0, pitch: angles.1, revision: revision + 100,
+                    animates: false, playing: false)
+                SCNTransaction.flush()
+                let snapshot = canvas.snapshot()
+                if size.width == 530, revision == 0,
+                   let path = ProcessInfo.processInfo.environment["MONITOR_SNAPSHOT_PATH"],
+                   let tiff = snapshot.tiffRepresentation,
+                   let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                    try png.write(to: URL(fileURLWithPath: path))
+                }
+                func check(_ point: SCNVector3) {
+                    let screen = canvas.projectPoint(point)
+                    precondition(screen.x > 1 && screen.x < canvas.bounds.width - 1 &&
+                        screen.y > 1 && screen.y < canvas.bounds.height - 1,
+                        "Sphere, channel labels and halos must fit inside tall, square and wide monitor panes")
+                }
+                for axis in [SCNVector3(2,0,0), SCNVector3(-2,0,0), SCNVector3(0,2,0),
+                             SCNVector3(0,-2,0), SCNVector3(0,0,2), SCNVector3(0,0,-2)] { check(axis) }
+                for speaker in speakers {
+                    let marker = canvas.scene!.rootNode.childNode(withName: speaker.id, recursively: false)!
+                    marker.enumerateChildNodes { node, _ in
+                        guard node.geometry != nil else { return }
+                        let box = node.boundingBox
+                        for x in [box.min.x, box.max.x] {
+                            for y in [box.min.y, box.max.y] {
+                                for z in [box.min.z, box.max.z] {
+                                    check(node.presentation.convertPosition(SCNVector3(x,y,z), to: nil))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        window.setContentSize(CGSize(width: 1100, height: 700))
+        canvas.update(points, yaw: yaw, pitch: pitch, revision: 0, animates: false, playing: false)
+        print("PASS native projection fits sphere, labels and halos across tall/square/wide panes and three viewing angles")
+        for size in [CGSize(width: 530, height: 640), CGSize(width: 1100, height: 340)] {
+            window.setContentSize(size); canvas.layoutSubtreeIfNeeded()
+            let axis = SCNVector3(1, 0, 0), origin = SCNVector3Zero
+            func projectedRadius() -> CGFloat {
+                let a = canvas.projectPoint(axis), b = canvas.projectPoint(origin)
+                return hypot(a.x - b.x, a.y - b.y)
+            }
+            canvas.zoom = 1; SCNTransaction.flush()
+            let baseline = projectedRadius()
+            canvas.zoom = 1.5; SCNTransaction.flush()
+            precondition(abs(projectedRadius() / baseline - 1.5) < 0.01,
+                         "Zoom must scale actual projection without changing camera angles")
+            canvas.zoom = 1; SCNTransaction.flush()
+        }
+        window.setContentSize(CGSize(width: 1100, height: 700)); canvas.layoutSubtreeIfNeeded()
         let sceneID = ObjectIdentifier(canvas.scene!)
         let markers = speakers.map { canvas.scene!.rootNode.childNode(withName: $0.id, recursively: false)! }
         var callbacks = 0
@@ -219,6 +312,43 @@ private final class MonitorFrameProbe: NSObject, SCNSceneRendererDelegate, @unch
         try await verifyADMRefresh()
     }
 
+    @MainActor static func verifyFixedCameras() {
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 220, height: 150),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let down = NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        let drag = NSEvent.mouseEvent(with: .leftMouseDragged, location: CGPoint(x: 70, y: 35), modifierFlags: [],
+            timestamp: 1, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+        for top in [false, true] {
+            let room = SpeakerRoomSceneCanvas(frame: .zero)
+            window.contentView = room
+            room.cameraInteractionEnabled = false
+            room.synchronizeOrbit(yaw: top ? 0 : SpeakerMonitorViewpoint.angleYaw,
+                                  pitch: top ? .pi / 2 : SpeakerMonitorViewpoint.anglePitch, zoom: 1, animating: false)
+            room.updateCamera()
+            let yaw = room.yaw, pitch = room.pitch, zoom = room.zoom
+            var callbacks = 0
+            room.onOrbitChanged = { _, _ in callbacks += 1 }
+            room.mouseDown(with: down); room.mouseDragged(with: drag); room.mouseUp(with: drag)
+            precondition(room.yaw == yaw && room.pitch == pitch && room.zoom == zoom && callbacks == 0
+                         && !room.acceptsFirstResponder, "Fixed room views must ignore camera input")
+            room.stopDisplayLink()
+            let sphere = RASphericalMonitorCanvas(top: top)
+            window.contentView = sphere
+            sphere.cameraInteractionEnabled = false
+            sphere.update([], yaw: yaw, pitch: pitch, revision: 0, animates: false, playing: false)
+            let original = sphere.pointOfView!.parent!.simdTransform
+            sphere.mouseDown(with: down); sphere.mouseDragged(with: drag); sphere.mouseUp(with: drag)
+            sphere.rotateCamera(dx: 70, dy: 35)
+            precondition(sphere.pointOfView!.parent!.simdTransform == original,
+                         "Fixed spherical angle and Top views must ignore dragging")
+            sphere.stopSignalUpdates()
+        }
+        report("PASS compact 3D/Top camera locks for room and spherical monitors")
+    }
+
     @MainActor static func simulateLayoutWork() {
         Thread.sleep(forTimeInterval: 0.12)
     }
@@ -276,9 +406,14 @@ private final class MonitorFrameProbe: NSObject, SCNSceneRendererDelegate, @unch
     }
 
     static func main() {
+        setbuf(stdout, nil)
         NSApplication.shared.setActivationPolicy(.regular)
         Task { @MainActor in
-            do { try await run(); exit(0) }
+            do {
+                if CommandLine.arguments.contains("--fixed-cameras") { verifyFixedCameras() }
+                else { try await run() }
+                exit(0)
+            }
             catch { print("FAIL monitor performance: \(error)"); exit(1) }
         }
         NSApplication.shared.run()

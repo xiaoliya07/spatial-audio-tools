@@ -62,13 +62,11 @@ final class ADMMonitorState: ObservableObject {
 
     func effectiveMuted(in positions: [ADMObjectPosition]) -> Set<String> {
         guard muteBedObjects else { return muted }
-        return muted.union(bedRows.map(\.id)).union([ADMObjectPosition.lfeID])
-            .union(positions.filter(\.matchesSpeakerBed).map(\.id))
+        return muted.union(positions.filter(\.matchesSpeakerBed).map(\.id))
     }
 
     func isAutomaticallyMuted(_ id: String) -> Bool {
-        muteBedObjects && (id == ADMObjectPosition.lfeID || bedRows.contains { $0.id == id } ||
-                           positions.contains { $0.id == id && $0.matchesSpeakerBed })
+        muteBedObjects && positions.contains { $0.id == id && $0.matchesSpeakerBed }
     }
 
     func controlIsActive(_ id: String, soloMode: Bool) -> Bool {
@@ -81,9 +79,10 @@ final class ADMMonitorState: ObservableObject {
         let dt = min(0.1, max(0.001, now - lastLevelUpdate)); lastLevelUpdate = now
         var next: [String: Float] = [:]
         var nextVisibility: [String: Float] = [:]
-        let bedIDs = Set(beds.map(\.id) + (lfe.map { [$0.id] } ?? []))
+        let automaticallyMutedObjectIDs = muteBedObjects
+            ? Set(positions.filter(\.matchesSpeakerBed).map(\.id)) : []
         for object in positions + beds + (lfe.map { [$0] } ?? []) {
-            let bedMuted = muteBedObjects && bedIDs.contains(object.id)
+            let bedMuted = automaticallyMutedObjectIDs.contains(object.id)
             let target: Float = bedMuted || muted.contains(object.id) || (!solo.isEmpty && !solo.contains(object.id)) ? 0 : object.level
             let previous = displayLevels[object.id] ?? 0
             let blend = Float(1 - exp(-dt / (target > previous ? 0.045 : 0.12)))

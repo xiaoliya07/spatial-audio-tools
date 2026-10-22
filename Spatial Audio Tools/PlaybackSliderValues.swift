@@ -3,7 +3,7 @@ import Foundation
 enum PlaybackSliderValues {
     static let volumeDetents: [Double] = [0, 1, 2]
     static let maximumVolume = 2.0
-    static let defaultVolume = 2.0
+    static let defaultVolume = 1.0
 
     static func seekPosition(x: Double, width: Double, duration: Double) -> Double {
         guard x.isFinite, width.isFinite, duration.isFinite, width > 0, duration > 0 else { return 0 }

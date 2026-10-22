@@ -1,14 +1,33 @@
 import SwiftUI
 import Observation
 
+enum RASpatialMonitorStyle: String, CaseIterable, Identifiable {
+    case walkMix = "WalkMix Creator"
+    case logic = "Logic Pro"
+    case dolbyRoom = "Dolby Atmos Renderer - Room"
+    case dolbyPerson = "Dolby Atmos Renderer - Person"
+    var id: Self { self }
+    var displayName: String { objectStyle?.displayName ?? rawValue }
+    var objectStyle: ObjectMonitorStyle? {
+        switch self {
+        case .walkMix: nil
+        case .logic: .logicPro
+        case .dolbyRoom: .dolbyAtmosRenderer
+        case .dolbyPerson: .dolbyReferencePlayerPerson
+        }
+    }
+}
+
 @Observable
 final class RAMonitorOrbitState {
-    var yaw = -Double.pi / 4
-    var pitch = 15.0 * Double.pi / 180
+    var yaw = 0.0
+    var pitch = 6.0 * Double.pi / 180
+    var zoom = 1.0
     var revision = 0
     var showUpper = true
     var showMiddle = true
     var showLower = true
+    var appliedStyle: RASpatialMonitorStyle? = nil
 }
 
 /// WalkMix-style display of real CICP output positions and PCM levels.
@@ -18,55 +37,91 @@ struct RAPlaybackMonitorView: View {
     var fullscreen = false
     var active = true
     var sharedOrbit: RAMonitorOrbitState? = nil
+    var sceneOnly = false
+    var fixedViewpoint: SpeakerMonitorViewpoint.Orbit? = nil
     @State private var localOrbit = RAMonitorOrbitState()
+    @State private var viewTransition: SpeakerMonitorViewpoint.Transition?
+    @AppStorage("raSpatialMonitorStyle") private var monitorStyle = RASpatialMonitorStyle.walkMix
+    private var style: RASpatialMonitorStyle { player.isMPEGH ? monitorStyle : .dolbyRoom }
     private var orbit: RAMonitorOrbitState { sharedOrbit ?? localOrbit }
     private var yaw: Double { get { orbit.yaw } nonmutating set { orbit.yaw = newValue } }
     private var pitch: Double { get { orbit.pitch } nonmutating set { orbit.pitch = newValue } }
+    private var zoom: Double { get { orbit.zoom } nonmutating set { orbit.zoom = newValue } }
     private var orbitRevision: Int { get { orbit.revision } nonmutating set { orbit.revision = newValue } }
     private var upper: Binding<Bool> { Binding(get: { orbit.showUpper }, set: { orbit.showUpper = $0 }) }
     private var middle: Binding<Bool> { Binding(get: { orbit.showMiddle }, set: { orbit.showMiddle = $0 }) }
     private var lower: Binding<Bool> { Binding(get: { orbit.showLower }, set: { orbit.showLower = $0 }) }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(WorkspacePlaybackBackground.storageKey) private var followsPlaybackBackground = false
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    private var transparentSurface: Bool { sceneOnly || (followsPlaybackBackground && !reduceTransparency) }
 
     private var monitorBackground: Color {
-        colorScheme == .light
+        if let roomStyle = style.objectStyle {
+            return Color(nsColor: SpeakerRoomSceneCanvas.surfaceColor(for: colorScheme, style: roomStyle))
+        }
+        return colorScheme == .light
             ? Color(red: 0.94, green: 0.95, blue: 0.97)
             : Color(red: 0.07, green: 0.07, blue: 0.08)
     }
 
-    init(player: PlaybackModel, fullscreen: Bool = false, active: Bool = true, sharedOrbit: RAMonitorOrbitState? = nil) {
+    init(player: PlaybackModel, fullscreen: Bool = false, active: Bool = true, sharedOrbit: RAMonitorOrbitState? = nil,
+         sceneOnly: Bool = false, fixedViewpoint: SpeakerMonitorViewpoint.Orbit? = nil) {
         self.player = player
         self.fullscreen = fullscreen
         self.active = active
         self.sharedOrbit = sharedOrbit
+        self.sceneOnly = sceneOnly
+        self.fixedViewpoint = fixedViewpoint
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        Group {
+          if fixedViewpoint != nil {
+              scene
+          } else if sceneOnly {
+              FullWindowMonitorStage {
+                  scene
+              } controls: {
+                  viewpointControls
+              }
+          } else {
+          VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text("监视器样式")
-                Text("WalkMix Creator").foregroundStyle(.secondary)
+                if player.isMPEGH {
+                    Picker("监视器样式", selection: $monitorStyle) {
+                        ForEach(RASpatialMonitorStyle.allCases) { Text($0.displayName).tag($0) }
+                    }.labelsHidden().fixedSize()
+                } else { Text(style.displayName).foregroundStyle(.secondary) }
                 Spacer(minLength: 0)
-                Text(player.isAudioVivid ? "Audio Vivid · \(player.layout.name)" : "CICP \(player.mpegHLayout.cicp) · \(player.mpegHLayout.title)")
+                Text(player.isChannelAudio ? "源文件 · \(player.meterLayout.name)" : (player.isAudioVivid ? "AV3A · \(player.layout.name)" : "CICP \(player.mpegHLayout.cicp) · \(player.mpegHLayout.title)"))
                     .foregroundStyle(.secondary)
             }.font(.callout).controlSize(.small)
             monitor
             .frame(height: fullscreen ? nil : 340)
-            .background(monitorBackground)
+            .background(WorkspacePanelSurface(fallback: monitorBackground, cornerRadius: 14))
             .clipShape(RoundedRectangle(cornerRadius: 14))
             .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.primary.opacity(0.18), lineWidth: 1))
-        }.padding(.top, 8)
+          }.padding(.top, 8)
+          }
+        }
+        .onAppear { synchronizeStyle() }
+        .onChange(of: style) { _, _ in synchronizeStyle() }
+        .onDisappear { viewTransition = nil }
     }
 
     private var monitor: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                viewButton("角度", yaw: -.pi / 4, pitch: 15 * .pi / 180)
-                viewButton("后侧", yaw: 0, pitch: 0)
-                viewButton("左侧", yaw: -.pi / 2, pitch: 0)
-                viewButton("右侧", yaw: .pi / 2, pitch: 0)
-                viewButton("俯视", yaw: 0, pitch: .pi / 2)
+                ForEach(viewpoints, id: \.0) { choice in
+                    Button { setView(yaw: choice.1, pitch: choice.2) } label: {
+                        Text(choice.0).frame(minWidth: 36)
+                    }
+                    .buttonStyle(.bordered).controlSize(.small)
+                    .help("切换到\(choice.0)视角")
+                }
                 Spacer(minLength: 0)
                 layerButton("上层", isOn: upper)
                 layerButton("中层", isOn: middle)
@@ -76,8 +131,38 @@ struct RAPlaybackMonitorView: View {
             }
             .foregroundStyle(colorScheme == .light ? Color.primary : Color.white.opacity(0.8))
             .padding(.horizontal, 12).frame(height: 34)
-            RASphericalMonitorSceneView(positions: [], top: false, yaw: yaw, pitch: pitch,
-                orbitRevision: orbitRevision, animates: !reduceMotion,
+            scene
+                .overlay(alignment: .topTrailing) {
+                    if !fullscreen { zoomButtons.padding(12) }
+                }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(transparentSurface ? .clear : monitorBackground)
+    }
+
+    @ViewBuilder private var scene: some View {
+        if let roomStyle = style.objectStyle {
+            SpeakerRoomSceneView(yaw: fixedViewpoint?.yaw ?? yaw, pitch: fixedViewpoint?.pitch ?? pitch, zoom: fixedViewpoint?.zoom ?? zoom,
+                speakers: SpeakerMonitorLayout(),
+                highlightedSpeaker: nil, showsSpeakers: false, transparentBackground: transparentSurface,
+                objectFrameProvider: { positions.map(RASpeakerMatrix.position) },
+                objectsAnimating: active && player.isSpeakerOnly && player.playing && !player.paused,
+                smoothsObjectMotion: false, monitorStyle: roomStyle, showsObjectNumbers: true,
+                orbitTransition: viewTransition,
+                onOrbitChanged: { current, finished in
+                    yaw = current.yaw; pitch = current.pitch; zoom = min(2, max(1, current.zoom))
+                    if finished { viewTransition = nil }
+                }, onRotate: { dx, dy in
+                    viewTransition = nil
+                    yaw -= dx * 0.008
+                    pitch = SpeakerMonitorViewpoint.boundedPitch(pitch + dy * 0.006)
+                }, onZoom: { setZoom(zoom * $0) },
+                onInteractionBegan: { viewTransition = nil }, cameraInteractionEnabled: fixedViewpoint == nil)
+                .accessibilityLabel("空间音频 \(style.displayName) 监视器")
+        } else {
+        RASphericalMonitorSceneView(positions: [], top: fixedViewpoint?.pitch == .pi / 2,
+                yaw: fixedViewpoint?.yaw ?? yaw, pitch: fixedViewpoint?.pitch ?? pitch,
+                orbitRevision: orbitRevision, animates: fixedViewpoint == nil && !reduceMotion,
                 playing: active && player.isSpeakerOnly && player.playing && !player.paused,
                 onRotate: { dx, dy in
                     yaw -= dx * 0.008
@@ -85,37 +170,77 @@ struct RAPlaybackMonitorView: View {
                 }, onOrbitChanged: { currentYaw, currentPitch in
                     yaw = currentYaw
                     pitch = currentPitch
-                }, frameProvider: { positions })
-                .accessibilityLabel(player.isAudioVivid ? "Audio Vivid 扬声器 3D 监视器" : "360RA 球形 3D 监视器")
+                }, frameProvider: { positions }, transparentBackground: transparentSurface,
+                cameraInteractionEnabled: fixedViewpoint == nil,
+                zoom: fixedViewpoint?.zoom ?? zoom, onZoom: { setZoom(zoom * $0) })
+                .accessibilityLabel(player.isMPEGH ? "360RA 球形 3D 监视器" : "扬声器 3D 监视器")
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(monitorBackground)
     }
 
-    private func viewButton(_ title: String, yaw: Double, pitch: Double) -> some View {
-        Button { setView(yaw: yaw, pitch: pitch) } label: {
-            Text(title).frame(minWidth: 36)
+    private var anglePreset: (Double, Double) {
+        if let roomStyle = style.objectStyle {
+            let preset = SpeakerMonitorViewpoint.anglePreset(for: roomStyle)
+            return (preset.yaw, preset.pitch)
         }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
-        .help("切换到\(title)视角")
+        return (0, 6 * .pi / 180)
+    }
+
+    private var viewpoints: [(String, Double, Double)] {
+        [("角度", anglePreset.0, anglePreset.1), ("后侧", 0, 0),
+         ("左侧", -.pi / 2, 0), ("右侧", .pi / 2, 0), ("俯视", 0, .pi / 2)]
+    }
+
+    private var viewpointControls: some View {
+        let choices = viewpoints
+        let selected = choices.first {
+            abs(atan2(sin(yaw - $0.1), cos(yaw - $0.1))) < 0.012 && abs(pitch - $0.2) < 0.012
+        }?.0
+        return MonitorViewpointPicker(titles: choices.map(\.0), selection: selected) { title in
+            if let target = choices.first(where: { $0.0 == title }) {
+                setView(yaw: target.1, pitch: target.2)
+            }
+        }
     }
 
     private func layerButton(_ title: String, isOn: Binding<Bool>) -> some View {
         Toggle(isOn: isOn) { Text(title).frame(minWidth: 36) }
             .toggleStyle(.button)
             .controlSize(.small)
-            .tint(.blue)
+            .tint(Color.accentColor)
             .accessibilityLabel("显示\(title)扬声器")
             .help("显示或隐藏全部\(title)扬声器")
     }
 
     private func setView(yaw: Double, pitch: Double) {
-        self.yaw = yaw; self.pitch = pitch; orbitRevision += 1
+        if style.objectStyle != nil && !reduceMotion {
+            viewTransition = .init(target: .init(yaw: yaw, pitch: pitch, zoom: zoom), duration: 0.5)
+        } else {
+            viewTransition = nil
+            self.yaw = yaw; self.pitch = pitch; orbitRevision += 1
+        }
+    }
+
+    private var zoomButtons: some View {
+        MonitorZoomButtons(value: Binding(get: { zoom }, set: setZoom))
+    }
+
+    private func setZoom(_ value: Double) {
+        viewTransition = nil
+        zoom = min(2, max(1, value))
+    }
+
+    private func synchronizeStyle() {
+        zoom = min(2, max(1, zoom))
+        guard orbit.appliedStyle != style else { return }
+        orbit.appliedStyle = style
+        // A newly selected native scene starts at its own canonical viewpoint.
+        viewTransition = nil
+        yaw = anglePreset.0; pitch = anglePreset.1; orbitRevision += 1
     }
 
     private var positions: [ADMObjectPosition] {
-        (player.isAudioVivid ? player.layout.vividSpeakerPositions : player.mpegHLayout.speakerPositions).map { speaker in
+        (player.isMPEGH ? player.mpegHLayout.speakerPositions :
+            (player.isAudioVivid ? player.layout.vividSpeakerPositions : player.meterLayout.sourceSpeakerPositions)).map { speaker in
             var item = speaker
             let index = item.ordinal - 1
             let level = player.isSpeakerOnly && player.levels.indices.contains(index) ? player.levels[index] : 0

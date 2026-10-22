@@ -6,9 +6,12 @@ struct PlaybackObjectMonitorView: View {
     @Binding var renderer: ADMVisualizationEngine
     @Binding var dolbyResearchCompatibility: Bool
     var directADM = false
+    var audioVivid = false
     var active = true
     var fullscreen = false
     var sharedOrbit: SpeakerMonitorOrbitState? = nil
+    var sceneOnly = false
+    var fixedViewpoint: SpeakerMonitorViewpoint.Orbit? = nil
     @State private var frameProvider: (() -> [ADMObjectPosition])?
     @State private var isPlaying = false
     @State private var objectSeekRevision = 0
@@ -21,50 +24,24 @@ struct PlaybackObjectMonitorView: View {
     @AppStorage("playbackObjectMonitorDefaultsRevision") private var defaultsRevision = 0
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) {
-                    monitorOptions
-                    objectToggles
-                    Spacer(minLength: 0)
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 12) { monitorOptions; Spacer(minLength: 0) }
-                    objectToggles
-                }
+        Group {
+            if sceneOnly {
+                SpeakerObjectMonitorView(speakers: SpeakerMonitorLayout(), showsSpeakers: false,
+                    objectFrameProvider: frameProvider, objectsAnimating: isPlaying && active,
+                    smoothsObjectMotion: smoothsObjectMotion, zoomEnabled: true,
+                    monitorStyle: monitorStyle, drawsChrome: false,
+                    showsObjectNumbers: showsObjectNumbers, showsObjectColors: showsObjectColors,
+                    objectSeekRevision: objectSeekRevision, objectsPreparingSeek: objectsPreparingSeek,
+                    sharedOrbit: sharedOrbit, sceneOnly: true, fixedViewpoint: fixedViewpoint)
+            } else {
+                workspaceMonitor
             }
-            .controlSize(.small)
-            GeometryReader { viewport in
-                HStack(alignment: .top, spacing: 0) {
-                    SpeakerObjectMonitorView(speakers: SpeakerMonitorLayout(), showsSpeakers: false,
-                                             objectFrameProvider: frameProvider, objectsAnimating: isPlaying && active,
-                                             smoothsObjectMotion: smoothsObjectMotion,
-                                             zoomEnabled: false, verticalControls: true, monitorStyle: monitorStyle,
-                                             drawsChrome: false, showsObjectNumbers: showsObjectNumbers,
-                                             showsObjectColors: showsObjectColors,
-                                             objectSeekRevision: objectSeekRevision, objectsPreparingSeek: objectsPreparingSeek,
-                                             sharedOrbit: sharedOrbit)
-                        .frame(width: max(280, viewport.size.width * 0.68))
-                        .frame(maxHeight: .infinity)
-                    Divider().padding(.vertical, 12)
-                    ADMObjectListView(state: state, monitorStyle: monitorStyle, showsObjectColors: showsObjectColors)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .background(Color(nsColor: SpeakerRoomSceneCanvas.surfaceColor(for: colorScheme, style: monitorStyle)),
-                            in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.18), lineWidth: 1)
-                    .allowsHitTesting(false))
-            }
-            .frame(height: fullscreen ? nil : 320)
         }
-        .padding(.top, 8)
         .onAppear {
-            guard defaultsRevision < 1 else { return }
+            guard defaultsRevision < 2 else { return }
             monitorStyle = .dolbyAtmosRenderer
             showsObjectNumbers = true
-            defaultsRevision = 1
+            defaultsRevision = 2
         }
         .onChange(of: monitorStyle) { _, style in
             showsObjectNumbers = style.usesRendererRoom
@@ -79,8 +56,52 @@ struct PlaybackObjectMonitorView: View {
         }
     }
 
+    private var workspaceMonitor: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    monitorOptions
+                    objectToggles
+                    Spacer(minLength: 0)
+                  }
+                     VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 12) { monitorOptions; Spacer(minLength: 0) }
+                    objectToggles
+                  }
+              }
+            .controlSize(.small)
+            GeometryReader { viewport in
+                HStack(alignment: .top, spacing: 0) {
+                    SpeakerObjectMonitorView(speakers: SpeakerMonitorLayout(), showsSpeakers: false,
+                                             objectFrameProvider: frameProvider, objectsAnimating: isPlaying && active,
+                                             smoothsObjectMotion: smoothsObjectMotion,
+                                             zoomEnabled: true, verticalControls: true, monitorStyle: monitorStyle,
+                                             drawsChrome: false, showsObjectNumbers: showsObjectNumbers,
+                                             showsObjectColors: showsObjectColors,
+                                             objectSeekRevision: objectSeekRevision, objectsPreparingSeek: objectsPreparingSeek,
+                                             sharedOrbit: sharedOrbit)
+                        .frame(width: max(280, viewport.size.width * 0.68))
+                        .frame(maxHeight: .infinity)
+                    Divider().padding(.vertical, 12)
+                    ADMObjectListView(state: state, monitorStyle: monitorStyle, showsObjectColors: showsObjectColors)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                  }
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .background(WorkspacePanelSurface(
+                    fallback: Color(nsColor: SpeakerRoomSceneCanvas.surfaceColor(for: colorScheme, style: monitorStyle)),
+                    cornerRadius: 16))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.18), lineWidth: 1)
+                    .allowsHitTesting(false))
+              }
+            .frame(height: fullscreen ? nil : 320)
+        }
+        .padding(.top, 8)
+    }
+
     private var monitorOptions: some View {
         Group {
+            if !audioVivid {
             HStack(spacing: 8) {
                 Text("渲染引擎").fixedSize()
                 Picker("对象渲染引擎", selection: $renderer) {
@@ -92,6 +113,7 @@ struct PlaybackObjectMonitorView: View {
                         .help("公开规范实验实现，非杜比官方 SDK。允许 JOC/OAMD 缺少 codecdatae 的特定差异；关闭兼容模式时严格检查，其余不支持的编码不会回退到其他引擎。")
                     DolbyMonitorStatus(state: state) { dolbyResearchCompatibility = true }
                 }
+            }
             }
             HStack(spacing: 8) {
                 Text("监视器样式").fixedSize()

@@ -26,14 +26,20 @@ struct OAMDStructure {
     ]
 
     static func boundedVariable(_ r: inout BitReader, width: Int, groups: Int) throws -> Int {
+        guard (1...16).contains(width), (1...8).contains(groups) else {
+            throw SpecError.invalid("OAMD bounded variable shape")
+        }
         var value = 0
         for group in 0..<groups {
-            value += try r.read(width)
+            let part = try r.read(width)
+            guard value <= Int.max - part else { throw SpecError.invalid("OAMD bounded variable overflow") }
+            value += part
             let more = try r.flag()
             if !more { return value }
             // Bounded form consumes the last continuation bit, but never
             // reads another group after reaching its stated maximum.
             if group == groups - 1 { return value }
+            guard value < (Int.max >> width) else { throw SpecError.invalid("OAMD bounded variable overflow") }
             value = (value + 1) << width
         }
         throw SpecError.invalid("OAMD bounded variable")

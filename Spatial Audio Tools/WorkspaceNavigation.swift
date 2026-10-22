@@ -57,16 +57,7 @@ final class WorkspaceNavigation: ObservableObject {
     }
     @Published var layoutGuidePresented = false
     @Published var objectMonitorFullscreen = false
-
-    func presentImportedAudio() {
-        objectMonitorFullscreen = false
-        layoutGuidePresented = false
-        page = .spatialPlayback
-        inspector = .lyrics
-    }
-
-    func toggleFullscreenMonitor() {
-        // The monitor overlays whichever page the user selected.
-        objectMonitorFullscreen.toggle()
+    func presentFullscreenPlayback() {
+        objectMonitorFullscreen = true
     }
 }

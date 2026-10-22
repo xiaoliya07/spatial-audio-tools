@@ -96,6 +96,13 @@ struct JOCInterpolation {
     private var lastSequence: Int?
 
     mutating func coefficients(_ frame: JOCCoefficients, timeslots: Int = 24) throws -> [[[[Double]]]?] {
+        var candidate = self
+        let result = try candidate.interpolate(frame, timeslots: timeslots)
+        self = candidate
+        return result
+    }
+
+    private mutating func interpolate(_ frame: JOCCoefficients, timeslots: Int) throws -> [[[[Double]]]?] {
         guard timeslots > 0, timeslots <= 32 else { throw SpecError.invalid("QMF timeslot count") }
         let objects = frame.side.objectCount, channels = frame.side.inputChannels
         if let configuration, configuration.objects != objects || configuration.channels != channels {
@@ -118,6 +125,10 @@ struct JOCInterpolation {
         for (index, object) in frame.objects.enumerated() {
             guard let object else { result.append(nil); continue }
             let info = object.info
+            guard info.points > 0, object.values.count == info.points,
+                  object.values.allSatisfy({ $0.count == channels && $0.allSatisfy { $0.count == info.bands } }) else {
+                throw SpecError.invalid("JOC coefficient point shape")
+            }
             var matrix = Array(repeating: Array(repeating: Array(repeating: 0.0, count: 64), count: channels), count: timeslots)
             for channel in 0..<channels {
                 for subband in 0..<64 {

@@ -7,6 +7,12 @@ enum ADMObjectColors {
     static func monitorColor(_ ordinal: Int, rendererRoom: Bool, rainbow: Bool,
                              level: Float, muted: Bool = false, dark: Bool) -> NSColor {
         if muted || (rendererRoom && ADMMonitorState.visibleSignal(level) == 0) {
+            // Renderer objects fade over a light room surface. A lighter gray
+            // becomes nearly white while its node opacity is releasing, so use
+            // a darker neutral that remains visibly gray until it disappears.
+            if rendererRoom {
+                return NSColor(calibratedWhite: dark ? 0.34 : 0.24, alpha: 1)
+            }
             return NSColor(calibratedWhite: dark ? 0.55 : 0.48, alpha: 1)
         }
         if rainbow {

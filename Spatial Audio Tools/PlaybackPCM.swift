@@ -50,17 +50,23 @@ final class PlaybackPCM: @unchecked Sendable {
     }
 
     // Caller holds lock; positions are ordered by the admitted ADM track map.
-    func setObjects(_ objects: [ADMObjectPosition], muted: Set<String>, solo: Set<String>, rate: Double) {
-        smoothWeights = true
+    func setObjects(_ objects: [ADMObjectPosition], muted: Set<String>, solo: Set<String>, rate: Double,
+                    spatialPan: Bool = true) {
+        smoothWeights = spatialPan
         weightStep = Float(1 - exp(-1 / (rate * 0.08)))
         let gain = Float(1 / sqrt(Double(max(1, objects.count / 2))))
         for object in objects {
             let index = object.ordinal - 1
             guard (0..<channels).contains(index) else { continue }
             let enabled = !muted.contains(object.id) && (solo.isEmpty || solo.contains(object.id))
-            let pan = Float(min(1, max(0, (object.x + 1) / 2)))
-            leftWeights[index] = enabled ? sqrt(1 - pan) * gain : 0
-            rightWeights[index] = enabled ? sqrt(pan) * gain : 0
+            if spatialPan {
+                let pan = Float(min(1, max(0, (object.x + 1) / 2)))
+                leftWeights[index] = enabled ? sqrt(1 - pan) * gain : 0
+                rightWeights[index] = enabled ? sqrt(pan) * gain : 0
+            } else {
+                leftWeights[index] = enabled ? baseLeft[index] : 0
+                rightWeights[index] = enabled ? baseRight[index] : 0
+            }
         }
         if let index = lfeIndex {
             let enabled = !muted.contains(ADMObjectPosition.lfeID) && (solo.isEmpty || solo.contains(ADMObjectPosition.lfeID))

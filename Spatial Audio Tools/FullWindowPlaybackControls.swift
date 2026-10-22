@@ -1,0 +1,160 @@
+import SwiftUI
+
+struct FullWindowPlaybackControls: View {
+    @ObservedObject var player: PlaybackModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(spacing: 16) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(player.file.map { player.title(for: $0) } ?? "未在播放")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.95))
+                        .lineLimit(2)
+                    Text(player.file == nil ? " " : subtitle)
+                        .font(.system(size: 13))
+                        .foregroundStyle(.white.opacity(0.6))
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            FullWindowPlaybackProgress(player: player, clock: player.clock)
+            HStack(spacing: 32) {
+                playbackButton("上一首", symbol: "backward.fill", size: 25, action: player.previousTrack)
+                    .disabled(player.file == nil)
+                playbackButton(player.playing && !player.paused ? "暂停" : "播放",
+                    symbol: player.playing && !player.paused ? "pause.fill" : "play.fill", size: 30) {
+                        if player.playing { player.pause() } else { player.play() }
+                    }
+                    .disabled(player.file == nil)
+                playbackButton("下一首", symbol: "forward.fill", size: 25, action: player.nextTrack)
+                    .disabled(!player.canPlayNext)
+            }
+            .opacity(player.file == nil ? 0.4 : 1)
+            .frame(maxWidth: .infinity)
+            .overlay(alignment: .bottom) {
+                if player.isDecoding || player.seeking {
+                    ProgressView().controlSize(.mini).offset(y: 20)
+                        .accessibilityLabel("正在解码")
+                }
+            }
+        }
+    }
+
+    private var subtitle: String {
+        guard let file = player.file, let info = player.metadata[file] else { return "正在读取曲目信息…" }
+        return [info.artist, info.album].filter { !$0.isEmpty }.joined(separator: " — ")
+    }
+
+    private func playbackButton(_ title: String, symbol: String, size: CGFloat,
+                                action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: size, weight: .semibold))
+                .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                .frame(width: 44, height: 44)
+                .foregroundStyle(.white.opacity(0.88))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(AppPressButtonStyle())
+        .help(title)
+        .accessibilityLabel(title)
+    }
+}
+
+/// Only the progress readout observes the audio clock at display frequency.
+private struct FullWindowPlaybackProgress: View {
+    @ObservedObject var player: PlaybackModel
+    @ObservedObject var clock: PlaybackClockState
+    @State private var scrubbing = false
+    @State private var position = 0.0
+    @State private var scrubbedFile: URL?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            PlaybackSeekTrack(value: Binding(
+                get: { scrubbing ? position : clock.elapsed }, set: { position = $0 }),
+                maximum: max(1, player.duration), trackHeight: 6, onEditingChanged: { editing in
+                    if editing {
+                        position = clock.elapsed
+                        scrubbedFile = player.file
+                        scrubbing = true
+                    } else {
+                        scrubbing = false
+                        if scrubbedFile == player.file { player.seek(to: position) }
+                        scrubbedFile = nil
+                    }
+                })
+                .disabled(player.duration <= 0)
+                .accessibilityLabel("播放进度")
+                .accessibilityValue("\(time(scrubbing ? position : clock.elapsed))，共 \(time(player.duration))")
+            HStack {
+                Text(player.file == nil ? "--:--" : time(scrubbing ? position : clock.elapsed))
+                Spacer()
+                Text(player.file == nil ? "--:--" : "−" + time(max(0, player.duration - (scrubbing ? position : clock.elapsed))))
+            }
+            .font(.system(size: 10).monospacedDigit())
+            .foregroundStyle(.white.opacity(0.5))
+            .frame(height: 18)
+            .overlay {
+                if let format = player.inputFormat {
+                    HStack(spacing: 1) {
+                        if let logo = PlaybackFormatLogo.resolve(format) {
+                            Image(logo.asset).renderingMode(.template)
+                                .resizable().scaledToFit().frame(width: 22, height: 15)
+                        }
+                        Text(format).font(.system(size: 10, weight: .medium))
+                    }
+                    .foregroundStyle(.white.opacity(0.55))
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("文件类型 \(format)")
+                }
+            }
+        }
+    }
+
+    private func time(_ seconds: Double) -> String {
+        let value = seconds.isFinite ? max(0, Int(seconds)) : 0
+        if value >= 3600 { return String(format: "%d:%02d:%02d", value / 3600, value / 60 % 60, value % 60) }
+        return String(format: "%d:%02d", value / 60, value % 60)
+    }
+}
+
+struct FullWindowVolumeControl: View {
+    @ObservedObject var player: PlaybackModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var body: some View {
+        HStack(spacing: 10) {
+            PlaybackVolumeSlider(volume: $player.volume, reduceMotion: reduceMotion)
+                .frame(width: 110, height: 24)
+            Button(action: player.toggleMute) {
+                Image(systemName: player.volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                    .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                    .font(.system(size: 13))
+                    .foregroundStyle(.white.opacity(0.8))
+                    .frame(width: 26, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(AppPressButtonStyle())
+            .help(player.volume == 0 ? "恢复音量" : "静音")
+            .accessibilityLabel(player.volume == 0 ? "恢复音量" : "静音")
+            .accessibilityValue("\(Int((player.volume * 100).rounded()))%")
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: player.volume == 0)
+        }
+        .padding(.horizontal, 13)
+        .frame(height: 34)
+        .modifier(PlaybackListeningGlass(interactive: false))
+    }
+}
+
+struct PlaybackListeningGlass: ViewModifier {
+    var interactive = true
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content.glassEffect(interactive ? .regular.interactive() : .regular, in: Capsule())
+        } else {
+            content.background(.ultraThinMaterial, in: Capsule())
+        }
+    }
+}

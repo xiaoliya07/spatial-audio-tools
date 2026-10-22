@@ -1,5 +1,23 @@
 import Foundation
 
+enum RASpeakerMatrix {
+    /// Preserve azimuth on the square perimeter and map the three CICP
+    /// elevation bands to floor / listener / ceiling. This is display-only.
+    static func position(_ speaker: ADMObjectPosition) -> ADMObjectPosition {
+        let x = speaker.x / 0.92, y = speaker.y / 0.92
+        let extent = max(abs(x), abs(y))
+        let elevation = speaker.z - 0.2
+        var result = ADMObjectPosition(id: speaker.id, name: speaker.name,
+            x: extent > 0.0001 ? x / extent : 0,
+            y: extent > 0.0001 ? y / extent : 0,
+            z: elevation > 0.0001 ? 1 : elevation < -0.0001 ? 0 : 0.5,
+            level: speaker.level, signalLevel: speaker.signalLevel,
+            visibility: speaker.visibility, ordinal: speaker.ordinal, bedMuted: speaker.bedMuted)
+        result.roomHeightIsAbsolute = true
+        return result
+    }
+}
+
 extension RASpeakerLayout {
     var vividPlaybackLayout: RenderLayout {
         let order = channelLabels.joined(separator: ", ")
@@ -62,17 +80,31 @@ extension RASpeakerLayout {
 // The coordinates match the admitted Audio Vivid output speakers.
 extension RenderLayout {
     var vividSpeakerPositions: [ADMObjectPosition] {
+        // AV3A geometry comes from the decoder's layout; its displayed labels
+        // follow the render target without changing PCM indices or positions.
+        speakerPositions(displayNames: exportChannelNames)
+    }
+
+    var sourceSpeakerPositions: [ADMObjectPosition] {
+        speakerPositions(displayNames: nil)
+    }
+
+    private func speakerPositions(displayNames: [String]?) -> [ADMObjectPosition] {
         let angles: [String: SIMD2<Double>] = [
             "L": .init(-30, 0), "R": .init(30, 0), "C": .init(0, 0),
             "Ls": .init(-110, 0), "Rs": .init(110, 0), "Lrs": .init(-150, 0), "Rrs": .init(150, 0),
             "Lw": .init(-60, 0), "Rw": .init(60, 0), "Cs": .init(180, 0),
             "Ltf": .init(-30, 35), "Rtf": .init(30, 35), "Ltm": .init(-90, 45), "Rtm": .init(90, 45),
-            "Ltr": .init(-135, 35), "Rtr": .init(135, 35), "Ts": .init(0, 90)
+            "Ltr": .init(-135, 35), "Rtr": .init(135, 35), "Ts": .init(0, 90),
+            "Lc": .init(-15, 0), "Rc": .init(15, 0), "Ctf": .init(0, 35), "Ctr": .init(180, 35),
+            "Lbf": .init(-30, -30), "Rbf": .init(30, -30), "Cbf": .init(0, -30),
+            "Lss": .init(-90, 0), "Rss": .init(90, 0), "Lsd": .init(-90, 0), "Rsd": .init(90, 0),
+            "Lts": .init(-90, 60), "Rts": .init(90, 60), "Ldm": .init(-30, 0), "Rdm": .init(30, 0)
         ]
         return channelOrder.components(separatedBy: ", ").enumerated().compactMap { index, name in
             guard let angle = angles[name] else { return nil }
             let az = angle.x * .pi / 180, el = angle.y * .pi / 180
-            return ADMObjectPosition(id: "Vivid.\(index)", name: name, x: sin(az) * cos(el) * 0.92,
+            return ADMObjectPosition(id: "Speaker.\(index)", name: displayNames?[index] ?? name, x: sin(az) * cos(el) * 0.92,
                 y: cos(az) * cos(el) * 0.92, z: 0.2 + sin(el) * 0.72, ordinal: index + 1)
         }
     }

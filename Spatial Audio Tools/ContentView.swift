@@ -16,20 +16,25 @@ struct ContentView: View {
     @StateObject private var raDecoder = RADecoderModel()
     @StateObject private var vividDecoder = RADecoderModel(format: .audioVivid)
     @State private var decodeSidebarDropTargeted = false
-    @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var dolbyMonitorOrbit = SpeakerMonitorOrbitState()
     @State private var raMonitorOrbit = RAMonitorOrbitState()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(WorkspacePlaybackBackground.storageKey) private var followsPlaybackBackground = false
 
     var body: some View {
-        NavigationSplitView(columnVisibility: $columnVisibility) {
-            SplitColumnHost(content: sidebarContent, idealSize: CGSize(width: 220, height: 680))
-                .frame(minWidth: 150, minHeight: 540)
-                .navigationSplitViewColumnWidth(min: 150, ideal: 220, max: 220)
-                .toolbar(removing: .sidebarToggle)
-        } detail: {
-            SplitColumnHost(content: detailContent, idealSize: CGSize(width: 760, height: 680))
-                .frame(minWidth: 480, minHeight: 540)
+        HSplitView {
+            SplitColumnHost(content: sidebarContent.modifier(AppThemeModifier()), idealSize: CGSize(width: 220, height: 680))
+                .frame(minWidth: 150, idealWidth: 220, maxWidth: 220, minHeight: 540)
+                .modifier(WorkspaceColumnShade(sidebar: true))
+            SplitColumnHost(content: detailContent.modifier(AppThemeModifier()), idealSize: CGSize(width: 760, height: 680))
+                .frame(minWidth: 480, maxWidth: .infinity, minHeight: 540)
+            if navigation.inspectorPresented {
+                SplitColumnHost(content: playbackInspector.modifier(AppThemeModifier()), idealSize: CGSize(width: 260, height: 680))
+                    .padding(.top, navigation.inspector == .lyrics ? 0 : 12)
+                    .ignoresSafeArea(.container, edges: navigation.inspector == .lyrics ? .top : [])
+                    .frame(minWidth: 230, idealWidth: 260, maxWidth: 260, minHeight: 540)
+                    .modifier(WorkspaceColumnShade(sidebar: false))
+            }
         }
             // An empty toolbar is discarded after removing the sidebar toggle.
             // Keep its native titlebar spacing with a noninteractive layout item.
@@ -37,20 +42,13 @@ struct ContentView: View {
                 titlebarSpacing
             }
             .toolbar(.visible, for: .windowToolbar)
+            .toolbarBackground(followsPlaybackBackground ? .hidden : .automatic, for: .windowToolbar)
+            .modifier(WorkspacePlaybackBackground(player: player))
             .background(PlaybackKeyboardBridge(player: player).frame(width: 0, height: 0))
-            .inspector(isPresented: Binding(
-                get: { navigation.inspectorPresented },
-                set: { navigation.inspectorPresented = $0 }
-            )) {
-                SplitColumnHost(content: playbackInspector, idealSize: CGSize(width: 260, height: 680))
-                    .ignoresSafeArea(.container, edges: .top)
-                    .inspectorColumnWidth(min: 230, ideal: 260, max: 380)
-            }
+            .background(MainWindowControls().frame(width: 0, height: 0))
             .animation(AppMotion.transition(reduceMotion: reduceMotion), value: navigation.inspectorPresented)
-            .onReceive(player.filesImported) {
-                navigation.presentImportedAudio()
-            }
             .accessibilityHidden(navigation.objectMonitorFullscreen)
+            .modifier(AppThemeModifier())
     }
 
     @ToolbarContentBuilder private var titlebarSpacing: some ToolbarContent {
@@ -103,8 +101,7 @@ struct ContentView: View {
                 PlaybackView(player: player, exportCurrentFile: exportPlaybackFile,
                              showLayoutGuide: { navigation.layoutGuidePresented = true },
                              active: !navigation.objectMonitorFullscreen && !navigation.layoutGuidePresented && navigation.page == .spatialPlayback,
-                             dolbyOrbit: dolbyMonitorOrbit, raOrbit: raMonitorOrbit,
-                             objectMonitorFullscreen: Binding(get: { false }, set: { navigation.objectMonitorFullscreen = $0 }))
+                             dolbyOrbit: dolbyMonitorOrbit, raOrbit: raMonitorOrbit)
                     .opacity(!navigation.layoutGuidePresented && navigation.page == .spatialPlayback ? 1 : 0)
                     .allowsHitTesting(!navigation.layoutGuidePresented && navigation.page == .spatialPlayback)
                     .accessibilityHidden(navigation.layoutGuidePresented || navigation.page != .spatialPlayback)
@@ -115,10 +112,10 @@ struct ContentView: View {
                     WorkspaceHomeView()
                         .transition(.opacity)
                 } else if navigation.page == .decode360RA {
-                    RADecodeView(model: raDecoder)
+                    RADecodeView(model: raDecoder, addToPlaylist: { player.addFiles([$0]) })
                         .transition(.opacity)
                 } else if navigation.page == .decodeAudioVivid {
-                    RADecodeView(model: vividDecoder)
+                    RADecodeView(model: vividDecoder, addToPlaylist: { player.addFiles([$0]) })
                         .transition(.opacity)
                 } else if navigation.page != .spatialPlayback {
                     exportContent
@@ -136,10 +133,9 @@ struct ContentView: View {
                     .frame(width: geometry.size.width, height: PlaybackTransportView.height)
                     .background {
                         MonitorWindowReveal(presented: navigation.objectMonitorFullscreen, reduceMotion: reduceMotion,
-                            monitor: FullWindowPlaybackMonitorView(player: player,
-                                active: navigation.objectMonitorFullscreen,
-                                dolbyOrbit: dolbyMonitorOrbit, raOrbit: raMonitorOrbit,
-                                exit: { navigation.objectMonitorFullscreen = false }), transport: transport)
+                            fillsWindow: true,
+                            monitor: fullWindowPlayback.modifier(AppThemeModifier()),
+                            transport: transport.modifier(AppThemeModifier()))
                     }
             }
             .frame(height: PlaybackTransportView.height)
@@ -160,6 +156,8 @@ struct ContentView: View {
         }
         .onChange(of: navigation.page) { _, page in configurePage(page) }
         .onChange(of: model.outputMode) { _, _ in model.updateOutputNames() }
+        .onChange(of: model.outputMultichannel) { _, _ in model.updateOutputNames() }
+        .onChange(of: model.outputMonoFiles) { _, _ in model.updateOutputNames() }
         .onChange(of: model.engine) { _, _ in model.synchronizeEngineLayout() }
         .onChange(of: model.layout) { _, _ in model.updateOutputNames() }
         .onChange(of: model.outputFolderURL) { _, _ in model.updateOutputNames() }
@@ -186,15 +184,23 @@ struct ContentView: View {
                 navigation.lyricsPresented = presented
             }
         ), showFullscreenMonitor: {
-            navigation.toggleFullscreenMonitor()
+            navigation.presentFullscreenPlayback()
         })
+    }
+
+    @ViewBuilder private var fullWindowPlayback: some View {
+        FullWindowPlaybackView(player: player, active: navigation.objectMonitorFullscreen,
+            exit: { navigation.objectMonitorFullscreen = false },
+            dolbyOrbit: dolbyMonitorOrbit, raOrbit: raMonitorOrbit)
     }
 
     private func configurePage(_ page: WorkspacePage) {
         navigation.objectMonitorFullscreen = false
         navigation.layoutGuidePresented = false
+        guard !model.canCancelRender else { return }
         switch page {
-        case .atmosRendering: model.setOutputMode(navigation.atmosOutputMode)
+        case .atmosRendering:
+            if model.outputMode != .speakerLayout { model.setOutputMode(.speakerLayout) }
         case .admRendering: model.setOutputMode(.admBWFAtmos)
         default: break
         }
@@ -218,6 +224,7 @@ struct ContentView: View {
         model.layout = player.layout
         model.outputMultichannel = true
         model.outputMonoFiles = false
+        model.outputADM = false
         model.addInputURLs([url])
         navigation.atmosOutputMode = .speakerLayout
         navigation.page = .atmosRendering
@@ -281,10 +288,7 @@ struct ContentView: View {
                     .font(.system(size: 14, weight: navigation.page == tab ? .semibold : .regular))
                     .lineLimit(1)
             } icon: {
-                Image(systemName: tab.symbol)
-                    .font(.system(size: 16, weight: .regular))
-                    .foregroundStyle(.pink)
-                    .frame(width: 20)
+                WorkspaceSidebarIcon(page: tab)
             }
             .padding(.leading, 12)
             .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
@@ -339,252 +343,204 @@ struct ContentView: View {
 
     private var exportContent: some View {
         VStack {
-            if navigation.page == .atmosRendering {
-                Picker("输出方式", selection: Binding(
-                    get: { navigation.atmosOutputMode },
-                    set: { mode in
-                        navigation.atmosOutputMode = mode
-                        model.setOutputMode(mode)
-                    }
-                )) {
-                    Text("扬声器布局").tag(RenderOutputMode.speakerLayout)
-                    Text("重构 ADM").tag(RenderOutputMode.admBWFAtmos)
-                }
-                .pickerStyle(.segmented)
-                .disabled(model.isBusy)
-                .padding(.horizontal, 18)
-            }
-            Form {
-                Section("渲染设置") {
-                    Text(model.outputMode == .speakerLayout ? "Upmix / Downmix" : "ADM BWF")
-                        .font(.headline)
-                        .foregroundStyle(.secondary)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    AtmosExportSettingsView(model: model, chooseOutputFolder: chooseOutputFolder)
 
-                    if model.outputMode == .speakerLayout {
-                        Picker("扬声器布局", selection: $model.layout) {
-                            ForEach(model.availableLayouts) { layout in
-                                Text("\(layout.name) (\(layout.channels)声道)  \(layout.channelOrder)").tag(layout)
-                            }
-                        }
-                        .disabled(model.isBusy)
-
-                        HStack {
-                            Text("渲染引擎")
-                            Spacer()
-                            Picker("渲染引擎", selection: $model.engine) {
-                                ForEach(RenderEngine.speakerEngines) { engine in Text(engine.title).tag(engine) }
-                            }
-                            .pickerStyle(.menu)
-                            .labelsHidden()
-                            .disabled(model.isBusy)
-                        }
-
-                        if !model.outputMultichannel && !model.outputMonoFiles {
-                            Label("至少选择一种音频输出。", systemImage: "exclamationmark.triangle.fill").font(.footnote).foregroundStyle(.orange)
-                        }
-                    } else {
-                        HStack {
-                            Text("ADM BWF 引擎")
-                            Spacer()
-                            Picker("ADM BWF 引擎", selection: $model.engine) {
-                                ForEach(RenderEngine.admEngines) { engine in Text(engine.title).tag(engine) }
-                            }
-                            .pickerStyle(.menu)
-                            .labelsHidden()
-                            .disabled(model.isBusy)
-                        }
-                        if model.engine == .dolbyJOC {
-                            Toggle("兼容模式", isOn: $model.dolbyResearchCompatibility)
-                                .toggleStyle(.switch).disabled(model.isBusy)
-                                .help(ADMVisualizationEngine.dolby.help + "兼容模式仅允许已知 codecdatae 差异；无法映射的 renderer trim 仍会明确报告，不回退到其他引擎。")
-                        }
-                    }
-                }
-
-                Section("导出设置") {
-                    HStack(alignment: .top, spacing: 28) {
+                    GroupBox {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("保存位置").foregroundStyle(.secondary)
-                            HStack(alignment: .top, spacing: 12) {
-                                Button("选择自定义文件夹", action: chooseOutputFolder)
-                                    .frame(maxWidth: .infinity)
-                                    .buttonStyle(.bordered)
-                                    .tint(model.outputLocation == .customFolder ? .accentColor : .secondary)
-                                    .disabled(model.isBusy)
-                                .frame(maxWidth: .infinity)
+                            if model.queueItems.isEmpty {
+                                Button(action: chooseInputFiles) {
+                                Text("点击选择音频，或拖入音频、文件夹及右侧列表中的歌曲")
+                                    .font(.callout).foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.center)
+                                    .frame(maxWidth: .infinity, alignment: .center)
+                                    .padding(.vertical, 10)
+                                    .frame(minHeight: 160)
+                                    .contentShape(Rectangle())
+                                }.buttonStyle(.plain).disabled(model.isBusy)
                             }
-                            Text(model.outputFolderURL?.path ?? "请选择自定义文件夹")
-                                .font(.footnote).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
-                                .textSelection(.enabled)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                        if model.outputMode == .speakerLayout {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("音频输出（可多选）").foregroundStyle(.secondary)
-                                Toggle("\(model.layout.name) 多声道 \(model.speakerOutputExtension.uppercased())", isOn: $model.outputMultichannel)
-                                Toggle("\(model.layout.name) 拆分为单声道 WAV", isOn: $model.outputMonoFiles)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .disabled(model.isBusy)
-                        } else {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("输出文件").foregroundStyle(.secondary)
-                                Text("ADM BWF (Dolby Atmos)")
-                                Text(model.outputURL?.lastPathComponent ?? "等待选择源音频")
-                                    .font(.footnote).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
-                    if model.outputMode == .speakerLayout {
-                        Text(outputSummary).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
-                    }
-                }
-
-                Section {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if model.queueItems.isEmpty {
-                            Button(action: chooseInputFiles) {
-                            Text(model.isFilteringInputs
-                                 ? "正在检查音轨编码，只会把含 E-AC-3 JOC 音轨的文件加入列表…"
-                                 : "拖入音频文件或文件夹；列表只保留含 E-AC-3 JOC 音轨的文件。")
-                                .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.vertical, 10)
-                                .frame(minHeight: 80)
-                                .contentShape(Rectangle())
-                            }.buttonStyle(.plain).disabled(model.isBusy)
-                        }
-                        ForEach(model.queueItems) { item in
-                            let itemProgress = model.queueItemProgress(item)
-                            HStack(spacing: 8) {
-                                Button { model.selectQueueItem(item.id) } label: {
-                                    HStack(spacing: 12) {
-                                        queueArtwork(item)
-                                            .frame(width: 40, height: 40)
-                                            .clipShape(RoundedRectangle(cornerRadius: 7))
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            Text(item.url.lastPathComponent)
-                                                .font(.body.weight(.medium))
-                                                .lineLimit(1)
-                                                .truncationMode(.middle)
-                                            Label(item.status, systemImage: item.status == "已完成" ? "checkmark.circle.fill" : "circle")
-                                                .font(.footnote)
-                                                .foregroundStyle(item.status == "已完成" ? Color.green : Color.secondary)
+                            ForEach(model.queueItems) { item in
+                                let itemProgress = model.queueItemProgress(item)
+                                HStack(spacing: 8) {
+                                    Button { model.selectQueueItem(item.id) } label: {
+                                        HStack(spacing: 12) {
+                                            queueArtwork(item)
+                                                .frame(width: 40, height: 40)
+                                                .clipShape(RoundedRectangle(cornerRadius: 7))
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                Text(item.url.lastPathComponent)
+                                                    .font(.body.weight(.medium))
+                                                    .lineLimit(1)
+                                                    .truncationMode(.middle)
+                                                Label(item.status, systemImage: item.status == "已完成" ? "checkmark.circle.fill" : "circle")
+                                                    .font(.footnote)
+                                                    .foregroundStyle(item.status == "已完成" ? Color.green : Color.secondary)
+                                            }
+                                            Spacer(minLength: 8)
+                                            if itemProgress > 0 {
+                                                Text("\(Int(itemProgress * 100))%")
+                                                    .font(.footnote.monospacedDigit())
+                                                    .foregroundStyle(.secondary)
+                                            }
                                         }
-                                        Spacer(minLength: 8)
-                                        if itemProgress > 0 {
-                                            Text("\(Int(itemProgress * 100))%")
-                                                .font(.footnote.monospacedDigit())
-                                                .foregroundStyle(.secondary)
-                                        }
+                                        .padding(.leading, 8)
+                                        .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
                                     }
-                                    .padding(.leading, 8)
-                                    .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("\(item.url.lastPathComponent)，\(item.status)，进度 \(Int(itemProgress * 100))%")
+                                    .disabled(model.isBusy || !item.isRenderable)
+                                    VStack(alignment: .trailing, spacing: 4) {
+                                        Text(item.skipReason ?? item.codec)
+                                            .foregroundStyle(item.isRenderable ? Color.secondary : .red)
+                                            .help(item.skipReason ?? item.codec)
+                                        Text(item.durationText).foregroundStyle(.secondary)
+                                    }
+                                    .font(.system(size: 11))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    HStack(spacing: 2) {
+                                        Button {
+                                            NSWorkspace.shared.open(model.outputFolder(for: item))
+                                        } label: {
+                                            Image(systemName: "folder")
+                                                .frame(width: 26, height: 26)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help("打开输出文件夹")
+                                        Button(role: .destructive) {
+                                            model.removeQueueItem(item.id)
+                                        } label: {
+                                            Image(systemName: "trash")
+                                                .frame(width: 26, height: 26)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help("从处理队列删除")
+                                        .disabled(model.isBusy)
+                                    }
+                                    .padding(.trailing, 5)
+                                    .modifier(ListReorderControls())
+                                }
+                                .padding(.vertical, 2)
+                                .background {
+                                    GeometryReader { geometry in
+                                        ZStack(alignment: .leading) {
+                                            WorkspacePanelSurface(fallback: Color(nsColor: .controlBackgroundColor), cornerRadius: 10)
+                                            Rectangle()
+                                                .fill(Color(red: 0.70, green: 1.0, blue: 0.68).opacity(0.24))
+                                                .frame(width: geometry.size.width * itemProgress, height: geometry.size.height)
+                                                .animation(reduceMotion ? nil : .linear(duration: 0.3), value: itemProgress)
+                                        }
+                                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                                    }
+                                }
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 10)
+                                        .strokeBorder(item.id == model.selectedQueueItemID ? Color.accentColor.opacity(0.5) : Color.secondary.opacity(0.15), lineWidth: 1)
+                                }
+                                .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: item.id == model.selectedQueueItemID)
+                                .transition(.opacity)
+                                .opacity(item.isRenderable ? 1 : 0.6)
+                                .contextMenu {
+                                    QueueReorderMenu(itemID: item.id, orderedIDs: model.queueItems.map(\.id),
+                                        enabled: !model.isBusy && !model.canCancelRender,
+                                        move: { model.moveQueueItem($0, to: $1, afterTarget: $2) })
+                                    Divider()
+                                    Button("添加到播放列表") { player.addFiles([item.url]) }
+                                }
+                                .modifier(AtmosQueueReordering(model: model, itemID: item.id, url: item.url,
+                                    enabled: !model.isBusy && !model.canCancelRender,
+                                    select: { model.selectQueueItem(item.id) }))
+                            }
+                            if !model.queueItems.isEmpty {
+                                Button(action: chooseInputFiles) {
+                                    Color.clear
+                                        .frame(maxWidth: .infinity, minHeight: 52)
+                                        .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
-                                .accessibilityLabel("\(item.url.lastPathComponent)，\(item.status)，进度 \(Int(itemProgress * 100))%")
                                 .disabled(model.isBusy)
-                                HStack(spacing: 2) {
-                                    Button {
-                                        NSWorkspace.shared.open(model.outputFolder(for: item))
-                                    } label: {
-                                        Image(systemName: "folder")
-                                            .frame(width: 26, height: 26)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .help("打开输出文件夹")
-                                    Button(role: .destructive) {
-                                        model.removeQueueItem(item.id)
-                                    } label: {
-                                        Image(systemName: "trash")
-                                            .frame(width: 26, height: 26)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .help("从处理队列删除")
-                                    .disabled(model.isBusy)
-                                }
-                                .padding(.trailing, 5)
+                                .help("点击或拖入以添加音频或文件夹")
+                                .accessibilityLabel("添加音频或文件夹")
                             }
-                            .padding(.vertical, 2)
-                            .background {
-                                GeometryReader { geometry in
-                                    ZStack(alignment: .leading) {
-                                        RoundedRectangle(cornerRadius: 10)
-                                            .fill(Color(nsColor: .controlBackgroundColor))
-                                        Rectangle()
-                                            .fill(Color(red: 0.70, green: 1.0, blue: 0.68).opacity(0.24))
-                                            .frame(width: geometry.size.width * itemProgress, height: geometry.size.height)
-                                            .animation(reduceMotion ? nil : .linear(duration: 0.3), value: itemProgress)
-                                    }
-                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                            if model.tracks.count > 1 {
+                                Picker("音轨", selection: $model.selectedTrack) {
+                                    ForEach(model.tracks) { track in Text(track.title).tag(track.index) }
                                 }
                             }
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 10)
-                                    .strokeBorder(item.id == model.selectedQueueItemID ? Color.accentColor.opacity(0.5) : Color.secondary.opacity(0.15), lineWidth: 1)
+                            if !model.status.isEmpty {
+                                Divider().padding(.vertical, 2)
+                                HStack(alignment: .top, spacing: 9) {
+                                    if model.isBusy { ProgressView().controlSize(.small) }
+                                    else if case .finished = model.phase { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
+                                    else if case .failed = model.phase { Image(systemName: "xmark.circle.fill").foregroundStyle(.red) }
+                                    else { Image(systemName: "info.circle").foregroundStyle(.secondary) }
+                                    Text(model.status).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                                }
                             }
-                            .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: item.id == model.selectedQueueItemID)
-                            .transition(.opacity)
-                        }
-                        if model.tracks.count > 1 {
-                            Picker("音轨", selection: $model.selectedTrack) {
-                                ForEach(model.tracks) { track in Text(track.title).tag(track.index) }
+                            if model.isBusy && model.phase != .inspecting {
+                                ProgressView(value: model.progress)
+                                Text("总进度 \(Int(model.progress * 100))%")
+                                    .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                            }
+                            if !model.renderableQueueItems.isEmpty, let reason = model.blockReason {
+                                Label(reason, systemImage: "arrow.turn.down.right").font(.footnote).foregroundStyle(.secondary)
+                            }
+                            if case .failed(let details) = model.phase {
+                                DisclosureGroup("显示引擎错误详情") {
+                                    Text(details).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
+                                        .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 5)
+                                }
+                            }
+                            if case .finished = model.phase {
+                                HStack {
+                                    Spacer()
+                                    Button("在访达中显示") {
+                                        if let input = model.inputURL {
+                                            let outputs = model.plannedExportURLs(for: input)
+                                                .filter { FileManager.default.fileExists(atPath: $0.path) }
+                                            NSWorkspace.shared.activateFileViewerSelecting(outputs)
+                                        }
+                                    }
+                                }
                             }
                         }
-                        Divider().padding(.vertical, 2)
-                        HStack(alignment: .top, spacing: 9) {
-                            if model.isBusy { ProgressView().controlSize(.small) }
-                            else if case .finished = model.phase { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
-                            else if case .failed = model.phase { Image(systemName: "xmark.circle.fill").foregroundStyle(.red) }
-                            else { Image(systemName: "info.circle").foregroundStyle(.secondary) }
-                            Text(model.status).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
-                        }
-                        if model.isBusy && model.phase != .inspecting {
-                            ProgressView(value: model.progress)
-                            Text("总进度 \(Int(model.progress * 100))%")
-                                .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
-                        }
-                        if let reason = model.blockReason {
-                            Label(reason, systemImage: "arrow.turn.down.right").font(.footnote).foregroundStyle(.secondary)
-                        }
-                        if case .failed(let details) = model.phase {
-                            DisclosureGroup("显示引擎错误详情") {
-                                Text(details).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 5)
+                        .frame(minHeight: 180, alignment: .topLeading)
+                        .modifier(ReorderableList())
+                        .background(windowState.isDropTargeted ? Color.accentColor.opacity(0.08) : .clear,
+                                    in: RoundedRectangle(cornerRadius: 8))
+                    } label: {
+                        HStack {
+                            Text("处理队列")
+                            if model.queueItems.count > 1 {
+                                Text("拖动排序").font(.caption).foregroundStyle(.secondary)
                             }
-                        }
-                        if case .finished = model.phase {
-                            HStack { Spacer(); Button("在访达中显示") { if let outputURL = model.outputURL { NSWorkspace.shared.activateFileViewerSelecting([outputURL]) } } }
+                            Spacer()
+                            Text("完成 \(model.completedTaskCount) · 进行中 \(model.runningTaskCount) · 等待 \(model.waitingTaskCount)")
+                                .foregroundStyle(.secondary)
+                            if model.skippedTaskCount > 0 {
+                                Text("跳过 \(model.skippedTaskCount)").foregroundStyle(.secondary)
+                            }
+                            if model.failedTaskCount > 0 {
+                                Text("失败 \(model.failedTaskCount)")
+                                    .foregroundStyle(.red)
+                            }
+                            Button("清除列表", action: model.clearQueue)
+                                .disabled(!model.canClearQueue)
+                            Button("清除已完成", action: model.clearCompletedTasks)
+                                .disabled(!model.canClearCompletedTasks)
                         }
                     }
-                    .background(windowState.isDropTargeted ? Color.accentColor.opacity(0.08) : .clear,
-                                in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.secondary.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [7, 5])))
-                } header: {
-                    HStack {
-                        Text("处理队列")
-                        Spacer()
-                        Text("完成 \(model.completedTaskCount) · 进行中 \(model.runningTaskCount) · 等待 \(model.waitingTaskCount)")
-                            .foregroundStyle(.secondary)
-                        if model.failedTaskCount > 0 {
-                            Text("失败 \(model.failedTaskCount)")
-                                .foregroundStyle(.red)
-                        }
-                        Button("清除已完成", action: model.clearCompletedTasks)
-                            .disabled(!model.canClearCompletedTasks)
-                    }
+                    outputLogPanel
                 }
-
+                .padding(.horizontal, 4)
+                .padding(.vertical, 8)
             }
-            .formStyle(.grouped)
             .frame(maxWidth: .infinity)
-            .scrollContentBackground(.hidden)
             .animation(AppMotion.transition(reduceMotion: reduceMotion), value: model.outputMode)
             .animation(AppMotion.transition(reduceMotion: reduceMotion), value: model.engine)
             .animation(AppMotion.transition(reduceMotion: reduceMotion), value: model.queueItems.map(\.id))
             .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: windowState.isDropTargeted)
-            outputLogPanel
             HStack(alignment: .center, spacing: 16) {
                 Spacer()
                 if model.failedTaskCount > 0 {
@@ -594,11 +550,11 @@ struct ContentView: View {
                 Button {
                     if model.canCancelRender { model.cancel() } else { model.requestRender() }
                 } label: {
-                    Label(model.canCancelRender ? "取消队列" : "渲染全部任务（\(model.queueItems.count)）", systemImage: model.canCancelRender ? "stop.fill" : "waveform")
+                    Label(model.canCancelRender ? "取消队列" : "渲染全部任务（\(model.renderableQueueItems.count)）", systemImage: model.canCancelRender ? "stop.fill" : "waveform")
                         .frame(minWidth: 150)
                 }
                 .buttonStyle(.borderedProminent).controlSize(.large)
-                .disabled(model.phase == .inspecting || (!model.canCancelRender && !model.canRender))
+                .disabled(!model.canCancelRender && !model.canRender)
                 .help(model.canCancelRender ? "停止当前任务并取消后续队列" : (model.blockReason ?? "按列表顺序渲染全部音频任务"))
                 .keyboardShortcut(.return, modifiers: .command)
             }
@@ -622,24 +578,8 @@ struct ContentView: View {
     }
 
     private var outputLogPanel: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack {
-                Text("输出日志").font(.footnote.weight(.medium)).foregroundStyle(.secondary)
-                Spacer()
-                Picker("最低等级", selection: $model.minimumLogLevel) {
-                    ForEach(OutputLogLevel.allCases) { level in Text(level.rawValue).tag(level) }
-                }.pickerStyle(.menu).fixedSize()
-            }
-            ScrollView {
-                Text(model.outputLog.isEmpty ? "暂无符合当前等级的日志" : model.outputLog)
-                    .font(.system(.caption, design: .monospaced))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .frame(height: 90)
-            .padding(7)
-            .background(Color(nsColor: .textBackgroundColor).opacity(0.65), in: RoundedRectangle(cornerRadius: 6))
-        }
+        DecoderOutputLogPanel(text: model.outputLog, minimumLevel: $model.minimumLogLevel,
+                              hasEntries: model.hasOutputLogEntries, clear: model.clearOutputLog)
     }
 
     private func queueArtwork(_ item: AudioQueueItem) -> some View {
@@ -658,20 +598,15 @@ struct ContentView: View {
         }
     }
 
-    private var outputSummary: String {
-        var parts: [String] = []
-        if model.outputMultichannel, let url = model.outputURL { parts.append("多声道 \(model.speakerOutputExtension.uppercased())：\(url.lastPathComponent)") }
-        return parts.joined(separator: "  ·  ")
-    }
-
     private var buildInformation: String {
         let bundle = Bundle.main
-        let version = bundle.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.6.2"
+        let version = bundle.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.6.4"
         return "版本 \(version)"
     }
 
     private func chooseInputFiles() {
         let panel = NSOpenPanel(); panel.allowedContentTypes = [.audio, .mpeg4Audio, .mpeg4Movie, .movie]
+        panel.allowsOtherFileTypes = true
         panel.allowsMultipleSelection = true; panel.canChooseFiles = true; panel.canChooseDirectories = true
         panel.prompt = "添加"
         if panel.runModal() == .OK { model.addInputURLs(panel.urls) }

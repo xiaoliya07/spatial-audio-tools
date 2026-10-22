@@ -6,6 +6,7 @@ TEST_DIR="$(mktemp -d /tmp/SpatialMonitorLifecycle.XXXXXX)"
 xcrun swiftc "$PROJECT_ROOT/Spatial Audio Tools/AudioVividDecoder.swift" -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
   "$PROJECT_ROOT/Spatial Audio Tools/ConversionModel.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/OutputLog.swift" \
+  "$PROJECT_ROOT/Spatial Audio Tools/ChannelAudioInfo.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/PlaybackTrackMetadata.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/PlaybackSliderValues.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/PlaybackDecodeSession.swift" \
@@ -23,6 +24,11 @@ xcrun swiftc "$PROJECT_ROOT/Spatial Audio Tools/AudioVividDecoder.swift" -parse-
   "$PROJECT_ROOT/Spatial Audio Tools/SpeakerRoomGeometry.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/SpeakerRoomSceneView.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/SpeakerObjectMonitorView.swift" \
+  "$PROJECT_ROOT/Spatial Audio Tools/MonitorViewpointPicker.swift" \
+  "$PROJECT_ROOT/Spatial Audio Tools/PlaybackPresentationFlip.swift" \
+  "$PROJECT_ROOT/Spatial Audio Tools/PlaybackArtworkBackground.swift" \
+  "$PROJECT_ROOT/Spatial Audio Tools/WorkspacePlaybackBackground.swift" \
+  "$PROJECT_ROOT/Spatial Audio Tools/WorkspacePanelSurface.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/ADMObjectAudio.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/ADMVisualizationSession.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/ADMObjectListView.swift" \

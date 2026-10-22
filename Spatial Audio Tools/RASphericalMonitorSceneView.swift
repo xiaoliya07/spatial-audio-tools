@@ -27,18 +27,25 @@ struct RASphericalMonitorSceneView: NSViewRepresentable {
     var onRotate: (Double, Double) -> Void
     var onOrbitChanged: (Double, Double) -> Void
     var frameProvider: (() -> [ADMObjectPosition])? = nil
+    var transparentBackground = false
+    var cameraInteractionEnabled = true
+    var zoom = 1.0
+    var onZoom: ((Double) -> Void)? = nil
 
     func makeNSView(context: Context) -> RASphericalMonitorHost {
         let host = RASphericalMonitorHost(top: top)
-        host.canvas.updateSurfaceColor(for: colorScheme)
+        host.canvas.updateSurfaceColor(for: colorScheme, transparent: transparentBackground)
         return host
     }
 
     func updateNSView(_ view: RASphericalMonitorHost, context: Context) {
         view.canvas.onRotate = top ? nil : onRotate
         view.canvas.onOrbitChanged = top ? nil : onOrbitChanged
+        view.canvas.cameraInteractionEnabled = cameraInteractionEnabled
+        view.canvas.zoom = zoom
+        view.canvas.onZoom = onZoom
         view.canvas.frameProvider = frameProvider
-        view.canvas.updateSurfaceColor(for: colorScheme)
+        view.canvas.updateSurfaceColor(for: colorScheme, transparent: transparentBackground)
         view.canvas.update(frameProvider?() ?? positions, yaw: yaw, pitch: pitch, revision: orbitRevision,
                     animates: animates, playing: playing)
     }
@@ -137,6 +144,7 @@ final class RASphericalMonitorHost: NSView {
         resetResize()
         canvas.onRotate = nil
         canvas.onOrbitChanged = nil
+        canvas.onZoom = nil
         canvas.stopSignalUpdates()
         canvas.frameProvider = nil
         canvas.isPlaying = false
@@ -184,7 +192,12 @@ final class RASphericalMonitorCanvas: SCNView {
     private var lastNotifiedOrbit: SIMD2<Double>?
     private var displayedColorScheme: ColorScheme = .dark
     var onRotate: ((Double, Double) -> Void)?
+    var cameraInteractionEnabled = true
     var onOrbitChanged: ((Double, Double) -> Void)?
+    var onZoom: ((Double) -> Void)?
+    var zoom = 1.0 {
+        didSet { if zoom != oldValue { fitCameraToViewport() } }
+    }
     var frameProvider: (() -> [ADMObjectPosition])?
     private var signalLink: CADisplayLink?
     private lazy var signalTarget = RASignalDisplayLinkTarget(canvas: self)
@@ -206,6 +219,7 @@ final class RASphericalMonitorCanvas: SCNView {
         cameraNode.camera?.zFar = 30
         cameraNode.camera?.fieldOfView = 40
         cameraNode.camera?.usesOrthographicProjection = true
+        cameraNode.camera?.projectionDirection = .vertical
         cameraNode.camera?.orthographicScale = 2.5
         cameraNode.position = SCNVector3(0, 0, 8)
         rig.addChildNode(cameraNode)
@@ -216,10 +230,34 @@ final class RASphericalMonitorCanvas: SCNView {
         addLight(.ambient, intensity: 420, position: SCNVector3(0, 0, 0), scene: scene)
         addLight(.omni, intensity: 850, position: SCNVector3(-3, 4, 5), scene: scene)
         setAccessibilityElement(true)
-        setAccessibilityLabel(top ? "360RA 俯视投影" : "360RA 球形监视器，可拖动旋转")
+        setAccessibilityLabel(top ? "扬声器俯视投影" : "扬声器球形监视器，可拖动旋转")
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(top:)") }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        fitCameraToViewport()
+    }
+
+    override func layout() {
+        super.layout()
+        fitCameraToViewport()
+    }
+
+    private func fitCameraToViewport() {
+        guard bounds.width > 0, bounds.height > 0, let camera = cameraNode.camera else { return }
+        // orthographicScale is the vertical half-span. A tall inspector must
+        // expand it so the horizontal span still contains the sphere, halos
+        // and labels. Keep the familiar framing for square/wide monitors.
+        let scale = 2.5 * max(1, bounds.height / bounds.width) / min(2.2, max(0.6, zoom))
+        guard abs(camera.orthographicScale - scale) > 0.0001 else { return }
+        SCNTransaction.begin()
+        SCNTransaction.disableActions = true
+        camera.orthographicScale = scale
+        SCNTransaction.commit()
+        needsDisplay = true
+    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -246,13 +284,17 @@ final class RASphericalMonitorCanvas: SCNView {
         updateSignal(frameProvider())
     }
 
-    func updateSurfaceColor(for colorScheme: ColorScheme) {
-        guard displayedColorScheme != colorScheme || scene?.background.contents == nil else { return }
+    private var transparentSurface = false
+
+    func updateSurfaceColor(for colorScheme: ColorScheme, transparent: Bool = false) {
+        guard displayedColorScheme != colorScheme || transparentSurface != transparent || scene?.background.contents == nil else { return }
+        transparentSurface = transparent
         displayedColorScheme = colorScheme
-        let background = Self.surfaceColor(for: colorScheme)
+        let background = transparent ? NSColor.clear : Self.surfaceColor(for: colorScheme)
         backgroundColor = background
         layer?.backgroundColor = background.cgColor
         scene?.background.contents = background
+        superview?.layer?.backgroundColor = background.cgColor
         if let grid = scene?.rootNode.childNode(withName: top ? "WalkMixTopGrid" : "WalkMixSphereGrid", recursively: false),
            let material = grid.geometry?.firstMaterial {
             material.diffuse.contents = Self.gridColor(for: colorScheme, top: top)
@@ -296,7 +338,8 @@ final class RASphericalMonitorCanvas: SCNView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard !top else { return }
+        guard cameraInteractionEnabled, !top else { return }
+        window?.makeFirstResponder(self)
         let displayed = rig.presentation.eulerAngles
         rig.removeAllActions()
         transitionRevision += 1
@@ -310,7 +353,7 @@ final class RASphericalMonitorCanvas: SCNView {
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard !top, dragging, let previous = dragPosition else { return }
+        guard cameraInteractionEnabled, !top, dragging, let previous = dragPosition else { return }
         let current = event.locationInWindow
         dragPosition = current
         rotateCamera(dx: current.x - previous.x, dy: previous.y - current.y)
@@ -324,9 +367,31 @@ final class RASphericalMonitorCanvas: SCNView {
         isPlaying = streaming
     }
 
+    override var acceptsFirstResponder: Bool { cameraInteractionEnabled }
+
+    override func magnify(with event: NSEvent) {
+        guard cameraInteractionEnabled, let onZoom else { return }
+        onZoom(max(0.1, 1 + Double(event.magnification)))
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        guard cameraInteractionEnabled, let onZoom else { super.scrollWheel(with: event); return }
+        onZoom(exp(Double(event.scrollingDeltaY) * 0.015))
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard cameraInteractionEnabled, !top else { super.keyDown(with: event); return }
+        switch event.keyCode {
+        case 125: rotateCamera(dx: 0, dy: 16.7)
+        case 126: rotateCamera(dx: 0, dy: -16.7)
+        default: super.keyDown(with: event)
+        }
+    }
+
     /// Mouse events update the native rig immediately. SwiftUI receives only
     /// occasional label updates and the exact final orbit after mouse-up.
     func rotateCamera(dx: Double, dy: Double) {
+        guard cameraInteractionEnabled, !top else { return }
         lastYaw -= dx * 0.008
         lastPitch = SpeakerMonitorViewpoint.boundedPitch(lastPitch + dy * 0.006)
         SCNTransaction.begin()
@@ -385,7 +450,7 @@ final class RASphericalMonitorCanvas: SCNView {
         let visibleCount = positions.filter { ($0.visibility ?? 1) > 0 }.count
         if visibleCount != lastVisibleCount {
             lastVisibleCount = visibleCount
-            setAccessibilityValue("显示 \(visibleCount) / \(positions.count) 个 CICP 输出扬声器")
+            setAccessibilityValue("显示 \(visibleCount) / \(positions.count) 个输出扬声器")
         }
         if rig.action(forKey: "orbit") == nil { isPlaying = streaming || dragging }
         SCNTransaction.commit()

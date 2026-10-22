@@ -57,7 +57,7 @@ struct PlaylistSmoke {
         }
         try check(PlaybackSliderValues.snappedVolume(1.5) == 1.5, "Volume must remain continuous between detents")
         try check(PlaybackSliderValues.snappedVolume(.nan) == 1, "Invalid slider value must recover")
-        try check(player.volume == 2, "Default volume must stay within the new 200% limit")
+        try check(player.volume == 1, "Default volume must be 100%")
         player.volume = 2
         try check(player.volume == 2, "200% gain is unavailable")
         player.volume = 3
@@ -65,12 +65,26 @@ struct PlaylistSmoke {
         player.volume = -1
         try check(player.volume == 0, "Volume fell below 0%")
         player.volume = .nan
-        try check(player.volume == 2, "Non-finite volume must recover to default 200%")
+        try check(player.volume == 1, "Non-finite volume must recover to default 100%")
         player.volume = 0
         player.addFiles([source, source, duplicate])
         try await wait { !player.isImporting }
         player.stop()
         try check(player.files.count == 2, "Duplicate URLs entered queue")
+        player.movePlaylistFile(duplicate, to: source)
+        try check(player.files == [duplicate, source], "Playlist row move did not change the visible order")
+        player.movePlaylistFile(source, to: duplicate)
+        try check(player.files == [source, duplicate], "Playlist row move could not restore the order")
+        let selectedBeforeMove = player.file
+        player.elapsed = 12
+        player.movePlaylistFile(source, to: duplicate, afterTarget: true)
+        try check(player.files == [duplicate, source] && player.file == selectedBeforeMove && player.elapsed == 12,
+                  "Dropping after the last row must move downward without changing playback")
+        player.movePlaylistFile(source, to: duplicate, afterTarget: true)
+        try check(player.files == [duplicate, source], "Dropping at the current position must be a no-op")
+        player.movePlaylistFile(source, to: duplicate, afterTarget: false)
+        try check(player.files == [source, duplicate], "Dropping before the first row must move upward")
+        player.elapsed = 0
         for url in [source, duplicate] {
             let info = player.metadata[url]!
             try check(info.title == "EASY", "Title must come from tags, not filename: \(info.title)")

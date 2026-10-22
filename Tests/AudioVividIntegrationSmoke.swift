@@ -180,10 +180,10 @@ import Foundation
             try require(player.layout.name == "5.1.4", "Programmatic layout change enabled silent padding")
         }
         player.stop(); player.files = [long]
-        player.layout = target
+        player.layout = player.availableSpeakerLayouts.first { $0.name == "2.0" }!
         player.select(long, autoplay: true, initiallyPaused: true)
         try await wait { player.playing && !player.isDecoding && player.duration > 0 }
-        try require(player.isAudioVivid && !player.isMPEGH && player.paused && player.meterNames.count == 10 && player.inputFormat == "Audio Vivid", player.status)
+        try require(player.isAudioVivid && !player.isMPEGH && player.paused && player.layout == target && player.meterNames.count == 10 && player.inputFormat == "AV3A", player.status)
         try require(player.objectMonitor.positions.isEmpty, "Speaker input started an ADM object session")
         try await wait { player.outputLog.text.contains("target channels=10") && player.outputLog.text.contains("frames=") }
         player.setChannel(0, soloMode: false, enabled: true)
@@ -205,6 +205,9 @@ import Foundation
         player.pause()
         try await wait { player.elapsed > 0.5 }
         player.stop(); player.cancelDecodedSessions()
+        player.select(short, autoplay: false)
+        try await wait { !player.isClassifyingInput }
+        try require(player.layout == target, "Cached Audio Vivid file retained the previous mono layout instead of its highest layout")
         player.files = [short, ts]
         player.select(short)
         try await wait { player.file == ts && !player.isDecoding && player.elapsed > 0.05 }
@@ -218,6 +221,7 @@ import Foundation
         model.workerCount = 2
         model.addDroppedURL(short); model.addDroppedURL(ts)
         try await wait { model.jobs.count == 2 }
+        try require(model.jobs.allSatisfy { $0.codec == "AV3A" }, "Audio Vivid queue did not identify the AV3A codec")
         try require(Set(model.availableLayouts.map(\.title)) == allowed && model.speakerLayout.title == "5.1.4", "Export offers padded layouts or chose the wrong default")
         for layout in model.availableLayouts {
             try require(player.availableSpeakerLayouts.contains(layout.vividPlaybackLayout), "Export layout differs from playback: \(layout.title)")
@@ -231,10 +235,9 @@ import Foundation
         selected.speakerLayout = RASpeakerLayout.vividLayouts[0]
         selected.addDroppedURL(short)
         try await wait { selected.jobs.count == 1 }
-        try require(selected.speakerLayout.title == "单声道", "Import replaced the explicitly chosen playback/export layout")
+        try require(selected.speakerLayout.title == "5.1.4", "Import did not select the highest layout supported by the file header")
         model.speakerLayout = RASpeakerLayout.vividLayouts.first { $0.title == "7.1.4" }!
-        model.startBatch()
-        try require(!model.isProcessing && model.completedCount == 0 && model.scanMessage?.contains("不存在") == true, "Export did not reject an unavailable layout")
+        try require(model.speakerLayout.title == "5.1.4", "Unsupported manual layout was not replaced by automatic recognition")
         model.speakerLayout = model.availableLayouts.first { $0.title == "5.1.4" }!
         model.outputLog.clear()
         model.startBatch()
@@ -265,6 +268,40 @@ import Foundation
                 try require(single == stride(from: index, to: samples.count, by: 10).map { samples[$0] }, "Split channel \(index) differs from multichannel samples")
             }
         }
+        let subsetSource = work.appendingPathComponent("selected-channels.av3a")
+        try FileManager.default.copyItem(at: short, to: subsetSource)
+        let subset = RADecoderModel(format: .audioVivid)
+        subset.exportLocation = .custom; subset.customFolder = work
+        let ordinary = model.jobs[0].outputURLs.first { $0.pathExtension == "wav" }!
+        subset.importAudioOrFolders([subsetSource, ordinary])
+        try await wait { !subset.isImporting }
+        try require(subset.pendingCount == 1 && subset.skippedCount == 1 && subset.scanMessage == nil
+                    && subset.speakerLayout.title == "5.1.4", "Rejected audio changed vivid layout or left an import summary")
+        try require(subset.jobs.first { !$0.isRenderable }?.skipReason == "PCM（非Audio Vivid音频）", "Rejected vivid row missing accurate codec reason")
+        try require(subset.selectedMonoIndices.count == 10, "Vivid mono defaults are not all selected")
+        subset.setMonoChannel("Ltf", selected: false)
+        try require(!subset.monoChannelSelected("Ltf") && !subset.monoChannelSelected("Rtf"), "Vivid height pair did not turn off together")
+        subset.setMonoChannel("Rtf", selected: true)
+        try require(!subset.monoChannelSelected("Ltf") && subset.monoChannelSelected("Rtf"), "Vivid single channel could not reopen independently")
+        subset.selectAllMonoChannels(false)
+        for name in ["R", "LFE", "Rtr"] { subset.setMonoChannel(name, selected: true) }
+        subset.startBatch()
+        try await wait { !subset.isProcessing }
+        try require(subset.completedCount == 1 && subset.skippedCount == 1 && subset.failedCount == 0, "Vivid sparse export or skip handling failed")
+        let subsetURLs = subset.renderableJobs[0].outputURLs
+        let subsetPCM = try wavePCM(subsetURLs.first { $0.pathExtension == "wav" }!)
+        let subsetSingles = try FileManager.default.contentsOfDirectory(at: subsetURLs.first { $0.pathExtension != "wav" }!, includingPropertiesForKeys: nil)
+        try require(subsetSingles.count == 3, "Vivid exported unselected mono channels")
+        for (name, index) in [("R", 1), ("LFE", 3), ("Rtr", 9)] {
+            let samples = try wavePCM(subsetSingles.first { $0.lastPathComponent.hasSuffix(".\(name).wav") }!)
+            try require(samples == stride(from: index, to: subsetPCM.count, by: 10).map { subsetPCM[$0] }, "Vivid sparse channel \(name) changed PCM")
+        }
+        subset.clearFinished()
+        try require(subset.jobs.count == 1 && subset.skippedCount == 1, "Vivid clearing completed removed rejected row")
+        subset.clearQueue()
+        try require(subset.jobs.isEmpty && FileManager.default.fileExists(atPath: subsetSource.path), "Vivid clear queue changed sources")
+        print("PASS vivid paired switches, independent mono selection, retained non-vivid rows and sample-exact sparse WAV export"); fflush(stdout)
+
         let cancel = RADecoderModel(format: .audioVivid)
         cancel.exportLocation = .custom; cancel.customFolder = work
         cancel.addDroppedURL(long)

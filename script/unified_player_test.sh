@@ -17,4 +17,8 @@ for source in "$PROJECT_ROOT/Spatial Audio Tools/"*.swift; do
 done
 xcrun swiftc -O -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
     "${SOURCES[@]}" "$PROJECT_ROOT/Tests/UnifiedPlayerSmoke.swift" -o "$TEST_APP/Contents/MacOS/UnifiedPlayer"
-"$TEST_APP/Contents/MacOS/UnifiedPlayer" "$PROJECT_ROOT/EngineSources/Vendor/libmpegh/smoke_test_suite" "$PROJECT_ROOT/Tests/Fixtures/AudioVivid/speakers.av3a"
+if [[ "${1:-}" == "--controls-preview" ]]; then
+    open -W -n "$TEST_APP" --args "$@"
+else
+    "$TEST_APP/Contents/MacOS/UnifiedPlayer" "$PROJECT_ROOT/EngineSources/Vendor/libmpegh/smoke_test_suite" "$PROJECT_ROOT/Tests/Fixtures/AudioVivid/speakers.av3a"
+fi

@@ -15,6 +15,9 @@ struct ADMObjectPosition: Identifiable, Equatable, Sendable {
     var visibility: Float?
     var ordinal: Int = 0
     var bedMuted = false
+    /// Speaker matrices can span the full room, including below the listener
+    /// in Person style. Atmos objects retain their existing upper-half mapping.
+    var roomHeightIsAbsolute = false
 
     var matchesSpeakerBed: Bool {
         Self.bedCoordinates.contains {

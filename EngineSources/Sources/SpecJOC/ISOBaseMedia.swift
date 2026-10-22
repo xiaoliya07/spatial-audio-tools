@@ -13,13 +13,17 @@ struct ISOBaseMedia {
     }
     let data: Data
 
+    init(data: Data) { self.data = data.startIndex == 0 ? data : Data(data) }
+
     func u32(_ offset: Int) throws -> UInt32 {
-        guard offset >= 0, offset <= data.count - 4 else { throw SpecError.truncated(offset * 8) }
-        return data[offset..<offset + 4].reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+        guard offset >= 0, offset <= data.count - 4 else { throw SpecError.truncated(offset >= 0 ? min(offset, data.count) * 8 : 0) }
+        let start = data.startIndex + offset
+        return data[start..<start + 4].reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
     }
     func u64(_ offset: Int) throws -> UInt64 {
-        guard offset >= 0, offset <= data.count - 8 else { throw SpecError.truncated(offset * 8) }
-        return data[offset..<offset + 8].reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+        guard offset >= 0, offset <= data.count - 8 else { throw SpecError.truncated(offset >= 0 ? min(offset, data.count) * 8 : 0) }
+        let start = data.startIndex + offset
+        return data[start..<start + 8].reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
     }
     func boxes(in range: Range<Int>) throws -> [Box] {
         guard range.lowerBound >= 0, range.upperBound <= data.count else { throw SpecError.invalid("box range") }
@@ -50,6 +54,7 @@ struct ISOBaseMedia {
         return try u32(box.payload.lowerBound + relative)
     }
     func entries(_ box: Box, stride: Int, prefix: Int = 8) throws -> Int {
+        guard stride > 0, prefix >= 0 else { throw SpecError.invalid("\(box.type) table stride") }
         let count = Int(try word(box, 4))
         guard box.payload.count >= prefix, count <= (box.payload.count - prefix) / stride,
               count * stride == box.payload.count - prefix else { throw SpecError.invalid("\(box.type) table length") }

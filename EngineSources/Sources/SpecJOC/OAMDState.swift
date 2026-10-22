@@ -392,7 +392,14 @@ struct OAMDStateDecoder {
                     config.defaultTrim = false
                     config.disabled = try r.flag()
                     if !config.disabled {
-                        let mask = try r.read(5)
+                        // trim_balance_presence[] is transmitted in array
+                        // index order, 0 first. It is not a five-bit unsigned
+                        // integer: treating the first flag as bit 4 swaps
+                        // surround/height fields with five-bit balance fields.
+                        var mask = 0
+                        for index in 0..<5 {
+                            if try r.flag() { mask |= 1 << index }
+                        }
                         if mask & 16 != 0 { config.centre = try r.read(4) }
                         if mask & 8 != 0 {
                             let code = try r.read(4)

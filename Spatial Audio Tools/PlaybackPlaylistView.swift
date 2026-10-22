@@ -12,6 +12,9 @@ struct PlaybackPlaylistView: View {
             HStack(spacing: 8) {
                 Text("播放列表").font(.headline)
                 Text("\(player.files.count)").font(.caption).foregroundStyle(.secondary)
+                if player.files.count > 1 {
+                    Text("拖动排序").font(.caption).foregroundStyle(.secondary)
+                }
                 Spacer()
                 Button("清除", action: player.clearPlaylist)
                     .help("清除播放列表，保留源文件")
@@ -19,7 +22,7 @@ struct PlaybackPlaylistView: View {
             }
             .buttonStyle(.borderless)
             .padding(.horizontal, 16)
-            .padding(.vertical, 14)
+            .padding(.vertical, 10)
 
             Divider()
             if player.files.isEmpty {
@@ -38,7 +41,7 @@ struct PlaybackPlaylistView: View {
                 GeometryReader { geometry in
                     ScrollView {
                         VStack(spacing: 0) {
-                            LazyVStack(spacing: 2) {
+                            LazyVStack(spacing: 0) {
                                 ForEach(player.files, id: \.self) { url in
                                     PlaybackPlaylistRow(player: player, url: url)
                                         .transition(.opacity)
@@ -68,6 +71,7 @@ struct PlaybackPlaylistView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .modifier(ReorderableList())
         .animation(AppMotion.transition(reduceMotion: reduceMotion), value: player.files)
         .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: player.isImporting)
         .overlay {
@@ -105,10 +109,9 @@ private struct PlaybackPlaylistRow: View {
     let url: URL
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private let deleteAreaWidth: CGFloat = 40
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             Button { player.select(url) } label: {
                 trackLabel
             }
@@ -120,15 +123,31 @@ private struct PlaybackPlaylistRow: View {
             .buttonStyle(.borderless)
             .help("从播放列表移除，保留源文件")
             .accessibilityLabel("从播放列表移除 \(player.title(for: url))")
+            .modifier(ListReorderControls())
         }
-        .padding(8)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 6)
         .background(player.file == url ? Color.accentColor.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 8))
         .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: player.file == url)
-        .overlay {
-            PlaylistTrackDragSource(url: url, excludedTrailingWidth: deleteAreaWidth,
-                                    onSelect: { player.select(url) }, preview: dragPreview)
-                .padding(.trailing, deleteAreaWidth)
-                .accessibilityHidden(true)
+        .modifier(ListReorderRow(itemID: url.absoluteString, url: url,
+            select: { player.select(url) }, move: { target, after in
+                guard let targetURL = URL(string: target) else { return }
+                player.movePlaylistFile(url, to: targetURL, afterTarget: after)
+            }, preview: dragPreview))
+        .contextMenu {
+            Button("上移", systemImage: "arrow.up") { move(by: -1) }
+                .disabled(player.files.first == url)
+            Button("下移", systemImage: "arrow.down") { move(by: 1) }
+                .disabled(player.files.last == url)
+        }
+        .accessibilityAction(named: "上移") { move(by: -1) }
+        .accessibilityAction(named: "下移") { move(by: 1) }
+    }
+
+    private func move(by offset: Int) {
+        guard let index = player.files.firstIndex(of: url), player.files.indices.contains(index + offset) else { return }
+        withAnimation(AppMotion.transition(reduceMotion: reduceMotion)) {
+            player.movePlaylistFile(url, to: player.files[index + offset], afterTarget: offset > 0)
         }
     }
 
@@ -138,11 +157,7 @@ private struct PlaybackPlaylistRow: View {
     }
 
     private func dragPreview(size: CGSize, scale: CGFloat) -> NSImage? {
-        let card = HStack(spacing: 8) {
-            trackLabel
-            deleteIcon
-        }
-        .padding(8)
+        let card = trackLabel
         .frame(width: size.width, height: size.height)
         .background {
             RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor))
@@ -160,7 +175,7 @@ private struct PlaybackPlaylistRow: View {
     }
 
     private var trackLabel: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Group {
                 if let image = player.artwork[url] {
                     Image(nsImage: image).resizable().scaledToFill()
@@ -171,19 +186,35 @@ private struct PlaybackPlaylistRow: View {
                     }
                 }
             }
-            .frame(width: 44, height: 44)
-            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .frame(width: 34, height: 34)
+            .clipShape(RoundedRectangle(cornerRadius: 5))
             .accessibilityLabel("专辑封面")
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(player.title(for: url)).font(.body.weight(.medium)).lineLimit(1)
                 let info = player.metadata[url]
                 Text(info.map { $0.album.isEmpty ? $0.artist : "\($0.artist) · \($0.album)" } ?? "正在读取…")
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
-            Spacer(minLength: 4)
-            Text(player.metadata[url]?.durationText ?? "--:--")
-                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .trailing, spacing: 2) {
+                if let logo = formatLogo {
+                    Image(logo.asset)
+                        .renderingMode(.template)
+                        .resizable().scaledToFit()
+                        .frame(width: 24, height: 18)
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel(logo.label)
+                        .help(logo.label)
+                }
+                Text(player.metadata[url]?.durationText ?? "--:--")
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            .fixedSize()
         }
         .contentShape(Rectangle())
+    }
+
+    private var formatLogo: (asset: String, label: String)? {
+        PlaybackFormatLogo.resolve(player.metadata[url]?.audioFormat)
     }
 }

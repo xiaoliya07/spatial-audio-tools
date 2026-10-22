@@ -35,11 +35,59 @@ enum SpecPipelineChecks {
         bits.put(1, 1) // no reserved field
     }
 
+    static func trimPresence(_ bits: inout Bits, _ mask: Int) {
+        for index in 0..<5 { bits.put((mask >> index) & 1, 1) }
+    }
+
     static func trimChecks() throws {
         var object = Bits(); timing(&object); fullProperties(&object, x: 31)
         func global(_ mode: Int, warp: Int = 0) -> Bits {
             var bits = Bits(); bits.put(warp, 2); bits.put(0, 2); bits.put(mode, 2); return bits
         }
+        // Exercise every asymmetric presence combination. An all-fields mask
+        // alone cannot detect a reversal of the transmitted flag order.
+        for mask in 0..<32 {
+            var body = global(2)
+            body.put(0, 1); body.put(0, 1); trimPresence(&body, mask)
+            if mask & 16 != 0 { body.put(1, 4) }
+            if mask & 8 != 0 { body.put(7, 4) }
+            if mask & 4 != 0 { body.put(8, 4) }
+            if mask & 2 != 0 { body.put(0, 1); body.put(2, 4) }
+            if mask & 1 != 0 { body.put(1, 1); body.put(4, 4) }
+            for _ in 1..<9 { body.put(1, 1) }
+            body.put(0, 1)
+            var parser = OAMDStateDecoder()
+            let trim = try parser.decode(OAMDStructure(payload(object: object, trimData: body)), frameSample: 0).trim!
+            let config = trim.configurations[0]
+            precondition(config.centre == (mask & 16 != 0 ? 1 : nil))
+            precondition(config.surround == (mask & 8 != 0 ? 7 : nil))
+            precondition(config.height == (mask & 4 != 0 ? 8 : nil))
+            precondition(config.topBottomBalance == (mask & 2 != 0 ? -3 : nil))
+            precondition(config.listenerBalance == (mask & 1 != 0 ? 5 : nil))
+            precondition(trim.configurations.dropFirst().allSatisfy { $0.defaultTrim })
+            precondition(trim.disabledObjects == [false])
+        }
+        // Exact 47 renderer-control bits from Cruel Summer's first trim body.
+        // This previously exhausted the bounded element at payload bit 571.
+        var songTrim = Bits()
+        for bit in "01001010000110011110001100001100110011011110000" { songTrim.put(bit == "1" ? 1 : 0, 1) }
+        var songObjects = Bits(); timing(&songObjects)
+        for _ in 0..<16 { fullProperties(&songObjects, x: 31) }
+        var songParser = OAMDStateDecoder(), baselineParser = OAMDStateDecoder()
+        let song = try songParser.decode(OAMDStructure(payload(objects: 16, object: songObjects, trimData: songTrim)), frameSample: 0)
+        let baseline = try baselineParser.decode(OAMDStructure(payload(objects: 16, object: songObjects)), frameSample: 0)
+        let songControl = song.trim!
+        precondition(songControl.warp == 1 && songControl.mode == 2 && songControl.configurations.count == 9)
+        precondition(songControl.configurations[1].surround == 7 && songControl.configurations[1].height == 8)
+        precondition(songControl.configurations[4].surround == 6 && songControl.configurations[4].height == 6)
+        precondition(songControl.disabledObjects == Array(repeating: false, count: 16))
+        precondition(song.identities == baseline.identities && song.updates == baseline.updates)
+        try songControl.validateObjectMonitor(sample: 0)
+        reject { try songControl.validateADMConversion(sample: 0) }
+        let songReuse = try songParser.decode(OAMDStructure(payload(objects: 16, object: songObjects)), frameSample: 1536)
+        precondition(songReuse.trim == songControl)
+        print("PASS all 32 trim presence masks and Cruel Summer's exact bounded trim: correct values, unchanged object essence, state reuse and strict export rejection")
+
         var defaults = global(2)
         for _ in 0..<9 { defaults.put(1, 1) } // b_default_trim overrides global custom
         defaults.put(0, 1)
@@ -49,7 +97,7 @@ enum SpecPipelineChecks {
         try allDefault.validateADMConversion(sample: 0) // formerly falsely rejected
 
         var custom = global(2)
-        custom.put(0, 1); custom.put(0, 1); custom.put(31, 5)
+        custom.put(0, 1); custom.put(0, 1); trimPresence(&custom, 31)
         custom.put(0, 4); custom.put(8, 4); custom.put(15, 4)
         custom.put(0, 1); custom.put(0, 4) // front, 1/16
         custom.put(1, 1); custom.put(15, 4) // back, 16/16
@@ -95,14 +143,14 @@ enum SpecPipelineChecks {
         try normal.validateADMConversion(sample: 7680)
 
         var emptyCustom = global(2)
-        emptyCustom.put(0, 1); emptyCustom.put(0, 1); emptyCustom.put(0, 5)
+        emptyCustom.put(0, 1); emptyCustom.put(0, 1); trimPresence(&emptyCustom, 0)
         for _ in 1..<9 { emptyCustom.put(1, 1) }; emptyCustom.put(0, 1)
         let empty = try state.decode(OAMDStructure(payload(object: object, trimData: emptyCustom)), frameSample: 9216).trim!
         precondition(empty.configurations[0].mode == 2)
         reject { try empty.validateADMConversion(sample: 9216) } // no invented default flag
         try empty.validateObjectMonitor(sample: 9216)
         for (mask, code) in [(8, 3), (4, 0)] {
-            var invalid = global(2); invalid.put(0, 1); invalid.put(0, 1); invalid.put(mask, 5); invalid.put(code, 4)
+            var invalid = global(2); invalid.put(0, 1); invalid.put(0, 1); trimPresence(&invalid, mask); invalid.put(code, 4)
             for _ in 1..<9 { invalid.put(1, 1) }; invalid.put(0, 1)
             reject { _ = try state.decode(OAMDStructure(payload(object: object, trimData: invalid)), frameSample: 10752) }
         }

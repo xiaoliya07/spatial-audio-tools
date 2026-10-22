@@ -5,7 +5,7 @@ SOURCE="${1:?Provide the actual ADM BWF file path}"
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 mkdir -p "$PROJECT_ROOT/build/ADMPerformance"
 SOURCES=()
-for name in ConversionModel OutputLog PlaybackTrackMetadata PlaybackSliderValues PlaybackDecodeSession \
+for name in ConversionModel OutputLog ChannelAudioInfo PlaybackTrackMetadata PlaybackSliderValues PlaybackDecodeSession \
     PlaybackEngineWarmup PlaybackPCM PlaybackModel RADecoderModel RASpeakerLayout+Playback ADMObjectTimeline ADMBWFInput ADMVisualizationSession ADMObjectAudio; do
     SOURCES+=("$PROJECT_ROOT/Spatial Audio Tools/$name.swift")
 done

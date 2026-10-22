@@ -15,4 +15,4 @@ export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Develope
 xcrun swiftc "$PROJECT_ROOT/Spatial Audio Tools/AudioVividDecoder.swift" -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
     "$PROJECT_ROOT/Spatial Audio Tools/OutputLog.swift" "$PROJECT_ROOT/Spatial Audio Tools/RADecoderModel.swift" "$PROJECT_ROOT/Tests/MPEGHIntegrationSmoke.swift" \
     -o "$TEST_APP/Contents/MacOS/MPEGHSmoke"
-"$TEST_APP/Contents/MacOS/MPEGHSmoke" "$PROJECT_ROOT/EngineSources/Vendor/libmpegh/smoke_test_suite" "$TEST_DIR/outputs"
+"$TEST_APP/Contents/MacOS/MPEGHSmoke" "$PROJECT_ROOT/EngineSources/Vendor/libmpegh/smoke_test_suite" "$TEST_DIR/outputs" "$@"

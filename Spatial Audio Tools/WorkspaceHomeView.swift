@@ -3,6 +3,7 @@ import SwiftUI
 /// A quiet introduction to the app, separate from the persistent player controls.
 struct WorkspaceHomeView: View {
     @ScaledMetric(relativeTo: .largeTitle) private var headingSize = 34
+    @AppStorage(WorkspacePlaybackBackground.storageKey) private var followsPlaybackBackground = false
 
     var body: some View {
         GeometryReader { geometry in
@@ -10,12 +11,22 @@ struct WorkspaceHomeView: View {
                 VStack(alignment: .leading, spacing: 36) {
                     introduction
 
+                    VStack(alignment: .leading, spacing: 16) {
+                        ThemeColorButton()
+                            .frame(width: 220)
+                        Toggle("全局背景跟随播放页", isOn: $followsPlaybackBackground)
+                            .toggleStyle(.switch)
+                        Text("使用播放页的封面背景色，保留深色模式的灰度与浅色模式的白度。")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+
                     VStack(alignment: .leading, spacing: 24) {
                         capability("播放本地音乐", symbol: "headphones",
                             description: "支持 Dolby Atmos、360 Reality Audio、Audio Vivid 和 ADM BWF，可快速切换 5.1、7.1.4、9.1.6 等扬声器布局。播放列表会读取歌曲名称、歌手和封面；有内嵌歌词的歌曲可同步显示歌词，也可点击歌词跳到对应段落。")
                         Divider()
                         capability("查看空间视图", symbol: "view.3d",
-                            description: "3D 视图监视器随播放显示声音对象的位置变化，电平表显示各声道和对象的音量。可以单独监听或静音声床与对象，检查某段人声、乐器或环境声的分布。点击播放栏的封面可展开监视器，收起后回到原来的页面。")
+                            description: "3D 视图监视器随播放显示声音对象的位置变化，电平表显示各声道和对象的音量。可以单独监听或静音声床与对象，检查某段人声、乐器或环境声的分布。点击播放栏的封面进入全窗口播放，可切换歌词、播放列表和空间视图，收起后回到原来的页面。")
                         Divider()
                         capability("解码与导出", symbol: "waveform.path",
                             description: "将空间音频按指定扬声器布局渲染为多声道 WAV 或拆分为单声道文件。或将 Dolby Atmos 音频重构为 ADM BWF 主文档。你也可以添加 ADM BWF 来渲染 Dolby Atmos 音频。")
