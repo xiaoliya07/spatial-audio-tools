@@ -372,7 +372,10 @@ final class RADecoderModel: ObservableObject {
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         panel.message = "选择 WAV 导出文件夹"
-        if panel.runModal() == .OK, let url = panel.url { customFolder = url }
+        if panel.runModal() == .OK, let url = panel.url {
+            customFolder = url
+            exportLocation = .custom
+        }
     }
 
     func acceptDrop(_ providers: [NSItemProvider]) -> Bool {

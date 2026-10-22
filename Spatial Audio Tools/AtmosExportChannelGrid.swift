@@ -114,29 +114,31 @@ struct SpeakerExportChannelGrid: View {
     Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
       if layered22Point2 {
         layered22Point2Grid
-      } else if sourceChannelOrder {
-        GridRow {
-          Text("源声道顺序").gridCellColumns(4)
-        }
-        .font(.caption)
-        .foregroundStyle(.secondary)
       } else {
-        GridRow {
-          Text("地面声道").gridCellColumns(groundColumnCount)
-          Text("空中声道").gridCellColumns(2)
+        if sourceChannelOrder {
+          GridRow {
+            Text("源声道顺序").gridCellColumns(4)
+          }
+          .font(.caption)
+          .foregroundStyle(.secondary)
+        } else {
+          GridRow {
+            Text("地面声道").gridCellColumns(groundColumnCount)
+            Text("空中声道").gridCellColumns(2)
+          }
+          .font(.caption)
+          .foregroundStyle(.secondary)
         }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-      }
-      ForEach(sourceChannelOrder ? sourceRows : (groundColumnCount == 3 || fixedAtmosLayout ? atmosRows : channelRows), id: \.self) { row in
-        GridRow {
-          ForEach(row.indices, id: \.self) { column in
-            if let channel = row[column] {
-              channelToggle(channel)
-                .padding(.trailing, !sourceChannelOrder && column == groundColumnCount - 1 ? 12 : 0)
-            } else {
-              Color.clear.frame(width: 52, height: 22)
-                .gridCellUnsizedAxes(.horizontal)
+        ForEach(sourceChannelOrder ? sourceRows : (groundColumnCount == 3 || fixedAtmosLayout ? atmosRows : channelRows), id: \.self) { row in
+          GridRow {
+            ForEach(row.indices, id: \.self) { column in
+              if let channel = row[column] {
+                channelToggle(channel)
+                  .padding(.trailing, !sourceChannelOrder && column == groundColumnCount - 1 ? 12 : 0)
+              } else {
+                Color.clear.frame(width: 52, height: 22)
+                  .gridCellUnsizedAxes(.horizontal)
+              }
             }
           }
         }
@@ -155,39 +157,46 @@ struct SpeakerExportChannelGrid: View {
   }
 
   @ViewBuilder private var layered22Point2Grid: some View {
-    GridRow {
-      Text("人耳层").gridCellColumns(3)
-      Text("空中层").gridCellColumns(3)
+    HStack(alignment: .top, spacing: 24) {
+      channelLayer("地面层", rows: [
+        ["BtFL", "BtFC", "BtFR"],
+        ["LFE1", nil, "LFE2"]
+      ])
+      channelLayer("人耳层", rows: [
+        ["FL", "FC", "FR"],
+        ["FLc", nil, "FRc"],
+        ["BL", nil, "BR"],
+        ["SiL", "BC", "SiR"]
+      ])
+      channelLayer("高度层", rows: [
+        ["TpFL", "TpFC", "TpFR"],
+        ["TpSiL", "TpC", "TpSiR"],
+        ["TpBL", "TpBC", "TpBR"]
+      ])
     }
-    .font(.callout.weight(.medium))
-    .foregroundStyle(.secondary)
-
-    channelRow(["L", "C", "R", "Ltf", "TpFC", "Rtf"])
-    channelRow(["FLc", nil, "FRc", "Ltm", "TpC", "Rtm"])
-    channelRow(["Ls", nil, "Rs", "Ltr", "TpBC", "Rtr"])
-    channelRow(["SiL", "BC", "SiR", nil, nil, nil])
-
-    GridRow {
-      Color.clear.frame(width: 72, height: 24).gridCellColumns(3)
-      Text("地面层").gridCellColumns(3)
-    }
-    .font(.callout.weight(.medium))
-    .foregroundStyle(.secondary)
-
-    channelRow([nil, nil, nil, "BtFL", "BtFC", "BtFR"])
-    channelRow([nil, nil, nil, "LFE1", nil, "LFE2"])
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 
-  @ViewBuilder private func channelRow(_ names: [String?]) -> some View {
-    GridRow {
-      ForEach(names.indices, id: \.self) { index in
-        if let name = names[index], let channel = pairs.flatMap({ $0 }).first(where: { displayName($0) == name }) {
-          channelToggle(channel)
-        } else {
-          Color.clear.frame(width: 72, height: 24)
+  @ViewBuilder private func channelLayer(_ title: String, rows: [[String?]]) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text(title)
+        .font(.callout.weight(.medium))
+        .foregroundStyle(.secondary)
+      Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
+        ForEach(rows.indices, id: \.self) { rowIndex in
+          GridRow {
+            ForEach(rows[rowIndex].indices, id: \.self) { columnIndex in
+              if let channel = rows[rowIndex][columnIndex], pairs.flatMap({ $0 }).contains(channel) {
+                channelToggle(channel)
+              } else {
+                Color.clear.frame(width: 72, height: 24)
+              }
+            }
+          }
         }
       }
     }
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 
   private var atmosRows: [[String?]] {

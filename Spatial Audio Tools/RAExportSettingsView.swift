@@ -7,13 +7,26 @@ struct RAExportSettingsView: View {
         model.speakerLayout.exportChannelPairs.flatMap { $0 }.allSatisfy(model.monoChannelSelected)
     }
 
+    private var outputFolderDescription: String {
+        if model.exportLocation == .custom {
+            return model.customFolder?.path ?? "请选择输出文件夹"
+        }
+
+        let sourceFolders = Set(model.jobs.map {
+            $0.inputURL.deletingLastPathComponent().standardizedFileURL.path
+        })
+        guard let sourceFolder = sourceFolders.first else { return "请选择输出文件夹" }
+        return sourceFolders.count == 1 ? sourceFolder : "分别保存在各源文件夹"
+    }
+
     var body: some View {
-        HStack(alignment: .top, spacing: 20) {
-            VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .top, spacing: 20) {
                 decodingSettings
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
                 destinationSettings
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
             }
-            .frame(maxWidth: .infinity, alignment: .topLeading)
             exportSettings
                 .frame(maxWidth: .infinity, alignment: .topLeading)
         }
@@ -76,22 +89,14 @@ struct RAExportSettingsView: View {
     private var destinationSettings: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 12) {
-                    Text("保存位置")
-                    Spacer(minLength: 0)
-                    TrailingMenuPicker(title: "保存位置", selection: $model.exportLocation,
-                        items: RAExportLocation.allCases.map { ($0, $0.rawValue) }).fixedSize()
+                HStack {
+                    Text("输出文件夹").foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                    Button("选择文件夹…", action: model.chooseCustomFolder)
                 }
-                if model.exportLocation == .custom {
-                    HStack {
-                        Text("输出文件夹").foregroundStyle(.secondary)
-                        Spacer(minLength: 8)
-                        Button("选择文件夹…", action: model.chooseCustomFolder)
-                    }
-                    Text(model.customFolder?.path ?? "请选择输出文件夹")
-                        .font(.footnote).foregroundStyle(.secondary)
-                        .lineLimit(2).truncationMode(.middle).textSelection(.enabled)
-                }
+                Text(outputFolderDescription)
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .lineLimit(2).truncationMode(.middle).textSelection(.enabled)
             }
             .padding(8).frame(maxWidth: .infinity, alignment: .leading)
         } label: { Text("保存位置").font(.headline) }
