@@ -600,7 +600,7 @@ struct ContentView: View {
 
     private var buildInformation: String {
         let bundle = Bundle.main
-        let version = bundle.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.6.4"
+        let version = bundle.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.7.0"
         return "版本 \(version)"
     }
 
