@@ -18,7 +18,7 @@ struct PlaybackObjectMonitorView: View {
     @State private var isPlaying = false
     @State private var objectSeekRevision = 0
     @State private var objectsPreparingSeek = false
-    @State private var monitorCanvas: SpeakerRoomSceneCanvas?
+    @State private var monitorCanvas = MonitorCanvasReference()
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("playbackObjectMonitorStyle") private var monitorStyle: ObjectMonitorStyle = .dolbyAtmosRenderer
     @AppStorage("playbackObjectMonitorShowsNumbers") private var showsObjectNumbers = true
@@ -36,7 +36,7 @@ struct PlaybackObjectMonitorView: View {
                     showsObjectNumbers: showsObjectNumbers, showsObjectColors: showsObjectColors,
                     objectSeekRevision: objectSeekRevision, objectsPreparingSeek: objectsPreparingSeek,
                     sharedOrbit: sharedOrbit, sceneOnly: true, fixedViewpoint: fixedViewpoint,
-                    onCanvasReady: { monitorCanvas = $0 })
+                    onCanvasReady: { monitorCanvas.canvas = $0 })
             } else {
                 workspaceMonitor
             }
@@ -57,6 +57,11 @@ struct PlaybackObjectMonitorView: View {
         .onReceive(state.$muteBedObjects.removeDuplicates()) { _ in
             // Refresh the snapshot even when playback and the display link are paused.
             frameProvider = state.frameProvider.map { provider in { provider() } }
+        }
+        .sheet(isPresented: $showsVideoExport) {
+            if let exportPlayer {
+                MonitorVideoExportView(player: exportPlayer, canvasReference: monitorCanvas)
+            }
         }
     }
 
@@ -85,7 +90,7 @@ struct PlaybackObjectMonitorView: View {
                                              showsObjectColors: showsObjectColors,
                                              objectSeekRevision: objectSeekRevision, objectsPreparingSeek: objectsPreparingSeek,
                                              sharedOrbit: sharedOrbit,
-                                             onCanvasReady: { monitorCanvas = $0 })
+                                             onCanvasReady: { monitorCanvas.canvas = $0 })
                         .frame(width: max(280, viewport.size.width * 0.68))
                         .frame(maxHeight: .infinity)
                     Divider().padding(.vertical, 12)
@@ -151,13 +156,10 @@ struct PlaybackObjectMonitorView: View {
                 .labelsHidden()
                 .fixedSize()
             }
-                if !fullscreen, let exportPlayer {
+                if !fullscreen, exportPlayer != nil {
                 Button("导出监视器视频") { showsVideoExport = true }
                     .controlSize(.small)
                     .help("导出完整歌曲的监视器视频")
-                    .sheet(isPresented: $showsVideoExport) {
-                        MonitorVideoExportView(player: exportPlayer, canvas: monitorCanvas)
-                    }
             }
         }
     }

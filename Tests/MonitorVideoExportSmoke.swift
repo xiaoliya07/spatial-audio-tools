@@ -1,6 +1,29 @@
 import AppKit
 import AVFoundation
 import SceneKit
+import SwiftUI
+import CoreImage
+
+@MainActor private final class MonitorExportFixtureState: ObservableObject {
+    let reference = MonitorCanvasReference()
+    @Published var showsSheet = false
+    @Published var revision = 0
+}
+
+private struct MonitorExportFixture: View {
+    @ObservedObject var state: MonitorExportFixtureState
+    let sheet: MonitorVideoExportView
+
+    var body: some View {
+        SpeakerRoomSceneView(yaw: SpeakerMonitorViewpoint.angleYaw, pitch: SpeakerMonitorViewpoint.anglePitch,
+            zoom: 1, speakers: SpeakerMonitorLayout(), highlightedSpeaker: nil, showsSpeakers: false,
+            monitorStyle: .dolbyAtmosRenderer, showsObjectNumbers: true,
+            onRotate: { _, _ in }, onInteractionBegan: {},
+            onCanvasReady: { state.reference.canvas = $0 })
+            .id(state.revision)
+            .sheet(isPresented: $state.showsSheet) { sheet }
+    }
+}
 
 @main struct MonitorVideoExportSmoke {
     static func require(_ value: Bool, _ message: String) throws {
@@ -35,15 +58,42 @@ import SceneKit
         try require(!player.objectPositions.isEmpty, "Real source must decode objects: \(player.status)")
         if !player.paused { player.pause() }
 
-        let canvas = SpeakerRoomSceneCanvas(frame: NSRect(x: 0, y: 0, width: 640, height: 360))
+        let state = MonitorExportFixtureState()
+        // Construct the same export sheet before makeNSView registers a canvas.
+        let sheet = MonitorVideoExportView(player: player, canvasReference: state.reference)
+        try require(state.reference.canvas == nil, "Fixture must begin without a canvas")
+        let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 640, height: 360),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: MonitorExportFixture(state: state, sheet: sheet))
+        window.orderFront(nil)
+        defer { window.close() }
+        try await Task.sleep(for: .milliseconds(300))
+        var canvas = try sheet.canvasReference.resolve()
+        let firstCanvasID = ObjectIdentifier(canvas)
+        // Recreate and resize the native monitor after the sheet value exists.
+        state.revision += 1
+        window.setContentSize(NSSize(width: 800, height: 450))
+        try await Task.sleep(for: .milliseconds(300))
+        canvas = try sheet.canvasReference.resolve()
+        try require(ObjectIdentifier(canvas) != firstCanvasID, "Export must resolve the replacement canvas")
+        state.showsSheet = true
+        try await Task.sleep(for: .milliseconds(400))
+        try require(window.attachedSheet != nil, "Real SwiftUI export sheet must be presented")
+        try require(try sheet.canvasReference.resolve() === canvas, "Opening the sheet must retain the current canvas")
+        print("PASS SwiftUI canvas handoff: sheet constructed before canvas, native view replaced, window resized, export sheet opened")
         canvas.updateMonitorStyle(.dolbyAtmosRenderer)
         canvas.updateSurfaceColor(for: .dark)
         canvas.updateSpeakers(SpeakerMonitorLayout(), visible: false)
         canvas.showsObjectNumbers = true
         canvas.updateCamera()
         canvas.updateObjects([])
-        let empty = canvas.snapshot()
-        let emptyPixels = NSBitmapImageRep(data: empty.tiffRepresentation!)!
+        let imageContext = CIContext(options: [.workingColorSpace: NSNull()])
+        func image(_ buffer: CVPixelBuffer) -> CGImage {
+            imageContext.createCGImage(CIImage(cvPixelBuffer: buffer),
+                                       from: CGRect(x: 0, y: 0, width: 640, height: 360))!
+        }
+        let emptyPixels = NSBitmapImageRep(cgImage: image(canvas.captureExportFrame(pixelBufferPool: nil, width: 640, height: 360)!))
         // Simulate a live provider which would clear the manually rendered frame.
         canvas.objectFrameProvider = { [] }
         canvas.updateObjectSeek(revision: 1, preparing: true)
@@ -85,7 +135,7 @@ import SceneKit
             if visible > maximumVisible {
                 maximumVisible = visible
                 chosenFrame = index
-                expectedImage = canvas.snapshot().cgImage(forProposedRect: nil, context: nil, hints: nil)
+                expectedImage = image(buffer)
             }
         }
         input.markAsFinished()
@@ -101,8 +151,8 @@ import SceneKit
         var matchingPixels = 0
         for y in 0..<360 {
             for x in 0..<640 {
-                let old = emptyPixels.colorAt(x: x, y: y)!.usingColorSpace(.deviceRGB)!
-                let expected = expectedPixels.colorAt(x: x, y: y)!.usingColorSpace(.deviceRGB)!
+                let old = emptyPixels.colorAt(x: x * emptyPixels.pixelsWide / 640, y: y * emptyPixels.pixelsHigh / 360)!.usingColorSpace(.deviceRGB)!
+                let expected = expectedPixels.colorAt(x: x * expectedPixels.pixelsWide / 640, y: y * expectedPixels.pixelsHigh / 360)!.usingColorSpace(.deviceRGB)!
                 let actual = videoPixels.colorAt(x: x, y: y)!.usingColorSpace(.deviceRGB)!
                 let delta = abs(old.redComponent - expected.redComponent) + abs(old.greenComponent - expected.greenComponent) + abs(old.blueComponent - expected.blueComponent)
                 if delta > 0.3 {
@@ -112,10 +162,10 @@ import SceneKit
                 }
             }
         }
-        try require(objectPixels > 50, "Actual rendered Object pixels must differ from the empty room")
-        try require(Double(matchingPixels) / Double(objectPixels) > 0.8, "MP4 must preserve monitor Object pixels")
         try NSBitmapImageRep(cgImage: expectedImage!).representation(using: .png, properties: [:])!.write(to: output.appendingPathComponent("monitor.png"))
         try videoPixels.representation(using: .png, properties: [:])!.write(to: output.appendingPathComponent("video.png"))
+        try require(objectPixels > 50, "Actual rendered Object pixels must differ from the empty room")
+        try require(Double(matchingPixels) / Double(objectPixels) > 0.8, "MP4 must preserve monitor Object pixels: \(matchingPixels)/\(objectPixels)")
         print("PASS real source: \(maximumVisible) visible objects; \(activeFrames.count)/90 active frames; \(matchingPixels)/\(objectPixels) Object pixels match decoded MP4; \(movie.path)")
     }
 }

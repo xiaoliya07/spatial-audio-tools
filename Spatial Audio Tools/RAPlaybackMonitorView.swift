@@ -43,7 +43,7 @@ struct RAPlaybackMonitorView: View {
     @State private var viewTransition: SpeakerMonitorViewpoint.Transition?
     @AppStorage("raSpatialMonitorStyle") private var monitorStyle = RASpatialMonitorStyle.walkMix
     @State private var showsVideoExport = false
-    @State private var monitorCanvas: SpeakerRoomSceneCanvas?
+    @State private var monitorCanvas = MonitorCanvasReference()
     private var style: RASpatialMonitorStyle { player.isMPEGH ? monitorStyle : .dolbyRoom }
     private var orbit: RAMonitorOrbitState { sharedOrbit ?? localOrbit }
     private var yaw: Double { get { orbit.yaw } nonmutating set { orbit.yaw = newValue } }
@@ -100,9 +100,6 @@ struct RAPlaybackMonitorView: View {
                 Button("导出监视器视频") { showsVideoExport = true }
                     .controlSize(.small)
                     .help("导出完整歌曲的监视器视频")
-                    .sheet(isPresented: $showsVideoExport) {
-                        MonitorVideoExportView(player: player, canvas: monitorCanvas)
-                    }
                 Spacer(minLength: 0)
                 Text(player.isChannelAudio ? "源文件 · \(player.meterLayout.name)" : (player.isAudioVivid ? "AV3A · \(player.layout.name)" : "CICP \(player.mpegHLayout.cicp) · \(player.mpegHLayout.title)"))
                     .foregroundStyle(.secondary)
@@ -118,6 +115,9 @@ struct RAPlaybackMonitorView: View {
         .onAppear { synchronizeStyle() }
         .onChange(of: style) { _, _ in synchronizeStyle() }
         .onDisappear { viewTransition = nil }
+        .sheet(isPresented: $showsVideoExport) {
+            MonitorVideoExportView(player: player, canvasReference: monitorCanvas)
+        }
     }
 
     private var monitor: some View {
@@ -162,7 +162,7 @@ struct RAPlaybackMonitorView: View {
                     pitch = SpeakerMonitorViewpoint.boundedPitch(pitch + dy * 0.006)
                 }, onZoom: fullscreen ? nil : { setZoom(zoom * $0) },
                 onInteractionBegan: { viewTransition = nil }, cameraInteractionEnabled: fixedViewpoint == nil,
-                onCanvasReady: { monitorCanvas = $0 })
+                onCanvasReady: { monitorCanvas.canvas = $0 })
                 .accessibilityLabel("空间音频 \(style.displayName) 监视器")
         } else {
         RASphericalMonitorSceneView(positions: [], top: fixedViewpoint?.pitch == .pi / 2,

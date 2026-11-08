@@ -28,6 +28,26 @@ enum ObjectMonitorStyle: String, CaseIterable, Identifiable {
     }
 }
 
+/// Keep the handoff live across SwiftUI updates and sheet creation. Registering
+/// an AppKit view must not mutate SwiftUI State during make/updateNSView.
+@MainActor
+final class MonitorCanvasReference {
+    weak var canvas: SpeakerRoomSceneCanvas?
+
+    func resolve() throws -> SpeakerRoomSceneCanvas {
+        guard let canvas, let window = canvas.window else {
+            throw NSError(domain: "MonitorVideoExport", code: -7,
+                          userInfo: [NSLocalizedDescriptionKey: "监视器未显示，请展开监视器后导出"])
+        }
+        window.contentView?.layoutSubtreeIfNeeded()
+        guard canvas.scene != nil, canvas.bounds.width > 0, canvas.bounds.height > 0 else {
+            throw NSError(domain: "MonitorVideoExport", code: -7,
+                          userInfo: [NSLocalizedDescriptionKey: "监视器正在布局，请稍后导出"])
+        }
+        return canvas
+    }
+}
+
 /// SwiftUI owns the orbit state; SceneKit owns projection, depth and rendering.
 struct SpeakerRoomSceneView: NSViewRepresentable {
     @Environment(\.colorScheme) private var colorScheme

@@ -7,7 +7,7 @@ import SceneKit
 /// Encode frames from the live monitor using its current appearance and camera.
 struct MonitorVideoExportView: View {
     @ObservedObject var player: PlaybackModel
-    let canvas: SpeakerRoomSceneCanvas?
+    let canvasReference: MonitorCanvasReference
     @Environment(\.dismiss) private var dismiss
     @State private var resolution = "1920 × 1080"
     @State private var frameRate = "60 fps"
@@ -16,9 +16,9 @@ struct MonitorVideoExportView: View {
     @State private var progress = 0.0
     @State private var isExporting = false
 
-    init(player: PlaybackModel, canvas: SpeakerRoomSceneCanvas?) {
+    init(player: PlaybackModel, canvasReference: MonitorCanvasReference) {
         self.player = player
-        self.canvas = canvas
+        self.canvasReference = canvasReference
     }
 
     var body: some View {
@@ -82,10 +82,7 @@ struct MonitorVideoExportView: View {
             let workingURL = destination.deletingLastPathComponent()
                 .appendingPathComponent(".monitor-video-\(UUID().uuidString).mp4")
             do {
-                guard let canvas, canvas.bounds.width > 0, canvas.bounds.height > 0 else {
-                    throw NSError(domain: "MonitorVideoExport", code: -7,
-                                  userInfo: [NSLocalizedDescriptionKey: "当前监视器画布不可用，请关闭导出窗口后重试"])
-                }
+                let canvas = try canvasReference.resolve()
                 let originalObjects = canvas.currentObjects
                 let originalStyle = canvas.currentMonitorStyle
                 let originalColors = canvas.showsObjectColors
