@@ -198,6 +198,7 @@ final class PlaybackModel: ObservableObject {
     private var objectSession: ADMVisualizationSession?
     private var monitorExportState: ADMMonitorState?
     private var monitorExportSession: ADMVisualizationSession?
+    private var monitorExportRetried = false
     private var lastPlaybackMaintenance = -Double.infinity
     private var objectPlaybackStart = 0.0
     private var compatibilityRetryPaused = false
@@ -857,12 +858,13 @@ final class PlaybackModel: ObservableObject {
         state.solo = objectMonitor.solo
         state.muteBedObjects = objectMonitor.muteBedObjects
         monitorExportState = state
+        monitorExportRetried = false
         guard !isAudioVivid else { return }
         guard var session = objectSession else {
             throw NSError(domain: "MonitorVideoExport", code: -3,
                           userInfo: [NSLocalizedDescriptionKey: "监视器当前没有已准备好的 Object 会话"])
         }
-        if session.startSeconds > 0.00002 {
+        if session.startSeconds > 0.00002 || session.wasInterrupted {
             guard let resources else {
                 throw CocoaError(.fileReadNoSuchFile)
             }
@@ -880,7 +882,7 @@ final class PlaybackModel: ObservableObject {
             throw NSError(domain: "MonitorVideoExport", code: -1,
                           userInfo: [NSLocalizedDescriptionKey: error])
         }
-        session.requestPlayback(until: duration + 0.1)
+        session.reserveMonitorExport(until: duration + 0.1)
     }
 
     @MainActor
@@ -897,15 +899,33 @@ final class PlaybackModel: ObservableObject {
                 return exportState.applyingControls(objects)
             }
         }
-        guard let session = monitorExportSession else {
+        guard var session = monitorExportSession else {
             throw NSError(domain: "MonitorVideoExport", code: -3,
                           userInfo: [NSLocalizedDescriptionKey: "监视器当前没有已准备好的 Object 会话"])
         }
         let lastFrameTime = min(duration, Double(startFrame + count - 1) / Double(fps))
-        let deadline = Date.timeIntervalSinceReferenceDate + 180
+        var deadline = Date.timeIntervalSinceReferenceDate + 180
         while true {
             let snapshot = session.snapshot(at: lastFrameTime)
             if let error = snapshot.error {
+                if session.wasInterrupted, !monitorExportRetried, let resources {
+                    // An externally interrupted decoder has no codec error to
+                    // fix. Rebuild its real timeline once with the same engine
+                    // and options, retaining sequential presentation state.
+                    monitorExportRetried = true
+                    let replacement = ADMVisualizationSession(file: session.file, renderer: session.renderer,
+                        resources: resources, sourceDuration: duration,
+                        researchCompatibility: dolbyResearchCompatibility, startSeconds: 0,
+                        ac4AJOC: session.ac4AJOC,
+                        ac4PresentationIndex: session.ac4AJOC ? ac4DecoderOptions.presentationIndex : 0)
+                    session.reserveMonitorExport(until: nil)
+                    if session !== objectSession { session.cancel() }
+                    session = replacement
+                    monitorExportSession = replacement
+                    replacement.reserveMonitorExport(until: duration + 0.1)
+                    deadline = Date.timeIntervalSinceReferenceDate + 180
+                    continue
+                }
                 throw NSError(domain: "MonitorVideoExport", code: -1,
                               userInfo: [NSLocalizedDescriptionKey: error])
             }
@@ -935,6 +955,7 @@ final class PlaybackModel: ObservableObject {
 
     @MainActor
     func endMonitorExport() {
+        monitorExportSession?.reserveMonitorExport(until: nil)
         if let session = monitorExportSession, session !== objectSession { session.cancel() }
         monitorExportSession = nil
         monitorExportState = nil

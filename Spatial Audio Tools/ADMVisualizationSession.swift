@@ -154,6 +154,7 @@ final class ADMVisualizationSession: @unchecked Sendable {
     private var cancelled = false
     private var finished = false
     private var failure: String?
+    private var interrupted = false
     private var trimNotice: String?
     private var needsResearchCompatibility = false
     private var tracks: [ADMObjectTrack] = []
@@ -163,9 +164,12 @@ final class ADMVisualizationSession: @unchecked Sendable {
     private var availableUntil = 0.0
     private var processedUntil = 0.0
     private var lastDemand = -Double.infinity
+    private var playbackDemand = 0.0
+    private var monitorExportDemand: Double?
     private var requestedUntil = 0.0
 
     var admBWFPlaybackSource: ADMBWFInput.Prepared? { lock.withLock { directADMPlaybackSource } }
+    var wasInterrupted: Bool { lock.withLock { interrupted } }
 
     init(file: URL, renderer: ADMVisualizationEngine, resources: URL, priorityUntil: Double = priorityDuration,
          sourceDuration: Double = 0,
@@ -213,16 +217,32 @@ final class ADMVisualizationSession: @unchecked Sendable {
     }
 
     func requestPlayback(until seconds: Double) {
+        guard seconds.isFinite else { return }
+        lock.withLock {
+            playbackDemand = max(0, seconds)
+            writeDemandLocked()
+        }
+    }
+
+    /// A paused player's maintenance timer still requests its short lookahead.
+    /// Hold the export watermark until export finishes, without changing the
+    /// playback position or leaving unbounded decoding enabled afterwards.
+    func reserveMonitorExport(until seconds: Double?) {
+        lock.withLock {
+            monitorExportDemand = seconds
+            writeDemandLocked()
+        }
+    }
+
+    private func writeDemandLocked() {
         guard renderer == .dolby, !ADMBWFInput.containsADM(file) else { return }
+        let seconds = max(playbackDemand, monitorExportDemand ?? 0)
         if ac4AJOC {
-            lock.withLock { requestedUntil = max(requestedUntil, seconds) }
+            requestedUntil = max(requestedUntil, seconds)
             return
         }
-        let changed = lock.withLock { () -> Bool in
-            guard abs(seconds - lastDemand) >= 1 else { return false }
-            lastDemand = seconds; return true
-        }
-        guard changed else { return }
+        guard abs(seconds - lastDemand) >= 1 else { return }
+        lastDemand = seconds
         // Write a bounded lookahead demand, so long recordings do not eagerly
         // turn tens of gigabytes of compressed audio into unused PCM caches.
         try? FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
@@ -435,12 +455,18 @@ final class ADMVisualizationSession: @unchecked Sendable {
             }
             task.waitUntilExit()
             if !lock.withLock({ cancelled }), task.terminationStatus != 0 {
+                lock.withLock { interrupted = task.terminationReason == .uncaughtSignal }
                 let diagnostics = String(decoding: (try? Data(contentsOf: logURL).suffix(8192)) ?? Data(), as: UTF8.self)
                 let compatible = renderer == .dolby && !researchCompatibility && Self.onlyMissingCodecData(diagnostics)
                 lock.withLock { needsResearchCompatibility = compatible }
+                let retainedLog = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("SpatialDecoderFailure-\(UUID().uuidString).log")
+                try? FileManager.default.copyItem(at: logURL, to: retainedLog)
                 let message = compatible
                     ? "此文件的 JOC/OAMD 缺少 codecdatae。请开启兼容模式并重试；此模式仅允许这一已知差异。"
-                    : "\(renderer.rawValue) 无法解析此文件的 ADM 对象：\(diagnostics)"
+                    : Self.decoderFailure(engine: renderer.rawValue, status: task.terminationStatus,
+                        signalled: task.terminationReason == .uncaughtSignal, diagnostics: diagnostics,
+                        logURL: FileManager.default.fileExists(atPath: retainedLog.path) ? retainedLog : logURL)
                 throw NSError(domain: "ADMMonitor", code: Int(task.terminationStatus), userInfo: [NSLocalizedDescriptionKey:
                     message])
             }
@@ -454,6 +480,18 @@ final class ADMVisualizationSession: @unchecked Sendable {
             }
             if task.isRunning { task.waitUntilExit() }
         }
+    }
+
+    static func decoderFailure(engine: String, status: Int32, signalled: Bool,
+                               diagnostics: String, logURL: URL) -> String {
+        // Progress and renderer notices are not the cause of a failed process.
+        // A signal termination can leave only those records in the log.
+        let details = diagnostics.components(separatedBy: .newlines).filter {
+            !$0.isEmpty && !$0.hasPrefix("metadata_seconds=") &&
+            !$0.hasPrefix("metadata_scan_seconds=") && !$0.hasPrefix("monitor_trim_notice=")
+        }.suffix(8).joined(separator: "\n")
+        let reason = signalled ? "解码进程被信号 \(status) 终止" : "解码进程退出，错误码 \(status)"
+        return "\(engine) \(reason)。" + (details.isEmpty ? "" : "\n\(details)") + "\n诊断日志：\(logURL.path)"
     }
 
     /// Some MP4 sync samples are marked random-access but cannot initialize

@@ -1260,6 +1260,56 @@ final class SpeakerRoomSceneCanvas: SCNView {
         updateDisplayLink()
     }
 
+    /// Freeze the actual monitor graph, including its calibrated projection,
+    /// meshes, materials, labels and lights. Workers never access the NSView or
+    /// share mutable SceneKit resources with the monitor or another worker.
+    func makeExportSegment(startFrame: Int, frames: [[ADMObjectPosition]], fps: Int,
+                           origin: TimeInterval) throws -> MonitorRenderSegment {
+        guard let scene else { throw CocoaError(.fileReadUnknown) }
+        let detached = SCNScene()
+        detached.background.contents = scene.background.contents
+        detached.lightingEnvironment.contents = scene.lightingEnvironment.contents
+        detached.lightingEnvironment.intensity = scene.lightingEnvironment.intensity
+        let objectIDs = Set(objectNodes.values.map(ObjectIdentifier.init))
+        var camera: SCNNode?
+        for node in scene.rootNode.childNodes where !objectIDs.contains(ObjectIdentifier(node)) {
+            let copy = Self.copyExportNode(node)
+            detached.rootNode.addChildNode(copy)
+            if node === cameraNode { camera = copy }
+        }
+        guard let camera else { throw CocoaError(.fileReadUnknown) }
+        var frozenFrames: [[SCNNode]] = []
+        for (offset, objects) in frames.enumerated() {
+            updateObjects(objects, at: origin + Double(startFrame + offset) / Double(fps))
+            updateCamera()
+            frozenFrames.append(objects.compactMap { objectNodes[$0.id] }.map(Self.copyExportNode))
+        }
+        return MonitorRenderSegment(startFrame: startFrame, scene: detached, camera: camera,
+                                    frames: frozenFrames, antialiasing: antialiasingMode,
+                                    renderSize: convertToBacking(bounds).size)
+    }
+
+    private static func copyExportNode(_ node: SCNNode) -> SCNNode {
+        let copy = node.clone()
+        func detach(_ source: SCNNode, _ target: SCNNode) {
+            if let geometry = source.geometry?.copy() as? SCNGeometry {
+                geometry.materials = source.geometry!.materials.map { $0.copy() as! SCNMaterial }
+                target.geometry = geometry
+            }
+            target.camera = source.camera?.copy() as? SCNCamera
+            if let camera = source.camera {
+                // SCNCamera's copy can regenerate its default lens; preserve
+                // the live monitor's custom off-axis projection explicitly.
+                target.camera?.projectionTransform = camera.projectionTransform
+            }
+            target.light = source.light?.copy() as? SCNLight
+            target.constraints = source.constraints?.compactMap { $0.copy() as? SCNConstraint }
+            for (old, new) in zip(source.childNodes, target.childNodes) { detach(old, new) }
+        }
+        detach(node, copy)
+        return copy
+    }
+
     func updateObjects(_ objects: [ADMObjectPosition], at timestamp: TimeInterval = CACurrentMediaTime()) {
         // Seeking may need more ADM/PCM before admission. Retain the complete
         // pre-seek frame instead of removing and recreating its sphere meshes.

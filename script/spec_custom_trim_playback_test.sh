@@ -23,7 +23,7 @@ cat > "$TEST_APP/Contents/Info.plist" <<'PLIST'
 <plist version="1.0"><dict><key>CFBundleExecutable</key><string>CustomTrimPlayback</string><key>CFBundleIdentifier</key><string>com.xiaoliya.spatools.customtrimtest</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>
 PLIST
 SOURCES=()
-for name in AudioVividDecoder ConversionModel OutputLog ChannelAudioInfo PlaybackTrackMetadata PlaybackSliderValues \
+for name in AudioVividDecoder AC4DecoderOptions ConversionModel OutputLog ChannelAudioInfo PlaybackTrackMetadata PlaybackSliderValues \
     PlaybackDecodeSession PlaybackEngineWarmup PlaybackPCM PlaybackModel RADecoderModel RASpeakerLayout+Playback \
     ADMObjectTimeline ADMBWFInput ADMVisualizationSession ADMObjectAudio ADMObjectColors; do
     SOURCES+=("$PROJECT_ROOT/Spatial Audio Tools/$name.swift")

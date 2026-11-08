@@ -12,7 +12,7 @@ for name in AudioVividDecoder AC4DecoderOptions ConversionModel OutputLog Channe
     PlaybackTrackMetadata PlaybackSliderValues PlaybackDecodeSession PlaybackEngineWarmup PlaybackPCM \
     PlaybackModel RADecoderModel RASpeakerLayout+Playback ADMObjectTimeline ADMBWFInput \
     ADMVisualizationSession ADMObjectAudio ADMObjectColors SpeakerMonitorLayout SpeakerMonitorViewpoint \
-    MonitorCameraTransition SpeakerRoomGeometry SpeakerRoomSceneView MonitorVideoExportView; do
+    MonitorCameraTransition SpeakerRoomGeometry SpeakerRoomSceneView MonitorSegmentRenderer MonitorVideoExportView; do
     SOURCES+=("$PROJECT_ROOT/Spatial Audio Tools/$name.swift")
 done
 xcrun swiftc -O -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \

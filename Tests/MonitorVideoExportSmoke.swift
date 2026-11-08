@@ -57,6 +57,49 @@ private struct MonitorExportFixture: View {
         }
         try require(!player.objectPositions.isEmpty, "Real source must decode objects: \(player.status)")
         if !player.paused { player.pause() }
+        let signalError = ADMVisualizationSession.decoderFailure(engine: "Dolby JOC", status: 9, signalled: true,
+            diagnostics: "metadata_seconds=11.5\nmonitor_trim_notice=布局 trim / warp 已保留\n",
+            logURL: output.appendingPathComponent("engine.log"))
+        try require(signalError.contains("信号 9") && !signalError.contains("trim") && !signalError.contains("metadata_seconds"),
+                    "Signal failure must disclose the exit reason without treating progress/trim notices as errors")
+        // The paused maintenance timer requests ~20 seconds every 250 ms.
+        // Export must still decode beyond that watermark and return real PCM.
+        try player.beginMonitorExportDecode(duration: 32)
+        _ = try await player.monitorExportFrames(startFrame: 0, count: 960, duration: 32, fps: 30)
+        player.endMonitorExport()
+        print("PASS paused export decoded 32 seconds across playback lookahead; signal diagnostics distinguish trim notices")
+
+        let interruptedSession = ADMVisualizationSession(file: source, renderer: .dolby, resources: resources,
+                                                         researchCompatibility: true)
+        defer { interruptedSession.cancel() }
+        let interruptedDeadline = Date().addingTimeInterval(30)
+        while interruptedSession.snapshot(at: 0).positions.isEmpty && Date() < interruptedDeadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let processList = Process()
+        let processPipe = Pipe()
+        processList.executableURL = URL(fileURLWithPath: "/bin/ps")
+        processList.arguments = ["-axo", "pid=,command="]
+        processList.standardOutput = processPipe
+        try processList.run()
+        let processData = processPipe.fileHandleForReading.readDataToEndOfFile()
+        processList.waitUntilExit()
+        let workPath = interruptedSession.audio.url.deletingLastPathComponent().path
+        let decoderLine = String(decoding: processData, as: UTF8.self).components(separatedBy: .newlines)
+            .first { $0.contains(workPath) && $0.contains("specjoc monitor") }
+        guard let pidText = decoderLine?.split(separator: " ").first, let pid = Int32(pidText) else {
+            throw NSError(domain: "MonitorVideoExportSmoke", code: 2,
+                          userInfo: [NSLocalizedDescriptionKey: "Cannot identify fixture decoder process"])
+        }
+        try require(kill(pid, SIGKILL) == 0, "Interrupt only fixture decoder")
+        while !interruptedSession.snapshot(at: 0).finished && Date() < interruptedDeadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let interruptedError = interruptedSession.snapshot(at: 0).error ?? ""
+        try require(interruptedSession.wasInterrupted && interruptedError.contains("信号 9") &&
+                    !interruptedError.contains("metadata_seconds=") && !interruptedError.contains("monitor_trim_notice="),
+                    "Real signal termination must preserve the actual failure cause")
+        print("PASS real decoder SIGKILL reported signal 9 without misidentifying progress or trim notices")
 
         let state = MonitorExportFixtureState()
         // Construct the same export sheet before makeNSView registers a canvas.
@@ -121,6 +164,8 @@ private struct MonitorExportFixture: View {
         var expectedImage: CGImage?
         var chosenFrame = 0
         var maximumVisible = 0
+        var maximumVisibility = 0.0
+        var references: [Int: CGImage] = [:]
         for (index, objects) in frames.enumerated() {
             while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(2)) }
             canvas.updateObjects(objects, at: presentationOrigin + Double(index) / 30)
@@ -131,9 +176,12 @@ private struct MonitorExportFixture: View {
                 return count + (marker.isHidden || marker.opacity <= 0.1 ? 0 : 1)
             }
             let buffer = canvas.captureExportFrame(pixelBufferPool: adaptor.pixelBufferPool, width: 640, height: 360)!
+            if [59, 60, 89].contains(index) { references[index] = image(buffer) }
             try require(adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(index), timescale: 30)), "Append frame")
-            if visible > maximumVisible {
-                maximumVisible = visible
+            maximumVisible = max(maximumVisible, visible)
+            let visibility = objects.reduce(0.0) { $0 + Double($1.visibility ?? 0) }
+            if visibility > maximumVisibility {
+                maximumVisibility = visibility
                 chosenFrame = index
                 expectedImage = image(buffer)
             }
@@ -167,5 +215,79 @@ private struct MonitorExportFixture: View {
         try require(objectPixels > 50, "Actual rendered Object pixels must differ from the empty room")
         try require(Double(matchingPixels) / Double(objectPixels) > 0.8, "MP4 must preserve monitor Object pixels: \(matchingPixels)/\(objectPixels)")
         print("PASS real source: \(maximumVisible) visible objects; \(activeFrames.count)/90 active frames; \(matchingPixels)/\(objectPixels) Object pixels match decoded MP4; \(movie.path)")
+
+        // Exercise the production bounded worker pipeline and ordered stitch,
+        // comparing both sides of the two-second segment boundary.
+        canvas.updateObjects([])
+        canvas.beginExportPresentation()
+        canvas.objectsAnimating = true
+        try player.beginMonitorExportDecode(duration: 3)
+        let segmentsDirectory = output.appendingPathComponent("segments", isDirectory: true)
+        try? FileManager.default.removeItem(at: segmentsDirectory)
+        try FileManager.default.createDirectory(at: segmentsDirectory, withIntermediateDirectories: true)
+        let started = Date()
+        let exportDuration = Double(ProcessInfo.processInfo.environment["SPATIAL_EXPORT_TEST_DURATION"] ?? "3") ?? 3
+        let exportWidth = Int(ProcessInfo.processInfo.environment["SPATIAL_EXPORT_TEST_WIDTH"] ?? "640") ?? 640
+        let exportHeight = exportWidth * 9 / 16
+        player.endMonitorExport()
+        try player.beginMonitorExportDecode(duration: exportDuration)
+        let segments = try await MonitorSegmentRenderer.export(player: player, canvas: canvas,
+            duration: exportDuration, width: exportWidth, height: exportHeight, fps: 30, directory: segmentsDirectory) { _, _ in }
+        try require(segments.count == Int(ceil(exportDuration / 2)), "Production export must render every segment")
+        let parallelMovie = output.appendingPathComponent("parallel.mp4")
+        try? FileManager.default.removeItem(at: parallelMovie)
+        try await MonitorSegmentRenderer.assemble(segments: segments, source: source, duration: exportDuration, to: parallelMovie)
+        let parallelAsset = AVURLAsset(url: parallelMovie)
+        let parallelDuration = try await parallelAsset.load(.duration)
+        try require(abs(parallelDuration.seconds - exportDuration) < 0.001, "Stitched duration must match source range")
+        try require(try await !parallelAsset.loadTracks(withMediaType: .audio).isEmpty, "Source audio must survive passthrough assembly")
+        let parallelGenerator = AVAssetImageGenerator(asset: parallelAsset)
+        parallelGenerator.requestedTimeToleranceBefore = .zero
+        parallelGenerator.requestedTimeToleranceAfter = .zero
+        parallelGenerator.maximumSize = CGSize(width: 640, height: 360)
+        for index in [59, 60, 89] {
+            try NSBitmapImageRep(cgImage: references[index]!).representation(using: .png, properties: [:])!.write(to: output.appendingPathComponent("expected-\(index).png"))
+            let decoded = try await parallelGenerator.image(at: CMTime(value: Int64(index), timescale: 30)).image
+            let actual = NSBitmapImageRep(cgImage: decoded)
+            let expected = NSBitmapImageRep(cgImage: references[index]!)
+            var pixels = 0, matches = 0
+            var totalError = 0.0
+            for y in 0..<360 {
+                for x in 0..<640 {
+                    let old = emptyPixels.colorAt(x: x, y: y)!.usingColorSpace(.deviceRGB)!
+                    let ref = expected.colorAt(x: x, y: y)!.usingColorSpace(.deviceRGB)!
+                    let got = actual.colorAt(x: x, y: y)!.usingColorSpace(.deviceRGB)!
+                    let delta = abs(old.redComponent - ref.redComponent) + abs(old.greenComponent - ref.greenComponent) + abs(old.blueComponent - ref.blueComponent)
+                    if delta > 0.3 {
+                        pixels += 1
+                        let error = abs(got.redComponent - ref.redComponent) + abs(got.greenComponent - ref.greenComponent) + abs(got.blueComponent - ref.blueComponent)
+                        totalError += error
+                        if error < 0.4 { matches += 1 }
+                    }
+                }
+            }
+            try actual.representation(using: .png, properties: [:])!.write(to: output.appendingPathComponent("parallel-\(index).png"))
+            try require(pixels > 50 && Double(matches) / Double(pixels) > 0.8 && totalError / Double(pixels) < 0.3,
+                        "Parallel frame \(index) must match actual monitor Object pixels: \(matches)/\(pixels)")
+            print("PASS parallel frame \(index): \(matches)/\(pixels) monitor Object pixels match")
+        }
+        let reader = try AVAssetReader(asset: parallelAsset)
+        let videoTrack = try await parallelAsset.loadTracks(withMediaType: .video).first!
+        let readerOutput = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+        ])
+        reader.add(readerOutput)
+        try require(reader.startReading(), "Read stitched samples")
+        var sampleCount = 0
+        var previousTime = CMTime.negativeInfinity
+        while let sample = readerOutput.copyNextSampleBuffer() {
+            let time = CMSampleBufferGetPresentationTimeStamp(sample)
+            try require(time.seconds >= 0 && time.seconds < exportDuration && time > previousTime,
+                        "Stitched timestamp out of range or order: \(time.seconds)")
+            previousTime = time
+            sampleCount += 1
+        }
+        try require(reader.status == .completed && sampleCount == Int(ceil(exportDuration * 30)), "Stitched video lost or duplicated frames")
+        print("PASS ordered parallel export with audio: \(sampleCount) frames / \(exportDuration) seconds at \(exportWidth)x\(exportHeight), elapsed \(Date().timeIntervalSince(started))s; \(parallelMovie.path)")
     }
 }
