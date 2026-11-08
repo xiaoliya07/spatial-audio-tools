@@ -196,6 +196,8 @@ final class PlaybackModel: ObservableObject {
     }
     private var objectSessions: [ADMVisualizationSession] = []
     private var objectSession: ADMVisualizationSession?
+    private var monitorExportState: ADMMonitorState?
+    private var monitorExportSession: ADMVisualizationSession?
     private var lastPlaybackMaintenance = -Double.infinity
     private var objectPlaybackStart = 0.0
     private var compatibilityRetryPaused = false
@@ -842,16 +844,7 @@ final class PlaybackModel: ObservableObject {
             return objectMonitor.applyingControls(frame.objects)
         }
         if let session = objectSession {
-            let snapshot = session.snapshot(at: objectPlaybackStart + max(0, seconds))
-            // The decoder can publish the timestamp range before publishing
-            // its positions. The live monitor keeps its last visible frame in
-            // that short window; export must follow the same behavior instead
-            // of writing a blank Object frame.
-            if snapshot.objectCount > 0 && snapshot.positions.isEmpty,
-               snapshot.error == nil, snapshot.availableUntil > 0,
-               !objectMonitor.positions.isEmpty {
-                return objectMonitor.applyingControls(objectMonitor.positions)
-            }
+            let snapshot = session.snapshot(at: max(0, seconds))
             return objectMonitor.applyingControls(snapshot.positions)
         }
         return objectMonitor.frameProvider?() ?? []
@@ -859,31 +852,56 @@ final class PlaybackModel: ObservableObject {
 
     @MainActor
     func beginMonitorExportDecode(duration: Double) throws {
+        let state = ADMMonitorState()
+        state.muted = objectMonitor.muted
+        state.solo = objectMonitor.solo
+        state.muteBedObjects = objectMonitor.muteBedObjects
+        monitorExportState = state
         guard !isAudioVivid else { return }
-        guard let session = objectSession else {
+        guard var session = objectSession else {
             throw NSError(domain: "MonitorVideoExport", code: -3,
                           userInfo: [NSLocalizedDescriptionKey: "监视器当前没有已准备好的 Object 会话"])
         }
-        if let error = session.snapshot(at: objectPlaybackStart).error {
+        if session.startSeconds > 0.00002 {
+            guard let resources else {
+                throw CocoaError(.fileReadNoSuchFile)
+            }
+            // A seek-origin session cannot supply the beginning of the song.
+            // Decode with the same engine and options without replacing the
+            // paused playback session or borrowing objects from another time.
+            session = ADMVisualizationSession(file: session.file, renderer: session.renderer,
+                resources: resources, sourceDuration: duration,
+                researchCompatibility: dolbyResearchCompatibility, startSeconds: 0,
+                ac4AJOC: session.ac4AJOC,
+                ac4PresentationIndex: session.ac4AJOC ? ac4DecoderOptions.presentationIndex : 0)
+        }
+        monitorExportSession = session
+        if let error = session.snapshot(at: 0).error {
             throw NSError(domain: "MonitorVideoExport", code: -1,
                           userInfo: [NSLocalizedDescriptionKey: error])
         }
-        session.requestPlayback(until: objectPlaybackStart + duration + 0.1)
+        session.requestPlayback(until: duration + 0.1)
     }
 
     @MainActor
     func monitorExportFrames(startFrame: Int, count: Int, duration: Double, fps: Int) async throws -> [[ADMObjectPosition]] {
+        guard let exportState = monitorExportState else {
+            throw NSError(domain: "MonitorVideoExport", code: -10,
+                          userInfo: [NSLocalizedDescriptionKey: "视频导出状态未初始化"])
+        }
         if isAudioVivid {
             return (startFrame..<(startFrame + count)).map { frame in
                 let seconds = Double(frame) / Double(fps)
-                return monitorObjects(at: seconds)
+                let objects = currentVividSession()?.vividTimeline?.frame(at: seconds)?.visible ?? []
+                exportState.updateLevels(objects, interval: 1 / Double(fps))
+                return exportState.applyingControls(objects)
             }
         }
-        guard let session = objectSession else {
+        guard let session = monitorExportSession else {
             throw NSError(domain: "MonitorVideoExport", code: -3,
                           userInfo: [NSLocalizedDescriptionKey: "监视器当前没有已准备好的 Object 会话"])
         }
-        let lastFrameTime = objectPlaybackStart + min(duration, Double(startFrame + count - 1) / Double(fps))
+        let lastFrameTime = min(duration, Double(startFrame + count - 1) / Double(fps))
         let deadline = Date.timeIntervalSinceReferenceDate + 180
         while true {
             let snapshot = session.snapshot(at: lastFrameTime)
@@ -908,14 +926,18 @@ final class PlaybackModel: ObservableObject {
         frames.reserveCapacity(count)
         for frame in startFrame..<(startFrame + count) {
             let seconds = Double(frame) / Double(fps)
-            frames.append(monitorObjects(at: seconds))
+            let objects = session.snapshot(at: seconds).positions
+            exportState.updateLevels(objects, interval: 1 / Double(fps))
+            frames.append(exportState.applyingControls(objects))
         }
         return frames
     }
 
     @MainActor
-    func monitorExportObjectSignature(at seconds: Double) -> String {
-        monitorObjects(at: seconds).map { "\($0.id)|\($0.x)|\($0.y)|\($0.z)" }.joined(separator: ";")
+    func endMonitorExport() {
+        if let session = monitorExportSession, session !== objectSession { session.cancel() }
+        monitorExportSession = nil
+        monitorExportState = nil
     }
 
     private func beginVividObjectVisualization(using session: PlaybackDecodeSession) {

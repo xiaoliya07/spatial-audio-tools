@@ -101,7 +101,7 @@ struct RAPlaybackMonitorView: View {
                     .controlSize(.small)
                     .help("导出完整歌曲的监视器视频")
                     .sheet(isPresented: $showsVideoExport) {
-                        MonitorVideoExportView(player: player, canvas: monitorCanvas, style: style, yaw: yaw, pitch: pitch, zoom: zoom)
+                        MonitorVideoExportView(player: player, canvas: monitorCanvas)
                     }
                 Spacer(minLength: 0)
                 Text(player.isChannelAudio ? "源文件 · \(player.meterLayout.name)" : (player.isAudioVivid ? "AV3A · \(player.layout.name)" : "CICP \(player.mpegHLayout.cicp) · \(player.mpegHLayout.title)"))

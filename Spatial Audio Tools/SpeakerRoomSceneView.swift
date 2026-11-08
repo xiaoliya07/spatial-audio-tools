@@ -3,6 +3,7 @@ import SceneKit
 import SwiftUI
 import simd
 import QuartzCore
+import CoreVideo
 
 enum ObjectMonitorStyle: String, CaseIterable, Identifiable {
     case logicPro = "Logic Pro"
@@ -71,6 +72,7 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
             : [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         let view = host.canvas
         onCanvasReady?(view)
+        guard !view.isExportingPresentation else { return }
         view.updateSurfaceColor(for: colorScheme, transparent: transparentBackground)
         view.updateMonitorStyle(monitorStyle)
         view.smoothsObjectMotion = smoothsObjectMotion
@@ -256,6 +258,8 @@ final class SpeakerRoomSceneCanvas: SCNView {
     private var displayedColorScheme = ColorScheme.dark
     private var monitorStyle = ObjectMonitorStyle.logicPro
     var currentMonitorStyle: ObjectMonitorStyle { monitorStyle }
+    private(set) var isExportingPresentation = false
+    var currentObjects: [ADMObjectPosition] { displayedObjects }
     private struct MaterialAppearance {
         let material: SCNMaterial
         let light: Any
@@ -619,6 +623,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
     }
 
     func updateDisplayLink() {
+        guard !isExportingPresentation else { stopDisplayLink(); return }
         let needed = dragPosition != nil || (objectsAnimating && objectFrameProvider != nil) || cameraTransition != nil ||
             (!objectsPreparingSeek && (!seekOrigins.isEmpty || !objectMotion.isEmpty))
         guard window != nil, needed else { stopDisplayLink(); return }
@@ -639,6 +644,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
     }
 
     func displayFrame(at timestamp: TimeInterval) {
+        guard !isExportingPresentation else { return }
         SCNTransaction.begin()
         SCNTransaction.disableActions = true
         batchesObjectPresentation = true
@@ -1191,6 +1197,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
     /// normal monitor updates are intentionally deferred, but export frames
     /// must be accepted immediately.
     func beginExportPresentation() {
+        isExportingPresentation = true
         stopDisplayLink()
         objectFrameProvider = nil
         objectsAnimating = false
@@ -1199,6 +1206,38 @@ final class SpeakerRoomSceneCanvas: SCNView {
         seekStartedAt = nil
         objectMotion.removeAll()
         objectMotionTimestamp = nil
+    }
+
+    @MainActor func captureExportFrame(
+                                                       pixelBufferPool: CVPixelBufferPool?,
+                                                       width: Int, height: Int) -> CVPixelBuffer? {
+        var pixel: CVPixelBuffer?
+        let status: CVReturn
+        if let pixelBufferPool {
+            status = CVPixelBufferPoolCreatePixelBuffer(nil, pixelBufferPool, &pixel)
+        } else {
+            status = CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &pixel)
+        }
+        guard status == kCVReturnSuccess, let pixel else { return nil }
+        SCNTransaction.flush()
+        guard let image = snapshot().cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        CVPixelBufferLockBaseAddress(pixel, [])
+        defer { CVPixelBufferUnlockBaseAddress(pixel, []) }
+        guard let base = CVPixelBufferGetBaseAddress(pixel),
+              let context = CGContext(data: base, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: CVPixelBufferGetBytesPerRow(pixel),
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue |
+                                          CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
+        context.setFillColor(backgroundColor.cgColor)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return pixel
+    }
+
+    func endExportPresentation() {
+        isExportingPresentation = false
+        updateDisplayLink()
     }
 
     func updateObjects(_ objects: [ADMObjectPosition], at timestamp: TimeInterval = CACurrentMediaTime()) {

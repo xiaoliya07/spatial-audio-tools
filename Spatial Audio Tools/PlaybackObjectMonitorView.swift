@@ -156,10 +156,7 @@ struct PlaybackObjectMonitorView: View {
                     .controlSize(.small)
                     .help("导出完整歌曲的监视器视频")
                     .sheet(isPresented: $showsVideoExport) {
-                        MonitorVideoExportView(player: exportPlayer, canvas: monitorCanvas, style: RASpatialMonitorStyle(rawValue: monitorStyle.rawValue) ?? .dolbyRoom,
-                                               yaw: sharedOrbit?.yaw ?? SpeakerMonitorViewpoint.angleYaw,
-                                               pitch: sharedOrbit?.pitch ?? SpeakerMonitorViewpoint.anglePitch,
-                                               zoom: sharedOrbit?.zoom ?? 1)
+                        MonitorVideoExportView(player: exportPlayer, canvas: monitorCanvas)
                     }
             }
         }

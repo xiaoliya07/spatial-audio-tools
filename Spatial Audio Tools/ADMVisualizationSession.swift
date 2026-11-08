@@ -74,9 +74,10 @@ final class ADMMonitorState: ObservableObject {
         return (soloMode ? solo : muted).contains(id)
     }
 
-    func updateLevels(_ positions: [ADMObjectPosition], beds: [ADMObjectPosition] = [], lfe: ADMObjectPosition? = nil) {
+    func updateLevels(_ positions: [ADMObjectPosition], beds: [ADMObjectPosition] = [], lfe: ADMObjectPosition? = nil,
+                      interval: TimeInterval? = nil) {
         let now = Date.timeIntervalSinceReferenceDate
-        let dt = min(0.1, max(0.001, now - lastLevelUpdate)); lastLevelUpdate = now
+        let dt = min(0.1, max(0.001, interval ?? (now - lastLevelUpdate))); lastLevelUpdate = now
         var next: [String: Float] = [:]
         var nextVisibility: [String: Float] = [:]
         let automaticallyMutedObjectIDs = muteBedObjects
