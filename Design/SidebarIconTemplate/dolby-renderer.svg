@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20">
+  <title>Dolby Atmos Renderer</title>
+  <desc>The Dolby double-D mark with a small right-pointing arrow overlapping its lower-left corner; the arrow's outline is transparent.</desc>
+  <defs>
+    <mask id="dolby-arrow-cutout">
+      <rect width="20" height="20" fill="#FFFFFF"/>
+      <path d="M1.8 14.6h4.5m-1.5-1.5 1.5 1.5-1.5 1.5" fill="none" stroke="#000000" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </mask>
+  </defs>
+  <g fill="currentColor" mask="url(#dolby-arrow-cutout)">
+    <path d="M17.6,15.27h-1.53c-2.93,0-5.27-2.4-5.27-5.27s2.4-5.27,5.27-5.27h1.53v10.53Z"/>
+    <path d="M2.4,4.73h1.53c2.93,0,5.27,2.4,5.27,5.27s-2.4,5.27-5.27,5.27h-1.53V4.73Z"/>
+  </g>
+  <path d="M1.8 14.6h4.5m-1.5-1.5 1.5 1.5-1.5 1.5" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

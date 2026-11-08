@@ -36,6 +36,9 @@ final class ADMObjectAudio: @unchecked Sendable {
     private var origin: Int64 = 0
     private var hasLFE = false
     private var windows: [[Float]] = []
+    private var liveWindows: [Int64: [Float]] = [:]
+    private var liveWindowOrder: [Int64] = []
+    private var isDirectSource = false
     private var pendingPeaks: [Float] = []
     private var pendingFrames = 0
     private var windowFrames = 1
@@ -50,6 +53,52 @@ final class ADMObjectAudio: @unchecked Sendable {
         try lock.withLock {
             guard sample >= 0, frames == 0 || sample == origin else { throw CocoaError(.fileReadCorruptFile) }
             origin = sample
+        }
+    }
+
+    /// ADM BWF already contains decoded PCM. Publish its source format and
+    /// duration without copying that PCM into a temporary sidecar.
+    func configureDirectSource(rate: Int, channels: Int, frames: Int64, hasLFE: Bool) {
+        lock.withLock {
+            guard self.frames == 0 else { return }
+            self.rate = Double(rate); self.channels = channels; self.origin = 0
+            self.frames = frames; self.hasLFE = hasLFE
+            windowFrames = max(1, rate / 50)
+            isDirectSource = true
+        }
+    }
+
+    /// Keep short-lived level windows for the ADM monitor while direct PCM is
+    /// read from the source file. This stores only peaks, never audio samples.
+    func updateDirectSourcePeaks(_ samples: [Float], startingAt frame: Int64) {
+        lock.withLock {
+            guard isDirectSource, channels > 0, frame >= 0,
+                  samples.count.isMultiple(of: channels) else { return }
+            let count = samples.count / channels
+            var cursor = 0
+            while cursor < count {
+                let absoluteFrame = frame + Int64(cursor)
+                let window = absoluteFrame / Int64(windowFrames)
+                let offsetInWindow = Int(absoluteFrame % Int64(windowFrames))
+                let length = min(windowFrames - offsetInWindow, count - cursor)
+                var peak = liveWindows[window] ?? Array(repeating: 0, count: channels)
+                for channel in 0..<channels {
+                    var value = peak[channel]
+                    for index in 0..<length {
+                        let sample = samples[(cursor + index) * channels + channel]
+                        if sample.isFinite { value = max(value, abs(sample)) }
+                    }
+                    peak[channel] = value
+                }
+                if liveWindows[window] == nil { liveWindowOrder.append(window) }
+                liveWindows[window] = peak
+                cursor += length
+            }
+            if liveWindowOrder.count > 1200 {
+                let removeCount = liveWindowOrder.count - 1000
+                for old in liveWindowOrder.prefix(removeCount) { liveWindows[old] = nil }
+                liveWindowOrder.removeFirst(removeCount)
+            }
         }
     }
 
@@ -121,7 +170,12 @@ final class ADMObjectAudio: @unchecked Sendable {
             let frame = Int64(seconds * rate) - origin
             guard frame >= 0 else { return [] }
             let index = Int(frame) / windowFrames
-            let peaks = windows.indices.contains(index) ? windows[index] : (index == windows.count ? pendingPeaks : [])
+            let peaks: [Float]
+            if isDirectSource {
+                peaks = liveWindows[Int64(index)] ?? []
+            } else {
+                peaks = windows.indices.contains(index) ? windows[index] : (index == windows.count ? pendingPeaks : [])
+            }
             return hasLFE && !includingLFE ? Array(peaks.dropLast()) : peaks
         }
     }

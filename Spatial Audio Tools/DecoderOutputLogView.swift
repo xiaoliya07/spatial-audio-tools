@@ -3,10 +3,11 @@ import SwiftUI
 
 struct DecoderOutputLogView: View {
     @ObservedObject var log: DecoderOutputLog
+    var modulePage: WorkspacePage? = nil
 
     var body: some View {
         DecoderOutputLogPanel(text: log.text, minimumLevel: $log.minimumLevel,
-                              hasEntries: log.hasEntries, clear: log.clear)
+                              hasEntries: log.hasEntries, clear: log.clear, modulePage: modulePage)
     }
 }
 
@@ -16,6 +17,7 @@ struct DecoderOutputLogPanel: View {
     @Binding var minimumLevel: OutputLogLevel
     let hasEntries: Bool
     let clear: () -> Void
+    var modulePage: WorkspacePage? = nil
     @State private var followsOutput = true
     @AppStorage(WorkspacePlaybackBackground.storageKey) private var followsPlaybackBackground = false
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -37,6 +39,7 @@ struct DecoderOutputLogPanel: View {
             }
             .font(.caption)
             .controlSize(.small)
+            .protectsWorkspaceLogoPattern()
             ScrollViewReader { proxy in
                 ScrollView([.horizontal, .vertical]) {
                     VStack(alignment: .leading, spacing: 0) {
@@ -59,6 +62,7 @@ struct DecoderOutputLogPanel: View {
                 .onChange(of: followsOutput) { _, follows in
                     if follows { proxy.scrollTo("logEnd", anchor: .bottomLeading) }
                 }
+                .protectsWorkspaceLogoPattern()
             }
         }
         .padding(14)

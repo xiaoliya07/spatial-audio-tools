@@ -6,6 +6,7 @@ struct TrailingMenuPicker<Value: Hashable>: NSViewRepresentable {
     let title: String
     @Binding var selection: Value
     let items: [(value: Value, title: String)]
+    var disabledValues: Set<Value> = []
     @Environment(\.isEnabled) private var isEnabled
     @AppStorage(AppThemeAccent.storageKey) private var accent = AppThemeAccent.system
 
@@ -25,13 +26,17 @@ struct TrailingMenuPicker<Value: Hashable>: NSViewRepresentable {
         context.coordinator.selection = $selection
         context.coordinator.values = items.map(\.value)
         let titles = items.map(\.title)
-        if button.itemTitles != titles {
+        let enabledStates = items.map { !disabledValues.contains($0.value) }
+        context.coordinator.enabledValues = enabledStates
+        if button.itemTitles != titles || button.menu?.items.map(\.isEnabled) != enabledStates {
             // NSPopUpButton.addItems moves existing titles instead of keeping
             // duplicates, which breaks the index-to-value mapping (e.g. 4.0).
             let menu = NSMenu(title: title)
             menu.autoenablesItems = false
-            for itemTitle in titles {
-                menu.addItem(NSMenuItem(title: itemTitle, action: nil, keyEquivalent: ""))
+            for (index, itemTitle) in titles.enumerated() {
+                let menuItem = NSMenuItem(title: itemTitle, action: nil, keyEquivalent: "")
+                menuItem.isEnabled = enabledStates[index]
+                menu.addItem(menuItem)
             }
             button.menu = menu
         }
@@ -52,12 +57,13 @@ struct TrailingMenuPicker<Value: Hashable>: NSViewRepresentable {
     @MainActor final class Coordinator: NSObject {
         var selection: Binding<Value>
         var values: [Value] = []
+        var enabledValues: [Bool] = []
 
         init(selection: Binding<Value>) { self.selection = selection }
 
         @objc func selectItem(_ sender: NSPopUpButton) {
             let index = sender.indexOfSelectedItem
-            guard values.indices.contains(index) else { return }
+            guard values.indices.contains(index), enabledValues.indices.contains(index), enabledValues[index] else { return }
             selection.wrappedValue = values[index]
         }
     }

@@ -106,14 +106,24 @@ extension JOCSideInfo {
 }
 
 enum SpecADMReconstruction {
-    enum Purpose { case admExport, objectMonitor }
+    enum Purpose { case admExport, compatibilityADMExport, objectMonitor }
+
+    private struct RendererControlSidecar: Encodable {
+        let format = "spatial-audio-tools-oamd-renderer-controls-v1"
+        let notice = "This ADM BWF contains reconstructed object PCM and dynamic positions. OAMD warp/trim controls are preserved here but are not applied to the ADM; standard ADM renderers will not apply these renderer controls."
+        let rendererControlsAppliedToADM = false
+        let sampleRate: Int
+        let sampleCount: Int64
+        let updates: [OAMDTrimUpdate]
+    }
 
     static func write(input: SpecEAC3Input, destination: URL, title: String, research: Bool = false,
                       purpose: Purpose = .admExport,
                       onDocument: ((SpecADMDocument) throws -> Void)? = nil,
                       onPCM24: ((Data) throws -> Void)? = nil,
                       progress: (Int, Int) -> Void = { _, _ in }) throws -> [String: Any] {
-        let trimPolicy: OAMDStateDecoder.TrimPolicy = purpose == .objectMonitor ? .monitorPreserveReservedWarp : .strict
+        let preservesRendererControls = purpose == .compatibilityADMExport || purpose == .objectMonitor
+        let trimPolicy: OAMDStateDecoder.TrimPolicy = preservesRendererControls ? .monitorPreserveReservedWarp : .strict
         let recording = try SpecOAMDExtraction.extract(input, trimPolicy: trimPolicy)
         let allowedIssues = ["JOC: codecdatae must be 1", "OAMD: codecdatae must be 1"]
         guard recording.payloadRestrictionIssues.isEmpty || (research && recording.payloadRestrictionIssues.allSatisfy({ allowedIssues.contains($0) })) else {
@@ -122,6 +132,7 @@ enum SpecADMReconstruction {
         for update in recording.trimUpdates {
             switch purpose {
             case .admExport: try update.trim.validateADMConversion(sample: update.sample)
+            case .compatibilityADMExport: try update.trim.validateObjectMonitor(sample: update.sample)
             case .objectMonitor: try update.trim.validateObjectMonitor(sample: update.sample)
             }
         }
@@ -140,18 +151,24 @@ enum SpecADMReconstruction {
                 FileHandle.standardError.write(Data("monitor_trim_notice=布局 trim / warp 已保留；当前对象监听未应用布局修剪与位置变形\n".utf8))
             }
         }
+        let sourceTracks = zip(recording.identities, recording.updates).map { SpecADMTrack(identity: $0.0, updates: $0.1) }
+        // Monitor transport retains the transmitted order; file export adds a
+        // complete 5.1 bed without duplicating the reconstructed object audio.
+        let layout = SpecADMExportLayout(tracks: sourceTracks, completeBed: purpose != .objectMonitor)
         let document = SpecADMDocument(sampleRate: recording.sampleRate, sampleCount: recording.sampleCount, title: title,
-                                      tracks: zip(recording.identities, recording.updates).map { SpecADMTrack(identity: $0.0, updates: $0.1) })
+                                      tracks: layout.tracks)
         let writer = try SpecADMBWFWriter(destination: destination, document: document, onPCM24: onPCM24)
         try onDocument?(document)
         var pcmDecoder = EAC3PCMDecoder(), metadataDecoder = OAMDStateDecoder(trimPolicy: trimPolicy), jocDecoder = JOCPCMDecoder()
         var sample: Int64 = 0, skip = JOCPCMDecoder.delaySamples
-        var peaks = Array(repeating: 0.0, count: recording.identities.count)
+        var peaks = Array(repeating: 0.0, count: document.tracks.count)
         func emit(_ channels: [[Double]]) throws {
             let drop = min(skip, channels[0].count); skip -= drop
             let count = min(channels[0].count - drop, Int(recording.sampleCount - writer.writtenSamples))
             if count > 0 {
-                let trimmed = channels.map { Array($0[drop..<drop + count]) }
+                let trimmed = layout.sourceIndices.map { index in
+                    index.map { Array(channels[$0][drop..<drop + count]) } ?? Array(repeating: 0.0, count: count)
+                }
                 for track in peaks.indices { peaks[track] = max(peaks[track], trimmed[track].map(abs).max() ?? 0) }
                 try writer.append(trimmed)
             }
@@ -166,23 +183,56 @@ enum SpecADMReconstruction {
         }
         try emit(jocDecoder.flush(identities: recording.identities))
         try writer.finish()
+        if purpose == .compatibilityADMExport {
+            let sidecarURL = destination.deletingPathExtension().appendingPathExtension("oamd-controls.json")
+            let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let sidecar = RendererControlSidecar(sampleRate: recording.sampleRate,
+                                                 sampleCount: recording.sampleCount,
+                                                 updates: recording.trimUpdates)
+            try SpecOutput.writeNew(encoder.encode(sidecar), to: sidecarURL)
+            FileHandle.standardError.write(Data("renderer_control_notice=ADM 已保留重构对象 PCM 和动态位置；原始 OAMD warp/trim 已写入 \(sidecarURL.lastPathComponent)，普通 ADM 渲染器不会自动应用这些控制。\n".utf8))
+        }
         return ["implementation": "Independent Swift public-spec implementation", "sample_rate": recording.sampleRate,
-                "pcm_samples": writer.writtenSamples, "track_count": recording.identities.count,
+                "pcm_samples": writer.writtenSamples, "track_count": document.tracks.count,
                 "dynamic_object_count": recording.identities.filter(\.isDynamic).count,
-                "track_names": recording.identities.map(\.name), "object_pcm_decoded": true,
+                "track_names": document.tracks.map { $0.identity.name },
+                "silent_bed_placeholder_tracks": zip(document.tracks, layout.sourceIndices).filter { $0.1 == nil }.map { $0.0.identity.name }, "object_pcm_decoded": true,
                 "frame_crc_verified": true, "carrier_anchored_to_audio_blocks": true,
                 "qmf_delay_removed_samples": JOCPCMDecoder.delaySamples,
                 "joc_clip_gain_applied": true, "quadrature_surround_compensation": "QMF -i for downmix configuration 3",
                 "raw_track_peak_amplitudes": peaks, "payload_restriction_issues": recording.payloadRestrictionIssues,
                 "oamd_trim_state_changes": recording.trimUpdates.count,
-                "purpose": purpose == .admExport ? "adm_export" : "object_monitor",
+                "purpose": purpose == .admExport ? "adm_export" : (purpose == .compatibilityADMExport ? "adm_export_with_renderer_control_sidecar" : "object_monitor"),
                 "renderer_trim_applied": false,
                 "renderer_warp_applied": false,
-                "renderer_trim_preserved_in_sidecar": purpose == .objectMonitor,
+                "renderer_trim_preserved_in_sidecar": preservesRendererControls,
                 "disabled_renderer_trim_present": recording.trimUpdates.contains(where: { $0.trim.hasDisabledTrim }),
                 "uninterpreted_renderer_trim_present": recording.trimUpdates.contains(where: { $0.trim.uninterpretedElement != nil }),
                 "research_mode": research, "emdf_authentication_verified": false,
                 "dolby_certified": false, "dolby_adm_profile_compliant": false, "original_master_recovered": false,
                 "existing_decoders_used": [], "installed_apps_used": []]
+    }
+}
+
+/// Physical output order and source mapping. Missing bed speakers have real,
+/// silent PCM tracks, not zero/absent audioTrackUID references.
+struct SpecADMExportLayout {
+    let tracks: [SpecADMTrack]
+    let sourceIndices: [Int?]
+
+    init(tracks source: [SpecADMTrack], completeBed: Bool = true) {
+        guard completeBed else {
+            tracks = source; sourceIndices = source.indices.map { Optional($0) }; return
+        }
+        let labels = ["RC_L", "RC_R", "RC_C", "RC_LFE", "RC_LS", "RC_RS"]
+        let bedInstance = source.compactMap { track -> Int? in
+            if case .bed(let instance, _) = track.identity { return instance }; return nil
+        }.first ?? 0
+        let bed = labels.map { OAMDIdentity.bed(instance: bedInstance, label: $0) }
+        let identities = bed + source.map(\.identity).filter { !bed.contains($0) }
+        sourceIndices = identities.map { identity in source.firstIndex { $0.identity == identity } }
+        tracks = zip(identities, sourceIndices).map { identity, index in
+            index.map { source[$0] } ?? SpecADMTrack(identity: identity, updates: [OAMDUpdate(sample: 0, rampSamples: 0, target: OAMDProperties())])
+        }
     }
 }

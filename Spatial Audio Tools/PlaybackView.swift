@@ -4,7 +4,6 @@ import Combine
 struct PlaybackView: View {
     @ObservedObject var player: PlaybackModel
     var exportCurrentFile: (URL) -> Void = { _ in }
-    var showLayoutGuide: () -> Void = {}
     var active = true
     // The classified input selects the visualizer, independently of navigation.
     private var usesSpeakerMonitor: Bool { player.isMPEGH || player.isChannelAudio }
@@ -25,6 +24,8 @@ struct PlaybackView: View {
                         PlaybackObjectMonitorView(state: player.objectMonitor, renderer: $player.objectRenderer,
                             dolbyResearchCompatibility: $player.dolbyResearchCompatibility,
                             directADM: player.isADMBWF, audioVivid: player.isAudioVivid,
+                            fixedDecoderTitle: player.isAC4IMS ? "Dolby AC-4 IMS" : (player.isAC4AJOC ? "Dolby A-JOC" : nil),
+                            exportPlayer: player,
                             active: active && objectMonitorExpanded,
                             fullscreen: false, sharedOrbit: dolbyOrbit)
                     }
@@ -50,7 +51,7 @@ struct PlaybackView: View {
         if player.isMPEGH {
             RAPlaybackMetersView(player: player)
         } else {
-            DolbyPlaybackMetersView(player: player, showLayoutGuide: showLayoutGuide)
+            DolbyPlaybackMetersView(player: player)
         }
     }
 }

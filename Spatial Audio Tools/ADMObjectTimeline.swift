@@ -18,6 +18,9 @@ struct ADMObjectPosition: Identifiable, Equatable, Sendable {
     /// Speaker matrices can span the full room, including below the listener
     /// in Person style. Atmos objects retain their existing upper-half mapping.
     var roomHeightIsAbsolute = false
+    /// Normalized object extent: width (X), depth (Y), height (Z).
+    /// Cartesian ADM 1 corresponds to Dolby's size 100; zero is a point source.
+    var extent: SIMD3<Double> = .zero
 
     var matchesSpeakerBed: Bool {
         Self.bedCoordinates.contains {
@@ -29,7 +32,7 @@ struct ADMObjectPosition: Identifiable, Equatable, Sendable {
     private static let bedCoordinates: [SIMD3<Double>] = [
         .init(-1, 1, 0), .init(1, 1, 0), .init(0, 1, 0),
         .init(-1, 0, 0), .init(1, 0, 0), .init(-1, -1, 0), .init(1, -1, 0),
-        .init(-1, 0.68, 0), .init(1, 0.68, 0),
+        .init(-1, 61.0 / 90.0, 0), .init(1, 61.0 / 90.0, 0),
         .init(-1, 1, 1), .init(1, 1, 1), .init(-1, 0, 1), .init(1, 0, 1),
         .init(-1, -1, 1), .init(1, -1, 1)
     ]
@@ -67,6 +70,7 @@ struct ADMObjectBlock: Sendable {
     let x: Double
     let y: Double
     let z: Double
+    var extent: SIMD3<Double> = .zero
 }
 
 struct ADMObjectTrack: Sendable {
@@ -89,7 +93,8 @@ struct ADMObjectTrack: Sendable {
         return ADMObjectPosition(id: id, name: name,
             x: previous.x + (block.x - previous.x) * mix,
             y: previous.y + (block.y - previous.y) * mix,
-            z: previous.z + (block.z - previous.z) * mix)
+            z: previous.z + (block.z - previous.z) * mix,
+            extent: previous.extent + (block.extent - previous.extent) * mix)
     }
 }
 
@@ -102,14 +107,17 @@ struct ADMObjectTimeline: Sendable {
         return try read(parser: XMLParser(stream: stream))
     }
 
-    static func read(data: Data, includingSpeakers: Bool = false) throws -> Self {
-        try read(parser: XMLParser(data: data), includingSpeakers: includingSpeakers)
+    static func read(data: Data, includingSpeakers: Bool = false,
+                     observing observer: XMLParserDelegate? = nil) throws -> Self {
+        try read(parser: XMLParser(data: data), includingSpeakers: includingSpeakers, observing: observer)
     }
 
-    private static func read(parser: XMLParser, includingSpeakers: Bool = false) throws -> Self {
+    private static func read(parser: XMLParser, includingSpeakers: Bool = false,
+                             observing observer: XMLParserDelegate? = nil) throws -> Self {
         let delegate = ADMXMLReader()
         delegate.includingSpeakers = includingSpeakers
-        parser.shouldProcessNamespaces = true
+        delegate.observer = observer
+        parser.shouldProcessNamespaces = false
         parser.shouldResolveExternalEntities = false
         parser.delegate = delegate
         guard parser.parse(), delegate.failure == nil else {
@@ -121,6 +129,7 @@ struct ADMObjectTimeline: Sendable {
 
 private final class ADMXMLReader: NSObject, XMLParserDelegate {
     var includingSpeakers = false
+    var observer: XMLParserDelegate?
     var tracks: [ADMObjectTrack] = []
     var availableUntil = 0.0
     var failure: Error?
@@ -130,29 +139,45 @@ private final class ADMXMLReader: NSObject, XMLParserDelegate {
     private var inBlock = false
     private var start = 0.0, duration = Double.infinity, interpolation = Double.infinity
     private var coordinates: [String: Double] = [:]
+    private var extent: SIMD3<Double> = .zero
     private var coordinate: String?
     private var text = ""
+    private var capturesText = false
     private var jumpLength = 0.0
 
+    private func localElementName(_ name: String) -> String {
+        guard let separator = name.lastIndex(of: ":") else { return name }
+        return String(name[name.index(after: separator)...])
+    }
+
     static func time(_ value: String) -> Double? {
-        let fields = value.split(separator: ":")
-        if fields.count == 3, let h = Double(fields[0]), let m = Double(fields[1]) {
-            let tail = String(fields[2])
-            if let dot = tail.firstIndex(of: "."), tail.contains("S") {
-                let fraction = tail[tail.index(after: dot)...].split(separator: "S")
-                guard fraction.count == 2, let n = Double(fraction[0]), let d = Double(fraction[1]), d > 0,
-                      let s = Double(tail[..<dot]) else { return nil }
-                return h * 3600 + m * 60 + s + n / d
-            }
-            guard let s = Double(tail) else { return nil }
-            return h * 3600 + m * 60 + s
+        guard let first = value.firstIndex(of: ":") else { return Double(value) }
+        let minuteStart = value.index(after: first)
+        guard let second = value[minuteStart...].firstIndex(of: ":"),
+              !value[value.index(after: second)...].contains(":"),
+              let hours = Double(value[..<first]),
+              let minutes = Double(value[minuteStart..<second]) else { return Double(value) }
+        let tail = value[value.index(after: second)...]
+        if let dot = tail.firstIndex(of: "."), let separator = tail[tail.index(after: dot)...].firstIndex(of: "S") {
+            let numeratorStart = tail.index(after: dot)
+            let denominatorStart = tail.index(after: separator)
+            guard !tail[denominatorStart...].contains("S"),
+                  let seconds = Double(tail[..<dot]),
+                  let numerator = Double(tail[numeratorStart..<separator]),
+                  let denominator = Double(tail[denominatorStart...]), denominator > 0 else { return nil }
+            return hours * 3600 + minutes * 60 + seconds + numerator / denominator
         }
-        return Double(value)
+        guard let seconds = Double(tail) else { return nil }
+        return hours * 3600 + minutes * 60 + seconds
     }
 
     func parser(_ parser: XMLParser, didStartElement element: String, namespaceURI: String?,
                 qualifiedName: String?, attributes: [String: String]) {
+        let element = localElementName(element)
+        observer?.parser?(parser, didStartElement: element, namespaceURI: namespaceURI,
+                          qualifiedName: qualifiedName, attributes: attributes)
         text = ""
+        capturesText = inBlock && ["position", "jumpPosition", "width", "depth", "height"].contains(element)
         switch element {
         case "audioFormatExtended":
             if let value = attributes["availableUntil"], let time = Self.time(value) { availableUntil = time }
@@ -171,6 +196,7 @@ private final class ADMXMLReader: NSObject, XMLParserDelegate {
             duration = attributes["duration"].map { Self.time($0) ?? .nan } ?? .infinity
             interpolation = duration
             coordinates = [:]
+            extent = .zero
         case "position" where inBlock:
             coordinate = attributes["coordinate"]
         case "jumpPosition" where inBlock:
@@ -179,16 +205,27 @@ private final class ADMXMLReader: NSObject, XMLParserDelegate {
         }
     }
 
-    func parser(_ parser: XMLParser, foundCharacters string: String) { text += string }
+    func parser(_ parser: XMLParser, foundCharacters string: String) {
+        observer?.parser?(parser, foundCharacters: string)
+        if capturesText { text += string }
+    }
 
     func parser(_ parser: XMLParser, didEndElement element: String, namespaceURI: String?, qualifiedName: String?) {
-        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let element = localElementName(element)
+        observer?.parser?(parser, didEndElement: element, namespaceURI: namespaceURI, qualifiedName: qualifiedName)
+        let value = capturesText ? text.trimmingCharacters(in: .whitespacesAndNewlines) : ""
         switch element {
         case "position" where inBlock:
             if let coordinate, let number = Double(value), number.isFinite { coordinates[coordinate] = number }
             coordinate = nil
         case "jumpPosition" where inBlock:
             if value == "1" { interpolation = jumpLength }
+        case "width" where inBlock, "depth" where inBlock, "height" where inBlock:
+            guard let number = Double(value), number.isFinite, number >= 0 else {
+                failure = NSError(domain: "ADM", code: 1, userInfo: [NSLocalizedDescriptionKey: "ADM 对象包含无效的尺寸。"])
+                parser.abortParsing(); return
+            }
+            extent[element == "width" ? 0 : element == "depth" ? 1 : 2] = number
         case "audioBlockFormat" where inBlock:
             inBlock = false
             var x = coordinates["X"], y = coordinates["Y"], z = coordinates["Z"] ?? 0
@@ -205,7 +242,14 @@ private final class ADMXMLReader: NSObject, XMLParserDelegate {
             guard blocks.last.map({ $0.start <= start }) ?? true else {
                 failure = CocoaError(.fileReadCorruptFile); parser.abortParsing(); return
             }
-            blocks.append(ADMObjectBlock(start: start, duration: duration, interpolation: interpolation, x: x, y: y, z: z))
+            // Spherical ADM expresses width/height in degrees rather than
+            // Cartesian normalized units. Retain their full-spread proportions.
+            if coordinates["X"] == nil && coordinates["azimuth"] != nil {
+                extent.x /= 360
+                extent.z /= 180
+            }
+            blocks.append(ADMObjectBlock(start: start, duration: duration, interpolation: interpolation,
+                                         x: x, y: y, z: z, extent: extent))
             if duration.isFinite { availableUntil = max(availableUntil, start + duration) }
         case "audioChannelFormat":
             if let trackID, !blocks.isEmpty { tracks.append(.init(id: trackID, name: trackName, blocks: blocks)) }
@@ -213,5 +257,6 @@ private final class ADMXMLReader: NSObject, XMLParserDelegate {
         default: break
         }
         text = ""
+        capturesText = false
     }
 }

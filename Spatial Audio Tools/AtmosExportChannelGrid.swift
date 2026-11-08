@@ -10,14 +10,23 @@ private struct ExportChannelFrames: PreferenceKey {
 /// Export controls follow the room's left/right and front/rear speaker positions.
 struct AtmosExportChannelGrid: View {
   @ObservedObject var model: ConversionModel
+  private static let channelDisplayNames = [
+    "LFE1": "LFE", "BL": "Ls", "BR": "Rs", "BLc": "Lrs", "BRc": "Rrs",
+    "TpFL": "Ltf", "TpFR": "Rtf", "TpSiL": "Ltm", "TpSiR": "Rtm",
+    "TpBL": "Ltr", "TpBR": "Rtr"
+  ]
 
   var body: some View {
     SpeakerExportChannelGrid(pairs: model.layout.exportChannelPairs,
                              disabled: model.isBusy || model.canCancelRender,
                              isSelected: model.monoChannelSelected,
                              setSelected: { model.setMonoChannel($0, selected: $1) },
-                             groundColumnCount: 3)
+                             displayName: { Self.channelDisplayNames[$0] ?? $0 })
   }
+}
+
+enum ExportChannelGridTemplate {
+  case atmos, mpegH, mpegH22Point2, audioVivid
 }
 
 struct SpeakerExportChannelGrid: View {
@@ -26,123 +35,57 @@ struct SpeakerExportChannelGrid: View {
   let isSelected: (String) -> Bool
   let setSelected: (String, Bool) -> Void
   var displayName: (String) -> String = { $0 }
-  var groundColumnCount = 2
-  var sourceChannelOrder = false
-  var fixedAtmosLayout = false
-  var layered22Point2 = false
+  var template: ExportChannelGridTemplate = .atmos
+  var layoutCICP: Int? = nil
   @State private var frames: [String: CGRect] = [:]
   @State private var selectionDrag = ExportSelectionDrag()
   @GestureState private var dragging = false
   @Namespace private var coordinateSpace
 
-  private var channelRows: [[String?]] {
-    let heightNames: Set<String> = ["Ltf", "Rtf", "Ltm", "Rtm", "Ltr", "Rtr"]
-    func isHeightPair(_ pair: [String]) -> Bool {
-      pair.allSatisfy { heightNames.contains($0) || $0.hasPrefix("Tp") || $0.hasPrefix("Bt") }
-    }
-    func ordered(_ pairs: [[String]], by names: [String]) -> [[String]] {
-      names.compactMap { name in pairs.first { $0.contains(name) } }
-        + pairs.filter { pair in !pair.contains(where: names.contains) }
-    }
-    let ground = ordered(pairs.filter { !isHeightPair($0) }, by: ["L", "FL", "C", "FC", "Ls", "BL", "Lrs", "BLc", "Lw"])
-    let height = ordered(pairs.filter(isHeightPair), by: ["Ltm", "Ltf", "Ltr"])
-    return (0..<max(ground.count, height.count)).map { index in
-      let left = index < ground.count ? ground[index] : []
-      let right = index < height.count ? height[index] : []
-      return [left.first, left.count > 1 ? left[1] : nil,
-              right.first, right.count > 1 ? right[1] : nil]
-    }
-  }
-
-  private var sourceRows: [[String?]] {
-    let names = pairs.flatMap { $0 }
-    return stride(from: 0, to: names.count, by: 4).map { start in
-      (0..<4).map { offset in
-        let index = start + offset
-        return names.indices.contains(index) ? names[index] : nil
-      }
-    }
-  }
-
-  private func positionedRows(elevated: Bool) -> [Int: [String?]] {
-    let names = pairs.flatMap { $0 }
-    let matchingNames = names.filter { isElevated($0) == elevated }
-    let rows = Dictionary(grouping: matchingNames) { spatialRow(for: $0) }
-    return rows.mapValues { names in
-      var row: [String?] = [nil, nil, nil]
-      for name in names {
-        let column = spatialColumn(for: name)
-        if (0..<3).contains(column) {
-          if row[column] == nil { row[column] = name }
-          else if let openColumn = row.indices.first(where: { row[$0] == nil }) { row[openColumn] = name }
-        }
-      }
-      return row
-    }
-  }
-
-  private func isElevated(_ name: String) -> Bool {
-    let canonical = displayName(name)
-    return ["Ltf", "Rtf", "Ltm", "Rtm", "Ltr", "Rtr"].contains(canonical)
-      || canonical.hasPrefix("Tp")
-  }
-
-  private func spatialColumn(for name: String) -> Int {
-    let canonical = displayName(name)
-    let center = ["C", "FC", "BC", "LFE", "LFE1", "LFE2", "TpFC", "TpC", "TpBC", "BtFC"]
-    if center.contains(canonical) { return 1 }
-    let right = ["R", "FR", "Rs", "Rrs", "Rw", "Rtf", "Rtm", "Rtr",
-                 "BR", "BRc", "SiR", "SiR_screen", "TpFR", "TpBR", "TpSiR",
-                 "TpFRc", "TpBRc", "BtFR"]
-    return right.contains(canonical) || canonical.hasPrefix("R") ? 2 : 0
-  }
-
-  private func spatialRow(for name: String) -> Int {
-    let canonical = displayName(name)
-    switch canonical {
-    case "L", "C", "R", "FL", "FR", "FC", "Ltf", "Rtf", "TpFL", "TpFR",
-         "TpFLc", "TpFRc", "TpFC": return 3
-    case "Lw", "Rw", "LFE", "LFE1", "LFE2": return 2
-    case "Ls", "Rs", "BL", "BR", "SiL", "SiR", "Ltm", "Rtm", "TpSiL", "TpSiR": return 1
-    case "Lrs", "Rrs", "BLc", "BRc", "Ltr", "Rtr", "TpBL", "TpBR",
-         "TpBLc", "TpBRc", "TpBC": return 0
-    default: return 1
-    }
-  }
-
   var body: some View {
-    Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
-      if layered22Point2 {
-        layered22Point2Grid
-      } else {
-        if sourceChannelOrder {
-          GridRow {
-            Text("源声道顺序").gridCellColumns(4)
-          }
-          .font(.caption)
-          .foregroundStyle(.secondary)
-        } else {
-          GridRow {
-            Text("地面声道").gridCellColumns(groundColumnCount)
-            Text("空中声道").gridCellColumns(2)
-          }
-          .font(.caption)
-          .foregroundStyle(.secondary)
+    Grid(alignment: .leading, horizontalSpacing: 6, verticalSpacing: 6) {
+      GridRow {
+        if template == .mpegH22Point2 {
+          Text("地面层").frame(height: 24).gridCellColumns(3).gridCellAnchor(.leading)
+          layerSpacing
         }
-        ForEach(sourceChannelOrder ? sourceRows : (groundColumnCount == 3 || fixedAtmosLayout ? atmosRows : channelRows), id: \.self) { row in
-          GridRow {
-            ForEach(row.indices, id: \.self) { column in
-              if let channel = row[column] {
-                channelToggle(channel)
-                  .padding(.trailing, !sourceChannelOrder && column == groundColumnCount - 1 ? 12 : 0)
-              } else {
-                Color.clear.frame(width: 52, height: 22)
-                  .gridCellUnsizedAxes(.horizontal)
-              }
+        Text("人耳层").frame(height: 24).gridCellColumns(3).gridCellAnchor(.leading)
+        layerSpacing
+        Text("空中层").frame(height: 24).gridCellColumns(template == .audioVivid ? 2 : 3).gridCellAnchor(.leading)
+      }
+      .font(.caption)
+      .foregroundStyle(.secondary)
+      let rows = atmosRows
+      ForEach(rows.indices, id: \.self) { rowIndex in
+        GridRow {
+          ForEach(rows[rowIndex].indices, id: \.self) { column in
+            if let channel = rows[rowIndex][column] {
+              channelToggle(channel)
+            } else {
+              Color.clear.frame(width: 60, height: 24)
+            }
+            if column == 2 || (template == .mpegH22Point2 && column == 5) {
+              layerSpacing
             }
           }
         }
       }
+    }
+    .overlay {
+      GeometryReader { geometry in
+        Path { path in
+          // Center each line in a dedicated 24pt spacer, with 6pt gaps
+          // on both sides so channel controls stay clear of the divider.
+          let boundaries: [CGFloat] = template == .mpegH22Point2 ? [210, 438] : [210]
+          for x in boundaries {
+            path.move(to: CGPoint(x: x, y: 8))
+            path.addLine(to: CGPoint(x: x, y: max(8, geometry.size.height - 8)))
+          }
+        }
+        .stroke(Color.primary.opacity(0.15), lineWidth: 1)
+      }
+      .allowsHitTesting(false)
+      .accessibilityHidden(true)
     }
     .toggleStyle(.checkbox)
     .coordinateSpace(name: coordinateSpace)
@@ -156,79 +99,104 @@ struct SpeakerExportChannelGrid: View {
     .help("按住并拖过声道可连续选择或取消选择")
   }
 
-  @ViewBuilder private var layered22Point2Grid: some View {
-    HStack(alignment: .top, spacing: 24) {
-      channelLayer("地面层", rows: [
-        ["BtFL", "BtFC", "BtFR"],
-        ["LFE1", nil, "LFE2"]
-      ])
-      channelLayer("人耳层", rows: [
-        ["FL", "FC", "FR"],
-        ["FLc", nil, "FRc"],
-        ["BL", nil, "BR"],
-        ["SiL", "BC", "SiR"]
-      ])
-      channelLayer("高度层", rows: [
-        ["TpFL", "TpFC", "TpFR"],
-        ["TpSiL", "TpC", "TpSiR"],
-        ["TpBL", "TpBC", "TpBR"]
-      ])
-    }
-    .frame(maxWidth: .infinity, alignment: .leading)
+  private var layerSpacing: some View {
+    Color.clear.frame(width: 24, height: 24)
   }
 
-  @ViewBuilder private func channelLayer(_ title: String, rows: [[String?]]) -> some View {
-    VStack(alignment: .leading, spacing: 8) {
-      Text(title)
-        .font(.callout.weight(.medium))
-        .foregroundStyle(.secondary)
-      Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
-        ForEach(rows.indices, id: \.self) { rowIndex in
-          GridRow {
-            ForEach(rows[rowIndex].indices, id: \.self) { columnIndex in
-              if let channel = rows[rowIndex][columnIndex], pairs.flatMap({ $0 }).contains(channel) {
-                channelToggle(channel)
-              } else {
-                Color.clear.frame(width: 72, height: 24)
-              }
-            }
+  private func layeredChannel(matching candidates: [String]) -> String? {
+    let available = pairs.flatMap { $0 }
+    for candidate in candidates {
+      if let channel = available.first(where: { $0 == candidate }) {
+        return channel
+      }
+    }
+    return available.first { candidates.contains(displayName($0)) }
+  }
+
+  // Each format owns a template. Switching layouts within that format only
+  // hides missing channels and never fills their slots with other channels.
+  private var atmosRows: [[String?]] {
+    var slots: [[[String]]]
+    switch template {
+    case .atmos:
+      slots = [
+      [["L", "FL"], ["C", "FC"], ["R", "FR"], ["Ltf", "TpFL", "TFL"], ["TpFC"], ["Rtf", "TpFR", "TFR"]],
+      [["Lw"], ["LFE", "LFE1"], ["Rw"], [], ["TpC"], []],
+      [["Ls", "BL"], [], ["Rs", "BR"], ["Ltm", "TpSiL"], [], ["Rtm", "TpSiR"]],
+      [["Lrs", "BLc"], [], ["Rrs", "BRc"], ["Ltr", "TpBL", "TBL"], ["TpBC"], ["Rtr", "TpBR", "TBR"]],
+      [["FLc"], ["BC"], ["FRc"], ["TpFLc"], [], ["TpFRc"]],
+      [["SiL"], ["LFE2"], ["SiR"], ["TpBLc"], [], ["TpBRc"]],
+      [["SiL_screen"], ["LFE3"], ["SiR_screen"], [], [], []],
+      [["BtFL"], ["BtFC"], ["BtFR"], [], [], []]
+    ]
+    case .mpegH:
+      slots = [
+        [["FL"], ["FC"], ["FR"], ["TpFL", "TpFLc"], ["TpFC"], ["TpFR", "TpFRc"]],
+        [["FLc", "SiL_screen"], ["LFE1"], ["FRc", "SiR_screen"], [], [], []],
+        [["BL", "SiL"], [], ["BR", "SiR"], ["TpSiL"], [], ["TpSiR"]],
+        [["BLc"], ["BC"], ["BRc"], ["TpBL", "TpBLc"], ["TpC", "TpBC"], ["TpBR", "TpBRc"]],
+        [[], ["LFE3"], [], [], [], []]
+      ]
+    case .mpegH22Point2:
+      slots = [
+        [["BtFL"], ["BtFC"], ["BtFR"], ["FL"], ["FC"], ["FR"], ["TpFL"], ["TpFC"], ["TpFR"]],
+        [["LFE1"], [], ["LFE2"], ["FLc"], [], ["FRc"], [], [], []],
+        [[], ["LFE3"], [], ["BL"], [], ["BR"], ["TpSiL"], ["TpC"], ["TpSiR"]],
+        [[], [], [], ["SiL"], ["BC"], ["SiR"], ["TpBL"], ["TpBC"], ["TpBR"]],
+        [[], [], [], ["BLc"], [], ["BRc"], ["TpBLc"], [], ["TpBRc"]],
+        [[], [], [], ["SiL_screen"], [], ["SiR_screen"], [], [], []]
+      ]
+    case .audioVivid:
+      slots = [
+        [["L"], ["C"], ["R"], ["Ltf"], [], ["Rtf"]],
+        [["Ls"], ["LFE"], ["Rs"], ["Ltm"], [], ["Rtm"]],
+        [["Lrs"], [], ["Rrs"], ["Ltr"], [], ["Rtr"]]
+      ]
+    }
+    if template == .mpegH, let layoutCICP {
+      if [5, 6, 7, 10, 11, 14, 16, 17].contains(layoutCICP) {
+        slots[2][0] = ["SiL"]
+        slots[2][2] = ["SiR"]
+        slots[3][0] = ["BL", "BLc"]
+        slots[3][2] = ["BR", "BRc"]
+      }
+      if layoutCICP == 15 {
+        slots[1][0] = []
+        slots[1][1] = ["LFE2"]
+        slots[1][2] = []
+        slots[2][1] = ["LFE3"]
+        slots[4][1] = []
+      }
+    }
+    var rows = slots.map { row in row.map { layeredChannel(matching: $0) } }
+    if template == .audioVivid {
+      rows = rows.map { row in Array(row.prefix(3)) + [row[3], row[5]] }
+    }
+    // Front-center pairs exchange visual slots with the front speakers only
+    // when both channels are present; channel identity stays unchanged.
+    func position(matching names: [String]) -> (row: Int, column: Int)? {
+      for row in rows.indices {
+        for column in rows[row].indices {
+          if let channel = rows[row][column],
+             names.contains(channel) || names.contains(displayName(channel)) {
+            return (row, column)
           }
         }
       }
+      return nil
     }
-    .frame(maxWidth: .infinity, alignment: .leading)
-  }
-
-  private var atmosRows: [[String?]] {
-    let ground = positionedRows(elevated: false)
-    let height = positionedRows(elevated: true)
-    let fixedRows = [3, 2, 1, 0].map { position in
-      let emptyRow: [String?] = [nil, nil, nil]
-      let groundRow = ground[position] ?? emptyRow
-      let heightRow = height[position] ?? emptyRow
-      return groundRow + [heightRow[0], heightRow[2]]
-    }
-    let names = pairs.flatMap { $0 }
-    let placed = Set((Array(ground.values).flatMap { $0 } + Array(height.values).flatMap { $0 }).compactMap { $0 })
-    let extraGround = names.filter { !isElevated($0) && !placed.contains($0) }
-    let extraHeight = names.filter { isElevated($0) && !placed.contains($0) }
-    let groundRows: [[String?]] = stride(from: 0, to: extraGround.count, by: 3).map { (start: Int) in
-      (0..<3).map { offset -> String? in
-        let index = start + offset
-        return extraGround.indices.contains(index) ? extraGround[index] : nil
+    for (front, frontCenter) in [(["FL", "L"], ["FLc"]), (["FR", "R"], ["FRc", "RLc"])] {
+      if let a = position(matching: front), let b = position(matching: frontCenter) {
+        let channel = rows[a.row][a.column]
+        rows[a.row][a.column] = rows[b.row][b.column]
+        rows[b.row][b.column] = channel
       }
     }
-    let heightRows: [[String?]] = stride(from: 0, to: extraHeight.count, by: 2).map { (start: Int) in
-      (0..<2).map { offset -> String? in
-        let index = start + offset
-        return extraHeight.indices.contains(index) ? extraHeight[index] : nil
-      }
+    // Extra rows extend downward without moving the standard channel slots.
+    while rows.count > (template == .audioVivid ? 3 : 4), rows.last?.allSatisfy({ $0 == nil }) == true {
+      rows.removeLast()
     }
-    return fixedRows + (0..<max(groundRows.count, heightRows.count)).map { index in
-      let groundRow = groundRows.indices.contains(index) ? groundRows[index] : [nil, nil, nil]
-      let heightRow = heightRows.indices.contains(index) ? heightRows[index] : [nil, nil]
-      return groundRow + heightRow
-    }
+    return rows
   }
 
   private func channelToggle(_ channel: String) -> some View {
@@ -238,11 +206,11 @@ struct SpeakerExportChannelGrid: View {
         get: { isSelected(channel) },
         set: { setSelected(channel, $0) })
     )
-    .frame(minWidth: 52, minHeight: 22, alignment: .leading)
-    .fixedSize(horizontal: true, vertical: false)
+    .frame(width: 60, height: 24, alignment: .leading)
+    .protectsWorkspaceLogoPattern()
     .contentShape(Rectangle())
-    .help("将 \(channel) 声道单独导出为单声道 WAV；按住拖动可多选")
-    .accessibilityLabel("\(channel) 单声道 WAV")
+    .help("将 \(channelDescription(channel)) 声道单独导出为单声道 WAV；按住拖动可多选")
+    .accessibilityLabel("\(channelDescription(channel)) 单声道 WAV")
     .background(GeometryReader { geometry in
       Color.clear.preference(
         key: ExportChannelFrames.self,
@@ -262,6 +230,15 @@ struct SpeakerExportChannelGrid: View {
           paintSelection(to: value.location)
           selectionDrag = ExportSelectionDrag()
         })
+  }
+
+  private func channelDescription(_ channel: String) -> String {
+    switch channel {
+    case "TpFC": return "\(displayName(channel))（高度前中置）"
+    case "TpC": return "\(displayName(channel))（头顶正上方的顶中置）"
+    case "TpBC": return "\(displayName(channel))（高度后中置）"
+    default: return displayName(channel)
+    }
   }
 
   private func paintSelection(to point: CGPoint) {

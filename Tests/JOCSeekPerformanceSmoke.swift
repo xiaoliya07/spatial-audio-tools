@@ -7,7 +7,7 @@ import Foundation
     }
     @MainActor static func ready(_ player: PlaybackModel) async throws -> Double {
         let begin = Date()
-        while player.playing && player.isDecoding && Date().timeIntervalSince(begin) < 120 {
+        while (!player.playing || player.isDecoding) && Date().timeIntervalSince(begin) < 120 {
             try await Task.sleep(for: .milliseconds(20))
         }
         try require(player.playing && !player.isDecoding, "Readiness: \(player.status)")
@@ -65,7 +65,7 @@ import Foundation
         let growth = cacheBytes() - held
         try require(growth < 1048576, "Paused decoding kept growing unused PCM: \(growth) bytes")
         report("PASS bounded paused lookahead; cache growth \(growth) bytes")
-        for target in [1800.0, 7200.0, 1805.0, 0.0] {
+        for target in [0.5, 15.0, 600.0, 1799.5, 1800.0, 3599.5, 7199.5, 7200.0, 8192.0, 10000.0, 12000.0, 1805.0, 0.0] {
             player.seek(to: target)
             let elapsed = try await ready(player)
             try require(player.paused && abs(player.elapsed - target) < 0.01, "Seek origin \(target): \(player.elapsed)")

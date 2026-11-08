@@ -324,3 +324,68 @@ index c5f5e6b..39190cf 100644
      ) {
          return Err(DecodedJocBindingUnavailable::UnsupportedCodecProfile {
              actual: facts.codec_profile,
+diff --git a/crates/openjoc-oamd/src/trim.rs b/crates/openjoc-oamd/src/trim.rs
+--- a/crates/openjoc-oamd/src/trim.rs
++++ b/crates/openjoc-oamd/src/trim.rs
+@@ -170,7 +170,14 @@
+     if reader.read_bit()? {
+         return Ok(TrimConfiguration::Disabled);
+     }
+-    let presence = read_u8(reader, 5)?;
++    // TS 103 420 5.5.12 transmits trim_balance_presence[i] for i=0..4.
++    // Preserve array indices rather than interpreting the flags as an MSB-first integer.
++    let mut presence = 0_u8;
++    for index in 0..5 {
++        if reader.read_bit()? {
++            presence |= 1 << index;
++        }
++    }
+     Ok(TrimConfiguration::Custom(TrimControls {
+         centre_db: if presence & 0b1_0000 != 0 {
+             Some(decode_trim_centre(read_u8(reader, 4)?)?)
+diff --git a/crates/openjoc-oamd/tests/trim.rs b/crates/openjoc-oamd/tests/trim.rs
+--- a/crates/openjoc-oamd/tests/trim.rs
++++ b/crates/openjoc-oamd/tests/trim.rs
+@@ -156,3 +156,42 @@
+         Err(OamdError::ReservedGlobalTrimMode)
+     );
+ }
++
++#[test]
++fn parses_surround_height_presence_in_array_index_order() {
++    let mut bits = Vec::new();
++    push(&mut bits, 1, 2);
++    push(&mut bits, 0, 2);
++    push(&mut bits, 2, 2);
++    for index in 0..9 {
++        if index == 1 || index == 4 {
++            push(&mut bits, 0, 1); // custom
++            push(&mut bits, 0, 1); // enabled
++            push(&mut bits, 0b0_0110, 5); // indices 2 (height), 3 (surround)
++            push(&mut bits, if index == 1 { 7 } else { 6 }, 4);
++            push(&mut bits, if index == 1 { 8 } else { 6 }, 4);
++        } else {
++            push(&mut bits, 1, 1);
++        }
++    }
++    push(&mut bits, 0, 1); // no per-object disable flags
++    let payload = pack(bits);
++    let trim = parse_trim_element(&payload, 16, NonZeroU8::new(9).unwrap()).unwrap();
++    // First AU of the affected input, excluding element_discard_unknown.
++    let observed = parse_trim_element(&[0x4a, 0x19, 0xe3, 0x0c, 0xcd, 0xe0],
++        16, NonZeroU8::new(9).unwrap()).unwrap();
++    assert_eq!(trim, observed);
++    assert_eq!(trim.warp_mode, WarpMode::DoubleY);
++    assert_eq!(trim.consumed_bits, 44);
++    assert_eq!(trim.disable_trim_per_object, vec![false; 16]);
++    let GlobalTrim::Custom(configurations) = trim.global_trim else { panic!("custom"); };
++    for (index, surround, height) in [(1, -4.5, -6.0), (4, -3.0, -3.0)] {
++        let TrimConfiguration::Custom(controls) = configurations[index] else { panic!("custom"); };
++        assert_eq!(controls.surround_db, Some(surround));
++        assert_eq!(controls.height_db, Some(height));
++        assert_eq!(controls.listener_y_balance, None);
++        assert_eq!(controls.top_bottom_y_balance, None);
++    }
++    // Still reject a genuinely truncated custom trim.
++    assert!(parse_trim_element(&payload[..3], 16, NonZeroU8::new(9).unwrap()).is_err());
++}

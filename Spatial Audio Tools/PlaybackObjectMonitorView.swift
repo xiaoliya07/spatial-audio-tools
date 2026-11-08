@@ -7,6 +7,8 @@ struct PlaybackObjectMonitorView: View {
     @Binding var dolbyResearchCompatibility: Bool
     var directADM = false
     var audioVivid = false
+    var fixedDecoderTitle: String? = nil
+    var exportPlayer: PlaybackModel? = nil
     var active = true
     var fullscreen = false
     var sharedOrbit: SpeakerMonitorOrbitState? = nil
@@ -28,7 +30,7 @@ struct PlaybackObjectMonitorView: View {
             if sceneOnly {
                 SpeakerObjectMonitorView(speakers: SpeakerMonitorLayout(), showsSpeakers: false,
                     objectFrameProvider: frameProvider, objectsAnimating: isPlaying && active,
-                    smoothsObjectMotion: smoothsObjectMotion, zoomEnabled: true,
+                    smoothsObjectMotion: smoothsObjectMotion, zoomEnabled: !fullscreen,
                     monitorStyle: monitorStyle, drawsChrome: false,
                     showsObjectNumbers: showsObjectNumbers, showsObjectColors: showsObjectColors,
                     objectSeekRevision: objectSeekRevision, objectsPreparingSeek: objectsPreparingSeek,
@@ -70,12 +72,13 @@ struct PlaybackObjectMonitorView: View {
                   }
               }
             .controlSize(.small)
+            .font(.system(size: NSFont.smallSystemFontSize, weight: .regular))
             GeometryReader { viewport in
                 HStack(alignment: .top, spacing: 0) {
                     SpeakerObjectMonitorView(speakers: SpeakerMonitorLayout(), showsSpeakers: false,
                                              objectFrameProvider: frameProvider, objectsAnimating: isPlaying && active,
                                              smoothsObjectMotion: smoothsObjectMotion,
-                                             zoomEnabled: true, verticalControls: true, monitorStyle: monitorStyle,
+                                             zoomEnabled: !fullscreen, verticalControls: true, monitorStyle: monitorStyle,
                                              drawsChrome: false, showsObjectNumbers: showsObjectNumbers,
                                              showsObjectColors: showsObjectColors,
                                              objectSeekRevision: objectSeekRevision, objectsPreparingSeek: objectsPreparingSeek,
@@ -104,13 +107,34 @@ struct PlaybackObjectMonitorView: View {
             if !audioVivid {
             HStack(spacing: 8) {
                 Text("渲染引擎").fixedSize()
-                Picker("对象渲染引擎", selection: $renderer) {
-                    ForEach(ADMVisualizationEngine.allCases) { Text($0.rawValue).tag($0) }
-                }.labelsHidden().frame(width: 100).disabled(directADM).help(renderer.help)
-                if renderer == .dolby && !directADM {
-                    Toggle("兼容模式", isOn: $dolbyResearchCompatibility)
-                        .toggleStyle(.switch).fixedSize()
-                        .help("公开规范实验实现，非杜比官方 SDK。允许 JOC/OAMD 缺少 codecdatae 的特定差异；关闭兼容模式时严格检查，其余不支持的编码不会回退到其他引擎。")
+                if fixedDecoderTitle == "Dolby AC-4 IMS" {
+                    Text("Dolby AC-4 IMS").foregroundStyle(.secondary)
+                        .help("AC-4 IMS 仅支持 Dolby AC-4 IMS 扬声器解码。")
+                } else if fixedDecoderTitle == "Dolby A-JOC" {
+                    Picker("AC-4 ADM 解码引擎", selection: Binding.constant(ADMEngineMenuOption.dolbyAJOC)) {
+                        ForEach(ADMEngineMenuOption.allCases) {
+                            Text($0.rawValue).tag($0).disabled($0 != .dolbyAJOC)
+                        }
+                    }
+                        .pickerStyle(.menu)
+                        .labelsHidden()
+                        .fixedSize()
+                        .help("AC-4 L3/L4 仅支持 Dolby A-JOC。")
+                } else if let fixedDecoderTitle {
+                    Text(fixedDecoderTitle).foregroundStyle(.secondary)
+                } else {
+                    Picker("ADM 对象重构引擎", selection: admRendererChoice) {
+                        ForEach(ADMEngineMenuOption.allCases) {
+                            Text($0.rawValue).tag($0).disabled($0 == .dolbyAJOC)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .fixedSize()
+                        .disabled(directADM)
+                        .help(renderer.help)
+                }
+                if renderer == .dolby && !directADM && fixedDecoderTitle == nil {
                     DolbyMonitorStatus(state: state) { dolbyResearchCompatibility = true }
                 }
             }
@@ -119,9 +143,47 @@ struct PlaybackObjectMonitorView: View {
                 Text("监视器样式").fixedSize()
                 Picker("监视器样式", selection: $monitorStyle) {
                     ForEach(ObjectMonitorStyle.allCases) { Text($0.displayName).tag($0) }
-                }.labelsHidden().fixedSize()
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .fixedSize()
+            }
+                if !fullscreen, let exportPlayer {
+                Button("导出监视器视频") { showsVideoExport = true }
+                    .controlSize(.small)
+                    .help("导出完整歌曲的监视器视频")
+                    .sheet(isPresented: $showsVideoExport) {
+                        MonitorVideoExportView(player: exportPlayer, style: RASpatialMonitorStyle(rawValue: monitorStyle.rawValue) ?? .dolbyRoom,
+                                               yaw: sharedOrbit?.yaw ?? SpeakerMonitorViewpoint.angleYaw,
+                                               pitch: sharedOrbit?.pitch ?? SpeakerMonitorViewpoint.anglePitch,
+                                               zoom: sharedOrbit?.zoom ?? 1)
+                    }
             }
         }
+    }
+
+    @State private var showsVideoExport = false
+
+    private var admRendererChoice: Binding<ADMEngineMenuOption> {
+        Binding(get: {
+            switch renderer {
+            case .cavern: .cavern
+            case .openJOC: .openJOC
+            case .dolby: dolbyResearchCompatibility ? .dolbyJOCCompatibility : .dolbyJOC
+            }
+        }, set: { choice in
+            switch choice {
+            case .cavern: renderer = .cavern
+            case .openJOC: renderer = .openJOC
+            case .dolbyJOC:
+                dolbyResearchCompatibility = false
+                renderer = .dolby
+            case .dolbyJOCCompatibility:
+                dolbyResearchCompatibility = true
+                renderer = .dolby
+            case .dolbyAJOC: break
+            }
+        })
     }
 
     private var objectToggles: some View {

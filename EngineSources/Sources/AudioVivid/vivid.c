@@ -69,13 +69,14 @@ static int header(const uint8_t *p,Header *h) {
     }
     int resolution=bits(p,pos,2);pos+=2;
     if(!profile) {bitrate=(int)codecBitrateConfigTable[config].bitrateTable[bits(p,pos,4)];pos+=4;}
-    if(nn>1 || fs!=2 || resolution>2 || bitrate<=0)
-        return fail("Unsupported Audio Vivid configuration (48 kHz MAIN/LC audio is supported).");
+    if(nn>1 || (fs!=2 && fs!=3) || resolution>2 || bitrate<=0)
+        return fail("Unsupported Audio Vivid configuration (44.1/48 kHz MAIN/LC audio is supported).");
     int channels=bed+objects;
     if(channels<1 || channels>MAX_CHANNELS) return fail("Invalid Audio Vivid channel count.");
     int headerBytes=(pos+8+7)/8;
-    *h=(Header){.rate=48000,.config=config,.channels=channels,.nn=nn,.bitrate=bitrate,
-        .payload=(int)ceilf(((int)((float)bitrate/48000*1024)-headerBytes*8)/8.0f),
+    int rate=(int)avs3SamplingRateTable[fs];
+    *h=(Header){.rate=rate,.config=config,.channels=channels,.nn=nn,.bitrate=bitrate,
+        .payload=(int)ceilf(((int)((float)bitrate/rate*1024)-headerBytes*8)/8.0f),
         .profile=profile,.bedChannels=bed,.objects=objects,.headerBytes=headerBytes,.crcOffset=pos};
     if(h->payload<1 || h->payload>MAX_BS_BYTES) return fail("Invalid Audio Vivid frame length.");
     return 0;

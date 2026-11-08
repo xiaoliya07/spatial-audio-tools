@@ -20,6 +20,7 @@ FFMPEG="$TEST_BUNDLE/Contents/Resources/OpenJOC/ffmpeg"
 "$FFMPEG" -v error -y -f lavfi -i 'sine=frequency=440:duration=1' -ac 2 -c:a pcm_s16le "$TEST_DIR/rejected.wav"
 xcrun swiftc "$PROJECT_ROOT/Spatial Audio Tools/AudioVividDecoder.swift" -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
   "$PROJECT_ROOT/Spatial Audio Tools/ConversionModel.swift" \
+  "$PROJECT_ROOT/Spatial Audio Tools/AC4DecoderOptions.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/PlaybackDecodeSession.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/PlaybackPCM.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/PlaybackModel.swift" \

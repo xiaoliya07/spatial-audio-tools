@@ -6,17 +6,20 @@ struct RADecodeView: View {
     let addToPlaylist: (URL) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var moduleLogoPage: WorkspacePage {
+        model.format == .audioVivid ? .decodeAudioVivid : .decode360RA
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     RAExportSettingsView(model: model)
                     RADecodeQueueView(model: model, addToPlaylist: addToPlaylist)
-                    DecoderOutputLogView(log: model.outputLog)
+                    DecoderOutputLogView(log: model.outputLog, modulePage: moduleLogoPage)
                 }
-                .padding(.horizontal, 18)
+                .padding(.horizontal, 4)
                 .padding(.vertical, 8)
-                .frame(maxWidth: 1100)
                 .frame(maxWidth: .infinity)
             }
             HStack(spacing: 16) {
@@ -31,12 +34,13 @@ struct RADecodeView: View {
                 .buttonStyle(.borderedProminent).controlSize(.large)
                 .disabled(!model.isProcessing && (model.isImporting || model.pendingCount == 0 || !model.validOutputSelection))
                 .keyboardShortcut(.return, modifiers: .command)
+                .protectsWorkspaceLogoPattern()
             }
+            .protectsWorkspaceLogoPattern()
             .padding(.horizontal, 18).padding(.vertical, 8)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .animation(AppMotion.transition(reduceMotion: reduceMotion), value: model.jobs.map(\.id))
         .animation(AppMotion.transition(reduceMotion: reduceMotion), value: model.isProcessing)
-        .onDrop(of: [UTType.fileURL], isTargeted: $model.isDropTargeted, perform: model.acceptDrop)
     }
 }

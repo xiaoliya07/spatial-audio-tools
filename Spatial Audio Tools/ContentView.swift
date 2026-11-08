@@ -15,9 +15,10 @@ struct ContentView: View {
     @StateObject private var navigation = WorkspaceNavigation()
     @StateObject private var raDecoder = RADecoderModel()
     @StateObject private var vividDecoder = RADecoderModel(format: .audioVivid)
-    @State private var decodeSidebarDropTargeted = false
+    @StateObject private var admEncoder = ADMEncodingModel()
     @State private var dolbyMonitorOrbit = SpeakerMonitorOrbitState()
     @State private var raMonitorOrbit = RAMonitorOrbitState()
+    @State private var speakerLayoutState = SpeakerLayoutWorkspaceState()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(WorkspacePlaybackBackground.storageKey) private var followsPlaybackBackground = false
 
@@ -36,6 +37,9 @@ struct ContentView: View {
                     .modifier(WorkspaceColumnShade(sidebar: false))
             }
         }
+            .modifier(FileImportDropTarget(title: "播放列表",
+                showsFeedback: false,
+                itemCounts: player.$files.map(\.count).eraseToAnyPublisher(), accept: acceptPlaylistDrop))
             // An empty toolbar is discarded after removing the sidebar toggle.
             // Keep its native titlebar spacing with a noninteractive layout item.
             .toolbar {
@@ -81,41 +85,46 @@ struct ContentView: View {
                 .accessibilityHidden(navigation.inspector != .lyrics)
         }
         .animation(AppMotion.transition(reduceMotion: reduceMotion), value: navigation.inspector)
+        .modifier(FileImportDropTarget(title: "播放列表",
+            itemCounts: player.$files.map(\.count).eraseToAnyPublisher(), accept: acceptPlaylistDrop))
     }
 
     private var detailContent: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top) {
-                if navigation.layoutGuidePresented || navigation.page != .home {
-                    Text(navigation.layoutGuidePresented ? "扬声器布局" : pageTitle)
-                        .font(.largeTitle.weight(.semibold))
-                        .contentTransition(.opacity)
-                        .transition(.opacity)
+            if navigation.page != .speakerLayout {
+                HStack(alignment: .top) {
+                    if navigation.page != .home {
+                        Text(pageTitle)
+                            .font(.largeTitle.weight(.semibold))
+                            .contentTransition(.opacity)
+                            .transition(.opacity)
+                    }
+                    Spacer(minLength: 12)
                 }
-                Spacer(minLength: 12)
+                .frame(minHeight: 41)
+                .animation(AppMotion.transition(reduceMotion: reduceMotion), value: navigation.page)
             }
-            .frame(minHeight: 41)
-            .animation(AppMotion.transition(reduceMotion: reduceMotion), value: navigation.page)
-            .animation(AppMotion.transition(reduceMotion: reduceMotion), value: navigation.layoutGuidePresented)
             ZStack(alignment: .topLeading) {
                 PlaybackView(player: player, exportCurrentFile: exportPlaybackFile,
-                             showLayoutGuide: { navigation.layoutGuidePresented = true },
-                             active: !navigation.objectMonitorFullscreen && !navigation.layoutGuidePresented && navigation.page == .spatialPlayback,
+                             active: !navigation.objectMonitorFullscreen && navigation.page == .spatialPlayback,
                              dolbyOrbit: dolbyMonitorOrbit, raOrbit: raMonitorOrbit)
-                    .opacity(!navigation.layoutGuidePresented && navigation.page == .spatialPlayback ? 1 : 0)
-                    .allowsHitTesting(!navigation.layoutGuidePresented && navigation.page == .spatialPlayback)
-                    .accessibilityHidden(navigation.layoutGuidePresented || navigation.page != .spatialPlayback)
-                if navigation.layoutGuidePresented {
-                    SpeakerLayoutGuideView { navigation.layoutGuidePresented = false }
-                        .transition(.opacity)
-                } else if navigation.page == .home {
+                    .opacity(navigation.page == .spatialPlayback ? 1 : 0)
+                    .allowsHitTesting(navigation.page == .spatialPlayback)
+                    .accessibilityHidden(navigation.page != .spatialPlayback)
+                if navigation.page == .home {
                     WorkspaceHomeView()
+                        .transition(.opacity)
+                } else if navigation.page == .speakerLayout {
+                    SpeakerLayoutWorkspaceView(state: speakerLayoutState)
                         .transition(.opacity)
                 } else if navigation.page == .decode360RA {
                     RADecodeView(model: raDecoder, addToPlaylist: { player.addFiles([$0]) })
                         .transition(.opacity)
                 } else if navigation.page == .decodeAudioVivid {
                     RADecodeView(model: vividDecoder, addToPlaylist: { player.addFiles([$0]) })
+                        .transition(.opacity)
+                } else if navigation.page == .admRendering {
+                    ADMEncodingView(model: admEncoder, addToPlaylist: { player.addFiles([$0]) })
                         .transition(.opacity)
                 } else if navigation.page != .spatialPlayback {
                     exportContent
@@ -126,7 +135,6 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             // Crossfade pages while retaining the player's native 3D host.
             .animation(AppMotion.transition(reduceMotion: reduceMotion), value: navigation.page)
-            .animation(AppMotion.transition(reduceMotion: reduceMotion), value: navigation.layoutGuidePresented)
             GeometryReader { geometry in
                 transport
                     .frame(width: min(geometry.size.width, max(420, geometry.size.width * 0.88)))
@@ -144,12 +152,13 @@ struct ContentView: View {
         .padding(.bottom, 20)
         .padding(.horizontal, 24)
         .onAppear {
-            registerShutdown(shutdownID) { [player, model, raDecoder, vividDecoder] in
+            registerShutdown(shutdownID) { [player, model, raDecoder, vividDecoder, admEncoder] in
                 player.stop()
                 player.cancelDecodedSessions()
                 player.cancelObjectSessions()
                 raDecoder.cancelBatch()
                 vividDecoder.cancelBatch()
+                admEncoder.cancel()
                 if model.isBusy || model.canCancelRender { model.cancel() }
             }
             configurePage(navigation.page)
@@ -196,12 +205,11 @@ struct ContentView: View {
 
     private func configurePage(_ page: WorkspacePage) {
         navigation.objectMonitorFullscreen = false
-        navigation.layoutGuidePresented = false
         guard !model.canCancelRender else { return }
         switch page {
         case .atmosRendering:
             if model.outputMode != .speakerLayout { model.setOutputMode(.speakerLayout) }
-        case .admRendering: model.setOutputMode(.admBWFAtmos)
+        case .admRendering: break
         default: break
         }
     }
@@ -233,7 +241,10 @@ struct ContentView: View {
     private var sidebarContent: some View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 22) {
-                sidebarButton(.home)
+                VStack(spacing: 0) {
+                    sidebarButton(.home)
+                    sidebarButton(.speakerLayout)
+                }
                 sidebarSection("播放器", pages: [.spatialPlayback])
                 sidebarSection("解码", pages: [.atmosRendering, .decode360RA, .decodeAudioVivid])
                 sidebarSection("渲染", pages: [.admRendering])
@@ -297,38 +308,30 @@ struct ContentView: View {
         }
         .buttonStyle(AppPressButtonStyle())
         .background {
-            if navigation.page == tab || (tab == .atmosRendering && decodeSidebarDropTargeted) {
+            if navigation.page == tab {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(Color.primary.opacity(0.11))
             }
         }
         .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: navigation.page == tab)
-        .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: decodeSidebarDropTargeted)
-        .onDrop(of: tab == .atmosRendering ? [UTType.fileURL] : [],
-                isTargeted: tab == .atmosRendering ? $decodeSidebarDropTargeted : nil) { providers in
-            acceptInputDrop(providers, navigateToDecode: true)
-        }
     }
 
-    private func acceptInputDrop(_ providers: [NSItemProvider], navigateToDecode: Bool = false) -> Bool {
+    private func acceptPlaylistDrop(_ providers: [NSItemProvider]) -> Bool {
+        guard !providers.isEmpty else { return false }
+        Task { @MainActor in
+            let urls = await FileImportDrop.urls(from: providers)
+            guard !urls.isEmpty else { return }
+            player.addFiles(urls)
+        }
+        return true
+    }
+
+    private func acceptInputDrop(_ providers: [NSItemProvider]) -> Bool {
         let files = providers.filter { $0.canLoadObject(ofClass: URL.self) }
         guard !files.isEmpty, !model.isBusy else { return false }
         Task { @MainActor in
-            var urls: [URL] = []
-            for provider in files {
-                let url: URL? = await withCheckedContinuation { continuation in
-                    _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                        continuation.resume(returning: url)
-                    }
-                }
-                if let url, url.isFileURL { urls.append(url) }
-            }
+            let urls = await FileImportDrop.urls(from: files)
             guard !urls.isEmpty, !model.isBusy else { return }
-            if navigateToDecode {
-                navigation.layoutGuidePresented = false
-                navigation.objectMonitorFullscreen = false
-                navigation.page = .atmosRendering
-            }
             model.addInputURLs(urls, selectingFirst: true)
         }
         return true
@@ -354,11 +357,13 @@ struct ContentView: View {
                                 Text("点击选择音频，或拖入音频、文件夹及右侧列表中的歌曲")
                                     .font(.callout).foregroundStyle(.secondary)
                                     .multilineTextAlignment(.center)
+                                    .protectsWorkspaceLogoPattern()
                                     .frame(maxWidth: .infinity, alignment: .center)
                                     .padding(.vertical, 10)
                                     .frame(minHeight: 160)
                                     .contentShape(Rectangle())
-                                }.buttonStyle(.plain).disabled(model.isBusy)
+                                }
+                                .buttonStyle(.plain).disabled(model.isBusy)
                             }
                             ForEach(model.queueItems) { item in
                                 let itemProgress = model.queueItemProgress(item)
@@ -451,6 +456,7 @@ struct ContentView: View {
                                 .modifier(AtmosQueueReordering(model: model, itemID: item.id, url: item.url,
                                     enabled: !model.isBusy && !model.canCancelRender,
                                     select: { model.selectQueueItem(item.id) }))
+                                .protectsWorkspaceLogoPattern()
                             }
                             if !model.queueItems.isEmpty {
                                 Button(action: chooseInputFiles) {
@@ -462,11 +468,13 @@ struct ContentView: View {
                                 .disabled(model.isBusy)
                                 .help("点击或拖入以添加音频或文件夹")
                                 .accessibilityLabel("添加音频或文件夹")
+                                .protectsWorkspaceLogoPattern()
                             }
                             if model.tracks.count > 1 {
                                 Picker("音轨", selection: $model.selectedTrack) {
                                     ForEach(model.tracks) { track in Text(track.title).tag(track.index) }
                                 }
+                                .protectsWorkspaceLogoPattern()
                             }
                             if !model.status.isEmpty {
                                 Divider().padding(.vertical, 2)
@@ -491,6 +499,7 @@ struct ContentView: View {
                                     Text(details).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
                                         .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 5)
                                 }
+                                .protectsWorkspaceLogoPattern()
                             }
                             if case .finished = model.phase {
                                 HStack {
@@ -502,13 +511,13 @@ struct ContentView: View {
                                             NSWorkspace.shared.activateFileViewerSelecting(outputs)
                                         }
                                     }
+                                    .protectsWorkspaceLogoPattern()
                                 }
                             }
                         }
                         .frame(minHeight: 180, alignment: .topLeading)
                         .modifier(ReorderableList())
-                        .background(windowState.isDropTargeted ? Color.accentColor.opacity(0.08) : .clear,
-                                    in: RoundedRectangle(cornerRadius: 8))
+                        .workspaceLogoPatternBackground(page: .atmosRendering)
                     } label: {
                         HStack {
                             Text("处理队列")
@@ -530,7 +539,10 @@ struct ContentView: View {
                             Button("清除已完成", action: model.clearCompletedTasks)
                                 .disabled(!model.canClearCompletedTasks)
                         }
+                        .protectsWorkspaceLogoPattern()
                     }
+                    .modifier(FileImportDropTarget(title: "处理队列", enabled: !model.isBusy && !model.canCancelRender,
+                        itemCounts: model.$queueItems.map(\.count).eraseToAnyPublisher(), accept: acceptInputDrop))
                     outputLogPanel
                 }
                 .padding(.horizontal, 4)
@@ -540,12 +552,12 @@ struct ContentView: View {
             .animation(AppMotion.transition(reduceMotion: reduceMotion), value: model.outputMode)
             .animation(AppMotion.transition(reduceMotion: reduceMotion), value: model.engine)
             .animation(AppMotion.transition(reduceMotion: reduceMotion), value: model.queueItems.map(\.id))
-            .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: windowState.isDropTargeted)
             HStack(alignment: .center, spacing: 16) {
                 Spacer()
                 if model.failedTaskCount > 0 {
                     Button("仅重试失败项（\(model.failedTaskCount)）", action: model.retryFailedTasks)
                         .disabled(!model.canRender)
+                        .protectsWorkspaceLogoPattern()
                 }
                 Button {
                     if model.canCancelRender { model.cancel() } else { model.requestRender() }
@@ -557,29 +569,30 @@ struct ContentView: View {
                 .disabled(!model.canCancelRender && !model.canRender)
                 .help(model.canCancelRender ? "停止当前任务并取消后续队列" : (model.blockReason ?? "按列表顺序渲染全部音频任务"))
                 .keyboardShortcut(.return, modifiers: .command)
+                .protectsWorkspaceLogoPattern()
             }
+            .protectsWorkspaceLogoPattern()
             .padding(.horizontal, 18)
             .padding(.vertical, 8)
-        }
-        .onDrop(of: [.fileURL], isTargeted: $windowState.isDropTargeted) { providers in
-            acceptInputDrop(providers)
         }
     }
 
     private var pageTitle: String {
         switch navigation.page {
         case .home: return navigation.page.title
+        case .speakerLayout: return navigation.page.title
         case .spatialPlayback: return "空间音频播放器"
         case .atmosRendering:
             return "Dolby Atmos 解码"
-        case .admRendering: return "将 ADM BWF 编码为空间音频"
+        case .admRendering: return "Dolby Atmos 渲染器"
         case .decode360RA, .decodeAudioVivid: return navigation.page.title
         }
     }
 
     private var outputLogPanel: some View {
         DecoderOutputLogPanel(text: model.outputLog, minimumLevel: $model.minimumLogLevel,
-                              hasEntries: model.hasOutputLogEntries, clear: model.clearOutputLog)
+                              hasEntries: model.hasOutputLogEntries, clear: model.clearOutputLog,
+                              modulePage: .atmosRendering)
     }
 
     private func queueArtwork(_ item: AudioQueueItem) -> some View {
@@ -600,7 +613,7 @@ struct ContentView: View {
 
     private var buildInformation: String {
         let bundle = Bundle.main
-        let version = bundle.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.7.0"
+        let version = bundle.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.7.2"
         return "版本 \(version)"
     }
 

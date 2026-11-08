@@ -1,4 +1,21 @@
+import AppKit
 import SwiftUI
+
+/// SwiftUI writes its environment control size after updating a representable.
+/// Keep sizing owned by this native control throughout event tracking and redraws.
+final class StableSegmentedControl: NSSegmentedControl {
+    var fixedControlSize: NSControl.ControlSize = .large {
+        didSet {
+            super.controlSize = fixedControlSize
+            invalidateIntrinsicContentSize()
+        }
+    }
+
+    override var controlSize: NSControl.ControlSize {
+        get { super.controlSize }
+        set { super.controlSize = fixedControlSize }
+    }
+}
 
 /// Keep the camera bar outside the flipping surface, close to the visible room.
 struct FullWindowMonitorStage<Scene: View, Controls: View>: View {
@@ -39,58 +56,90 @@ struct FullWindowMonitorStage<Scene: View, Controls: View>: View {
     }
 }
 
-/// One floating glass surface for the monitor's camera presets.
-struct MonitorViewpointPicker: View {
+/// Use the system segmented control for camera view switching, including its glass.
+struct MonitorViewpointPicker: NSViewRepresentable {
     let titles: [String]
     let selection: String?
     let select: (String) -> Void
-    @Namespace private var highlight
+    @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-    var body: some View {
-        surface
-            .fixedSize()
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("空间视图角度")
-    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
-    @ViewBuilder private var surface: some View {
+    func makeNSView(context: Context) -> StableSegmentedControl {
+        let control = StableSegmentedControl(labels: titles, trackingMode: .selectOne,
+                                         target: context.coordinator,
+                                         action: #selector(Coordinator.selectViewpoint(_:)))
+        control.font = .systemFont(ofSize: 12, weight: .medium)
+        control.segmentStyle = .rounded
+        control.segmentDistribution = .fillEqually
+        control.fixedControlSize = .large
+        control.isContinuous = true
         if #available(macOS 26.0, *) {
-            GlassEffectContainer {
-                segments.glassEffect(.regular, in: Capsule())
-            }
-        } else if reduceTransparency {
-            segments.background(Color(nsColor: .windowBackgroundColor), in: Capsule())
-        } else {
-            segments.background(.regularMaterial, in: Capsule())
+            control.borderShape = .capsule
         }
+        if #available(macOS 27.0, *) {
+            control.role = .tabs
+        }
+        control.setAccessibilityLabel("空间视图角度")
+        control.setAccessibilityIdentifier("monitorViewpointPicker")
+        return control
     }
 
-    private var segments: some View {
-        HStack(spacing: 0) {
-            ForEach(titles, id: \.self) { title in
-                Button { select(title) } label: {
-                    Text(title)
-                        .font(.system(size: 12, weight: selection == title ? .semibold : .medium))
-                        .foregroundStyle(selection == title ? .primary : .secondary)
-                        .frame(minWidth: 30, minHeight: 28)
-                        .padding(.horizontal, 7)
-                        .background {
-                            if selection == title {
-                                Capsule().fill(.primary.opacity(0.14))
-                                    .matchedGeometryEffect(id: "viewpoint", in: highlight)
-                            }
-                        }
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .help("切换到\(title)视角")
-                .accessibilityLabel(title)
-                .accessibilityValue(selection == title ? "已选择" : "未选择")
+    func updateNSView(_ control: StableSegmentedControl, context: Context) {
+        context.coordinator.titles = titles
+        context.coordinator.select = select
+        context.coordinator.selection = selection
+        if control.segmentCount != titles.count {
+            control.segmentCount = titles.count
+        }
+        for (index, title) in titles.enumerated() {
+            if control.label(forSegment: index) != title {
+                control.setLabel(title, forSegment: index)
+            }
+            let help = "切换到\(title)视角"
+            if control.toolTip(forSegment: index) != help {
+                control.setToolTip(help, forSegment: index)
             }
         }
-        .padding(3)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: selection)
+        let selectedSegment = selection.flatMap { titles.firstIndex(of: $0) } ?? -1
+        if control.selectedSegment != selectedSegment {
+            // Dragging the scene also changes the selection. Give those updates
+            // the same native glass motion as clicks on the segmented control.
+            let animate = !reduceMotion && control.window != nil
+                && control.selectedSegment >= 0 && selectedSegment >= 0
+            NSAnimationContext.runAnimationGroup({ animation in
+                animation.duration = animate ? 0.24 : 0
+                animation.allowsImplicitAnimation = animate
+                if animate { control.animator().selectedSegment = selectedSegment }
+                else { control.selectedSegment = selectedSegment }
+            }, completionHandler: nil)
+        }
+        control.isEnabled = isEnabled
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: StableSegmentedControl,
+                      context: Context) -> CGSize? {
+        // Give each camera choice more horizontal room while keeping the compact height.
+        let font = nsView.font ?? .systemFont(ofSize: 12, weight: .medium)
+        let width = titles.reduce(CGFloat(6)) { total, title in
+            total + max(30, (title as NSString).size(withAttributes: [.font: font]).width) + 24
+        }
+        return CGSize(width: ceil(width), height: 34)
+    }
+
+    @MainActor final class Coordinator: NSObject {
+        var titles: [String] = []
+        var select: (String) -> Void = { _ in }
+        var selection: String?
+
+        @objc func selectViewpoint(_ sender: NSSegmentedControl) {
+            guard sender.isEnabled, titles.indices.contains(sender.selectedSegment) else { return }
+            let title = titles[sender.selectedSegment]
+            guard title != selection else { return }
+            selection = title
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+            select(title)
+        }
     }
 }

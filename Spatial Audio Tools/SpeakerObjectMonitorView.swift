@@ -27,7 +27,11 @@ struct SpeakerObjectMonitorView: View {
     var smoothsObjectMotion = true
     var zoomEnabled = true
     var verticalControls = false
+    var showsOverheadPreset = true
     var monitorStyle: ObjectMonitorStyle = .logicPro
+    var monitorStyleSelection: Binding<ObjectMonitorStyle>? = nil
+    var onSpeakerHover: ((String?) -> Void)? = nil
+    var sceneInteractionEnabled = true
     var drawsChrome = true
     var showsObjectNumbers = false
     var showsObjectColors = false
@@ -37,6 +41,7 @@ struct SpeakerObjectMonitorView: View {
     var sceneOnly = false
     var fixedViewpoint: SpeakerMonitorViewpoint.Orbit? = nil
     @State private var localOrbit = SpeakerMonitorOrbitState()
+    @Namespace private var viewpointSelectionNamespace
     private var orbit: SpeakerMonitorOrbitState { sharedOrbit ?? localOrbit }
     private var yaw: Double { get { orbit.yaw } nonmutating set { orbit.yaw = newValue } }
     private var pitch: Double { get { orbit.pitch } nonmutating set { orbit.pitch = newValue } }
@@ -134,7 +139,8 @@ struct SpeakerObjectMonitorView: View {
                                  onOrbitChanged: nativeOrbitChanged,
                                  onRotate: { dx, dy in rotate(dx: dx, dy: dy) },
                                  onZoom: zoomEnabled ? { factor in setZoom(zoom * factor) } : nil,
-                                 onInteractionBegan: stopViewTransition, cameraInteractionEnabled: fixedViewpoint == nil)
+                                 onInteractionBegan: stopViewTransition, cameraInteractionEnabled: fixedViewpoint == nil && sceneInteractionEnabled,
+                                 onSpeakerHover: onSpeakerHover, sceneInteractionEnabled: sceneInteractionEnabled)
                 .contentShape(Rectangle())
                 .focusable(fixedViewpoint == nil)
                 .onKeyPress(.leftArrow) { rotate(dx: -12.5, dy: 0); return .handled }
@@ -144,8 +150,22 @@ struct SpeakerObjectMonitorView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay(alignment: .topTrailing) {
                     if zoomEnabled && !sceneOnly && fixedViewpoint == nil {
-                        MonitorZoomButtons(value: Binding(get: { zoom }, set: setZoom))
-                            .padding(12)
+                        HStack(spacing: 8) {
+                            if let monitorStyleSelection {
+                                Picker("监视器样式", selection: monitorStyleSelection) {
+                                    Text("Logic Pro").tag(ObjectMonitorStyle.logicPro)
+                                    Text("Dolby Atmos Renderer").tag(ObjectMonitorStyle.dolbyAtmosRenderer)
+                                }
+                                .pickerStyle(.menu)
+                                .labelsHidden()
+                                .fixedSize()
+                                .controlSize(.small)
+                                .help("监视器样式")
+                                .accessibilityIdentifier("speakerLayoutMonitorStyle")
+                            }
+                            MonitorZoomButtons(value: Binding(get: { zoom }, set: setZoom))
+                        }
+                        .padding(12)
                     }
                 }
 
@@ -160,31 +180,49 @@ struct SpeakerObjectMonitorView: View {
     }
 
     private var positionButtons: some View {
-        let choices: [(String, ViewPreset)] = [("角度", .angle), ("后侧", .rear), ("左侧", .left),
-                                               ("右侧", .right), ("俯视", .overhead), ("自定义", .custom)]
+        let choices = positionChoices
         return MonitorViewpointPicker(titles: choices.map(\.0),
             selection: choices.first { $0.1 == activePreset }?.0) { title in
             if let preset = choices.first(where: { $0.0 == title })?.1 { select(preset) }
         }
     }
 
-    @ViewBuilder private var standardPositionButtons: some View {
-        standardButton("角度", .angle)
-        standardButton("后侧", .rear)
-        standardButton("左侧", .left)
-        standardButton("右侧", .right)
-        standardButton("俯视", .overhead)
-        standardButton("自定义", .custom)
+    private var positionChoices: [(String, ViewPreset)] {
+        let choices: [(String, ViewPreset)] = [("角度", .angle), ("后侧", .rear), ("左侧", .left),
+                                              ("右侧", .right), ("俯视", .overhead), ("自定义", .custom)]
+        return showsOverheadPreset ? choices : choices.filter { $0.1 != .overhead }
+    }
+
+    private var standardPositionButtons: some View {
+        VStack(spacing: 6) {
+            ForEach(Array(positionChoices.enumerated()), id: \.offset) { _, choice in
+                standardButton(choice.0, choice.1)
+            }
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: activePreset)
     }
 
     private func standardButton(_ title: String, _ preset: ViewPreset) -> some View {
-        Button { select(preset) } label: {
-            if verticalControls { Text(title).frame(width: 44, height: 22) }
-            else { Text(title) }
+        Button {
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+            select(preset)
+        } label: {
+            Text(title)
+                .frame(width: verticalControls ? 54 : nil, height: 26)
+                .foregroundStyle(activePreset == preset ? Color.white : Color.primary)
+                .background {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(activePreset == preset ? Color.accentColor : Color.primary.opacity(0.08))
+                }
         }
+        .frame(width: verticalControls ? 58 : nil, height: 30)
+        .buttonStyle(.plain)
         .tint(activePreset == preset ? Color.accentColor : .secondary)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: activePreset)
+        .accessibilityIdentifier("speakerViewpoint-\(title)")
         .accessibilityValue(activePreset == preset ? "已选择" : "未选择")
     }
+
 
     private var horizontalDegrees: Int {
         SpeakerMonitorViewpoint.degrees(for: yaw)
@@ -218,7 +256,10 @@ struct SpeakerObjectMonitorView: View {
 
     private func nativeOrbitChanged(_ orbit: SpeakerMonitorViewpoint.Orbit, finished: Bool) {
         let now = CACurrentMediaTime()
-        guard finished || now - lastOrbitInformationUpdate >= 0.1 else { return }
+        // Sample angle text at 10 Hz, but never skip crossing a preset while
+        // dragging: its selection animation must begin on that mouse event.
+        let changedPreset = viewTransition == nil && preset(for: orbit) != activePreset
+        guard finished || changedPreset || now - lastOrbitInformationUpdate >= 0.1 else { return }
         lastOrbitInformationUpdate = now
         apply(orbit)
         if viewTransition != nil {
@@ -227,13 +268,18 @@ struct SpeakerObjectMonitorView: View {
     }
 
     private var activePreset: ViewPreset? {
-        guard viewTransition == nil else { return nil }
+        preset(for: viewTransition?.target ?? .init(yaw: yaw, pitch: pitch, zoom: zoom))
+    }
+
+    private func preset(for orbit: SpeakerMonitorViewpoint.Orbit) -> ViewPreset {
+        let yaw = orbit.yaw
+        let pitch = orbit.pitch
         let angle = SpeakerMonitorViewpoint.anglePreset(for: monitorStyle)
         if isNear(yaw, angle.yaw) && isNear(pitch, angle.pitch) { return .angle }
         if isNear(yaw, SpeakerMonitorViewpoint.rearYaw) && isNear(pitch, 0) { return .rear }
         if isNear(yaw, SpeakerMonitorViewpoint.leftYaw) && isNear(pitch, 0) { return .left }
         if isNear(yaw, SpeakerMonitorViewpoint.rightYaw) && isNear(pitch, 0) { return .right }
-        if isNear(yaw, SpeakerMonitorViewpoint.overheadYaw) && isNear(pitch, SpeakerMonitorViewpoint.maximumPitch) { return .overhead }
+        if showsOverheadPreset && isNear(yaw, SpeakerMonitorViewpoint.overheadYaw) && isNear(pitch, SpeakerMonitorViewpoint.maximumPitch) { return .overhead }
         return .custom
     }
 

@@ -33,6 +33,23 @@ SPEC_RESOURCES="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/SpecJOC"
 /bin/mkdir -p "$SPEC_RESOURCES"
 /bin/cp "$SPEC_BUILD/specjoc" "$SPEC_RESOURCES/specjoc"
 /bin/cp "$SRCROOT/EngineSources/Sources/SpecJOC/README.md" "$SPEC_RESOURCES/README.md"
+
+AC4_BUILD="$DERIVED_FILE_DIR/MacinDecodeAC4"
+if [ -x "$RUNTIME/MacinDecodeAC4/macinac4" ] \
+   && [ -f "$RUNTIME/MacinDecodeAC4/LICENSE" ] \
+   && [ -f "$RUNTIME/MacinDecodeAC4/UPSTREAM.md" ]; then
+    /bin/mkdir -p "$AC4_BUILD"
+    /bin/cp "$RUNTIME/MacinDecodeAC4/macinac4" "$AC4_BUILD/macinac4"
+    /bin/cp "$RUNTIME/MacinDecodeAC4/LICENSE" "$AC4_BUILD/LICENSE"
+    /bin/cp "$RUNTIME/MacinDecodeAC4/UPSTREAM.md" "$AC4_BUILD/UPSTREAM.md"
+else
+    /bin/bash "$SRCROOT/script/build_ac4_decoder.sh" "$AC4_BUILD"
+fi
+AC4_RESOURCES="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/MacinDecodeAC4"
+/bin/mkdir -p "$AC4_RESOURCES"
+/bin/cp "$AC4_BUILD/macinac4" "$AC4_RESOURCES/macinac4"
+/bin/cp "$AC4_BUILD/LICENSE" "$AC4_RESOURCES/LICENSE"
+/bin/cp "$AC4_BUILD/UPSTREAM.md" "$AC4_RESOURCES/UPSTREAM.md"
 MPEGH_BUILD="$DERIVED_FILE_DIR/MPEGH"
 /bin/bash "$SRCROOT/script/build_mpegh.sh" "$MPEGH_BUILD"
 MPEGH_RESOURCES="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/MPEGH"

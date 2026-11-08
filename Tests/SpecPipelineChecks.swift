@@ -81,6 +81,8 @@ enum SpecPipelineChecks {
         precondition(songControl.configurations[1].surround == 7 && songControl.configurations[1].height == 8)
         precondition(songControl.configurations[4].surround == 6 && songControl.configurations[4].height == 6)
         precondition(songControl.disabledObjects == Array(repeating: false, count: 16))
+        precondition(songControl.originalElementBody == songTrim.data)
+        precondition(songControl.originalElementBodyBitCount == songTrim.values.count)
         precondition(song.identities == baseline.identities && song.updates == baseline.updates)
         try songControl.validateObjectMonitor(sample: 0)
         reject { try songControl.validateADMConversion(sample: 0) }
@@ -366,25 +368,62 @@ enum SpecPipelineChecks {
             precondition(String(data: data[0..<4], encoding: .ascii) == (rf64 ? "RF64" : "RIFF"))
             if rf64 { precondition(le(20,8) == data.count - 8 && le(28,8) == 9 && le(36,8) == 3) }
             else { precondition(le(4,4) == data.count - 8) }
-            var offset = 12, chunks: [String: Data] = [:]
+            var offset = 12, chunks: [String: Data] = [:], chunkOrder: [String] = []
             while offset < data.count {
                 let id = String(data: data[offset..<offset + 4], encoding: .ascii)!
+                chunkOrder.append(id)
                 let declared = Int(le(offset + 4,4)), size = rf64 && id == "data" ? 9 : declared
                 chunks[id] = Data(data[offset + 8..<offset + 8 + size]); offset += 8 + size + size % 2
             }
             precondition(offset == data.count)
+            precondition(chunkOrder.firstIndex(of: "chna")! < chunkOrder.firstIndex(of: "data")!)
             precondition(chunks["data"] == Data([0,0,0x40,0,0,0x80,0xff,0xff,0x7f]))
-            precondition(chunks["chna"]?.count == 44 && chunks["fmt "]?.count == 40 && chunks["bext"]?.count == 602)
+            precondition(chunks["chna"]?.count == 44 && chunks["fmt "]?.count == 16 && chunks["bext"]?.count == 602)
+            precondition(chunks["fmt "]?.prefix(2) == Data([1, 0])) // WAVE_FORMAT_PCM
             let xml = try XMLDocument(data: chunks["axml"]!, options: [])
             let channels = try xml.nodes(forXPath: "//*[local-name()='audioChannelFormat']")
             precondition(channels.count == 1)
             let pos = try xml.nodes(forXPath: "//*[local-name()='position']")
+            let jumps = try xml.nodes(forXPath: "//*[local-name()='jumpPosition']/@interpolationLength")
+            precondition(jumps.count == 1 && Double(jumps[0].stringValue!) == 0)
             precondition(pos.map(\.stringValue) == ["-1.000000000","1.000000000","0.500000000"])
             let programmes = try xml.nodes(forXPath: "//*[local-name()='audioProgramme']")
             precondition((programmes[0] as! XMLElement).attribute(forName: "audioProgrammeName")?.stringValue == "A & B <test>")
             reject { _ = try SpecADMBWFWriter(destination: output, document: document) }
             reject { try writer.append([[0]]) }
         }
+        let lfe = SpecADMTrack(identity: .bed(instance: 0, label: "RC_LFE"), updates: [start])
+        let layout = SpecADMExportLayout(tracks: [lfe] + document.tracks)
+        precondition(layout.tracks.map { $0.identity.name } == ["RC_L", "RC_R", "RC_C", "RC_LFE", "RC_LS", "RC_RS", "Object 01"])
+        precondition(layout.sourceIndices == [nil, nil, nil, 0, nil, nil, 1])
+        let bedDocument = SpecADMDocument(sampleRate: 48_000, sampleCount: 3, title: "5.1 bed", tracks: layout.tracks)
+        let bedXML = try XMLDocument(data: bedDocument.xml(), options: [])
+        let bedPacks = try bedXML.nodes(forXPath: "//*[local-name()='audioPackFormat'][@typeDefinition='DirectSpeakers']")
+        precondition(bedPacks.count == 1)
+        let bedChannels = try bedPacks[0].nodes(forXPath: "*[local-name()='audioChannelFormatIDRef']")
+        precondition(bedChannels.count == 6)
+        let bedObjects = try bedXML.nodes(forXPath: "//*[local-name()='audioObject']")
+        precondition(bedObjects.count == 2)
+        let bedUIDs = try bedObjects[0].nodes(forXPath: "*[local-name()='audioTrackUIDRef']")
+        precondition(bedUIDs.count == 6)
+        let bedOutput = directory.appendingPathComponent("complete-bed.wav")
+        let bedWriter = try SpecADMBWFWriter(destination: bedOutput, document: bedDocument)
+        let sourcePCM = [[0.25, 0.5, -0.25], [0.5, -1, 1.0]]
+        try bedWriter.append(layout.sourceIndices.map { index in index.map { sourcePCM[$0] } ?? [0, 0, 0] })
+        try bedWriter.finish()
+        let bedData = try Data(contentsOf: bedOutput)
+        let marker = bedData.range(of: Data("data".utf8))!.upperBound + 4
+        let pcmBytes = bedData[marker..<marker + 3 * 7 * 3]
+        for frame in 0..<3 {
+            for channel in [0, 1, 2, 4, 5] {
+                let offset = marker + (frame * 7 + channel) * 3
+                precondition(bedData[offset..<offset + 3].allSatisfy { $0 == 0 })
+            }
+        }
+        precondition(pcmBytes.contains { $0 != 0 })
+        let monitorLayout = SpecADMExportLayout(tracks: [lfe] + document.tracks, completeBed: false)
+        precondition(monitorLayout.sourceIndices == [0, 1])
+        print("PASS complete 5.1 bed pack/object, six physical PCM/CHNA tracks, silent placeholders and preserved LFE/object mapping")
         var unfinished: SpecADMBWFWriter? = try SpecADMBWFWriter(destination: directory.appendingPathComponent("incomplete.wav"), document: document)
         try unfinished?.append([[0.1]]); unfinished = nil
         precondition(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("incomplete.wav").path))

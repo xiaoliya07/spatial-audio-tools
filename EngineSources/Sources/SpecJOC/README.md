@@ -123,9 +123,15 @@ references from before the quadrature-surround correction are not interchangeabl
 - Local ADM graph with room Cartesian positions, size, channel lock, zone
   exclusions, speaker-anchored beds, generated track names and pack importance.
   Object gain is applied once to PCM, not also duplicated in XML.
-- Streaming interleaved 24-bit BWF with `fmt `, `bext`, `data`, `axml`, `chna`;
-  RF64 `ds64` is used for large output. QMF's 577-sample delay is flushed/removed
-  and LFE uses the same delay. PCM and metadata use one sample timeline.
+- Streaming interleaved 24-bit integer PCM ADM BWF with the 16-byte
+  `WAVE_FORMAT_PCM` `fmt ` payload, `bext`, `data`, `axml`, `chna`, and the
+  public six-byte DBMD envelope. Dolby-reserved authoring/provenance segments
+  are not synthesized. Bed audio is one complete 5.1 DirectSpeakers object;
+  dynamic object IDs use the Dolby-reserved `AO_100B` range, with explicit
+  PCM stream/track/pack references and object start/duration. Position blocks
+  use the profile's first-event `0` / subsequent-event `250` interpolation
+  values. RF64 `ds64` is used for large output. QMF's 577-sample delay is
+  flushed/removed and LFE uses the same delay. PCM and metadata share one timeline.
 
 ## EASY verification
 
@@ -134,11 +140,13 @@ anchors every JOC/OAMD carrier to a parsed skip field, and decodes all 82,304 OA
 entity updates. The coded duration is 7,901,184 samples / 48 kHz = 164.608 s
 (container duration is 164.5805625 s; container edit-list trimming is not applied).
 
-Research reconstruction produces 15 dynamic objects plus one LFE-only bed,
-16 PCM tracks, 24-bit / 48 kHz. All tracks contain actual decoded nonzero samples.
-No silent bed placeholders or speaker-rendered tracks are added. Names such as
+File export produces 15 dynamic objects plus one complete 5.1 bed,
+21 PCM tracks, 24-bit / 48 kHz. The original LFE signal is retained; the five
+missing bed speakers have physical, silent PCM tracks. Bed tracks share one
+DirectSpeakers pack and audioObject. No speaker rendering is substituted for
+the reconstructed objects. Object-monitor transport retains its original 16-track order. Names such as
 `Object 01` are generated identities, not recovered original authoring names.
-The output has 77,161 ADM blocks and structurally passes the independent reader.
+The file export has 77,166 ADM blocks and structurally passes the independent reader.
 Synthetic tests cover complete nonzero E-AC-3 input, CRC corruption, mantissa
 packing, inverse FFT versus its defining DFT, QMF impulse identity/latency, LFE
 alignment, OAMD differential/default/reuse/precision and interrupted ramps,

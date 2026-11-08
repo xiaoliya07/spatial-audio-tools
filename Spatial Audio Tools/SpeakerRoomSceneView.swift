@@ -13,7 +13,9 @@ enum ObjectMonitorStyle: String, CaseIterable, Identifiable {
 
     /// Input object Z is normalized to 0...1; Person uses only the upper half.
     func roomZ(_ z: Double, absolute: Bool = false) -> Double {
-        let bounded = min(1, max(0, z))
+        // Logic Pro's monitor floor is 15 cm above the room origin. Keep
+        // objects authored at z=0 on that reference plane as well.
+        let bounded = min(1, max(self == .logicPro ? 0.15 : 0, z))
         return self == .dolbyReferencePlayerPerson && !absolute ? 0.5 + bounded * 0.5 : bounded
     }
     var displayName: String {
@@ -51,6 +53,8 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
     var onZoom: ((Double) -> Void)?
     var onInteractionBegan: () -> Void
     var cameraInteractionEnabled = true
+    var onSpeakerHover: ((String?) -> Void)? = nil
+    var sceneInteractionEnabled = true
 
     func makeNSView(context: Context) -> SpeakerRoomSceneHost {
         let host = SpeakerRoomSceneHost(frame: .zero)
@@ -77,6 +81,8 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
         view.onZoom = onZoom
         view.onInteractionBegan = onInteractionBegan
         view.cameraInteractionEnabled = cameraInteractionEnabled
+        view.onSpeakerHover = onSpeakerHover
+        view.sceneInteractionEnabled = sceneInteractionEnabled
         view.objectFrameProvider = objectFrameProvider
         view.objectsAnimating = objectsAnimating
         view.updateOrbitTransition(orbitTransition)
@@ -352,7 +358,16 @@ final class SpeakerRoomSceneCanvas: SCNView {
         }
         for speaker in SpeakerMonitorLayout().configuredSpeakers {
             speakerNodes[speaker.name]?.position.x = CGFloat(speaker.position.x / 100 * roomHalfWidth)
-            speakerNodes[speaker.name]?.position.y = CGFloat(style.roomZ(speaker.position.z / 100) * roomHeight)
+            let z = style == .logicPro && abs(speaker.position.z) < 0.001 ? 15.0 : speaker.position.z
+            speakerNodes[speaker.name]?.position.y = CGFloat(style.roomZ(z / 100) * roomHeight)
+        }
+        if let layout = displayedSpeakers, layout.usesReferencePlacement {
+            for speaker in layout.configuredSpeakers {
+                let p = speaker.position
+                let z = style == .logicPro && abs(p.z) < 0.001 ? 15.0 : p.z
+                speakerNodes[speaker.name]?.position = SCNVector3(p.x / 100 * roomHalfWidth,
+                    style.roomZ(z / 100) * roomHeight, -p.y / 100 * 2)
+            }
         }
         updateRoomAppearance()
         for node in objectNodes.values {
@@ -441,6 +456,50 @@ final class SpeakerRoomSceneCanvas: SCNView {
     private var frameLink: CADisplayLink?
     private lazy var frameTarget = MonitorDisplayLinkTarget(canvas: self)
     private var dragPosition: NSPoint?
+    var onSpeakerHover: ((String?) -> Void)?
+    private var speakerTrackingArea: NSTrackingArea?
+    private var hoveredSpeaker: String?
+    var sceneInteractionEnabled = true {
+        didSet {
+            guard sceneInteractionEnabled != oldValue else { return }
+            if !sceneInteractionEnabled {
+                hoveredSpeaker = nil
+                dragPosition = nil
+            }
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard speakerTrackingArea == nil else { return }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        speakerTrackingArea = area
+    }
+
+    func speakerName(at point: NSPoint) -> String? {
+        for hit in hitTest(point, options: [.searchMode: SCNHitTestSearchMode.all.rawValue]) {
+            var node: SCNNode? = hit.node
+            while let current = node {
+                if let name = current.name, speakerNodes[name] === current, !current.isHidden { return name }
+                node = current.parent
+            }
+        }
+        return nil
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard sceneInteractionEnabled, dragPosition == nil else { return }
+        let name = speakerName(at: convert(event.locationInWindow, from: nil))
+        hoveredSpeaker = name
+        onSpeakerHover?(name)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        guard sceneInteractionEnabled else { return }
+        hoveredSpeaker = nil
+        onSpeakerHover?(nil)
+    }
     var highlightedSpeaker: String? = nil {
         didSet {
             if highlightedSpeaker != oldValue { updateSpeakerHighlight() }
@@ -450,6 +509,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
     private let projectionCamera = SCNCamera()
     private var roomHeight: Double { monitorStyle.usesRendererRoom ? Self.rendererRoomHeight : SpeakerRoomGeometry.height }
     private var speakerNodes: [String: SCNNode] = [:]
+    private var displayedReferencePlacement = false
     private var displayedSpeakers: SpeakerMonitorLayout?
     private var showsSpeakers = true
     private var objectNodes: [String: SCNNode] = [:]
@@ -606,6 +666,8 @@ final class SpeakerRoomSceneCanvas: SCNView {
 
     override func mouseDown(with event: NSEvent) {
         guard cameraInteractionEnabled else { return }
+        hoveredSpeaker = nil
+        onSpeakerHover?(nil)
         cancelOrbitTransition()
         dragPosition = convert(event.locationInWindow, from: nil)
         onOrbitChanged?(SpeakerMonitorViewpoint.Orbit(yaw: yaw, pitch: pitch, zoom: zoom), true)
@@ -1088,10 +1150,20 @@ final class SpeakerRoomSceneCanvas: SCNView {
         guard displayedSpeakers != layout || showsSpeakers != visible else { return }
         displayedSpeakers = layout
         showsSpeakers = visible
+        if let scene { buildSpeakers(in: scene, speakers: layout.configuredSpeakers) }
         let names = Set(layout.visibleSpeakers.map(\.name))
         SCNTransaction.begin()
         SCNTransaction.disableActions = true
         for (name, node) in speakerNodes { node.isHidden = !visible || !names.contains(name) }
+        if layout.usesReferencePlacement || displayedReferencePlacement {
+            for speaker in layout.configuredSpeakers {
+                let p = speaker.position
+                let z = monitorStyle == .logicPro && abs(p.z) < 0.001 ? 15.0 : p.z
+                speakerNodes[speaker.name]?.position = SCNVector3(p.x / 100 * roomHalfWidth,
+                    monitorStyle.roomZ(z / 100) * roomHeight, -p.y / 100 * 2)
+            }
+        }
+        displayedReferencePlacement = layout.usesReferencePlacement
         SCNTransaction.commit()
         updateSpeakerHighlight()
         setAccessibilityValue("\(layout.groundCount).\(layout.lfeCount).\(layout.topCount)，显示 \(names.count) 个扬声器")
@@ -1206,7 +1278,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
                 if object.roomHeightIsAbsolute { opacity *= Double(object.visibility ?? 1) }
                 marker.opacity = CGFloat(opacity)
                 marker.isHidden = opacity <= 0.001
-
+                updateObjectExtent(object, node: node, marker: marker)
             }
         }
         updateObjectColors()
@@ -1220,6 +1292,104 @@ final class SpeakerRoomSceneCanvas: SCNView {
     private static func objectRadius(for style: ObjectMonitorStyle) -> Double {
         0.098 * (style == .logicPro ? 1.0815 : 1)
     }
+
+    /// Keep the small position marker and show ADM size as a translucent,
+    /// camera-facing circle. It follows the marker's center, visibility and tint.
+    private func updateObjectExtent(_ object: ADMObjectPosition, node: SCNNode, marker: SCNNode) {
+        let extent = object.extent
+        let visible = monitorStyle.usesRendererRoom && extent != .zero && !marker.isHidden
+        var overlay = node.childNode(withName: "ADMObjectExtentOverlay", recursively: false)
+        if visible && overlay == nil {
+            let createdOverlay = SCNNode()
+            createdOverlay.name = "ADMObjectExtentOverlay"
+            node.addChildNode(createdOverlay)
+
+            // A camera-facing 2D disc stays circular as the room orbits. A
+            // sphere looks volume-shaped and can be cut by the room geometry.
+            let segmentCount = 96
+            // Extend beneath the torus so the translucent fill meets the rim
+            // without a dark seam, even at antialiased circle edges.
+            let radius: Float = 0.985
+            var vertices = [SCNVector3(0, 0, 0)]
+            var textureCoordinates = [CGPoint(x: 0.5, y: 0.5)]
+            vertices.reserveCapacity(segmentCount + 1)
+            textureCoordinates.reserveCapacity(segmentCount + 1)
+            for segment in 0..<segmentCount {
+                let angle = 2 * Double.pi * Double(segment) / Double(segmentCount)
+                let x = cos(angle), y = sin(angle)
+                vertices.append(SCNVector3(radius * Float(x), radius * Float(y), 0))
+                textureCoordinates.append(CGPoint(x: 0.5 + x * 0.5, y: 0.5 + y * 0.5))
+            }
+            var indices: [Int32] = []
+            indices.reserveCapacity(segmentCount * 3)
+            for segment in 0..<segmentCount {
+                indices.append(contentsOf: [0, Int32(segment + 1), Int32((segment + 1) % segmentCount + 1)])
+            }
+            let disc = SCNGeometry(sources: [SCNGeometrySource(vertices: vertices),
+                                            SCNGeometrySource(textureCoordinates: textureCoordinates)],
+                                   elements: [SCNGeometryElement(indices: indices, primitiveType: .triangles)])
+            let material = SCNMaterial()
+            material.lightingModel = .constant
+            material.shaderModifiers = [.surface: Self.extentGradientSurface]
+            // The fill and rim are one camera-facing overlay. Room geometry
+            // must not depth-clip one part independently of the other.
+            material.readsFromDepthBuffer = false
+            material.writesToDepthBuffer = false
+            material.blendMode = .alpha
+            material.transparencyMode = .dualLayer
+            material.transparency = 0.13
+            disc.materials = [material]
+            let fillNode = SCNNode(geometry: disc)
+            fillNode.name = "ADMObjectExtent"
+            fillNode.renderingOrder = 50
+            createdOverlay.addChildNode(fillNode)
+
+            let torus = SCNTorus(ringRadius: 0.962, pipeRadius: 0.018)
+            torus.ringSegmentCount = 96
+            torus.pipeSegmentCount = 12
+            let rimMaterial = SCNMaterial()
+            rimMaterial.lightingModel = .constant
+            rimMaterial.blendMode = .alpha
+            rimMaterial.transparencyMode = .dualLayer
+            rimMaterial.transparency = 0.11
+            rimMaterial.readsFromDepthBuffer = false
+            rimMaterial.writesToDepthBuffer = false
+            torus.materials = [rimMaterial]
+            let rimNode = SCNNode(geometry: torus)
+            rimNode.name = "ADMObjectExtentRim"
+            rimNode.simdOrientation = Self.extentRimPlaneCorrection
+            rimNode.renderingOrder = 60
+            createdOverlay.addChildNode(rimNode)
+            overlay = createdOverlay
+        }
+
+        guard let overlay,
+              let volume = overlay.childNode(withName: "ADMObjectExtent", recursively: false),
+              let rim = overlay.childNode(withName: "ADMObjectExtentRim", recursively: false) else { return }
+        overlay.isHidden = !visible
+        guard visible else { return }
+
+        // A planar circle cannot show three different axes. Use the largest
+        // ADM extent uniformly so its outline stays a circle from every view.
+        let diameter = Float(max(0.001, min(1, max(extent.x, max(extent.y, extent.z)))))
+        overlay.simdScale = SIMD3(repeating: diameter)
+        overlay.simdWorldOrientation = cameraNode.simdWorldOrientation
+        overlay.opacity = marker.opacity
+        volume.geometry?.firstMaterial?.diffuse.contents = marker.geometry?.firstMaterial?.diffuse.contents
+        let tint = marker.geometry?.firstMaterial?.diffuse.contents
+        rim.geometry?.firstMaterial?.diffuse.contents = tint
+    }
+
+    // SceneKit's torus lies in local XZ, while the camera-facing plane is XY.
+    private static let extentRimPlaneCorrection = simd_quatf(angle: .pi / 2, axis: SIMD3<Float>(1, 0, 0))
+
+    /// Keep the ADM tint subdued while making its center gently darker than its edge.
+    private static let extentGradientSurface = """
+    #pragma body
+    float radialPosition = clamp(length(_surface.diffuseTexcoord - float2(0.5, 0.5)) * 2.0, 0.0, 1.0);
+    float edgeLight = smoothstep(0.0, 1.0, radialPosition);
+    _surface.diffuse.rgb *= mix(0.76, 1.0, edgeLight);
+    """
 
     /// Logic's soft shaded core and luminous rim stay stable as the room rotates.
     /// Shade the real sphere in view space in one pass; retain listener occlusion,
@@ -1255,9 +1425,18 @@ final class SpeakerRoomSceneCanvas: SCNView {
     /// Nearby objects form a local stack with louder spheres on top. Elsewhere
     /// draw back to front, preserving perspective without moving ADM positions.
     private func updateObjectPresentation() {
+        updateObjectExtentBillboardOrientations()
         if batchesObjectPresentation { objectPresentationPending = true; return }
         updateObjectLayers()
         updateObjectNumbers()
+    }
+
+    private func updateObjectExtentBillboardOrientations() {
+        for object in displayedObjects {
+            guard let node = objectNodes[object.id] else { continue }
+            node.childNode(withName: "ADMObjectExtentOverlay", recursively: false)?.simdWorldOrientation =
+                cameraNode.simdWorldOrientation
+        }
     }
 
     private struct LayerObjectKey: Equatable {
@@ -1334,13 +1513,22 @@ final class SpeakerRoomSceneCanvas: SCNView {
     private func updateObjectColors(force: Bool = false) {
         for object in displayedObjects {
             let peak = monitorStyle.usesRendererRoom ? ADMMonitorState.visibleSignal(object.signalLevel ?? object.level) : object.level
-            let signal = monitorStyle.usesRendererRoom ? (peak <= 0 ? 0 : (!showsObjectColors && peak > pow(10, -12.0 / 20) ? 2 : 1)) : -1
+            let signal = monitorStyle.usesRendererRoom
+                ? (showsObjectColors ? (peak > 0 ? 1 : 0) : ADMObjectColors.rendererLevelBand(peak)) : -1
             let key = ObjectColorKey(ordinal: object.ordinal, muted: object.bedMuted, signal: signal)
             guard force || objectColorKeys[object.id] != key else { continue }
             guard let material = objectNodes[object.id]?.childNode(withName: "ADMObjectSphere", recursively: false)?.geometry?.firstMaterial else { continue }
             material.diffuse.contents = ADMObjectColors.monitorColor(object.ordinal,
                 rendererRoom: monitorStyle.usesRendererRoom, rainbow: showsObjectColors,
                 level: peak, muted: object.bedMuted, dark: displayedColorScheme == .dark)
+            objectNodes[object.id]?
+                .childNode(withName: "ADMObjectExtentOverlay", recursively: false)?
+                .childNode(withName: "ADMObjectExtent", recursively: false)?
+                .geometry?.firstMaterial?.diffuse.contents = material.diffuse.contents
+            objectNodes[object.id]?
+                .childNode(withName: "ADMObjectExtentOverlay", recursively: false)?
+                .childNode(withName: "ADMObjectExtentRim", recursively: false)?
+                .geometry?.firstMaterial?.diffuse.contents = material.diffuse.contents
             if monitorStyle == .logicPro {
                 // Refresh the uniform with the tint on appearance changes, without
                 // recompiling shaders or changing rainbow/muted sphere shading.
@@ -1474,9 +1662,10 @@ final class SpeakerRoomSceneCanvas: SCNView {
         cameraNode.addChildNode(fill)
     }
 
-    private func buildSpeakers(in scene: SCNScene) {
-        // Build once. Orbit changes never recreate meshes or label textures.
-        for speaker in SpeakerMonitorLayout().configuredSpeakers {
+    private func buildSpeakers(in scene: SCNScene, speakers: [SpeakerMonitorLayout.Speaker] = SpeakerMonitorLayout().configuredSpeakers) {
+        // Keep meshes and label textures alive; guide previews may add extra channels.
+        for speaker in speakers {
+            guard speakerNodes[speaker.name] == nil else { continue }
             let node = SCNNode()
             node.name = speaker.name
             let p = speaker.position

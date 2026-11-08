@@ -3,10 +3,9 @@ import Combine
 
 struct DolbyPlaybackMetersView: View {
     @ObservedObject var player: PlaybackModel
-    var showLayoutGuide: () -> Void
     @SceneStorage("dolbyPlayback.meterExpanded") private var expanded = true
     var body: some View {
-        PlaybackMetersView(player: player, mode360RA: false, expanded: $expanded, showLayoutGuide: showLayoutGuide)
+        PlaybackMetersView(player: player, mode360RA: false, expanded: $expanded)
             .accessibilityIdentifier("dolbyPlaybackMeters")
     }
 }
@@ -26,7 +25,6 @@ private struct PlaybackMetersView: View {
     @ObservedObject var player: PlaybackModel
     let mode360RA: Bool
     @Binding var expanded: Bool
-    var showLayoutGuide: () -> Void = {}
     @StateObject private var interaction = PlaybackInteraction()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var meterNames: [String] { player.meterNames(for360RA: mode360RA) }
@@ -36,13 +34,41 @@ private struct PlaybackMetersView: View {
     private let meterHeight: CGFloat = 170
     private let channelWidth: CGFloat = 32
     private var channelPitch: CGFloat { channelWidth + 4 }
-    @State private var layoutHelpPresented = false
+    @State private var ac4PresentationSettingsPresented = false
 
-    init(player: PlaybackModel, mode360RA: Bool, expanded: Binding<Bool>, showLayoutGuide: @escaping () -> Void = {}) {
+    private var fixedAC4Engine: RenderEngine? {
+        if player.isAC4IMS { return .dolbyAC4IMS }
+        if player.isAC4AJOC { return .ac4AJOC }
+        return nil
+    }
+
+    private var ac4LayoutOptions: [RenderLayout] {
+        RenderLayout.menuOptions.map { option in
+            player.availableSpeakerLayouts.first(where: { $0.name == option.name }) ?? option
+        }
+    }
+
+    private var ac4DisabledLayouts: Set<RenderLayout> {
+        Set(ac4LayoutOptions.filter { !player.isAC4IMS || $0.name != "2.0" })
+    }
+
+    private var ac4SpeakerLayoutControl: some View {
+        HStack(spacing: 6) {
+            Text("扬声器布局").fixedSize()
+            TrailingMenuPicker(title: "扬声器布局",
+                               selection: .constant(player.isAC4IMS ? meterLayout : player.layout),
+                               items: ac4LayoutOptions.map { ($0, $0.name) },
+                               disabledValues: ac4DisabledLayouts)
+                .fixedSize()
+                .help(player.isAC4IMS ? "AC-4 IMS 仅支持 2.0 扬声器布局。" : "AC-4 L3/L4 仅支持 ADM BWF，不支持扬声器布局解码。")
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    init(player: PlaybackModel, mode360RA: Bool, expanded: Binding<Bool>) {
         self.player = player
         self.mode360RA = mode360RA
         self._expanded = expanded
-        self.showLayoutGuide = showLayoutGuide
     }
 
     @ViewBuilder private var configurationBar: some View {
@@ -59,57 +85,82 @@ private struct PlaybackMetersView: View {
         HStack(spacing: 10) {
             HStack(spacing: 6) {
                 Text("渲染引擎").fixedSize()
-                if player.isChannelAudio {
+                if player.isAC4 {
+                    if player.isAC4AJOC {
+                        TrailingMenuPicker(title: "AC-4 ADM 解码引擎", selection: .constant(.dolbyAJOC),
+                                           items: ADMEngineMenuOption.allCases.map { ($0, $0.rawValue) },
+                                           disabledValues: Set(ADMEngineMenuOption.allCases.filter { $0 != .dolbyAJOC }))
+                            .fixedSize()
+                            .help("AC-4 L3/L4 仅支持 Dolby A-JOC。")
+                    } else if let fixedAC4Engine {
+                        TrailingMenuPicker(title: "AC-4 解码引擎", selection: .constant(fixedAC4Engine),
+                                           items: [fixedAC4Engine].map { ($0, $0.title) },
+                                           disabledValues: [fixedAC4Engine])
+                            .fixedSize()
+                        .help("\(player.ac4PresentationRoute.formatTitle) 仅支持 \(fixedAC4Engine.title)。")
+                    } else {
+                        Text(player.ac4PresentationRoute.formatTitle).foregroundStyle(.secondary)
+                    }
+                } else if player.isChannelAudio {
                     Text("普通播放 · FFmpeg").foregroundStyle(.secondary)
                 } else if player.isAudioVivid {
                     Text("AV3A · AVS3").foregroundStyle(.secondary)
                 } else {
                     Picker("渲染引擎", selection: $player.decoder) {
-                        Text("Dolby Reference Player").tag(RenderEngine.dolbyReferencePlayer)
-                        Text("Cavernize").tag(RenderEngine.cavernRenderer)
+                        ForEach(RenderEngine.speakerEngines, id: \.self) { engine in
+                            Text(engine.title).tag(engine)
+                        }
                     }
-                    .labelsHidden()
                     .pickerStyle(.menu)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .labelsHidden()
+                    .fixedSize()
                     .frame(minWidth: 190, alignment: .leading)
-                    .help("Dolby Reference Player / Cavernize")
+                    .help("扬声器渲染引擎：Dolby Reference Player、OpenJOC、Cavernize。")
                     .disabled(player.isADMBWF)
                 }
             }
             .foregroundStyle(player.isADMBWF ? Color.secondary : Color.primary)
             .fixedSize(horizontal: true, vertical: false)
-            if player.audioVividHasObjects {
+            if player.isAC4IMS {
+                ac4SpeakerLayoutControl
+                HStack(spacing: 5) {
+                    Text("PCM 输出").fixedSize()
+                    Text("2.0 · Dolby AC-4 IMS").foregroundStyle(.secondary)
+                }
+                .fixedSize(horizontal: true, vertical: false)
+            } else if player.audioVividHasObjects || player.isAC4AJOC {
                 HStack(spacing: 5) {
                     Text("源声道").fixedSize()
-                    Text(player.layout.name)
+                    Text(player.isAC4AJOC ? "A-JOC 对象 PCM" : player.layout.name)
                         .foregroundStyle(.secondary)
                         .frame(width: 180, alignment: .leading)
                 }
                 .foregroundStyle(player.isADMBWF ? Color.secondary : Color.primary)
                 .fixedSize(horizontal: true, vertical: false)
-            } else {
+                if player.isAC4AJOC { ac4SpeakerLayoutControl }
+            } else if !player.isAC4 {
                 HStack(spacing: 5) {
                     Text("扬声器布局").fixedSize()
                     Picker("扬声器布局", selection: Binding(get: { meterLayout }, set: { player.layout = $0 })) {
-                        ForEach(player.isADMBWF ? [meterLayout] : player.availableSpeakerLayouts) { Text($0.name).tag($0) }
+                    ForEach((player.isADMBWF || player.isAC4AJOC) ? [meterLayout] : player.availableSpeakerLayouts) { Text($0.name).tag($0) }
                     }
                     .labelsHidden()
                     .disabled(player.isClassifyingInput)
                     .frame(width: player.isChannelAudio ? 180 : 68)
-                    .disabled(player.isADMBWF || player.isChannelAudio)
-                    layoutHelpButton
+                    .disabled(player.isADMBWF || player.isAC4AJOC || player.isChannelAudio)
                 }
                 .foregroundStyle(player.isADMBWF ? Color.secondary : Color.primary)
                 .fixedSize(horizontal: true, vertical: false)
             }
-            if player.audioVividHasObjects {
+            if player.audioVividHasObjects || player.isAC4AJOC {
                 HStack(spacing: 6) {
                     Text("音频输出").fixedSize()
-                    Text("源声道 · 立体声监听").foregroundStyle(.secondary).frame(width: 180, alignment: .leading)
+                    Text(player.isAC4AJOC ? "对象 PCM · 立体声监听" : "源声道 · 立体声监听")
+                        .foregroundStyle(.secondary).frame(width: 180, alignment: .leading)
                 }
                 .foregroundStyle(player.isADMBWF ? Color.secondary : Color.primary)
                 .fixedSize(horizontal: true, vertical: false)
-            } else {
+            } else if !player.isAC4 {
                 HStack(spacing: 6) {
                     Text("音频输出").fixedSize()
                     Button {
@@ -120,47 +171,40 @@ private struct PlaybackMetersView: View {
                     .accessibilityLabel("音频输出")
                     .accessibilityValue(player.isChannelAudio ? "跟随文件声道" : (player.isADMBWF ? PlaybackAudioOutput.admBWF.rawValue : player.audioOutput.rawValue))
                     .help("在扬声器布局与 ADM/对象声道之间切换；设备仍按当前硬件输出格式播放")
-                    .disabled(player.isADMBWF || player.isChannelAudio)
+                    .disabled(player.isADMBWF || player.isAC4AJOC || player.isChannelAudio)
                 }
                 .foregroundStyle(player.isADMBWF ? Color.secondary : Color.primary)
                 .fixedSize(horizontal: true, vertical: false)
             }
+            if player.isAC4 {
+                Button {
+                    ac4PresentationSettingsPresented.toggle()
+                } label: {
+                    Label("Presentation \(player.ac4DecoderOptions.presentationIndex)",
+                          systemImage: player.isAC4AJOC ? "cube.transparent" : "waveform")
+                }
+                .fixedSize()
+                .help(player.isAC4AJOC
+                      ? "L3/L4 从 A-JOC 解出独立对象 PCM，并读取 OAMD 位置数据。"
+                      : player.isAC4IMS
+                        ? "选择 AC-4 IMS presentation；使用 Dolby AC-4 IMS 解出 2.0 PCM。"
+                        : "选择一个 AC-4 presentation；目前只有 A-JOC L3/L4 接入了解码。")
+                .popover(isPresented: $ac4PresentationSettingsPresented, arrowEdge: .bottom) {
+                    AC4DecoderSettingsView(options: $player.ac4DecoderOptions)
+                }
+                .accessibilityIdentifier("ac4AJocPresentationButton")
+            }
+            if player.isAC4 && !player.isAC4AJOC && !player.isAC4IMS {
+                Label("\(player.ac4PresentationRoute.title) 解码尚未实现", systemImage: "info.circle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             Spacer(minLength: 8)
         }
-        .font(.callout)
+        .font(.system(size: NSFont.smallSystemFontSize))
         .controlSize(.small)
         .fixedSize(horizontal: false, vertical: true)
       }
-    }
-
-    private var layoutHelpButton: some View {
-        Button { layoutHelpPresented.toggle() } label: {
-            Image(systemName: "questionmark.circle")
-                .frame(width: 24, height: 28)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(.secondary)
-        .help("什么是声道布局？")
-        .accessibilityLabel("什么是声道布局？")
-        .popover(isPresented: $layoutHelpPresented) {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("什么是声道布局？").font(.headline)
-                Text("声道布局决定空间音频解码后的扬声器声道数量与位置。数字依次表示地面声道、低频声道和高度声道。")
-                Text("例如 9.1.6 表示 9 个地面声道、1 个低频声道和 6 个高度声道；5.1 表示 5 个地面声道和 1 个低频声道。")
-                Text("电平表按所选布局显示；当前系统设备输出为立体声折叠，9.1.6 不会直接变成 16 个硬件输出声道。")
-                    .foregroundStyle(.secondary)
-                Button("查看各个扬声器布局长什么样？") {
-                    layoutHelpPresented = false
-                    showLayoutGuide()
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(Color.accentColor)
-            }
-            .font(.callout)
-            .padding(18)
-            .frame(width: 320)
-        }
     }
 
     private var speakerMeterWidth: CGFloat {

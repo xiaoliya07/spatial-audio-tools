@@ -74,7 +74,94 @@ struct CoreSmoke {
         let rejected = URL(fileURLWithPath: CommandLine.arguments[3])
         let model = ConversionModel()
         model.outputADM = false
-        try require(RenderEngine.speakerEngines.map(\.title) == ["Dolby Reference Player", "Cavernize", "OpenJOC"], "Original speaker engines changed")
+        let routeModel = ConversionModel()
+        let rawIMS = root.appendingPathComponent("ims-stream.raw")
+        let wrappedIMS = root.appendingPathComponent("ims-stream.wav")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        var rawIMSData = Data()
+        for value in [Int32(48_000), Int32(2)] {
+            var littleEndian = value.littleEndian
+            withUnsafeBytes(of: &littleEndian) { rawIMSData.append(contentsOf: $0) }
+        }
+        for sample: Float in [0.25, -0.25, 0.5, -0.5, 0.75, -0.75, 1, -1] {
+            var littleEndian = sample.bitPattern.littleEndian
+            withUnsafeBytes(of: &littleEndian) { rawIMSData.append(contentsOf: $0) }
+        }
+        try rawIMSData.write(to: rawIMS)
+        try ConversionModel.wrapIMSFloatPCM(rawURL: rawIMS, outputURL: wrappedIMS)
+        let wrappedAudio = try AVAudioFile(forReading: wrappedIMS)
+        try require(wrappedAudio.fileFormat.channelCount == 2 && wrappedAudio.fileFormat.sampleRate == 48_000
+                    && wrappedAudio.fileFormat.commonFormat == .pcmFormatFloat32 && wrappedAudio.length == 4,
+                    "IMS raw Float32 stream was not wrapped as a stereo 48 kHz WAV")
+        try require(RenderEngine.speakerEngines.map(\.title) == ["Dolby Reference Player", "OpenJOC", "Cavernize"], "E-AC-3 JOC speaker engines changed")
+        try require(ADMEngineMenuOption.allCases.map(\.rawValue)
+                    == ["Cavern", "OpenJOC", "Dolby JOC", "Dolby JOC (兼容模式)", "Dolby A-JOC"]
+                    && ADMEngineMenuOption.allCases.map(\.renderEngine)
+                    == [.cavernRenderer, .openJOC, .dolbyJOC, .dolbyJOC, .ac4AJOC],
+                    "ADM reconstruction choices changed")
+        try require(RenderEngine.dolbyJOC.title == "Dolby JOC"
+                    && RenderEngine.ac4AJOC.title == "Dolby A-JOC"
+                    && RenderEngine.dolbyAC4IMS.title == "Dolby AC-4 IMS"
+                    && ADMVisualizationEngine.dolby.rawValue == "Dolby JOC"
+                    && ADMVisualizationEngine.cavern.rawValue == "Cavernize"
+                    && routeModel.availableADMEngines.map(\.title) == ["Dolby JOC", "Cavernize", "OpenJOC"],
+                    "Decoder engine labels changed")
+        let imsItem = AudioQueueItem(url: URL(fileURLWithPath: "/tmp/AC4IMS.ac4"))
+        var labeledIMS = imsItem
+        labeledIMS.ac4MinimalCompatibilityLevel = 0
+        routeModel.queueItems = [labeledIMS]
+        routeModel.selectedQueueItemID = labeledIMS.id
+        routeModel.inputURL = labeledIMS.url
+        routeModel.tracks = [AudioTrackSummary(index: 0, channels: 2, codec: "AC-4 IMS")]
+        routeModel.outputFolderURL = URL(fileURLWithPath: "/tmp/AC4IMS-output", isDirectory: true)
+        routeModel.synchronizeEngineLayout()
+        try require(routeModel.isAC4IMSInput && routeModel.engine == .dolbyReferencePlayer
+                    && routeModel.outputMode == .speakerLayout && routeModel.layout.name == "2.0"
+                    && routeModel.availableSpeakerEngines == [.dolbyAC4IMS]
+                    && routeModel.availableADMMenuOptions.isEmpty
+                    && routeModel.availableLayouts.map(\.name) == ["2.0"]
+                    && routeModel.canRender,
+                    "IMS was not constrained to Dolby AC-4 IMS speaker 2.0")
+        routeModel.setOutputMode(.admBWFAtmos)
+        try require(routeModel.outputMode == .speakerLayout, "IMS changed the saved output mode")
+        var labeledL3 = AudioQueueItem(url: URL(fileURLWithPath: "/tmp/AC4L3.mp4"))
+        labeledL3.ac4MinimalCompatibilityLevel = 3
+        routeModel.queueItems = [labeledL3]
+        routeModel.selectedQueueItemID = labeledL3.id
+        routeModel.inputURL = labeledL3.url
+        routeModel.synchronizeEngineLayout()
+        try require(routeModel.isAC4AJOCInput && routeModel.engine == .dolbyReferencePlayer
+                    && routeModel.outputMode == .speakerLayout
+                    && routeModel.availableSpeakerEngines.isEmpty
+                    && routeModel.availableADMEngines == [.ac4AJOC]
+                    && routeModel.availableADMMenuOptions == [.dolbyAJOC] && routeModel.outputMultichannel
+                    && routeModel.canRender,
+                    "AC-4 L3 was not constrained to Dolby A-JOC ADM BWF")
+        routeModel.setOutputMode(.speakerLayout)
+        try require(routeModel.outputMode == .speakerLayout, "AC-4 L3 changed the saved output mode")
+        var labeledL4 = AudioQueueItem(url: URL(fileURLWithPath: "/tmp/AC4L4.mp4"))
+        labeledL4.ac4MinimalCompatibilityLevel = 4
+        routeModel.queueItems = [labeledL4]
+        routeModel.selectedQueueItemID = labeledL4.id
+        routeModel.inputURL = labeledL4.url
+        routeModel.synchronizeEngineLayout()
+        try require(routeModel.isAC4AJOCInput && routeModel.engine == .dolbyReferencePlayer
+                    && routeModel.outputMode == .speakerLayout
+                    && routeModel.availableADMEngines == [.ac4AJOC]
+                    && routeModel.availableADMMenuOptions == [.dolbyAJOC] && routeModel.canRender,
+                    "AC-4 L4 was not constrained to Dolby A-JOC ADM BWF")
+        routeModel.queueItems = []
+        routeModel.inputURL = input
+        routeModel.synchronizeEngineLayout()
+        try require(routeModel.outputMode == .speakerLayout
+                    && routeModel.engine == .dolbyReferencePlayer
+                    && routeModel.availableSpeakerEngines == RenderEngine.speakerEngines
+                    && routeModel.outputMultichannel && routeModel.outputMonoFiles && routeModel.outputADM
+                    && !routeModel.selectedMonoIndices.isEmpty
+                    && routeModel.availableADMEngines == [.dolbyJOC, .cavernRenderer, .openJOC],
+                    "Returning from AC-4 lost E-AC-3 JOC speaker output or export preferences")
+        try require(routeModel.availableADMMenuOptions == [.cavern, .openJOC, .dolbyJOC, .dolbyJOCCompatibility],
+                    "E-AC-3 JOC ADM choices changed")
         try require(RenderLayout.supported.contains { $0.name == "7.1.4" && $0.channels == 12 }, "Missing 7.1.4")
         try require(RenderLayout.supported.contains { $0.name == "5.1" }, "5.1 label changed")
         model.addInputURLs([input, input, rejected])
@@ -127,7 +214,7 @@ struct CoreSmoke {
         try validateAudio(model.outputURL!, channels: 16, duration: duration)
         report("PASS OpenJOC 9.1.6 CAF")
 
-        for engine in RenderEngine.admEngines {
+        for engine in RenderEngine.admEngines where engine != .ac4AJOC {
             model.setOutputMode(.admBWFAtmos)
             model.engine = engine
             model.synchronizeEngineLayout()

@@ -4,6 +4,21 @@
     {
       "layers" : [
         {
+          "blend-mode" : "overlay",
+          "fill" : "system-light",
+          "glass" : true,
+          "image-name" : "spatial-audio 2.svg",
+          "name" : "spatial-audio 2",
+          "opacity" : 0.78,
+          "position" : {
+            "scale" : 2.88,
+            "translation-in-points" : [
+              0,
+              8.308799999999906
+            ]
+          }
+        },
+        {
           "blend-mode-specializations" : [
             {
               "value" : "overlay"
@@ -15,7 +30,7 @@
           ],
           "fill" : "automatic",
           "glass" : true,
-          "hidden" : false,
+          "hidden" : true,
           "image-name" : "App Icon Template2.svg",
           "name" : "App Icon Template2",
           "opacity" : 0.61
@@ -28,6 +43,19 @@
           "image-name" : "App Icon Template.svg",
           "name" : "App Icon Template"
         }
+      ],
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.5
+      },
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.3
+      }
+    },
+    {
+      "layers" : [
+
       ],
       "shadow" : {
         "kind" : "neutral",

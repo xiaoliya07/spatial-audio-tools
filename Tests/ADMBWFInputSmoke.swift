@@ -16,7 +16,7 @@ import Foundation
         <audioFormatExtended>
           <audioObject audioObjectID="AO_1" audioObjectName="Original Moving Object"><audioTrackUIDRef>ATU_00000002</audioTrackUIDRef></audioObject>
           <audioChannelFormat audioChannelFormatID="AC_00031001" typeDefinition="Objects" audioChannelFormatName="Moving">
-            <audioBlockFormat><position coordinate="X">-1</position><position coordinate="Y">1</position></audioBlockFormat>
+            <audioBlockFormat><position coordinate="X">-1</position><position coordinate="Y">1</position><width>1</width><depth>0.5</depth><height>0.25</height></audioBlockFormat>
             <audioBlockFormat rtime="00:00:00.0000416666666667"><position coordinate="X">1</position><position coordinate="Y">-1</position></audioBlockFormat>
           </audioChannelFormat>
           <audioChannelFormat audioChannelFormatID="AC_00011001" typeDefinition="DirectSpeakers" audioChannelFormatName="LFE">
@@ -74,13 +74,22 @@ import Foundation
             let url = directory.appendingPathComponent("fixture.wav")
             try fixture(bits: bits, floating: floating, container: container).write(to: url)
             let input = try ADMBWFInput(url: url)!
+            let prepared = try input.preparePlayback()
+            precondition(prepared.sampleRate == 48_000 && prepared.channels == 2 && prepared.frameCount == 4 && prepared.hasLFE)
+            let randomFrame = try prepared.readFrames(startFrame: 2, count: 1)
+            precondition(randomFrame == [0, 0.25],
+                         "ADM PCM random access must preserve CHNA channel order")
             var record = Data(), timeline: ADMObjectTimeline?
             try input.load(cancelled: { false }, commit: { value, beds in
                 timeline = value; precondition(beds.isEmpty)
             }, append: { record.append($0) })
             precondition(timeline?.tracks.first?.name == "Original Moving Object")
             precondition(timeline?.tracks.first?.position(at: 0)?.x == -1)
+            precondition(timeline?.tracks.first?.position(at: 0)?.extent == SIMD3(1, 0.5, 0.25),
+                         "BWF duration repair and object naming must preserve ADM size")
             precondition(timeline?.tracks.first?.position(at: 3.0 / 48_000)?.x == 1)
+            precondition(timeline?.tracks.first?.position(at: 3.0 / 48_000)?.extent == .zero,
+                         "Omitted extent defaults to a point instead of leaking the previous block's size")
             let actual = record.withUnsafeBytes { raw in
                 stride(from: 16, to: record.count, by: 4).map { raw.loadUnaligned(fromByteOffset: $0, as: Float.self) }
             }
@@ -96,5 +105,30 @@ import Foundation
         try fixture(bits: 24, floating: false, container: "RIFF").dropLast(10).write(to: broken)
         do { _ = try ADMBWFInput(url: broken); preconditionFailure("Truncated metadata must fail") }
         catch { print("PASS truncated ADM rejected") }
+        let sizedXML = """
+        <audioFormatExtended><audioChannelFormat audioChannelFormatID="sized" typeDefinition="Objects">
+          <audioBlockFormat duration="1"><position coordinate="X">0</position><position coordinate="Y">0</position></audioBlockFormat>
+          <audioBlockFormat rtime="1" duration="1"><position coordinate="X">1</position><position coordinate="Y">0</position>
+            <width>1</width><depth>1</depth><height>1</height><jumpPosition interpolationLength="0.5">1</jumpPosition>
+          </audioBlockFormat>
+        </audioChannelFormat></audioFormatExtended>
+        """
+        let sized = try ADMObjectTimeline.read(data: Data(sizedXML.utf8)).tracks[0]
+        precondition(sized.position(at: 1.25)?.extent == SIMD3(repeating: 0.5))
+        precondition(sized.position(at: 1.5)?.extent == SIMD3(repeating: 1))
+        precondition(sized.position(at: 0.5)?.extent == .zero, "Reverse seeking must restore point size")
+        for invalid in ["-1", "nan", "inf", "bad"] {
+            do {
+                _ = try ADMObjectTimeline.read(data: Data(sizedXML.replacingOccurrences(of: "<width>1</width>", with: "<width>\(invalid)</width>").utf8))
+                preconditionFailure("Invalid size must fail")
+            } catch { }
+        }
+        let spherical = sizedXML.replacingOccurrences(of: "coordinate=\"X\"", with: "coordinate=\"azimuth\"")
+            .replacingOccurrences(of: "coordinate=\"Y\"", with: "coordinate=\"elevation\"")
+            .replacingOccurrences(of: "<width>1</width>", with: "<width>360</width>")
+            .replacingOccurrences(of: "<height>1</height>", with: "<height>180</height>")
+        let sphericalTrack = try ADMObjectTimeline.read(data: Data(spherical.utf8)).tracks[0]
+        precondition(sphericalTrack.position(at: 1.5)?.extent == SIMD3(repeating: 1))
+        print("PASS ADM size: Cartesian and spherical extents, interpolation, reverse seeking, block defaults and malformed values")
     }
 }

@@ -82,8 +82,15 @@ conformance vectors or evidence of identical official decoder output.
 | Annex B, pp. 72–77 | The informative mapping covers position, size, priority, gain, channel lock, zones and timing. It provides no trim mapping. | Do not invent a custom ADM trim element or silently erase custom/disabled trim. |
 
 Effective custom trim, disabled trim, per-object disabling and position warp
-still fail at ADM conversion with a specific timestamp and reason. Parsing and
-`positions` extraction no longer fail merely because such metadata exists.
+remain unsupported by the standard ADM mapping. Strict `reconstruct` mode
+rejects them with a specific timestamp and reason. The explicit
+`--adm-policy compatibility-sidecar` mode instead exports reconstructed object
+PCM and dynamic positions, and writes every trim update to a sibling
+`.oamd-controls.json` file. The sidecar includes the exact MSB-first trim
+element-body bytes and bit count. It warns that ordinary ADM renderers do not
+apply these controls; this mode does not claim full renderer equivalence.
+Parsing and `positions` extraction do not fail merely because these controls
+exist.
 `inspect` reports up to 20 distinct states and the total number of state changes.
 The missing-`codecdatae` compatibility option does not admit other unsupported
 properties. The original generic error alone cannot identify the file's actual
@@ -142,12 +149,12 @@ ADM Profile v1.1 file. Confirmed differences include:
 
 | Profile requirement | Current writer |
 | --- | --- |
-| 2.1: reject elements/attributes not listed in the profile | Emits `audioPackFormat importance` from ETSI Annex B.2.3, which the profile's Table 2-18 does not allow. Other block elements also need a complete profile audit. |
-| Table 2-22: audioObject `start` and `duration` required | Omits these attributes. |
-| Table 2-26: audioContent `dialogue` with `mixedContentKind=0` required | Omits this sub-element. |
-| Table 2-21: restricted bed configurations and order | Allows an LFE-only bed with a separate pack. |
-| Section 5: Dolby metadata `dbmd` chunk | Does not write this chunk. |
-| 7.1: `WAVE_FORMAT_PCM` (0x0001) | Writes `WAVE_FORMAT_EXTENSIBLE` (0xFFFE) with a PCM subtype. |
+| 2.1: reject elements/attributes not listed in the profile | `audioPackFormat importance` is omitted. Object blocks export position and the profile's jump metadata; a complete profile audit is still outstanding. |
+| Table 2-22: audioObject `start` and `duration` required | File export writes both attributes. |
+| Table 2-26: audioContent `dialogue` with `mixedContentKind=0` required | File export writes the marker. |
+| Table 2-21: restricted bed configurations and order | File export completes a 5.1 bed with six physical PCM/CHNA tracks in L/R/C/LFE/Ls/Rs order, one shared pack and one audioObject; missing speakers are silent. Monitor transport retains the transmitted order. Object IDs start at `AO_100B`. |
+| Section 5: Dolby metadata `dbmd` chunk | Writes the public six-byte DBMD envelope only. Dolby-reserved authoring/provenance segments are not synthesized. |
+| 7.1: `WAVE_FORMAT_PCM` (0x0001) | Corrected to a 16-byte PCM format chunk on 2026-10-24. This fixes one requirement only. |
 | 7.1 / Table 2-29: 48/96 kHz only | Generic writer also permits other sample rates. |
 
 The Dolby profile contains no public JOC/OAMD custom-trim-to-ADM conversion
@@ -161,6 +168,39 @@ remain documented in the engine README. This trim change does not resolve or
 reclassify those issues as conforming behavior.
 
 ## Verification
+
+### ADM BWF format corrections (2026-10-24)
+
+The format audit uses EBU Tech 3285 for BWF, ITU-R BS.2088-1 sections 2.1,
+2.6.2 and 8 for PCM/chunk/CHNA structure, and ITU-R BS.2076-2 section 5.4.3.1
+and Table 17 for DirectSpeakers and object interpolation:
+
+- https://tech.ebu.ch/docs/tech/tech3285.pdf
+- https://www.itu.int/rec/R-REC-BS.2088-1-201910-S/en
+- https://www.itu.int/rec/R-REC-BS.2076-2-201910-S/en
+
+The writer uses a 16-byte integer PCM format chunk and writes audio data before
+AXML, CHNA, and the public DBMD envelope. It emits Dolby-profile object IDs,
+object durations, PCM stream/pack links, DirectSpeakers cartesian metadata, and
+the profile's first-block `interpolationLength=0` / later-block `250` values.
+The public DBMD envelope does not assert Dolby authoring provenance or recreate
+reserved private segments. The container remains RIFF/RF64 BWF; it is not
+claimed to be a BS.2088 BW64 container or a fully conforming Dolby Master ADM.
+
+EBU ADM Renderer 2.1.0 independently reproduced the original interpolation
+parse error. After correction, a complete Cruel Summer reconstruction (16
+tracks, 48 kHz, 8,589,312 samples, 83,881 ADM blocks) passes its `openBw64Adm`
+reader and `adm.validate()`, as well as the structural/PCM readback script.
+A subsequent complete-5.1-bed export of the same song has 21 tracks and
+83,886 ADM blocks and also passes these checks. Readback confirms five silent
+bed placeholders, nonzero LFE/object PCM, and a single six-channel bed pack/object.
+This is parser/model validation, not exhaustive standards certification.
+OpenJOC's `validate-adm` also requires Dolby `dbmd`, so passing or
+failing that validator alone must not be presented as generic BS.2076
+conformance. Generic ADM parsing does not establish Dolby Master ADM profile
+compliance, complete normative conformance, or faithful reconstruction of the
+original master. OAMD warp/trim sidecars remain application-specific metadata
+that generic ADM renderers will not apply automatically.
 
 Synthetic bitstreams check actual trim decoding, all-default custom overrides,
 mode replacement, absent-element reuse, centre/surround/height dB values,

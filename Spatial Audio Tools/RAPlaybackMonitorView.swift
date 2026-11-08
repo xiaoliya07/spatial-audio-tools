@@ -42,6 +42,7 @@ struct RAPlaybackMonitorView: View {
     @State private var localOrbit = RAMonitorOrbitState()
     @State private var viewTransition: SpeakerMonitorViewpoint.Transition?
     @AppStorage("raSpatialMonitorStyle") private var monitorStyle = RASpatialMonitorStyle.walkMix
+    @State private var showsVideoExport = false
     private var style: RASpatialMonitorStyle { player.isMPEGH ? monitorStyle : .dolbyRoom }
     private var orbit: RAMonitorOrbitState { sharedOrbit ?? localOrbit }
     private var yaw: Double { get { orbit.yaw } nonmutating set { orbit.yaw = newValue } }
@@ -95,6 +96,12 @@ struct RAPlaybackMonitorView: View {
                         ForEach(RASpatialMonitorStyle.allCases) { Text($0.displayName).tag($0) }
                     }.labelsHidden().fixedSize()
                 } else { Text(style.displayName).foregroundStyle(.secondary) }
+                Button("导出监视器视频") { showsVideoExport = true }
+                    .controlSize(.small)
+                    .help("导出完整歌曲的监视器视频")
+                    .sheet(isPresented: $showsVideoExport) {
+                        MonitorVideoExportView(player: player, style: style, yaw: yaw, pitch: pitch, zoom: zoom)
+                    }
                 Spacer(minLength: 0)
                 Text(player.isChannelAudio ? "源文件 · \(player.meterLayout.name)" : (player.isAudioVivid ? "AV3A · \(player.layout.name)" : "CICP \(player.mpegHLayout.cicp) · \(player.mpegHLayout.title)"))
                     .foregroundStyle(.secondary)
@@ -115,13 +122,7 @@ struct RAPlaybackMonitorView: View {
     private var monitor: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                ForEach(viewpoints, id: \.0) { choice in
-                    Button { setView(yaw: choice.1, pitch: choice.2) } label: {
-                        Text(choice.0).frame(minWidth: 36)
-                    }
-                    .buttonStyle(.bordered).controlSize(.small)
-                    .help("切换到\(choice.0)视角")
-                }
+                viewpointControls
                 Spacer(minLength: 0)
                 layerButton("上层", isOn: upper)
                 layerButton("中层", isOn: middle)
@@ -142,7 +143,8 @@ struct RAPlaybackMonitorView: View {
 
     @ViewBuilder private var scene: some View {
         if let roomStyle = style.objectStyle {
-            SpeakerRoomSceneView(yaw: fixedViewpoint?.yaw ?? yaw, pitch: fixedViewpoint?.pitch ?? pitch, zoom: fixedViewpoint?.zoom ?? zoom,
+            SpeakerRoomSceneView(yaw: fixedViewpoint?.yaw ?? yaw, pitch: fixedViewpoint?.pitch ?? pitch,
+                zoom: fixedViewpoint?.zoom ?? (fullscreen ? 1 : zoom),
                 speakers: SpeakerMonitorLayout(),
                 highlightedSpeaker: nil, showsSpeakers: false, transparentBackground: transparentSurface,
                 objectFrameProvider: { positions.map(RASpeakerMatrix.position) },
@@ -150,13 +152,14 @@ struct RAPlaybackMonitorView: View {
                 smoothsObjectMotion: false, monitorStyle: roomStyle, showsObjectNumbers: true,
                 orbitTransition: viewTransition,
                 onOrbitChanged: { current, finished in
-                    yaw = current.yaw; pitch = current.pitch; zoom = min(2, max(1, current.zoom))
+                    yaw = current.yaw; pitch = current.pitch
+                    if !fullscreen { zoom = min(2, max(1, current.zoom)) }
                     if finished { viewTransition = nil }
                 }, onRotate: { dx, dy in
                     viewTransition = nil
                     yaw -= dx * 0.008
                     pitch = SpeakerMonitorViewpoint.boundedPitch(pitch + dy * 0.006)
-                }, onZoom: { setZoom(zoom * $0) },
+                }, onZoom: fullscreen ? nil : { setZoom(zoom * $0) },
                 onInteractionBegan: { viewTransition = nil }, cameraInteractionEnabled: fixedViewpoint == nil)
                 .accessibilityLabel("空间音频 \(style.displayName) 监视器")
         } else {
@@ -172,7 +175,8 @@ struct RAPlaybackMonitorView: View {
                     pitch = currentPitch
                 }, frameProvider: { positions }, transparentBackground: transparentSurface,
                 cameraInteractionEnabled: fixedViewpoint == nil,
-                zoom: fixedViewpoint?.zoom ?? zoom, onZoom: { setZoom(zoom * $0) })
+                zoom: fixedViewpoint?.zoom ?? (fullscreen ? 1 : zoom),
+                onZoom: fullscreen ? nil : { setZoom(zoom * $0) })
                 .accessibilityLabel(player.isMPEGH ? "360RA 球形 3D 监视器" : "扬声器 3D 监视器")
         }
     }
@@ -192,6 +196,8 @@ struct RAPlaybackMonitorView: View {
 
     private var viewpointControls: some View {
         let choices = viewpoints
+        let yaw = viewTransition?.target.yaw ?? self.yaw
+        let pitch = viewTransition?.target.pitch ?? self.pitch
         let selected = choices.first {
             abs(atan2(sin(yaw - $0.1), cos(yaw - $0.1))) < 0.012 && abs(pitch - $0.2) < 0.012
         }?.0
@@ -225,6 +231,7 @@ struct RAPlaybackMonitorView: View {
     }
 
     private func setZoom(_ value: Double) {
+        guard !fullscreen else { return }
         viewTransition = nil
         zoom = min(2, max(1, value))
     }

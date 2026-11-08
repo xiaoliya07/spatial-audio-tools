@@ -2,6 +2,7 @@ import Combine
 
 enum WorkspacePage: String, CaseIterable, Identifiable {
     case home
+    case speakerLayout
     case spatialPlayback
     case atmosRendering
     case decode360RA
@@ -13,17 +14,19 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .home: "主页"
+        case .speakerLayout: "扬声器布局"
         case .spatialPlayback: "空间音频播放器"
         case .decode360RA: "360RA 解码"
         case .decodeAudioVivid: "Audio Vivid 解码"
         case .atmosRendering: "Dolby Atmos 解码"
-        case .admRendering: "ADM BWF 渲染"
+        case .admRendering: "Dolby Atmos 渲染器"
         }
     }
 
     var symbol: String {
         switch self {
         case .home: "house"
+        case .speakerLayout: "hifispeaker"
         case .spatialPlayback: "play.circle"
         case .decode360RA: "waveform.circle"
         case .decodeAudioVivid: "waveform"
@@ -55,7 +58,6 @@ final class WorkspaceNavigation: ObservableObject {
         get { inspector == .lyrics }
         set { if newValue { inspector = .lyrics } else if inspector == .lyrics { inspector = nil } }
     }
-    @Published var layoutGuidePresented = false
     @Published var objectMonitorFullscreen = false
     func presentFullscreenPlayback() {
         objectMonitorFullscreen = true

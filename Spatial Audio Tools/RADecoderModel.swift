@@ -44,6 +44,8 @@ struct RASpeakerLayout: Identifiable, Hashable {
     var fileTag: String { cicp < 0 ? (cicp == -1 ? "1.0" : title) : (cicp == 13 ? "22.2" : "CICP\(cicp)") }
 
     func pairedExportChannel(for name: String) -> String? {
+        // In 22.2, the center and LFE belong to different layers.
+        if cicp == 13 && ["FC", "LFE1"].contains(name) { return nil }
         let centerLFE = channelLabels.first { $0.hasPrefix("LFE") } ?? "LFE1"
         let pairs = [["L", "R"], ["C", "LFE"], ["Ls", "Rs"], ["Lrs", "Rrs"],
                      ["Ltf", "Rtf"], ["Ltm", "Rtm"], ["Ltr", "Rtr"],
@@ -240,7 +242,7 @@ final class RADecoderModel: ObservableObject {
     @Published var showsSkippedImportList = false
     @Published var exportLocation: RAExportLocation = .besideSource
     @Published var customFolder: URL?
-    @Published var exportLayouts: Set<RAExportLayout> = [.multichannel, .splitChannels]
+    @Published var exportLayouts: Set<RAExportLayout> = [.splitChannels]
     @Published var selectedMonoChannels: Set<String>?
     @Published private(set) var isImporting = false
     private var importGeneration = UUID()
@@ -382,11 +384,17 @@ final class RADecoderModel: ObservableObject {
         guard !isProcessing else { return false }
         let accepted = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
         guard !accepted.isEmpty else { return false }
-        for provider in accepted {
-            _ = provider.loadObject(ofClass: NSURL.self) { [weak self] object, _ in
-                guard let url = object as? URL else { return }
-                Task { @MainActor in self?.addDroppedURL(url) }
+        Task { @MainActor [weak self] in
+            var urls: [URL] = []
+            for provider in accepted {
+                let url: URL? = await withCheckedContinuation { continuation in
+                    _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                        continuation.resume(returning: url)
+                    }
+                }
+                if let url, url.isFileURL { urls.append(url) }
             }
+            self?.importAudioOrFolders(urls)
         }
         return true
     }

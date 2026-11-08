@@ -96,6 +96,7 @@ struct FullWindowPlaybackView: View {
             PlaybackObjectMonitorView(state: player.objectMonitor, renderer: $player.objectRenderer,
                 dolbyResearchCompatibility: $player.dolbyResearchCompatibility,
                 directADM: player.isADMBWF, audioVivid: player.isAudioVivid,
+                fixedDecoderTitle: player.isAC4IMS ? "Dolby AC-4 IMS" : (player.isAC4AJOC ? "Dolby A-JOC" : nil),
                 active: active && showsMonitor, fullscreen: true,
                 sharedOrbit: dolbyOrbit, sceneOnly: true)
         }
@@ -121,7 +122,7 @@ struct FullWindowPlaybackView: View {
                 showsMonitor.toggle()
             }
             .padding(3)
-            .modifier(PlaybackListeningGlass())
+            .modifier(PlaybackListeningGlass(interactive: true))
             HStack(spacing: 0) {
                 paneButton("显示歌词", symbol: pane == .lyrics ? "quote.bubble.fill" : "quote.bubble", selected: pane == .lyrics) { toggle(.lyrics) }
                 paneButton("显示播放列表", symbol: "list.bullet", selected: pane == .playlist) { toggle(.playlist) }

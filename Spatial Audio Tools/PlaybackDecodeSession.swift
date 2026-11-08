@@ -180,6 +180,7 @@ final class PlaybackDecodeSession: @unchecked Sendable {
     let mpegHLayout: RASpeakerLayout?
     let isAudioVivid: Bool
     let rawAudioVividSource: Bool
+    let isAC4IMS: Bool
     let channelAudioInfo: ChannelAudioInfo?
     let vividTimeline: AudioVividPlaybackTimeline?
     private let work: URL
@@ -203,9 +204,10 @@ final class PlaybackDecodeSession: @unchecked Sendable {
 
     var startupTimings: [String: TimeInterval] { lock.withLock { timings } }
 
-    init(file: URL, decoder: RenderEngine, layout: RenderLayout, duration: Double, resources: URL, startSeconds: Double = 0, mpegHLayout: RASpeakerLayout? = nil, isAudioVivid: Bool = false, rawAudioVividSource: Bool = false, channelAudioInfo: ChannelAudioInfo? = nil, onLog: (@Sendable (String, OutputLogLevel) -> Void)? = nil) {
+    init(file: URL, decoder: RenderEngine, layout: RenderLayout, duration: Double, resources: URL, startSeconds: Double = 0, mpegHLayout: RASpeakerLayout? = nil, isAudioVivid: Bool = false, rawAudioVividSource: Bool = false, isAC4IMS: Bool = false, channelAudioInfo: ChannelAudioInfo? = nil, onLog: (@Sendable (String, OutputLogLevel) -> Void)? = nil) {
         self.onLog = onLog
         self.channelAudioInfo = channelAudioInfo
+        self.isAC4IMS = isAC4IMS
         self.isAudioVivid = isAudioVivid
         self.rawAudioVividSource = rawAudioVividSource
         self.mpegHLayout = mpegHLayout
@@ -215,7 +217,7 @@ final class PlaybackDecodeSession: @unchecked Sendable {
         self.layout = layout
         self.resources = resources
         expectedDuration = duration
-        isIntegerPCM = channelAudioInfo == nil && !isAudioVivid && mpegHLayout == nil && decoder == .dolbyReferencePlayer
+        isIntegerPCM = channelAudioInfo == nil && !isAudioVivid && !isAC4IMS && mpegHLayout == nil && decoder == .dolbyReferencePlayer
         work = FileManager.default.temporaryDirectory.appendingPathComponent("Playback-\(UUID().uuidString)")
         pcmURL = work.appendingPathComponent("audio.pcm")
         vividTimelineURL = isAudioVivid ? work.appendingPathComponent("vivid.timeline") : nil
@@ -265,7 +267,7 @@ final class PlaybackDecodeSession: @unchecked Sendable {
         do {
             guard RenderEngine.speakerEngines.contains(decoder) else {
                 throw NSError(domain: "PlaybackDecodeSession", code: 1,
-                              userInfo: [NSLocalizedDescriptionKey: "Dolby 对象引擎用于 ADM 重构，请使用对象音频播放链路。"])
+                              userInfo: [NSLocalizedDescriptionKey: "Dolby JOC 对象引擎用于 ADM 重构，请使用对象音频播放链路。"])
             }
             try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
             guard FileManager.default.createFile(atPath: pcmURL.path, contents: nil) else {
@@ -273,7 +275,11 @@ final class PlaybackDecodeSession: @unchecked Sendable {
             }
             writer = try FileHandle(forWritingTo: pcmURL)
             let originURL = work.appendingPathComponent("audio-origin.json")
-            if let channelAudioInfo {
+            if isAC4IMS {
+                task.executableURL = resources.appendingPathComponent("MacinDecodeAC4/macinac4")
+                task.arguments = ["stream-ims-pcm", file.path]
+                onLog?("AC-4 IMS 双声道解码 · Dolby AC-4 IMS · \(file.lastPathComponent)", .info)
+            } else if let channelAudioInfo {
                 task.executableURL = resources.appendingPathComponent("OpenJOC/ffmpeg")
                 task.arguments = ["-hide_banner", "-nostdin", "-v", "info", "-guess_layout_max", "0", "-i", file.path,
                                   "-map", "0:a:0", "-vn", "-sn", "-dn", "-c:a", "pcm_f32le", "-f", "f32le", "pipe:1"]
@@ -293,7 +299,10 @@ final class PlaybackDecodeSession: @unchecked Sendable {
                 task.executableURL = resources.appendingPathComponent("eac3dec_helper")
                 task.arguments = ["--stream-pcm", "--dolby-root", resources.appendingPathComponent("DRPCore").path,
                                   "--format", "S32LE", input.path, "-", layout.name]
-                if startSeconds > 0 || ["eac3", "ec3"].contains(file.pathExtension.lowercased()) {
+                // Random access needs the indexed syncframe preroll. Starting
+                // at zero can stream raw E-AC-3 directly through the helper;
+                // indexing a multi-gigabyte source first only delays playback.
+                if startSeconds > 0 {
                     let range = Process(), compressed = Pipe()
                     range.executableURL = resources.appendingPathComponent("SpecJOC/specjoc")
                     range.arguments = ["compressed-range", file.path, String(startSeconds), originURL.path]
@@ -357,7 +366,7 @@ final class PlaybackDecodeSession: @unchecked Sendable {
             }
             let reader = output.fileHandleForReading
             var header = Data()
-            if let channelAudioInfo {
+            if let channelAudioInfo, !isAC4IMS {
                 // FFmpeg emits raw float PCM, with the input's channel count,
                 // rate and order. No -ac, pan, upmix or target layout is applied.
                 for value in [Int32(channelAudioInfo.sampleRate), Int32(channelAudioInfo.channels)] {

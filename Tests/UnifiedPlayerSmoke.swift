@@ -12,6 +12,10 @@ import SwiftUI
     }
 
     @MainActor static func run() async throws {
+        for format in ["AC-4 IMS", "AC-4 L3", "AC-4 L4", "E-AC-3 JOC"] {
+            require(PlaybackFormatLogo.resolve(format)?.asset == "SidebarAtmos",
+                    "\(format) must show the Dolby logo in playback controls")
+        }
         let styleKey = "raSpatialMonitorStyle"
         let savedStyle = UserDefaults.standard.object(forKey: styleKey)
         UserDefaults.standard.set(RASpatialMonitorStyle.walkMix.rawValue, forKey: styleKey)
@@ -44,6 +48,14 @@ import SwiftUI
         require(player.layout.name == "9.1.6" && player.decoder == .dolbyReferencePlayer &&
                      player.objectRenderer == .dolby && player.mpegHLayout == .standard22Point2,
                      "Default playback must use Dolby / Reference Player / 9.1.6 and 360RA 22.2")
+        let jocPlayer = PlaybackModel()
+        let jocFile = FileManager.default.temporaryDirectory.appendingPathComponent("joc-default.eac3")
+        jocPlayer.metadata[jocFile] = PlaybackTrackMetadata(title: "JOC", artist: "", album: "", duration: 1,
+                                                            artworkData: nil, audioFormat: "E-AC-3 JOC")
+        jocPlayer.files = [jocFile]
+        jocPlayer.select(jocFile, autoplay: false)
+        require(jocPlayer.layout.name == "9.1.6", "E-AC-3 JOC must retain the default spatial layout")
+        jocPlayer.clearPlaylist()
         require(ConversionModel().layout.name == "9.1.6" &&
                      ConversionModel().engine == .dolbyReferencePlayer &&
                      RADecoderModel().speakerLayout == .standard22Point2,

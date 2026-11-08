@@ -93,6 +93,10 @@ struct OAMDTrim: Codable, Equatable {
     var configurations: [Configuration] = []
     var disabledObjects: [Bool] = []
     var uninterpretedElement: UninterpretedElement?
+    /// Exact MSB-first bytes and bit length of the known trim element body,
+    /// excluding the enclosing OAMD element's discard-unknown flag.
+    var originalElementBody: Data?
+    var originalElementBodyBitCount: Int?
 
     /// TS 103 420 5.6.5.4 disables renderer trim, not object audio. The
     /// monitor can consume untrimmed object essence with all valid trim
@@ -364,6 +368,14 @@ struct OAMDStateDecoder {
 
     private static func trim(_ body: BitReader, objects: Int, sample: Int64, policy: TrimPolicy) throws -> OAMDTrim {
         var r = body, trim = OAMDTrim()
+        var raw = body
+        let bitCount = raw.remaining
+        var packedBody = Data(repeating: 0, count: (bitCount + 7) / 8)
+        for bit in 0..<bitCount {
+            packedBody[bit / 8] |= UInt8(try raw.read(1)) << (7 - bit % 8)
+        }
+        trim.originalElementBody = packedBody
+        trim.originalElementBodyBitCount = bitCount
         trim.warp = try r.read(2)
         if trim.warp >= 2 {
             let reason = "reserved trim warp code \(trim.warp) at sample \(sample) (TS 103 420 Table 32 reserves 2 and 3)"

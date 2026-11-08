@@ -30,7 +30,6 @@ private struct LayoutPickerHarness: View {
         guard let button = popup(in: host) else { preconditionFailure("Native layout picker missing") }
         let titles = model.availableLayouts.map { "\($0.title)（\($0.channelLabels.count) 声道）" }
         precondition(button.itemTitles == titles, "Duplicate layout titles changed the menu order or count")
-
         for (index, layout) in model.availableLayouts.enumerated() {
             button.selectItem(at: index)
             precondition(NSApp.sendAction(button.action!, to: button.target, from: button))

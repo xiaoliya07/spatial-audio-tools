@@ -9,7 +9,8 @@ enum PlaybackFormatLogo {
         case "flac", "alac", "applelossless":
             return ("SidebarLossless", "无损 · \(format)")
         case "eac3", "eac3joc", "dolbyatmos", "truehd", "dolbytruehd",
-             "truehdwithdolbyatmos", "dolbytruehdwithdolbyatmos", "admbwf", "ac4":
+             "truehdwithdolbyatmos", "dolbytruehdwithdolbyatmos", "admbwf",
+             "ac4", "ac4ims", "ac4l3", "ac4l4":
             return ("SidebarAtmos", "Dolby · \(format)")
         case "mpegh3d":
             return ("Sidebar360RA", "360 Reality Audio")
@@ -28,6 +29,7 @@ struct PlaybackTrackMetadata: Sendable {
     let duration: Double
     let artworkData: Data?
     let audioFormat: String?
+    var ac4MinimalCompatibilityLevel: Int?
     var productionCredits: [String] = []
     var audioVividInfo: AudioVividDecoder.Info?
     var channelAudioInfo: ChannelAudioInfo?
@@ -52,9 +54,11 @@ struct PlaybackTrackMetadata: Sendable {
 }
 
 enum PlaybackMetadataReader {
-    static func read(_ url: URL) async -> PlaybackTrackMetadata {
+    static func read(_ url: URL, resources: URL? = Bundle.main.resourceURL) async -> PlaybackTrackMetadata {
         async let probe = Task.detached(priority: .utility) {
-            (probeFile(url), ADMBWFInput.containsADM(url))
+            let result = probeFile(url, resources: resources)
+            let level = result?.streams?.first?.displayName == "AC-4" ? inspectAC4(url, resources: resources) : nil
+            return (result, ADMBWFInput.containsADM(url), level)
         }.value
         let asset = AVURLAsset(url: url)
         let common = (try? await asset.load(.commonMetadata)) ?? []
@@ -69,7 +73,7 @@ enum PlaybackMetadataReader {
                 strings[key] = value
             }
         }
-        let (result, isADM) = await probe
+        let (result, isADM, ac4Level) = await probe
         let vivid = await Task.detached(priority: .utility) {
             AudioVividDecoder.isCandidate(url) ? AudioVividDecoder.probe(url) : nil
         }.value
@@ -94,6 +98,7 @@ enum PlaybackMetadataReader {
             album: text(.commonKeyAlbumName, tag: "album", fallback: ""),
             duration: seconds, artworkData: artwork,
             audioFormat: isADM ? "ADM BWF" : AudioVividDecoder.isCandidate(url) ? "Audio Vivid" : hasMHASSync(url) ? "MPEG-H 3D" : result?.streams?.first?.displayName,
+            ac4MinimalCompatibilityLevel: ac4Level,
             productionCredits: productionCredits(from: tags), audioVividInfo: vivid,
             channelAudioInfo: isADM ? nil : result?.streams?.first?.channelAudioInfo,
             animatedArtworkURL: adjacentAnimatedArtwork(for: url)
@@ -139,7 +144,7 @@ enum PlaybackMetadataReader {
                 // Atmos must retain its object decoder, rather than playing
                 // only the backwards-compatible core. ADM is checked by the player.
                 let description = profile?.lowercased() ?? ""
-                guard codec_name != nil, !description.contains("atmos"), !description.contains("joc"),
+                guard codec_name != nil, codec_name != "ac4", !description.contains("atmos"), !description.contains("joc"),
                       !["MPEG-H 3D", "Audio Vivid"].contains(displayName ?? ""),
                       let channels, (1...64).contains(channels),
                       let rate = sample_rate.flatMap(Int.init), (8000...768000).contains(rate) else { return nil }
@@ -154,6 +159,7 @@ enum PlaybackMetadataReader {
                     let description = profile?.lowercased() ?? ""
                     return description.contains("atmos") || description.contains("joc") ? "E-AC-3 JOC" : "E-AC-3"
                 }
+                if codec == "ac4" { return "AC-4" }
                 return codec.hasPrefix("pcm_") ? "PCM" : codec.uppercased()
             }
         }
@@ -165,9 +171,9 @@ enum PlaybackMetadataReader {
         let streams: [Stream]?
     }
 
-    private static func probeFile(_ url: URL) -> Probe? {
+    private static func probeFile(_ url: URL, resources: URL?) -> Probe? {
         let task = Process(), output = Pipe()
-        task.executableURL = Bundle.main.resourceURL?.appendingPathComponent("OpenJOC/ffprobe")
+        task.executableURL = resources?.appendingPathComponent("OpenJOC/ffprobe")
         task.arguments = ["-v", "error", "-select_streams", "a:0", "-show_entries",
                           "format=duration:format_tags:stream=codec_name,profile,codec_tag_string,channels,sample_rate,channel_layout", "-of", "json", url.path]
         task.standardOutput = output
@@ -182,9 +188,38 @@ enum PlaybackMetadataReader {
     }
 
     /// Fast classification independent of cover artwork and common tags.
-    static func audioInput(_ url: URL) -> (format: String?, channels: ChannelAudioInfo?) {
-        let stream = probeFile(url)?.streams?.first
-        return (stream?.displayName, stream?.channelAudioInfo)
+    static func audioInput(_ url: URL, ac4PresentationIndex: Int = 0,
+                           resources: URL? = Bundle.main.resourceURL) -> (format: String?, channels: ChannelAudioInfo?, ac4MinimalCompatibilityLevel: Int?) {
+        let stream = probeFile(url, resources: resources)?.streams?.first
+        let level = stream?.displayName == "AC-4" ? inspectAC4(url, presentationIndex: ac4PresentationIndex, resources: resources) : nil
+        return (stream?.displayName, stream?.channelAudioInfo, level)
+    }
+
+    /// mdcompat is presentation syntax; ffprobe's generic AC-4 profile string
+    /// does not distinguish the channel-based IMS and A-JOC routes.
+    private static func inspectAC4(_ url: URL, presentationIndex: Int = 0, resources: URL?) -> Int? {
+        guard let executable = resources?.appendingPathComponent("MacinDecodeAC4/macinac4") else { return nil }
+        let task = Process(), output = Pipe()
+        task.executableURL = executable
+        task.arguments = ["inspect", "--format", "json", url.path]
+        task.standardOutput = output
+        task.standardError = FileHandle.nullDevice
+        do {
+            try task.run()
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            task.waitUntilExit()
+            guard task.terminationStatus == 0,
+                  let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let result = root["result"] as? [String: Any],
+                  let inspection = result["inspectResult"] as? [String: Any],
+                  let presentations = inspection["presentations"] as? [[String: Any]],
+                  presentations.indices.contains(presentationIndex) else { return nil }
+            let presentation = presentations[presentationIndex]
+            guard let compatibility = presentation["minimal_compatibility_level"] as? [String: Any],
+                  compatibility["status"] as? String == "present",
+                  let level = compatibility["value"] as? Int else { return nil }
+            return level
+        } catch { return nil }
     }
 
     static func hasMHASSync(_ url: URL) -> Bool {

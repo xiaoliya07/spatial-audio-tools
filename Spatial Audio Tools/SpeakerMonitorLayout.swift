@@ -21,7 +21,7 @@ struct SpeakerMonitorLayout: Equatable {
         }
     }
 
-    struct Speaker {
+    struct Speaker: Equatable {
         let name: String
         let group: Group
         /// X/Y span -100...100; Z spans floor 0...ceiling 100, independently of grid cells.
@@ -50,6 +50,7 @@ struct SpeakerMonitorLayout: Equatable {
     ]
 
     // The switches, displayed counts and scene all read this one selection.
+    private var referenceSpeakers: [Speaker]?
     private var enabledGroups = Set(Group.allCases)
 
     init(groundCount: Int = 9, lfeCount: Int = 1, topCount: Int = 6) {
@@ -58,8 +59,15 @@ struct SpeakerMonitorLayout: Equatable {
         self.topCount = topCount
     }
 
+    init(referenceSpeakers: [Speaker], lfeCount: Int) {
+        self.init(groundCount: 9, lfeCount: lfeCount, topCount: 6)
+        self.referenceSpeakers = referenceSpeakers
+    }
+
+    var usesReferencePlacement: Bool { referenceSpeakers != nil }
+
     var groundCount: Int {
-        get { count(in: Group.groundGroups) }
+        get { referenceSpeakers?.filter { Group.groundGroups.contains($0.group) }.count ?? count(in: Group.groundGroups) }
         set {
             guard Self.groundOptions.contains(newValue) else { return }
             var groups: Set<Group> = []
@@ -80,7 +88,7 @@ struct SpeakerMonitorLayout: Equatable {
     }
 
     var topCount: Int {
-        get { count(in: Group.topGroups) }
+        get { referenceSpeakers?.filter { Group.topGroups.contains($0.group) }.count ?? count(in: Group.topGroups) }
         set {
             guard [0, 2, 4, 6].contains(newValue) else { return }
             var groups: Set<Group> = []
@@ -123,6 +131,7 @@ struct SpeakerMonitorLayout: Equatable {
     }
 
     var configuredSpeakers: [Speaker] {
+        if let referenceSpeakers { return referenceSpeakers }
         var result: [Speaker] = []
         if isEnabled(.front) {
             result += pair("L", "R", group: .front, x: -100, y: 100, z: 0)
@@ -137,7 +146,7 @@ struct SpeakerMonitorLayout: Equatable {
             result += pair("Lrs", "Rrs", group: .rear, x: -100, y: -100, z: 0)
         }
         if isEnabled(.wide) {
-            result += pair("Lw", "Rw", group: .wide, x: -100, y: 68, z: 0)
+            result += pair("Lw", "Rw", group: .wide, x: -100, y: 610.0 / 9.0, z: 0)
         }
         if isEnabled(.topFront) {
             result += pair("Ltf", "Rtf", group: .topFront, x: -100, y: 100, z: 100)

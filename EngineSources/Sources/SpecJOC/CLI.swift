@@ -37,13 +37,28 @@ import Foundation
                 print("Written conventional E-AC-3 PCM: \(output.path)")
                 return
             }
-            if (args.count == 4 || args.count == 5), args[1] == "reconstruct" {
-                let research = args.count == 5 && args[4] == "--research-allow-missing-codecdata"
-                guard args.count == 4 || research else { throw SpecError.invalid("unknown reconstruction option") }
+            if args.count >= 4, args[1] == "reconstruct" {
+                var research = false, compatibilitySidecar = false, index = 4
+                while index < args.count {
+                    if args[index] == "--research-allow-missing-codecdata" {
+                        research = true; index += 1
+                    } else if args[index] == "--adm-policy", index + 1 < args.count,
+                              args[index + 1] == "strict" || args[index + 1] == "compatibility-sidecar" {
+                        compatibilitySidecar = args[index + 1] == "compatibility-sidecar"
+                        index += 2
+                    } else {
+                        throw SpecError.invalid("unknown reconstruction option")
+                    }
+                }
                 let input = URL(fileURLWithPath: args[2]), output = URL(fileURLWithPath: args[3])
                 let reportURL = output.appendingPathExtension("report.json")
                 guard !FileManager.default.fileExists(atPath: reportURL.path) else { throw SpecError.invalid("report already exists") }
-                let report = try SpecADMReconstruction.write(input: SpecEAC3Input(input), destination: output, title: input.deletingPathExtension().lastPathComponent, research: research, progress: { done, total in
+                if compatibilitySidecar {
+                    let sidecar = output.deletingPathExtension().appendingPathExtension("oamd-controls.json")
+                    guard !FileManager.default.fileExists(atPath: sidecar.path) else { throw SpecError.invalid("renderer-control sidecar already exists") }
+                }
+                let purpose: SpecADMReconstruction.Purpose = compatibilitySidecar ? .compatibilityADMExport : .admExport
+                let report = try SpecADMReconstruction.write(input: SpecEAC3Input(input), destination: output, title: input.deletingPathExtension().lastPathComponent, research: research, purpose: purpose, progress: { done, total in
                     FileHandle.standardError.write(Data("Reconstructing \(done)/\(total) frames\n".utf8))
                     FileHandle.standardError.write(Data("progress=\(Double(done) / Double(max(1, total)) * 95)\n".utf8))
                 })
@@ -60,7 +75,7 @@ import Foundation
                 print("Decoded \(recording.identities.count) OAMD entities, \(recording.sampleCount) samples; positions only, no PCM/ADM output.")
                 return
             }
-            guard args.count == 3, args[1] == "inspect" else { throw SpecError.unsupported("usage: specjoc inspect <input> | decode-pcm <input> <output.wav> | positions <input> <output.json> | reconstruct <input> <output.wav> [--research-allow-missing-codecdata] | monitor <input> <work-directory> <priority-seconds> [--research-allow-missing-codecdata]") }
+            guard args.count == 3, args[1] == "inspect" else { throw SpecError.unsupported("usage: specjoc inspect <input> | decode-pcm <input> <output.wav> | positions <input> <output.json> | reconstruct <input> <output.wav> [--adm-policy strict|compatibility-sidecar] [--research-allow-missing-codecdata] | monitor <input> <work-directory> <priority-seconds> [--research-allow-missing-codecdata]") }
             let result = try SpecInspector.inspect(URL(fileURLWithPath: args[2]))
             FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]))
             print("")

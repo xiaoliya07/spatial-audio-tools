@@ -1,0 +1,3 @@
+[submodule "EngineSources/Vendor/MacinDecode-AC4-Core"]
+	path = EngineSources/Vendor/MacinDecode-AC4-Core
+	url = https://github.com/SakuzyPeng/MacinDecode-AC4-Core.git

@@ -38,6 +38,13 @@ import Foundation
         try check(model.phase == .finished, "Export: \(model.phase) \(model.outputLog)")
         let output = model.outputURL!
         try check(output.lastPathComponent.hasSuffix("_Dolby_ADM.wav"), "Output naming")
+        let rendererControls = output.deletingPathExtension().appendingPathExtension("oamd-controls.json")
+        try check(FileManager.default.fileExists(atPath: rendererControls.path), "Missing OAMD renderer-control sidecar")
+        let sidecar = try JSONSerialization.jsonObject(with: Data(contentsOf: rendererControls)) as? [String: Any]
+        try check(sidecar?["format"] as? String == "spatial-audio-tools-oamd-renderer-controls-v1"
+                  && sidecar?["rendererControlsAppliedToADM"] as? Bool == false
+                  && (sidecar?["notice"] as? String)?.contains("standard ADM renderers") == true,
+                  "Sidecar does not explain unapplied renderer controls")
         guard let adm = try ADMBWFInput(url: output) else { throw CocoaError(.fileReadCorruptFile) }
         let file = try AVAudioFile(forReading: output)
         let pcmDuration = Double(file.length) / file.fileFormat.sampleRate
@@ -59,7 +66,10 @@ import Foundation
         try check(objectCount == 15 && audioBytes > 0 && peak > 0.000001 && reachedProgress,
                   "Readback: \(objectCount) objects / \(audioBytes) PCM bytes / peak=\(peak) / progress=\(reachedProgress)")
         let leftovers = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
-        try check(!leftovers.contains { $0.pathExtension == "json" || $0.lastPathComponent.contains(".rendering") }, "Staged output/report leak")
+        try check(leftovers.filter { $0.lastPathComponent.hasSuffix(".oamd-controls.json") }.count == 1
+                  && !leftovers.contains { ($0.pathExtension == "json" && !$0.lastPathComponent.hasSuffix(".oamd-controls.json"))
+                      || $0.lastPathComponent.contains(".rendering") },
+                  "Staged output/report leak: \(leftovers.map(\.lastPathComponent))")
         let originalLogLevel = model.minimumLogLevel
         try check(model.hasOutputLogEntries && !model.outputLog.isEmpty, "Real export logs were not retained")
         model.minimumLogLevel = .error
@@ -122,13 +132,15 @@ import Foundation
         }
         model.layout = RenderLayout.supported.first { $0.name == "5.1" }!
         model.outputMultichannel = true
+        model.admEngine = .dolbyJOC
         model.outputADM = true
         model.selectAllMonoChannels(true)
-        model.setMonoChannel("Ls", selected: false)
-        model.setMonoChannel("Rs", selected: true)
+        model.setMonoChannel("Lrs", selected: false)
+        model.setMonoChannel("Rrs", selected: true)
         let planned = model.plannedExportURLs(for: URL(fileURLWithPath: "/tmp/pair-selection.m4a"))
-        try check(planned.count == 7 && planned.contains { $0.lastPathComponent.hasSuffix(".Rs.wav") }
-                  && !planned.contains { $0.lastPathComponent.hasSuffix(".Ls.wav") }, "Export plan ignored paired deselection or independent re-enable")
+        try check(planned.count == 8 && planned.contains { $0.lastPathComponent.hasSuffix(".Rrs.wav") }
+                  && !planned.contains { $0.lastPathComponent.hasSuffix(".Lrs.wav") },
+                  "Export plan ignored paired deselection or independent re-enable: \(planned.map(\.lastPathComponent))")
         print("PASS paired speaker defaults, either-side deselection, independent re-enable, all layouts, independent WAV/ADM toggles and actual export plan")
     }
 
@@ -168,11 +180,11 @@ import Foundation
         let folder = root.appendingPathComponent("combined")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         model.chooseOutputFolder(folder)
-        try check(model.plannedExportURLs(for: input).count == 8, "5.1 WAV + six mono WAV + ADM should be eight outputs")
+        try check(model.plannedExportURLs(for: input).count == 9, "5.1 WAV + six mono WAV + ADM + OAMD sidecar should be nine outputs")
         model.selectAllMonoChannels(false)
-        for name in ["R", "LFE", "Rs"] { model.setMonoChannel(name, selected: true) }
+        for name in ["R", "LFE", "Rrs"] { model.setMonoChannel(name, selected: true) }
         let planned = model.plannedExportURLs(for: input)
-        try check(planned.count == 5 && model.selectedMonoIndices == [1, 3, 5], "Selected channel plan")
+        try check(planned.count == 6 && model.selectedMonoIndices == [1, 3, 5], "Selected channel plan")
         model.requestRender()
         try await waitForExport(model)
         try check(model.phase == .finished, "Combined export: \(model.phase)\n\(model.outputLog)")
@@ -181,8 +193,10 @@ import Foundation
         for (mono, index) in zip(planned.dropFirst().dropLast(), [1, 3, 5]) {
             try compareChannel(mono, multichannel: planned[0], index: index)
         }
-        try check(try ADMBWFInput(url: planned.last!) != nil, "Combined ADM metadata")
-        try check(model.outputLog.contains("导出阶段 2/2") && model.outputLog.contains("已保存："), "Real multi-pass export logs")
+        let combinedADM = planned.first { $0.lastPathComponent.hasSuffix("_Dolby_ADM.wav") }!
+        try check(try ADMBWFInput(url: combinedADM) != nil, "Combined ADM metadata")
+        try check(model.outputLog.contains("导出阶段 2/2") && model.outputLog.contains("已保存：")
+                  && model.outputLog.contains("普通 ADM 渲染器不会自动应用"), "Real multi-pass export logs and compatibility notice")
         // An existing ADM alone must trigger the same overwrite confirmation.
         for url in planned.dropLast() { try FileManager.default.removeItem(at: url) }
         model.requestRender()
@@ -270,7 +284,7 @@ import Foundation
         model.selectAllMonoChannels(false)
         try check(!model.canRender && !model.validOutputSelection, "Empty export selection accepted")
         model.outputADM = true
-        try check(model.canRender && model.plannedExportURLs(for: input).count == 1, "ADM-only unified export selection")
+        try check(model.canRender && model.plannedExportURLs(for: input).count == 2, "ADM-only unified export selection includes renderer-control sidecar")
         try FileManager.default.removeItem(at: executable)
         try FileManager.default.moveItem(at: backup, to: executable)
         let admFolder = root.appendingPathComponent("unified-adm-only")
@@ -279,9 +293,11 @@ import Foundation
         model.requestRender()
         try await waitForExport(model)
         let admFiles = try FileManager.default.contentsOfDirectory(at: admFolder, includingPropertiesForKeys: nil)
-        try check(model.phase == .finished && admFiles.count == 1 && (try ADMBWFInput(url: admFiles[0])) != nil,
-                  "Unified ADM-only export did not produce one valid ADM BWF")
-        print("PASS failed second pass preserves previous outputs and removes temporary files; empty selection and real ADM-only export")
+        try check(model.phase == .finished && admFiles.count == 2
+                  && admFiles.contains { $0.lastPathComponent.hasSuffix(".oamd-controls.json") }
+                  && (try ADMBWFInput(url: admFiles.first { $0.pathExtension == "wav" }!)) != nil,
+                  "Unified ADM-only export did not produce a valid ADM BWF and renderer-control sidecar")
+        print("PASS failed second pass preserves previous outputs and removes temporary files; empty selection and real ADM-only export + renderer-control sidecar")
     }
 
     static func main() {

@@ -22,7 +22,7 @@ struct WorkspaceHomeView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 24) {
-                        capability("播放本地音乐", symbol: "headphones",
+                        capability("播放本地音乐", symbol: "headphones", assetName: "SpatialAudioLogo",
                             description: "支持 Dolby Atmos、360 Reality Audio、Audio Vivid 和 ADM BWF，可快速切换 5.1、7.1.4、9.1.6 等扬声器布局。播放列表会读取歌曲名称、歌手和封面；有内嵌歌词的歌曲可同步显示歌词，也可点击歌词跳到对应段落。")
                         Divider()
                         capability("查看空间视图", symbol: "view.3d",
@@ -62,10 +62,20 @@ struct WorkspaceHomeView: View {
         }
     }
 
-    private func capability(_ title: String, symbol: String, description: String) -> some View {
+    private func capability(_ title: String, symbol: String, assetName: String? = nil, description: String) -> some View {
         HStack(alignment: .top, spacing: 18) {
-            Image(systemName: symbol)
-                .font(.system(size: 23, weight: .regular))
+            Group {
+                if let assetName {
+                    Image(assetName)
+                        .renderingMode(.template)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 23, height: 23)
+                } else {
+                    Image(systemName: symbol)
+                        .font(.system(size: 23, weight: .regular))
+                }
+            }
                 .foregroundStyle(.secondary)
                 .frame(width: 30, height: 28)
                 .accessibilityHidden(true)

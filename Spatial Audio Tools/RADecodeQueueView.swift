@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 struct RADecodeQueueView: View {
@@ -14,12 +15,16 @@ struct RADecodeQueueView: View {
                         Text("点击选择音频，或拖入音频、文件夹及右侧列表中的歌曲")
                             .font(.callout).foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
+                            .protectsWorkspaceLogoPattern()
                             .frame(maxWidth: .infinity, minHeight: 160)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain).disabled(model.isProcessing)
                 }
-                ForEach(model.jobs) { job in jobRow(job) }
+                ForEach(model.jobs) { job in
+                    jobRow(job)
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 6)))
+                }
                 if !model.jobs.isEmpty {
                     Button(action: model.chooseAudioOrFolder) {
                         Text("点击或拖入以继续添加音频、文件夹或歌曲")
@@ -30,6 +35,7 @@ struct RADecodeQueueView: View {
                     .buttonStyle(.plain).disabled(model.isProcessing)
                     .help("点击或拖入以添加音频或文件夹")
                     .accessibilityLabel("添加音频或文件夹")
+                    .protectsWorkspaceLogoPattern()
                 }
                 if let message = model.scanMessage, !message.isEmpty {
                     HStack(alignment: .top, spacing: 9) {
@@ -43,10 +49,9 @@ struct RADecodeQueueView: View {
                         .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
                 }
             }
-            .frame(minHeight: 180, alignment: .topLeading)
+            .frame(maxWidth: .infinity, minHeight: 180, alignment: .topLeading)
             .modifier(ReorderableList())
-            .background(model.isDropTargeted ? Color.accentColor.opacity(0.08) : .clear,
-                        in: RoundedRectangle(cornerRadius: 8))
+            .workspaceLogoPatternBackground(page: model.format == .audioVivid ? .decodeAudioVivid : .decode360RA)
         } label: {
             HStack {
                 Text("处理队列")
@@ -63,6 +68,8 @@ struct RADecodeQueueView: View {
                     .disabled(model.isProcessing || model.completedCount == 0)
             }
         }
+        .modifier(FileImportDropTarget(title: "处理队列", enabled: !model.isProcessing,
+            itemCounts: model.$jobs.map(\.count).eraseToAnyPublisher(), accept: model.acceptDrop))
     }
 
     private func jobRow(_ job: RAAudioJob) -> some View {
@@ -144,6 +151,7 @@ struct RADecodeQueueView: View {
         .modifier(DecodeQueueReordering(itemID: job.id,
             orderedIDs: model.jobs.map(\.id), url: job.inputURL,
             enabled: !model.isProcessing, select: {}, move: { model.moveJob($0, to: $1, afterTarget: $2) }))
+        .protectsWorkspaceLogoPattern()
     }
 
     @ViewBuilder private func artwork(_ data: Data?) -> some View {

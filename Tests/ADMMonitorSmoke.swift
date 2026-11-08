@@ -11,6 +11,10 @@ import simd
                                          userInfo: [NSLocalizedDescriptionKey: message]) }
     }
 
+    static func orientationMatches(_ lhs: simd_quatf, _ rhs: simd_quatf) -> Bool {
+        abs(simd_dot(lhs.vector, rhs.vector)) > 0.99999
+    }
+
     static func main() {
         NSApplication.shared.setActivationPolicy(.prohibited)
         DispatchQueue.global().asyncAfter(deadline: .now() + 240) {
@@ -342,11 +346,171 @@ import simd
         print("PASS Person style: centered head, screen removed, lighting retained, upper-half coordinates, stable meshes and restoration")
     }
 
+    @MainActor static func checkObjectExtent(_ scene: SpeakerRoomSceneCanvas) throws {
+        scene.updateMonitorStyle(.dolbyAtmosRenderer)
+        scene.updateSurfaceColor(for: .dark)
+        scene.showsObjectColors = false
+        scene.showsObjectNumbers = true
+        scene.updateSpeakers(SpeakerMonitorLayout(), visible: false)
+        scene.yaw = SpeakerMonitorViewpoint.anglePreset(for: .dolbyAtmosRenderer).yaw
+        scene.pitch = SpeakerMonitorViewpoint.anglePreset(for: .dolbyAtmosRenderer).pitch
+        scene.updateCamera()
+        var object = ADMObjectPosition(id: "size", name: "Size100", x: 0, y: 0, z: 0.5, level: 0.3, ordinal: 11)
+        scene.updateObjects([object])
+        let point = scene.snapshot()
+        object.extent = SIMD3(repeating: 1)
+        scene.updateObjects([object])
+        let parent = scene.scene!.rootNode.childNode(withName: "Size100", recursively: false)!
+        let overlay = parent.childNode(withName: "ADMObjectExtentOverlay", recursively: false)!
+        let volume = overlay.childNode(withName: "ADMObjectExtent", recursively: false)!
+        let rim = overlay.childNode(withName: "ADMObjectExtentRim", recursively: false)!
+        let rimGeometry = rim.geometry as! SCNTorus
+        let extentDisc = volume.geometry!
+        let marker = parent.childNode(withName: "ADMObjectSphere", recursively: false)!
+        let snapshot = scene.snapshot()
+        try require(changedPixels(point, snapshot) > 1000, "Size 100 must produce a visible translucent volume around the small marker")
+        let rendered = NSBitmapImageRep(data: snapshot.tiffRepresentation!)!
+        func extentPixel(_ radius: Float) -> NSColor {
+            let position = volume.convertPosition(SCNVector3(radius, 0, 0), to: scene.scene!.rootNode)
+            let projected = scene.projectPoint(position)
+            let x = Int(projected.x / scene.bounds.width * CGFloat(rendered.pixelsWide))
+            let y = rendered.pixelsHigh - 1 - Int(projected.y / scene.bounds.height * CGFloat(rendered.pixelsHigh))
+            return rendered.colorAt(x: x, y: y)!.usingColorSpace(.deviceRGB)!
+        }
+        let innerFill = extentPixel(0.25), outerFill = extentPixel(0.8)
+        try require(outerFill.redComponent + outerFill.greenComponent >
+                    innerFill.redComponent + innerFill.greenComponent + 0.01,
+                    "Extent fill must render subtly darker at the center than near the rim")
+        try require(overlay.simdScale == SIMD3(repeating: 1) && volume.simdScale == SIMD3(repeating: 1) &&
+                    rim.simdScale == SIMD3(repeating: 1) && marker.simdScale == SIMD3(repeating: 1) &&
+                    abs((marker.geometry as! SCNSphere).radius - 0.098) < 0.00001 &&
+                    (volume.geometry?.firstMaterial?.transparency ?? 1) < 0.16 &&
+                    (volume.geometry?.firstMaterial?.transparency ?? 0) > (rimGeometry.firstMaterial?.transparency ?? 1) &&
+                    extentDisc.sources(for: .vertex).first?.vectorCount == 97 &&
+                    extentDisc.sources(for: .texcoord).first?.vectorCount == 97 &&
+                    extentDisc.firstMaterial?.shaderModifiers?[.surface] != nil &&
+                    extentDisc.elements.first?.primitiveCount == 96 &&
+                    CGFloat(extentDisc.boundingSphere.radius) >= rimGeometry.ringRadius + rimGeometry.pipeRadius &&
+                    rimGeometry.ringRadius + rimGeometry.pipeRadius <= 1,
+                    "ADM extent must be a flat 96-segment circle with an edge-to-center gradient that reaches beneath the rim")
+        try require(volume.geometry?.firstMaterial?.readsFromDepthBuffer == false &&
+                    rimGeometry.firstMaterial?.readsFromDepthBuffer == false &&
+                    volume.geometry?.firstMaterial?.writesToDepthBuffer == false &&
+                    rimGeometry.firstMaterial?.writesToDepthBuffer == false,
+                    "Extent fill and rim must share overlay depth settings")
+        try require(volume.parent === overlay && rim.parent === overlay,
+                    "Extent fill and rim must share one parent overlay")
+        try require(orientationMatches(overlay.simdWorldOrientation, scene.pointOfView!.simdWorldOrientation) &&
+                    orientationMatches(volume.simdWorldOrientation, scene.pointOfView!.simdWorldOrientation),
+                    "Extent fill must face the camera")
+        try require(orientationMatches(rim.simdWorldOrientation, scene.pointOfView!.simdWorldOrientation *
+                        simd_quatf(angle: .pi / 2, axis: SIMD3<Float>(1, 0, 0))),
+                    "Extent rim must be aligned with the camera-facing fill")
+        if let path = ProcessInfo.processInfo.environment["SPATIAL_MONITOR_SNAPSHOT_DIR"] {
+            let directory = URL(fileURLWithPath: path, isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try NSBitmapImageRep(data: snapshot.tiffRepresentation!)!.representation(using: .png, properties: [:])!
+                .write(to: directory.appendingPathComponent("adm-size-100.png"))
+        }
+        scene.yaw += 0.7
+        scene.pitch = SpeakerMonitorViewpoint.boundedPitch(scene.pitch + 0.35)
+        scene.updateCamera()
+        try require(orientationMatches(overlay.simdWorldOrientation, scene.pointOfView!.simdWorldOrientation) &&
+                    orientationMatches(volume.simdWorldOrientation, scene.pointOfView!.simdWorldOrientation) &&
+                    orientationMatches(rim.simdWorldOrientation, scene.pointOfView!.simdWorldOrientation *
+                        simd_quatf(angle: .pi / 2, axis: SIMD3<Float>(1, 0, 0))),
+                    "Extent fill and rim must remain camera-facing circles at every orbit angle")
+        let orbitSnapshot = scene.snapshot()
+        if let path = ProcessInfo.processInfo.environment["SPATIAL_MONITOR_SNAPSHOT_DIR"] {
+            let directory = URL(fileURLWithPath: path, isDirectory: true)
+            try NSBitmapImageRep(data: orbitSnapshot.tiffRepresentation!)!.representation(using: .png, properties: [:])!
+                .write(to: directory.appendingPathComponent("adm-size-100-orbit.png"))
+        }
+        scene.yaw = SpeakerMonitorViewpoint.anglePreset(for: .dolbyAtmosRenderer).yaw
+        scene.pitch = SpeakerMonitorViewpoint.anglePreset(for: .dolbyAtmosRenderer).pitch
+        scene.updateCamera()
+        for (level, expected) in [(Float(0.2), "green"), (Float(0.3), "yellow"),
+                                  (Float(pow(10, -6.0 / 20)), "yellow"), (Float(0.8), "red")] {
+            object.level = level
+            scene.updateObjects([object])
+            let red = (marker.geometry!.firstMaterial!.diffuse.contents as! NSColor).usingColorSpace(.deviceRGB)!
+            try require(expected == "green" ? red.greenComponent > red.redComponent && red.greenComponent > red.blueComponent :
+                        expected == "yellow" ? red.redComponent > 0.8 && red.greenComponent > 0.6 && red.blueComponent < 0.2 :
+                        red.redComponent > 0.8 && red.greenComponent < 0.2 && red.blueComponent < 0.2,
+                        "Renderer PCM threshold must tint the marker \(expected)")
+        }
+        let red = (volume.geometry!.firstMaterial!.diffuse.contents as! NSColor).usingColorSpace(.deviceRGB)!
+        try require(red.redComponent > 0.8 && red.greenComponent < 0.2,
+                    "Extent and rim must follow the object's red PCM level tint")
+        object.extent = SIMD3(0.5, 0.25, 0.75)
+        scene.updateObjects([object])
+        try require(parent.childNode(withName: "ADMObjectExtentOverlay", recursively: false) === overlay &&
+                    overlay.childNode(withName: "ADMObjectExtent", recursively: false) === volume &&
+                    overlay.childNode(withName: "ADMObjectExtentRim", recursively: false) === rim &&
+                    overlay.simdScale == SIMD3(repeating: 0.75) &&
+                    volume.simdScale == SIMD3(repeating: 1) && rim.simdScale == SIMD3(repeating: 1),
+                    "Changing ADM size must reuse both circular meshes and scale uniformly to the largest axis")
+        scene.updateMonitorStyle(.logicPro)
+        try require(overlay.isHidden, "Dolby size overlay must hide when switching to Logic")
+        scene.updateMonitorStyle(.dolbyAtmosRenderer)
+        try require(!overlay.isHidden, "Switching back to Dolby must restore the extent")
+        object.extent = .zero
+        scene.updateObjects([object])
+        try require(overlay.isHidden && !marker.isHidden, "Size zero must restore the point source")
+        object.extent = SIMD3(repeating: 1); object.level = 0
+        scene.updateObjects([object])
+        try require(overlay.isHidden && marker.isHidden, "Silent point and extent must share visibility")
+        scene.updateObjects([])
+        try require(parent.parent == nil, "Removing an ADM track must release its extent with the marker")
+        print("PASS ADM extent: rendered size 100, unchanged marker, dynamic dimensions, level tint, style switching, silence and removal")
+    }
+
+    @MainActor static func checkGuideRenderer() throws {
+        let scene = SpeakerRoomSceneCanvas(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
+        let root = scene.scene!.rootNode
+        let fullLayout = SpeakerMonitorLayout()
+        let guideSpeakers = fullLayout.configuredSpeakers + [
+            SpeakerMonitorLayout.Speaker(name: "Ls1", group: .rear, position: .init(-65, -45, 0)),
+            SpeakerMonitorLayout.Speaker(name: "Rs1", group: .rear, position: .init(65, -45, 0)),
+            SpeakerMonitorLayout.Speaker(name: "Lfh", group: .topFront, position: .init(-45, 78, 100)),
+            SpeakerMonitorLayout.Speaker(name: "Rfh", group: .topFront, position: .init(45, 78, 100)),
+            SpeakerMonitorLayout.Speaker(name: "LFE", group: .lfe, position: .init(-30, 95, 0))
+        ]
+        let guideLayout = SpeakerMonitorLayout(referenceSpeakers: guideSpeakers, lfeCount: 1)
+        try require(guideLayout.groundCount == 11 && guideLayout.topCount == 8,
+                    "Guide must preserve 11.1.8 instead of clamping to 9.1.6")
+        scene.updateSpeakers(guideLayout)
+        for speaker in guideSpeakers {
+            try require(root.childNode(withName: speaker.name, recursively: false)?.isHidden == false,
+                        "Guide must create every selected speaker, including \(speaker.name)")
+        }
+        scene.updateMonitorStyle(.dolbyAtmosRenderer)
+        try require(root.childNode(withName: "Ls1", recursively: false)!.simdPosition.x < 0,
+                    "Guide coordinates must survive style changes")
+        scene.updateMonitorStyle(.logicPro)
+        scene.updateSpeakers(fullLayout)
+        try require(root.childNode(withName: "Ls1", recursively: false)!.isHidden &&
+                    root.childNode(withName: "Lfh", recursively: false)!.isHidden,
+                    "Returning to playback must hide preview-only channels")
+        try require(root.childNode(withName: "L", recursively: false)!.simdPosition == SIMD3<Float>(-2, 0, -2),
+                    "Returning to playback must restore its original monitor coordinates")
+        print("PASS guide Renderer: 11.1.8 channels, extra markers, style changes and original playback placement restored")
+    }
+
     @MainActor static func run() async throws {
+        if ProcessInfo.processInfo.environment["SPATIAL_GUIDE_RENDERER_ONLY"] == "1" {
+            try checkGuideRenderer()
+            return
+        }
         FileHandle.standardOutput.write(Data("START ADM monitor regression\n".utf8))
         let arguments = CommandLine.arguments
         let input = URL(fileURLWithPath: arguments[1])
         let resources = URL(fileURLWithPath: arguments[2])
+        if ProcessInfo.processInfo.environment["SPATIAL_EXTENT_ONLY"] == "1" {
+            let extentScene = SpeakerRoomSceneCanvas(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
+            try checkObjectExtent(extentScene)
+            return
+        }
         let xml = """
         <audioFormatExtended xmlns="urn:test">
           <audioChannelFormat audioChannelFormatID="bed" typeDefinition="DirectSpeakers">
@@ -584,13 +748,16 @@ import simd
         for appearance in [ColorScheme.light, .dark] {
             scene.updateSurfaceColor(for: appearance)
             for (level, expected) in [(Float(0.2), "green"), (Float(pow(10, -12.0 / 20)), "green"),
-                                      (Float(pow(10, -11.99 / 20)), "yellow"), (Float(0.8), "yellow"), (Float(0), "grey")] {
+                                      (Float(pow(10, -11.99 / 20)), "yellow"), (Float(pow(10, -6.0 / 20)), "yellow"),
+                                      (Float(pow(10, -5.99 / 20)), "red"), (Float(0.8), "red"),
+                                      (Float(0.3), "yellow"), (Float(0.2), "green"), (Float(0), "grey")] {
                 var signalObject = colored
                 signalObject.level = 0.2; signalObject.signalLevel = level; signalObject.visibility = 0.8
                 scene.updateObjects([signalObject])
                 let color = (sphere.firstMaterial!.diffuse.contents as! NSColor).usingColorSpace(.deviceRGB)!
                 try require(expected == "green" ? color.greenComponent > color.redComponent && color.greenComponent > color.blueComponent :
                             expected == "yellow" ? color.redComponent > 0.8 && color.greenComponent > 0.6 && color.blueComponent < 0.2 :
+                            expected == "red" ? color.redComponent > 0.8 && color.greenComponent < 0.2 && color.blueComponent < 0.2 :
                             abs(color.redComponent - color.greenComponent) < 0.001 && abs(color.greenComponent - color.blueComponent) < 0.001,
                             "Renderer PCM level color must be \(expected), appearance \(appearance)")
                 try require(!marker.isHidden && abs(marker.opacity - 0.8) < 0.001,
@@ -709,6 +876,7 @@ import simd
         scene.updateSpeakers(fullLayout)
         try require(root.childNode(withName: "L", recursively: false)?.isHidden == false,
                     "Layout guide must retain fixed speaker balls")
+        try checkGuideRenderer()
         var framePositions = [ADMObjectPosition(id: "frame", name: "Frame", x: 0, y: 0, z: 0.5)]
         scene.objectFrameProvider = { framePositions }
         scene.displayFrame(at: 0)
@@ -836,6 +1004,7 @@ import simd
         print("PASS scene: separate object/speaker modes, coordinate axes, stable nodes, removal")
         try checkLogicRoomMeasurements(scene)
         try checkPersonStyle(scene)
+        try checkObjectExtent(scene)
         if ProcessInfo.processInfo.environment["SPATIAL_SCENE_ONLY"] == "1" { return }
 
         for renderer in ADMVisualizationEngine.allCases {

@@ -54,6 +54,7 @@ import Foundation
 
         let folder = URL(fileURLWithPath: CommandLine.arguments[1])
         let output = URL(fileURLWithPath: CommandLine.arguments[2])
+        let ac4Folder = URL(fileURLWithPath: CommandLine.arguments[3], isDirectory: true)
         let square = folder.appendingPathComponent("square_animated_artwork.mp4")
         let tall = folder.appendingPathComponent("tall_animated_artwork.mp4")
         for artwork in [square, tall] { try Data("companion video".utf8).write(to: artwork) }
@@ -170,7 +171,90 @@ import Foundation
         try check(rejectedOnly.queueItems.count == 1 && rejectedOnly.skippedTaskCount == 1 && !rejectedOnly.canRender,
                   "Unsupported-only import must remain visible and disable rendering")
         try check(rejectedOnly.status.isEmpty, "Rejected-only import left an unwanted summary")
-        print("PASS queue: header codecs (JOC/PCM/AAC/ALAC/TrueHD), duration boundaries, rejected/corrupt retention, no import summaries, dual drag representations, duplicates, reorder, batch lock, real ordered exports, skipped outputs, clear all and pending-import invalidation")
+
+        let imsURL = ac4Folder.appendingPathComponent("AC4IMS.ac4")
+        let l3URL = ac4Folder.appendingPathComponent("AC4L3.mp4")
+        let l4URL = ac4Folder.appendingPathComponent("AC4L4.mp4")
+        let ac4Queue = ConversionModel()
+        ac4Queue.addInputURLs([imsURL, l3URL, l4URL])
+        try await wait(ac4Queue)
+        try check(ac4Queue.queueItems.count == 3, "AC-4 samples did not all enter the Atmos queue")
+        let ims = ac4Queue.queueItems.first { $0.url == imsURL }!
+        let l3 = ac4Queue.queueItems.first { $0.url == l3URL }!
+        let l4 = ac4Queue.queueItems.first { $0.url == l4URL }!
+        try check(ims.codec == "AC-4 IMS" && ims.ac4MinimalCompatibilityLevel == 0
+                  && ims.skipReason == nil && ims.isRenderable,
+                  "IMS was not made available on its dedicated Dolby AC-4 IMS route: \(ims)")
+        try check(l3.codec == "AC-4 L3" && l3.audioTracks.first?.codec == "AC-4 L3"
+                  && l3.ac4MinimalCompatibilityLevel == 3 && l3.isRenderable,
+                  "L3 queue/profile label or A-JOC route was lost: \(l3)")
+        try check(l4.codec == "AC-4 L4" && l4.audioTracks.first?.codec == "AC-4 L4"
+                  && l4.ac4MinimalCompatibilityLevel == 4 && l4.isRenderable,
+                  "L4 queue/profile label or A-JOC route was lost: \(l4)")
+        try check(ac4Queue.isAC4IMSInput && ac4Queue.engine == .dolbyReferencePlayer
+                  && ac4Queue.outputMode == .speakerLayout && ac4Queue.layout.name == "2.0"
+                  && ac4Queue.availableSpeakerEngines == [.dolbyAC4IMS]
+                  && ac4Queue.availableLayouts.map(\.name) == ["2.0"]
+                  && ac4Queue.plannedExportURLs(for: imsURL).count == 1,
+                  "IMS engine/output/layout selection was not restricted to Dolby AC-4 IMS 2.0")
+        try check(ac4Queue.blockReason?.contains("不同 AC-4 呈现不能混合渲染") == true,
+                  "Mixed IMS/L3/L4 queue was not rejected")
+
+        // Exercise the IMS export path and verify that its streamed Float32 PCM
+        // becomes an ordinary, two-channel 48 kHz WAV file.
+        let imsOnly = ConversionModel()
+        imsOnly.addInputURLs([imsURL])
+        try await wait(imsOnly)
+        let imsOutput = output.appendingPathComponent("ac4-ims", isDirectory: true)
+        try FileManager.default.createDirectory(at: imsOutput, withIntermediateDirectories: true)
+        imsOnly.chooseOutputFolder(imsOutput)
+        try check(imsOnly.canRender, imsOnly.blockReason ?? "AC-4 IMS 2.0 export was disabled")
+        imsOnly.requestRender()
+        try await wait(imsOnly)
+        try check(imsOnly.phase == .finished && imsOnly.completedTaskCount == 1,
+                  "AC-4 IMS 2.0 export failed: \(imsOnly.status)\n\(imsOnly.outputLog)")
+        let imsFiles = try FileManager.default.contentsOfDirectory(at: imsOutput, includingPropertiesForKeys: nil)
+        try check(imsFiles.count == 1, "AC-4 IMS export did not publish exactly one WAV")
+        let imsAudio = try AVAudioFile(forReading: imsFiles[0])
+        try check(imsAudio.fileFormat.channelCount == 2 && imsAudio.fileFormat.sampleRate == 48_000 && imsAudio.length > 0,
+                  "AC-4 IMS export was not stereo 48 kHz PCM")
+
+        // Selecting an L3 source switches the page to ADM-only Dolby A-JOC.
+        ac4Queue.outputMultichannel = false
+        ac4Queue.selectAllMonoChannels(false)
+        ac4Queue.outputADM = true
+        ac4Queue.admEngine = .ac4AJOC
+        let ac4Output = output.appendingPathComponent("ac4", isDirectory: true)
+        try FileManager.default.createDirectory(at: ac4Output, withIntermediateDirectories: true)
+        ac4Queue.chooseOutputFolder(ac4Output)
+        ac4Queue.removeQueueItem(ims.id)
+        ac4Queue.removeQueueItem(l4.id)
+        try check(ac4Queue.isAC4AJOCInput && ac4Queue.outputMode == .speakerLayout
+                  && ac4Queue.availableSpeakerEngines.isEmpty
+                  && ac4Queue.availableADMEngines == [.ac4AJOC],
+                  "L3 was not restricted to the Dolby A-JOC ADM route")
+        try check(ac4Queue.canRender, ac4Queue.blockReason ?? "AC-4 L3/L4 were not enabled for the A-JOC ADM export")
+        try check(ac4Queue.renderableQueueItems.map(\.url) == [l3URL], "AC-4 export did not isolate the selected L3 sample")
+        ac4Queue.requestRender()
+        try await wait(ac4Queue)
+        try check(ac4Queue.phase == .finished && ac4Queue.completedTaskCount == 1 && ac4Queue.failedTaskCount == 0,
+                  "Real AC-4 A-JOC queue export failed: \(ac4Queue.status)\n\(ac4Queue.outputLog)")
+        let ac4Files = try FileManager.default.contentsOfDirectory(at: ac4Output, includingPropertiesForKeys: nil)
+        try check(ac4Files.count == 1 && ac4Files[0].lastPathComponent.contains("AC4L3_AC4_AJOC_ADM"),
+                  "AC-4 A-JOC export was not published with its dedicated name")
+        let ac4Audio = try AVAudioFile(forReading: ac4Files[0])
+        try check(ac4Audio.fileFormat.channelCount >= 24 && ac4Audio.length >= 4_800_000,
+                  "AC-4 A-JOC export is missing object PCM: channels=\(ac4Audio.fileFormat.channelCount), frames=\(ac4Audio.length)")
+        let ac4ADM = try ADMBWFInput(url: ac4Files[0])
+        try check(ac4ADM?.chunks["dbmd"]?.size ?? 0 > 0,
+                  "AC-4 A-JOC export is missing Dolby Atmos dbmd metadata")
+        try check(ac4Queue.outputLog.contains("不经过 DRP") && ac4Queue.queueItems.first?.status == "已完成",
+                  "AC-4 route did not report its independent decoder or successful queue result")
+        try check(ac4Queue.outputLog.contains("AC-4 映射告警（warp_mode）")
+                  && ac4Queue.outputLog.contains("warp_mode=3")
+                  && ac4Queue.outputLog.contains("preserves the original object positions"),
+                  "Reserved AC-4 warp_mode was not clearly reported while preserving raw positions: \(ac4Queue.outputLog)")
+        print("PASS Atmos queue: AC-4 IMS 2.0 Dolby AC-4 IMS export and L3/L4 Dolby A-JOC ADM routing alongside queue regressions")
     }
 
     static func main() {

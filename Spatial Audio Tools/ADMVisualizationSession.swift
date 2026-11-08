@@ -105,12 +105,12 @@ final class ADMMonitorState: ObservableObject {
 }
 
 enum ADMVisualizationEngine: String, CaseIterable, Identifiable, Sendable {
-    case cavern = "Cavern"
+    case cavern = "Cavernize"
     case openJOC = "OpenJOC"
-    case dolby = "Dolby"
+    case dolby = "Dolby JOC"
     var id: Self { self }
     var help: String {
-        self == .dolby ? "依据公开 Dolby / ETSI 规范自行实现的实验引擎，非杜比官方 SDK 或认证实现；不调用其他 ADM 引擎。" : rawValue
+        self == .dolby ? "依据公开 Dolby / ETSI 规范自行实现的 Dolby JOC 实验引擎，非杜比官方 SDK 或认证实现；不调用其他 ADM 引擎。" : rawValue
     }
 }
 
@@ -119,6 +119,10 @@ enum ADMVisualizationEngine: String, CaseIterable, Identifiable, Sendable {
 /// position blocks using its consumed PCM sample clock.
 final class ADMVisualizationSession: @unchecked Sendable {
     static let priorityDuration = 15.0
+    static let ac4AJOCPriorityDuration = 0.2
+    static let ac4AJOCPlaybackLookahead = 5.0
+    static let ac4AJOCSeekPrerollDuration = 5.0
+    static let ac4AJOCWindowDuration = 2.0
     struct Snapshot {
         let positions: [ADMObjectPosition]
         let mixPositions: [ADMObjectPosition]
@@ -138,7 +142,10 @@ final class ADMVisualizationSession: @unchecked Sendable {
     let audio: ADMObjectAudio
     private let resources: URL
     private let priorityUntil: Double
+    private let sourceDuration: Double
     private let researchCompatibility: Bool
+    let ac4AJOC: Bool
+    private let ac4PresentationIndex: Int
     private let work = FileManager.default.temporaryDirectory.appendingPathComponent("ADMMonitor-\(UUID().uuidString)")
     private let lock = NSLock()
     private var process: Process?
@@ -150,17 +157,29 @@ final class ADMVisualizationSession: @unchecked Sendable {
     private var needsResearchCompatibility = false
     private var tracks: [ADMObjectTrack] = []
     private var bedTracks: [ADMObjectTrack] = []
+    private var directADMPlaybackSource: ADMBWFInput.Prepared?
     private var trackIndices: [String: Int] = [:]
     private var availableUntil = 0.0
     private var processedUntil = 0.0
     private var lastDemand = -Double.infinity
+    private var requestedUntil = 0.0
+
+    var admBWFPlaybackSource: ADMBWFInput.Prepared? { lock.withLock { directADMPlaybackSource } }
 
     init(file: URL, renderer: ADMVisualizationEngine, resources: URL, priorityUntil: Double = priorityDuration,
-         researchCompatibility: Bool = false, startSeconds: Double = 0) {
+         sourceDuration: Double = 0,
+         researchCompatibility: Bool = false, startSeconds: Double = 0, ac4AJOC: Bool = false,
+         ac4PresentationIndex: Int = 0) {
         self.startSeconds = startSeconds
         self.file = file; self.renderer = renderer; self.resources = resources
-        self.priorityUntil = priorityUntil.isFinite ? max(Self.priorityDuration, priorityUntil) : Self.priorityDuration
+        self.priorityUntil = priorityUntil.isFinite
+            ? (ac4AJOC ? max(Self.ac4AJOCPriorityDuration, priorityUntil) : max(Self.priorityDuration, priorityUntil))
+            : Self.priorityDuration
+        requestedUntil = startSeconds + self.priorityUntil
+        self.sourceDuration = sourceDuration.isFinite ? max(0, sourceDuration) : 0
         self.researchCompatibility = researchCompatibility
+        self.ac4AJOC = ac4AJOC
+        self.ac4PresentationIndex = min(512, max(0, ac4PresentationIndex))
         audio = ADMObjectAudio(url: work.appendingPathComponent("objects.pcm"))
         DispatchQueue.global(qos: .userInitiated).async { self.reconstruct() }
     }
@@ -194,6 +213,10 @@ final class ADMVisualizationSession: @unchecked Sendable {
 
     func requestPlayback(until seconds: Double) {
         guard renderer == .dolby, !ADMBWFInput.containsADM(file) else { return }
+        if ac4AJOC {
+            lock.withLock { requestedUntil = max(requestedUntil, seconds) }
+            return
+        }
         let changed = lock.withLock { () -> Bool in
             guard abs(seconds - lastDemand) >= 1 else { return false }
             lastDemand = seconds; return true
@@ -258,6 +281,53 @@ final class ADMVisualizationSession: @unchecked Sendable {
                 }
             }
             availableUntil = max(availableUntil, timeline.availableUntil)
+            if ac4AJOC && mergingReplay {
+                for trackIndex in tracks.indices {
+                    let blockCount = tracks[trackIndex].blocks.count
+                    guard blockCount > 0 else { continue }
+                    for blockIndex in 0..<(blockCount - 1) {
+                        let current = tracks[trackIndex].blocks[blockIndex]
+                        let next = tracks[trackIndex].blocks[blockIndex + 1]
+                        let currentEnd = current.start + current.duration
+                        if current.duration.isFinite, currentEnd + 0.000_02 < next.start {
+                            tracks[trackIndex].blocks[blockIndex].duration = next.start - current.start
+                        }
+                    }
+                    if let last = tracks[trackIndex].blocks.last,
+                       last.duration.isFinite,
+                       last.start + last.duration + 0.000_02 < availableUntil {
+                        tracks[trackIndex].blocks[blockCount - 1].duration = availableUntil - last.start
+                    }
+                }
+            }
+        }
+    }
+
+    private func commitBeds(_ incoming: [ADMObjectTrack]) {
+        lock.withLock {
+            for track in incoming {
+                guard let index = bedTracks.firstIndex(where: { $0.id == track.id }) else {
+                    bedTracks.append(track)
+                    continue
+                }
+                let existing = bedTracks[index].blocks
+                var merged: [ADMObjectBlock] = []
+                merged.reserveCapacity(existing.count + track.blocks.count)
+                var old = 0, new = 0
+                while old < existing.count && new < track.blocks.count {
+                    if existing[old].start < track.blocks[new].start {
+                        merged.append(existing[old]); old += 1
+                    } else {
+                        // Prefer the newest window when it republishes a block
+                        // at the same timestamp, matching object OAMD merging.
+                        if existing[old].start == track.blocks[new].start { old += 1 }
+                        merged.append(track.blocks[new]); new += 1
+                    }
+                }
+                merged.append(contentsOf: existing.dropFirst(old))
+                merged.append(contentsOf: track.blocks.dropFirst(new))
+                bedTracks[index].blocks = merged
+            }
         }
     }
 
@@ -273,10 +343,40 @@ final class ADMVisualizationSession: @unchecked Sendable {
             // Identify retained scratch caches when diagnosing a long recording.
             try Data(file.path.utf8).write(to: work.appendingPathComponent("source-url.txt"), options: .atomic)
             if let input = try ADMBWFInput(url: file) {
-                try input.load(cancelled: { self.lock.withLock { self.cancelled } }, commit: { timeline, beds in
-                    self.lock.withLock { self.bedTracks = beds }
-                    self.commit(timeline)
+                let prepared = try input.preparePlayback()
+                guard !lock.withLock({ cancelled }) else { throw CancellationError() }
+                audio.configureDirectSource(rate: prepared.sampleRate, channels: prepared.channels,
+                                             frames: prepared.frameCount, hasLFE: prepared.hasLFE)
+                lock.withLock {
+                    directADMPlaybackSource = prepared
+                    bedTracks = prepared.beds
+                }
+                commit(prepared.timeline)
+                return
+            }
+            if ac4AJOC {
+                if startSeconds == 0 {
+                    try reconstructAC4Windows()
+                    return
+                }
+                let (prefixURL, prefixOrigin) = try decodeAC4SeekWindow()
+                guard let prefix = try ADMBWFInput(url: prefixURL) else {
+                    throw NSError(domain: "AC4AJOC", code: -1, userInfo: [NSLocalizedDescriptionKey:
+                        "A-JOC 优先时间段没有生成可读取的 ADM BWF PCM。"])
+                }
+                let originSeconds = try readAC4Origin(prefixOrigin)
+                try prefix.load(cancelled: { self.lock.withLock { self.cancelled } },
+                                originSeconds: originSeconds,
+                                setPCMOrigin: { try self.audio.setOrigin($0) },
+                                commit: { timeline, beds in
+                    self.lock.withLock { self.bedTracks = Self.offset(beds, by: originSeconds) }
+                    self.commit(Self.offset(timeline, by: originSeconds))
                 }, append: { try self.audio.append($0) })
+                if lock.withLock({ cancelled }) { throw CancellationError() }
+                // Keep the direct-seek prefix short, then advance with bounded
+                // windows instead of replaying the whole file from the random
+                // access point before the requested time.
+                try reconstructAC4Windows(firstWindow: false)
                 return
             }
             let metadata = work.appendingPathComponent(renderer == .cavern ? "objects.admstream" : "objects.xml")
@@ -352,6 +452,244 @@ final class ADMVisualizationSession: @unchecked Sendable {
                 if !cancelled { failure = error.localizedDescription; tracks = []; trackIndices = [:] }
             }
             if task.isRunning { task.waitUntilExit() }
+        }
+    }
+
+    /// Some MP4 sync samples are marked random-access but cannot initialize
+    /// A-JOC state. Use the same earlier-sync fallback as continuous windows
+    /// when playback starts directly at a seek position.
+    private func decodeAC4SeekWindow() throws -> (URL, URL) {
+        let output = work.appendingPathComponent("ac4-ajoc-prefix.wav")
+        let log = work.appendingPathComponent("ac4-ajoc-prefix.log")
+        let origin = work.appendingPathComponent("ac4-ajoc-prefix-origin.txt")
+        let targetEnd = startSeconds + priorityUntil
+        // A random-access sample can decode PCM successfully while its first
+        // OAMD state is still the synthetic all-centre scene. Decode enough
+        // preceding history to restore positions before publishing the seek.
+        var decodeStart = max(0, startSeconds - Self.ac4AJOCSeekPrerollDuration)
+        var lastError: Error?
+        for retry in 0..<8 {
+            try? FileManager.default.removeItem(at: output)
+            try? FileManager.default.removeItem(at: log)
+            try? FileManager.default.removeItem(at: origin)
+            var arguments = ["export-full-adm-bwf", "--presentation", String(ac4PresentationIndex),
+                             "--duration-seconds", String(targetEnd - decodeStart),
+                             "--origin-output", origin.path, "--output", output.path]
+            if decodeStart > 0 { arguments.append(contentsOf: ["--start-seconds", String(decodeStart)]) }
+            arguments.append(file.path)
+            do {
+                try runAC4Export(arguments: arguments, logURL: log)
+                return (output, origin)
+            } catch {
+                lastError = error
+                guard retry < 7 else { break }
+                decodeStart = max(0, decodeStart - Double(retry + 1) * 1.024)
+            }
+        }
+        throw lastError ?? NSError(domain: "AC4AJOC", code: -7,
+                                   userInfo: [NSLocalizedDescriptionKey: "A-JOC 跳转窗口无法从有效随机接入点开始。"])
+    }
+
+    @discardableResult
+    private func runAC4Export(arguments: [String], logURL: URL, allowingEmptyWindow: Bool = false) throws -> Bool {
+        let task = Process()
+        let executable = resources.appendingPathComponent("MacinDecodeAC4/macinac4")
+        guard FileManager.default.isExecutableFile(atPath: executable.path) else {
+            throw NSError(domain: "AC4AJOC", code: -3, userInfo: [NSLocalizedDescriptionKey: "内置 AC-4 A-JOC 解码器缺失。"])
+        }
+        FileManager.default.createFile(atPath: logURL.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: logURL)
+        defer { try? handle.close() }
+        task.executableURL = executable
+        task.arguments = arguments
+        task.standardOutput = handle
+        task.standardError = handle
+        try lock.withLock {
+            if cancelled { throw CancellationError() }
+            try task.run()
+            process = task
+        }
+        task.waitUntilExit()
+        try? handle.close()
+        lock.withLock { if process === task { process = nil } }
+        if lock.withLock({ cancelled }) { throw CancellationError() }
+        guard task.terminationStatus == 0 else {
+            let diagnostics = String(decoding: (try? Data(contentsOf: logURL).suffix(8192)) ?? Data(), as: UTF8.self)
+            if allowingEmptyWindow, diagnostics.contains("Requested AC-4 window is empty") { return false }
+            throw NSError(domain: "AC4AJOC", code: Int(task.terminationStatus), userInfo: [NSLocalizedDescriptionKey:
+                "AC-4 A-JOC 解码失败：\(diagnostics)"])
+        }
+        return true
+    }
+
+    /// Publish a tiny first A-JOC window, then keep decoding overlapping
+    /// random-access windows in the background. Each following window skips
+    /// samples already committed to the PCM sidecar, while its OAMD timeline
+    /// replaces overlapping blocks and extends the available metadata range.
+    private func reconstructAC4Windows(firstWindow initialFirstWindow: Bool = true) throws {
+        var firstWindow = initialFirstWindow
+        var windowIndex = 0
+        while !lock.withLock({ cancelled }) {
+            let audioSnapshot = audio.snapshot
+            if !firstWindow, audioSnapshot.rate <= 0 {
+                throw NSError(domain: "AC4AJOC", code: -5,
+                              userInfo: [NSLocalizedDescriptionKey: "AC-4 首段没有生成对象 PCM。"])
+            }
+            let targetSeconds = firstWindow ? 0 : Double(audioSnapshot.frames) / audioSnapshot.rate
+            if !firstWindow, sourceDuration > 0, targetSeconds + 1 / audioSnapshot.rate >= sourceDuration { return }
+            if !firstWindow {
+                // AC-4 A-JOC export is substantially heavier than reading the
+                // already decoded PCM in an ADM BWF. Keep only a short playback
+                // horizon decoded so long files cannot saturate the machine in
+                // the background. Playback advances this demand from its clock.
+                while !lock.withLock({ cancelled || targetSeconds + 1 / audioSnapshot.rate < requestedUntil }) {
+                    Thread.sleep(forTimeInterval: 0.02)
+                }
+                if lock.withLock({ cancelled }) { throw CancellationError() }
+            }
+
+            let window = work.appendingPathComponent("ac4-ajoc-window-\(windowIndex).wav")
+            let log = work.appendingPathComponent("ac4-ajoc-window-\(windowIndex).log")
+            let originFile = work.appendingPathComponent("ac4-ajoc-window-\(windowIndex)-origin.txt")
+            let windowDuration = firstWindow ? Self.ac4AJOCPriorityDuration : Self.ac4AJOCWindowDuration
+            var decodeStart = targetSeconds
+            var didDecode = false
+            var lastError: Error?
+            // A few MP4 sync samples in real A-JOC streams are marked random
+            // access but cannot initialize the full state on their own. Retry
+            // from earlier sync intervals; ADMBWFInput will discard the
+            // overlapping PCM while the timeline merge keeps only new OAMD.
+            for retry in 0..<8 {
+                try? FileManager.default.removeItem(at: window)
+                try? FileManager.default.removeItem(at: originFile)
+                let requestedDuration = windowDuration + max(0, targetSeconds - decodeStart)
+                var arguments = ["export-full-adm-bwf", "--presentation", String(ac4PresentationIndex),
+                                 "--duration-seconds", String(requestedDuration),
+                                 "--origin-output", originFile.path, "--output", window.path]
+                if !firstWindow { arguments.append(contentsOf: ["--start-seconds", String(max(0, decodeStart))]) }
+                arguments.append(file.path)
+                do {
+                    guard try runAC4Export(arguments: arguments, logURL: log, allowingEmptyWindow: !firstWindow) else { return }
+                    didDecode = true
+                    break
+                } catch {
+                    lastError = error
+                    guard !firstWindow else { throw error }
+                    decodeStart = max(0, targetSeconds - Double(retry + 1) * 1.024)
+                }
+            }
+            guard didDecode else { throw lastError ?? NSError(domain: "AC4AJOC", code: -7, userInfo: [NSLocalizedDescriptionKey: "A-JOC 窗口无法从有效随机接入点开始。"]) }
+            if lock.withLock({ cancelled }) { throw CancellationError() }
+            guard let input = try ADMBWFInput(url: window) else {
+                throw NSError(domain: "AC4AJOC", code: -1, userInfo: [NSLocalizedDescriptionKey:
+                    "A-JOC 分段窗口没有生成可读取的 ADM BWF PCM。"])
+            }
+            let originSeconds = try readAC4Origin(originFile)
+            let originFrame = firstWindow ? 0 : Int64((originSeconds * audioSnapshot.rate).rounded())
+            var skipFrames = firstWindow ? 0 : Int(max(0, audioSnapshot.frames - originFrame))
+            let framesBefore = audioSnapshot.frames
+            try input.load(cancelled: { self.lock.withLock { self.cancelled } },
+                           originSeconds: originSeconds,
+                           setPCMOrigin: firstWindow ? { try self.audio.setOrigin($0) } : nil,
+                           commit: { timeline, beds in
+                self.commitBeds(Self.offset(beds, by: originSeconds))
+                let timeline = Self.offset(timeline, by: originSeconds)
+                let continuousTimeline = firstWindow ? timeline : self.inheritingAC4WindowBaseline(timeline)
+                self.commit(continuousTimeline, mergingReplay: !firstWindow)
+            }, append: { record in
+                let blockFrames = record.withUnsafeBytes {
+                    Int(UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: 8, as: UInt32.self)))
+                }
+                let skip = min(blockFrames, skipFrames)
+                try self.audio.append(record, skippingFrames: skip)
+                skipFrames -= skip
+            })
+            if lock.withLock({ cancelled }) { throw CancellationError() }
+            guard audio.snapshot.frames > framesBefore else {
+                throw NSError(domain: "AC4AJOC", code: -6, userInfo: [NSLocalizedDescriptionKey:
+                    "AC-4 分段解码没有推进 PCM 时间线。"])
+            }
+            try? FileManager.default.removeItem(at: window)
+            try? FileManager.default.removeItem(at: log)
+            try? FileManager.default.removeItem(at: originFile)
+            firstWindow = false
+            windowIndex += 1
+        }
+    }
+
+    /// A ranged AC-4 export can begin with a synthetic all-centre OAMD state
+    /// until its first post-random-access metadata update. Keep the prior
+    /// continuous state through that preroll so the scene does not collapse
+    /// every object onto one point at each decoder-window boundary.
+    private func inheritingAC4WindowBaseline(_ timeline: ADMObjectTimeline) -> ADMObjectTimeline {
+        lock.withLock {
+            guard let first = timeline.tracks.first?.blocks.first else { return timeline }
+            let startsAtSamePoint = timeline.tracks.allSatisfy { track in
+                guard let block = track.blocks.first else { return false }
+                return abs(block.start - first.start) < 0.000_02
+                    && abs(block.x) < 0.000_001
+                    && abs(block.y) < 0.000_001
+                    && abs(block.z) < 0.000_001
+            }
+            guard startsAtSamePoint else { return timeline }
+
+            var inherited = timeline
+            for index in inherited.tracks.indices {
+                let incoming = inherited.tracks[index]
+                guard let firstBlock = incoming.blocks.first,
+                      let previousIndex = trackIndices[incoming.id],
+                      let previous = Self.retainedAC4Position(in: tracks[previousIndex], at: firstBlock.start) else { continue }
+                inherited.tracks[index].blocks[0] = ADMObjectBlock(
+                    start: firstBlock.start,
+                    duration: firstBlock.duration,
+                    interpolation: firstBlock.interpolation,
+                    x: previous.x,
+                    y: previous.y,
+                    z: previous.z,
+                    extent: previous.extent)
+            }
+            return inherited
+        }
+    }
+
+    private static func retainedAC4Position(in track: ADMObjectTrack, at seconds: Double) -> ADMObjectPosition? {
+        if let position = track.position(at: seconds) { return position }
+        var low = 0, high = track.blocks.count
+        while low < high {
+            let middle = (low + high) / 2
+            if track.blocks[middle].start <= seconds { low = middle + 1 } else { high = middle }
+        }
+        guard low > 0 else { return nil }
+        let block = track.blocks[low - 1]
+        let sampleTime: Double
+        if block.duration.isFinite, block.duration > 0 {
+            sampleTime = max(block.start, min(seconds, block.start + block.duration - 0.000_03))
+        } else {
+            sampleTime = block.start
+        }
+        return track.position(at: sampleTime)
+    }
+
+    private func readAC4Origin(_ url: URL) throws -> Double {
+        guard let text = try? String(contentsOf: url, encoding: .utf8),
+              let seconds = Double(text.trimmingCharacters(in: .whitespacesAndNewlines)),
+              seconds.isFinite, seconds >= 0 else {
+            throw NSError(domain: "AC4AJOC", code: -4, userInfo: [NSLocalizedDescriptionKey: "AC-4 解码器未返回有效的随机接入时间。"])
+        }
+        return seconds
+    }
+
+    private static func offset(_ timeline: ADMObjectTimeline, by seconds: Double) -> ADMObjectTimeline {
+        ADMObjectTimeline(tracks: offset(timeline.tracks, by: seconds), availableUntil: timeline.availableUntil + seconds)
+    }
+
+    private static func offset(_ tracks: [ADMObjectTrack], by seconds: Double) -> [ADMObjectTrack] {
+        guard seconds > 0 else { return tracks }
+        return tracks.map { track in
+            ADMObjectTrack(id: track.id, name: track.name, blocks: track.blocks.map {
+                ADMObjectBlock(start: $0.start + seconds, duration: $0.duration,
+                               interpolation: $0.interpolation, x: $0.x, y: $0.y, z: $0.z, extent: $0.extent)
+            })
         }
     }
 

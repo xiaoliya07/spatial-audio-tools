@@ -12,7 +12,7 @@ struct ExportSelectionToggleStyle: ToggleStyle {
           .buttonStyle(.bordered)
       }
     }
-    .fixedSize()
+    .frame(width: 84, height: 30, alignment: .leading)
     .accessibilityValue(configuration.isOn ? "已选择" : "未选择")
     .accessibilityAddTraits(configuration.isOn ? .isSelected : [])
   }
@@ -20,6 +20,7 @@ struct ExportSelectionToggleStyle: ToggleStyle {
   private func button(_ configuration: Configuration) -> some View {
     Button { configuration.isOn.toggle() } label: {
       configuration.label
+        .frame(width: 68, alignment: .center)
         .lineLimit(1)
     }
   }
