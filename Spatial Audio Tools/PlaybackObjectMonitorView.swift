@@ -18,6 +18,7 @@ struct PlaybackObjectMonitorView: View {
     @State private var isPlaying = false
     @State private var objectSeekRevision = 0
     @State private var objectsPreparingSeek = false
+    @State private var monitorCanvas: SpeakerRoomSceneCanvas?
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("playbackObjectMonitorStyle") private var monitorStyle: ObjectMonitorStyle = .dolbyAtmosRenderer
     @AppStorage("playbackObjectMonitorShowsNumbers") private var showsObjectNumbers = true
@@ -34,7 +35,8 @@ struct PlaybackObjectMonitorView: View {
                     monitorStyle: monitorStyle, drawsChrome: false,
                     showsObjectNumbers: showsObjectNumbers, showsObjectColors: showsObjectColors,
                     objectSeekRevision: objectSeekRevision, objectsPreparingSeek: objectsPreparingSeek,
-                    sharedOrbit: sharedOrbit, sceneOnly: true, fixedViewpoint: fixedViewpoint)
+                    sharedOrbit: sharedOrbit, sceneOnly: true, fixedViewpoint: fixedViewpoint,
+                    onCanvasReady: { monitorCanvas = $0 })
             } else {
                 workspaceMonitor
             }
@@ -82,7 +84,8 @@ struct PlaybackObjectMonitorView: View {
                                              drawsChrome: false, showsObjectNumbers: showsObjectNumbers,
                                              showsObjectColors: showsObjectColors,
                                              objectSeekRevision: objectSeekRevision, objectsPreparingSeek: objectsPreparingSeek,
-                                             sharedOrbit: sharedOrbit)
+                                             sharedOrbit: sharedOrbit,
+                                             onCanvasReady: { monitorCanvas = $0 })
                         .frame(width: max(280, viewport.size.width * 0.68))
                         .frame(maxHeight: .infinity)
                     Divider().padding(.vertical, 12)
@@ -153,7 +156,7 @@ struct PlaybackObjectMonitorView: View {
                     .controlSize(.small)
                     .help("导出完整歌曲的监视器视频")
                     .sheet(isPresented: $showsVideoExport) {
-                        MonitorVideoExportView(player: exportPlayer, style: RASpatialMonitorStyle(rawValue: monitorStyle.rawValue) ?? .dolbyRoom,
+                        MonitorVideoExportView(player: exportPlayer, canvas: monitorCanvas, style: RASpatialMonitorStyle(rawValue: monitorStyle.rawValue) ?? .dolbyRoom,
                                                yaw: sharedOrbit?.yaw ?? SpeakerMonitorViewpoint.angleYaw,
                                                pitch: sharedOrbit?.pitch ?? SpeakerMonitorViewpoint.anglePitch,
                                                zoom: sharedOrbit?.zoom ?? 1)

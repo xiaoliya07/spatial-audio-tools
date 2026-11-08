@@ -843,18 +843,70 @@ final class PlaybackModel: ObservableObject {
         }
         if let session = objectSession {
             let snapshot = session.snapshot(at: objectPlaybackStart + max(0, seconds))
-            // An asynchronous ADM read can briefly expose an empty snapshot
-            // while the requested timestamp is still inside the prepared
-            // range. Preserve the live monitor's last object frame instead of
-            // deleting every sphere for one video frame.
-            if snapshot.objectCount > 0 && snapshot.positions.isEmpty &&
-                snapshot.error == nil && snapshot.availableUntil > 0 {
-                return objectMonitor.positions.filter { !$0.matchesSpeakerBed }
-            }
-            return objectMonitor.applyingControls(
-                snapshot.positions.filter { !$0.matchesSpeakerBed })
+            return objectMonitor.applyingControls(snapshot.positions)
         }
-        return (objectMonitor.frameProvider?() ?? []).filter { !$0.matchesSpeakerBed }
+        return objectMonitor.frameProvider?() ?? []
+    }
+
+    @MainActor
+    func beginMonitorExportDecode(duration: Double) throws {
+        guard !isAudioVivid else { return }
+        guard let session = objectSession else {
+            throw NSError(domain: "MonitorVideoExport", code: -3,
+                          userInfo: [NSLocalizedDescriptionKey: "监视器当前没有已准备好的 Object 会话"])
+        }
+        if let error = session.snapshot(at: objectPlaybackStart).error {
+            throw NSError(domain: "MonitorVideoExport", code: -1,
+                          userInfo: [NSLocalizedDescriptionKey: error])
+        }
+        session.requestPlayback(until: objectPlaybackStart + duration + 0.1)
+    }
+
+    @MainActor
+    func monitorExportFrames(startFrame: Int, count: Int, duration: Double, fps: Int) async throws -> [[ADMObjectPosition]] {
+        if isAudioVivid {
+            return (startFrame..<(startFrame + count)).map { frame in
+                let seconds = Double(frame) / Double(fps)
+                return monitorObjects(at: seconds)
+            }
+        }
+        guard let session = objectSession else {
+            throw NSError(domain: "MonitorVideoExport", code: -3,
+                          userInfo: [NSLocalizedDescriptionKey: "监视器当前没有已准备好的 Object 会话"])
+        }
+        let lastFrameTime = objectPlaybackStart + min(duration, Double(startFrame + count - 1) / Double(fps))
+        let deadline = Date.timeIntervalSinceReferenceDate + 180
+        while true {
+            let snapshot = session.snapshot(at: lastFrameTime)
+            if let error = snapshot.error {
+                throw NSError(domain: "MonitorVideoExport", code: -1,
+                              userInfo: [NSLocalizedDescriptionKey: error])
+            }
+            let audio = session.audio.snapshot
+            let audioReady = audio.rate > 0 && Double(audio.frames) / audio.rate + 0.00002 >= lastFrameTime
+            if snapshot.availableUntil + 0.00002 >= lastFrameTime && audioReady { break }
+            if snapshot.finished {
+                throw NSError(domain: "MonitorVideoExport", code: -4,
+                              userInfo: [NSLocalizedDescriptionKey: "对象解码提前结束，仅覆盖到 \(String(format: "%.2f", snapshot.availableUntil)) 秒"])
+            }
+            if Date.timeIntervalSinceReferenceDate >= deadline {
+                throw NSError(domain: "MonitorVideoExport", code: -5,
+                              userInfo: [NSLocalizedDescriptionKey: "等待 Object 自动化片段解码超时"])
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        var frames: [[ADMObjectPosition]] = []
+        frames.reserveCapacity(count)
+        for frame in startFrame..<(startFrame + count) {
+            let seconds = Double(frame) / Double(fps)
+            frames.append(monitorObjects(at: seconds))
+        }
+        return frames
+    }
+
+    @MainActor
+    func monitorExportObjectSignature(at seconds: Double) -> String {
+        monitorObjects(at: seconds).map { "\($0.id)|\($0.x)|\($0.y)|\($0.z)" }.joined(separator: ";")
     }
 
     private func beginVividObjectVisualization(using session: PlaybackDecodeSession) {

@@ -55,11 +55,13 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
     var cameraInteractionEnabled = true
     var onSpeakerHover: ((String?) -> Void)? = nil
     var sceneInteractionEnabled = true
+    var onCanvasReady: ((SpeakerRoomSceneCanvas) -> Void)? = nil
 
     func makeNSView(context: Context) -> SpeakerRoomSceneHost {
         let host = SpeakerRoomSceneHost(frame: .zero)
         host.canvas.updateMonitorStyle(monitorStyle)
         host.canvas.updateSurfaceColor(for: colorScheme, transparent: transparentBackground)
+        onCanvasReady?(host.canvas)
         return host
     }
 
@@ -68,6 +70,7 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
             ? [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
             : [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         let view = host.canvas
+        onCanvasReady?(view)
         view.updateSurfaceColor(for: colorScheme, transparent: transparentBackground)
         view.updateMonitorStyle(monitorStyle)
         view.smoothsObjectMotion = smoothsObjectMotion
@@ -252,6 +255,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
     private static let lightSurfaceColor = NSColor.controlBackgroundColor
     private var displayedColorScheme = ColorScheme.dark
     private var monitorStyle = ObjectMonitorStyle.logicPro
+    var currentMonitorStyle: ObjectMonitorStyle { monitorStyle }
     private struct MaterialAppearance {
         let material: SCNMaterial
         let light: Any

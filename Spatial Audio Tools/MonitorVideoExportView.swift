@@ -10,6 +10,7 @@ import Metal
 /// cannot interrupt the song currently playing.
 struct MonitorVideoExportView: View {
     @ObservedObject var player: PlaybackModel
+    let canvas: SpeakerRoomSceneCanvas?
     let style: RASpatialMonitorStyle
     let initialYaw: Double
     let initialPitch: Double
@@ -26,8 +27,9 @@ struct MonitorVideoExportView: View {
     @State private var progress = 0.0
     @State private var isExporting = false
 
-    init(player: PlaybackModel, style: RASpatialMonitorStyle, yaw: Double = 0, pitch: Double = 0, zoom: Double = 1) {
+    init(player: PlaybackModel, canvas: SpeakerRoomSceneCanvas?, style: RASpatialMonitorStyle, yaw: Double = 0, pitch: Double = 0, zoom: Double = 1) {
         self.player = player
+        self.canvas = canvas
         self.style = style
         self.initialYaw = yaw
         self.initialPitch = pitch
@@ -108,10 +110,39 @@ struct MonitorVideoExportView: View {
         let yaw = initialYaw
         let pitch = initialPitch
         let zoom = initialZoom
+        let resumePlaybackAfterExport = player.playing && !player.paused
         Task { @MainActor in
+            if resumePlaybackAfterExport { player.pause() }
+            defer {
+                if resumePlaybackAfterExport && player.playing && player.paused { player.pause() }
+            }
             let workingURL = destination.deletingLastPathComponent()
                 .appendingPathComponent(".monitor-video-\(UUID().uuidString).mp4")
             do {
+                guard let canvas, canvas.bounds.width > 0, canvas.bounds.height > 0 else {
+                    throw NSError(domain: "MonitorVideoExport", code: -7,
+                                  userInfo: [NSLocalizedDescriptionKey: "当前监视器画布不可用，请关闭导出窗口后重试"])
+                }
+                let originalStyle = canvas.currentMonitorStyle
+                let originalColors = canvas.showsObjectColors
+                let originalNumbers = canvas.showsObjectNumbers
+                let originalSmooth = canvas.smoothsObjectMotion
+                let originalYaw = canvas.yaw
+                let originalPitch = canvas.pitch
+                let originalZoom = canvas.zoom
+                defer {
+                    canvas.updateMonitorStyle(originalStyle)
+                    canvas.showsObjectColors = originalColors
+                    canvas.showsObjectNumbers = originalNumbers
+                    canvas.smoothsObjectMotion = originalSmooth
+                    canvas.synchronizeOrbit(yaw: originalYaw, pitch: originalPitch, zoom: originalZoom, animating: false)
+                    canvas.updateObjects(player.monitorObjects(at: player.elapsed))
+                    canvas.updateCamera()
+                    canvas.needsDisplay = true
+                    canvas.displayIfNeeded()
+                }
+                self.status = "正在暂停播放并启动 Object 自动化解码…"
+                try player.beginMonitorExportDecode(duration: duration)
                 let writer = try AVAssetWriter(outputURL: workingURL, fileType: .mp4)
                 let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
                     AVVideoCodecKey: AVVideoCodecType.h264,
@@ -121,6 +152,8 @@ struct MonitorVideoExportView: View {
                 let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
                     kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
                     kCVPixelBufferWidthKey as String: parts[0], kCVPixelBufferHeightKey as String: parts[1]
+                    , kCVPixelBufferMetalCompatibilityKey as String: true,
+                    kCVPixelBufferIOSurfacePropertiesKey as String: [:]
                 ])
                 guard writer.canAdd(input) else {
                     throw writer.error ?? CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey: "无法配置视频编码器"])
@@ -131,51 +164,58 @@ struct MonitorVideoExportView: View {
                 }
                 writer.startSession(atSourceTime: .zero)
                 let count = max(1, Int(ceil(duration * Double(fps))))
-                let renderStep = 1
-                let canvas = SpeakerRoomSceneCanvas(frame: NSRect(x: 0, y: 0, width: parts[0], height: parts[1]))
                 canvas.updateMonitorStyle(selectedStyle.objectStyle ?? .dolbyAtmosRenderer)
-                canvas.updateSurfaceColor(for: .dark)
-                // The export is an Object monitor recording. Speaker beds
-                // must never be rendered as moving Object spheres.
-                canvas.updateSpeakers(SpeakerMonitorLayout(), visible: false)
                 canvas.showsObjectColors = colors
                 canvas.showsObjectNumbers = numbers
                 canvas.smoothsObjectMotion = smooth
                 canvas.rendersContinuously = false
                 canvas.isHidden = false
-                var lastBuffer: CVPixelBuffer?
-                for frame in 0..<count {
-                    while !input.isReadyForMoreMediaData {
-                        guard writer.status == .writing else {
-                            throw writer.error ?? CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey: "视频编码器已停止"])
+                let segmentSize = fps * 5
+                for segmentStart in stride(from: 0, to: count, by: segmentSize) {
+                    let segmentCount = min(segmentSize, count - segmentStart)
+                    self.status = "等待并采样第 \(segmentStart / segmentSize + 1) 段 Object 数据…"
+                    let objectsByFrame = try await player.monitorExportFrames(startFrame: segmentStart,
+                                                                              count: segmentCount,
+                                                                              duration: duration, fps: fps)
+                    for (offset, objects) in objectsByFrame.enumerated() {
+                        let frame = segmentStart + offset
+                        let monitorSignature = player.monitorExportObjectSignature(at: Double(frame) / Double(fps))
+                        let exportSignature = objects.map { "\($0.id)|\($0.x)|\($0.y)|\($0.z)" }.joined(separator: ";")
+                        guard monitorSignature == exportSignature else {
+                            throw NSError(domain: "MonitorVideoExport", code: -6,
+                                          userInfo: [NSLocalizedDescriptionKey: "导出帧与监视器 Object 数据不一致，已停止以避免生成错误视频。帧 (frame)"])
                         }
-                        try await Task.sleep(for: .milliseconds(2))
-                    }
-                    if frame % renderStep == 0 || lastBuffer == nil {
+                        while !input.isReadyForMoreMediaData {
+                            guard writer.status == .writing else {
+                                throw writer.error ?? CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey: "视频编码器已停止"])
+                            }
+                            try await Task.sleep(for: .milliseconds(2))
+                        }
                         let seconds = min(duration, Double(frame) / Double(fps))
-                        let objects = player.monitorObjects(at: seconds)
                         canvas.synchronizeOrbit(yaw: yaw, pitch: pitch, zoom: zoom, animating: false)
                         canvas.objectsAnimating = smooth
                         canvas.updateObjects(objects, at: CACurrentMediaTime() + seconds)
                         canvas.updateCamera()
                         canvas.needsDisplay = true
                         canvas.displayIfNeeded()
-                        lastBuffer = Self.captureMonitorFrame(canvas: canvas, width: parts[0], height: parts[1])
+                        guard let buffer = Self.captureMonitorFrame(canvas: canvas, pixelBufferPool: adaptor.pixelBufferPool,
+                                                                    width: parts[0], height: parts[1]) else {
+                            throw CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey: "监视器画面渲染失败，未生成视频"])
+                        }
+                        let fraction = Double(frame + 1) / Double(count)
+                        self.progress = fraction * 0.85
+                        self.status = "正在渲染第 \(segmentStart / segmentSize + 1) 段… \(Int(fraction * 100))%"
+                        guard adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(frame), timescale: CMTimeScale(fps))) else {
+                            throw writer.error ?? CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey: "写入监视器视频帧失败"])
+                        }
+                        await Task.yield()
                     }
-                    guard let buffer = lastBuffer else {
-                        throw CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey: "监视器画面渲染失败，未生成视频"])
-                    }
-                    let fraction = Double(frame + 1) / Double(count)
-                    self.progress = fraction
-                    self.status = "正在导出监视器画面… \(Int(fraction * 100))%"
-                    guard adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(frame), timescale: CMTimeScale(fps))) else {
-                        throw writer.error ?? CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey: "写入监视器视频帧失败"])
-                    }
-                    await Task.yield()
                 }
                 input.markAsFinished()
                 await writer.finishWriting()
                 guard writer.status == .completed else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
+                self.status = "正在合并音轨并封装视频…"
+                self.progress = 0.88
                 try await Self.addSourceAudio(to: workingURL, source: player.file)
                 try Self.installExport(at: workingURL, to: destination)
                 await MainActor.run { self.isExporting = false; self.progress = 1; self.status = "导出完成：\(destination.lastPathComponent)" }
@@ -219,22 +259,28 @@ struct MonitorVideoExportView: View {
     }
 
     @MainActor private static func captureMonitorFrame(canvas: SpeakerRoomSceneCanvas,
+                                                       pixelBufferPool: CVPixelBufferPool?,
                                                        width: Int, height: Int) -> CVPixelBuffer? {
         var pixel: CVPixelBuffer?
-        guard CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &pixel) == kCVReturnSuccess,
-              let pixel else { return nil }
-        let renderer = SCNRenderer(device: MTLCreateSystemDefaultDevice(), options: nil)
-        renderer.scene = canvas.scene
-        renderer.pointOfView = canvas.pointOfView
-        let image = renderer.snapshot(atTime: CACurrentMediaTime(), with: NSSize(width: width, height: height), antialiasingMode: .multisampling2X)
-        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        let status: CVReturn
+        if let pixelBufferPool {
+            status = CVPixelBufferPoolCreatePixelBuffer(nil, pixelBufferPool, &pixel)
+        } else {
+            status = CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &pixel)
+        }
+        guard status == kCVReturnSuccess, let pixel else { return nil }
+        guard let image = canvas.snapshot().cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
         CVPixelBufferLockBaseAddress(pixel, [])
         defer { CVPixelBufferUnlockBaseAddress(pixel, []) }
         guard let base = CVPixelBufferGetBaseAddress(pixel),
-              let ctx = CGContext(data: base, width: width, height: height, bitsPerComponent: 8,
-                                  bytesPerRow: CVPixelBufferGetBytesPerRow(pixel), space: CGColorSpaceCreateDeviceRGB(),
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
-        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+              let context = CGContext(data: base, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: CVPixelBufferGetBytesPerRow(pixel),
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue |
+                                          CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
+        context.setFillColor(canvas.backgroundColor.cgColor)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
         return pixel
     }
 }

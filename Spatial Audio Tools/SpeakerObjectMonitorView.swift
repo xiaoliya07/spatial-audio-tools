@@ -40,6 +40,7 @@ struct SpeakerObjectMonitorView: View {
     var sharedOrbit: SpeakerMonitorOrbitState? = nil
     var sceneOnly = false
     var fixedViewpoint: SpeakerMonitorViewpoint.Orbit? = nil
+    var onCanvasReady: ((SpeakerRoomSceneCanvas) -> Void)? = nil
     @State private var localOrbit = SpeakerMonitorOrbitState()
     @Namespace private var viewpointSelectionNamespace
     private var orbit: SpeakerMonitorOrbitState { sharedOrbit ?? localOrbit }
@@ -140,7 +141,8 @@ struct SpeakerObjectMonitorView: View {
                                  onRotate: { dx, dy in rotate(dx: dx, dy: dy) },
                                  onZoom: zoomEnabled ? { factor in setZoom(zoom * factor) } : nil,
                                  onInteractionBegan: stopViewTransition, cameraInteractionEnabled: fixedViewpoint == nil && sceneInteractionEnabled,
-                                 onSpeakerHover: onSpeakerHover, sceneInteractionEnabled: sceneInteractionEnabled)
+                                 onSpeakerHover: onSpeakerHover, sceneInteractionEnabled: sceneInteractionEnabled,
+                                 onCanvasReady: onCanvasReady)
                 .contentShape(Rectangle())
                 .focusable(fixedViewpoint == nil)
                 .onKeyPress(.leftArrow) { rotate(dx: -12.5, dy: 0); return .handled }
