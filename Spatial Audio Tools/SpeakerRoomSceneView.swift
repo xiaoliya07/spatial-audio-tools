@@ -1186,6 +1186,21 @@ final class SpeakerRoomSceneCanvas: SCNView {
         objectsPreparingSeek = preparing
     }
 
+    /// Switch the live monitor canvas to deterministic, exporter-owned frames.
+    /// A seek can leave the SwiftUI canvas in `preparing` state; in that state
+    /// normal monitor updates are intentionally deferred, but export frames
+    /// must be accepted immediately.
+    func beginExportPresentation() {
+        stopDisplayLink()
+        objectFrameProvider = nil
+        objectsAnimating = false
+        objectsPreparingSeek = false
+        seekOrigins.removeAll()
+        seekStartedAt = nil
+        objectMotion.removeAll()
+        objectMotionTimestamp = nil
+    }
+
     func updateObjects(_ objects: [ADMObjectPosition], at timestamp: TimeInterval = CACurrentMediaTime()) {
         // Seeking may need more ADM/PCM before admission. Retain the complete
         // pre-seek frame instead of removing and recreating its sphere meshes.

@@ -843,6 +843,15 @@ final class PlaybackModel: ObservableObject {
         }
         if let session = objectSession {
             let snapshot = session.snapshot(at: objectPlaybackStart + max(0, seconds))
+            // The decoder can publish the timestamp range before publishing
+            // its positions. The live monitor keeps its last visible frame in
+            // that short window; export must follow the same behavior instead
+            // of writing a blank Object frame.
+            if snapshot.objectCount > 0 && snapshot.positions.isEmpty,
+               snapshot.error == nil, snapshot.availableUntil > 0,
+               !objectMonitor.positions.isEmpty {
+                return objectMonitor.applyingControls(objectMonitor.positions)
+            }
             return objectMonitor.applyingControls(snapshot.positions)
         }
         return objectMonitor.frameProvider?() ?? []

@@ -127,6 +127,8 @@ struct MonitorVideoExportView: View {
                 let originalColors = canvas.showsObjectColors
                 let originalNumbers = canvas.showsObjectNumbers
                 let originalSmooth = canvas.smoothsObjectMotion
+                let originalProvider = canvas.objectFrameProvider
+                let originalAnimating = canvas.objectsAnimating
                 let originalYaw = canvas.yaw
                 let originalPitch = canvas.pitch
                 let originalZoom = canvas.zoom
@@ -135,6 +137,8 @@ struct MonitorVideoExportView: View {
                     canvas.showsObjectColors = originalColors
                     canvas.showsObjectNumbers = originalNumbers
                     canvas.smoothsObjectMotion = originalSmooth
+                    canvas.objectFrameProvider = originalProvider
+                    canvas.objectsAnimating = originalAnimating
                     canvas.synchronizeOrbit(yaw: originalYaw, pitch: originalPitch, zoom: originalZoom, animating: false)
                     canvas.updateObjects(player.monitorObjects(at: player.elapsed))
                     canvas.updateCamera()
@@ -170,6 +174,8 @@ struct MonitorVideoExportView: View {
                 canvas.smoothsObjectMotion = smooth
                 canvas.rendersContinuously = false
                 canvas.isHidden = false
+                canvas.beginExportPresentation()
+                var sawObjects = false
                 let segmentSize = fps * 5
                 for segmentStart in stride(from: 0, to: count, by: segmentSize) {
                     let segmentCount = min(segmentSize, count - segmentStart)
@@ -179,6 +185,7 @@ struct MonitorVideoExportView: View {
                                                                               duration: duration, fps: fps)
                     for (offset, objects) in objectsByFrame.enumerated() {
                         let frame = segmentStart + offset
+                        sawObjects = sawObjects || !objects.isEmpty
                         let monitorSignature = player.monitorExportObjectSignature(at: Double(frame) / Double(fps))
                         let exportSignature = objects.map { "\($0.id)|\($0.x)|\($0.y)|\($0.z)" }.joined(separator: ";")
                         guard monitorSignature == exportSignature else {
@@ -210,6 +217,10 @@ struct MonitorVideoExportView: View {
                         }
                         await Task.yield()
                     }
+                }
+                guard sawObjects || player.isAudioVivid || player.isMPEGH else {
+                    throw NSError(domain: "MonitorVideoExport", code: -8,
+                                  userInfo: [NSLocalizedDescriptionKey: "监视器没有解析出可导出的 Object，已停止以避免生成空视频"])
                 }
                 input.markAsFinished()
                 await writer.finishWriting()
