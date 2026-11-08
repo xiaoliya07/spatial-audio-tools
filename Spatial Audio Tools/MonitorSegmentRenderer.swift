@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import SceneKit
+import SwiftUI
 
 /// Created on the main actor, then owned exclusively by one rendering task.
 /// All mutable nodes, geometry, materials, lights and cameras are detached.
@@ -10,22 +11,19 @@ final class MonitorRenderSegment: @unchecked Sendable {
     let camera: SCNNode
     let frames: [[SCNNode]]
     let antialiasing: SCNAntialiasingMode
-    let renderSize: CGSize
 
     init(startFrame: Int, scene: SCNScene, camera: SCNNode,
-         frames: [[SCNNode]], antialiasing: SCNAntialiasingMode, renderSize: CGSize) {
+         frames: [[SCNNode]], antialiasing: SCNAntialiasingMode) {
         self.startFrame = startFrame
         self.scene = scene
         self.camera = camera
         self.frames = frames
         self.antialiasing = antialiasing
-        self.renderSize = renderSize
     }
 
     func render(to url: URL, width: Int, height: Int, fps: Int) async throws -> URL {
         let renderer = SCNRenderer(device: nil, options: nil)
-        renderer.scene = scene
-        renderer.pointOfView = camera
+        renderer.scene = scene; renderer.pointOfView = camera
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264,
@@ -49,25 +47,44 @@ final class MonitorRenderSegment: @unchecked Sendable {
                     try await Task.sleep(for: .milliseconds(2))
                 }
                 let pixel: CVPixelBuffer = try autoreleasepool {
+                    SCNTransaction.begin()
+                    SCNTransaction.disableActions = true
                     for node in previous { node.removeFromParentNode() }
                     for node in nodes { scene.rootNode.addChildNode(node) }
                     previous = nodes
+                    SCNTransaction.commit()
+                    SCNTransaction.flush()
                     var buffer: CVPixelBuffer?
                     guard let pool = adaptor.pixelBufferPool,
                           CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess,
                           let buffer else { throw CocoaError(.fileWriteUnknown) }
                     let image = renderer.snapshot(atTime: Double(startFrame + offset) / Double(fps),
-                        with: renderSize, antialiasingMode: antialiasing)
-                    guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-                        throw CocoaError(.fileWriteUnknown)
-                    }
+                        with: CGSize(width: width, height: height), antialiasingMode: antialiasing)
+                    guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { throw CocoaError(.fileWriteUnknown) }
                     CVPixelBufferLockBaseAddress(buffer, [])
                     defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
                     guard let context = CGContext(data: CVPixelBufferGetBaseAddress(buffer), width: width, height: height,
-                        bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
-                        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue |
-                        CGBitmapInfo.byteOrder32Little.rawValue) else { throw CocoaError(.fileWriteUnknown) }
+                        bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: CGColorSpaceCreateDeviceRGB(),
+                        bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { throw CocoaError(.fileWriteUnknown) }
+                    context.setFillColor(CGColor(colorSpace: CGColorSpaceCreateDeviceRGB(),
+                        components: [26.0 / 255.0, 25.0 / 255.0, 29.0 / 255.0, 1])!)
+                    context.fill(CGRect(x: 0, y: 0, width: width, height: height))
                     context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+                    // SCNRenderer's custom offscreen snapshot can emit a
+                    // transparent/black clear color even when the live view
+                    // has a dark surface. Normalize only those clear pixels.
+                    if let base = CVPixelBufferGetBaseAddress(buffer) {
+                        let bytes = base.assumingMemoryBound(to: UInt8.self)
+                        let stride = CVPixelBufferGetBytesPerRow(buffer)
+                        for row in 0..<height {
+                            for column in 0..<width {
+                                let i = row * stride + column * 4
+                                if bytes[i] < 5 && bytes[i + 1] < 5 && bytes[i + 2] < 5 {
+                                    bytes[i] = 29; bytes[i + 1] = 25; bytes[i + 2] = 26; bytes[i + 3] = 255
+                                }
+                            }
+                        }
+                    }
                     return buffer
                 }
                 guard adaptor.append(pixel, withPresentationTime: CMTime(value: Int64(offset), timescale: Int32(fps))) else {
@@ -91,6 +108,17 @@ enum MonitorSegmentRenderer {
     static func export(player: PlaybackModel, canvas: SpeakerRoomSceneCanvas,
                        duration: Double, width: Int, height: Int, fps: Int, directory: URL,
                        progress: @MainActor (Double, String) -> Void) async throws -> [URL] {
+        let originalScheme = canvas.currentColorScheme
+        let originalTransparent = canvas.hasTransparentBackground
+        canvas.updateSurfaceColor(for: .dark, transparent: false)
+        // A stable logical height keeps framing and number sizes independent
+        // of the app window and export resolution, while matching video aspect.
+        canvas.setExportViewport(CGSize(width: 450 * Double(width) / Double(height), height: 450))
+        defer {
+            canvas.updateSurfaceColor(for: originalScheme, transparent: originalTransparent)
+            canvas.setExportViewport(nil)
+        }
+        let workerCount = width * height > 4_000_000 ? 2 : min(4, max(2, ProcessInfo.processInfo.activeProcessorCount / 2))
         let frameCount = max(1, Int(ceil(duration * Double(fps))))
         let segmentSize = fps * 2
         let segmentCount = (frameCount + segmentSize - 1) / segmentSize
@@ -102,16 +130,16 @@ enum MonitorSegmentRenderer {
         try await withThrowingTaskGroup(of: (Int, URL, Int).self) { group in
             for start in stride(from: 0, to: frameCount, by: segmentSize) {
                 try Task.checkCancellation()
-                // Bound scene copies and concurrent GPU/encoder work to two
-                // segments. Visibility and motion advance once, in source order.
-                if pending == 2, let (index, url, count) = try await group.next() {
+                // Bound scene copies and concurrent GPU/encoder work.
+                // Visibility and motion advance once, in source order.
+                if pending == workerCount, let (index, url, count) = try await group.next() {
                     results[index] = url
                     completedFrames += count
                     pending -= 1
                 }
                 let count = min(segmentSize, frameCount - start)
                 progress(Double(completedFrames) / Double(frameCount),
-                         "正在准备第 \(start / segmentSize + 1)/\(segmentCount) 段，后台并行渲染…")
+                         "正在准备第 \(start / segmentSize + 1)/\(segmentCount) 段，\(workerCount) 路并行渲染…")
                 let frames = try await player.monitorExportFrames(startFrame: start, count: count, duration: duration, fps: fps)
                 sawObjects = sawObjects || frames.contains { !$0.isEmpty }
                 let segment = try canvas.makeExportSegment(startFrame: start, frames: frames, fps: fps, origin: origin)

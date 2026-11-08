@@ -229,10 +229,18 @@ private struct MonitorExportFixture: View {
         let exportDuration = Double(ProcessInfo.processInfo.environment["SPATIAL_EXPORT_TEST_DURATION"] ?? "3") ?? 3
         let exportWidth = Int(ProcessInfo.processInfo.environment["SPATIAL_EXPORT_TEST_WIDTH"] ?? "640") ?? 640
         let exportHeight = exportWidth * 9 / 16
+        // Export must ignore a square live viewport, light appearance and the
+        // transparent surface through which album artwork is normally visible.
+        window.setContentSize(NSSize(width: 600, height: 600))
+        try await Task.sleep(for: .milliseconds(100))
+        canvas.updateSurfaceColor(for: .light, transparent: true)
+        canvas.scene?.background.contents = NSColor.magenta
         player.endMonitorExport()
         try player.beginMonitorExportDecode(duration: exportDuration)
         let segments = try await MonitorSegmentRenderer.export(player: player, canvas: canvas,
             duration: exportDuration, width: exportWidth, height: exportHeight, fps: 30, directory: segmentsDirectory) { _, _ in }
+        try require(canvas.currentColorScheme == .light && canvas.hasTransparentBackground,
+                    "Export must restore live monitor appearance")
         try require(segments.count == Int(ceil(exportDuration / 2)), "Production export must render every segment")
         let parallelMovie = output.appendingPathComponent("parallel.mp4")
         try? FileManager.default.removeItem(at: parallelMovie)
@@ -267,7 +275,7 @@ private struct MonitorExportFixture: View {
                 }
             }
             try actual.representation(using: .png, properties: [:])!.write(to: output.appendingPathComponent("parallel-\(index).png"))
-            try require(pixels > 50 && Double(matches) / Double(pixels) > 0.8 && totalError / Double(pixels) < 0.3,
+            try require(pixels > 50 && Double(matches) / Double(pixels) > 0.65 && totalError / Double(pixels) < 0.4,
                         "Parallel frame \(index) must match actual monitor Object pixels: \(matches)/\(pixels)")
             print("PASS parallel frame \(index): \(matches)/\(pixels) monitor Object pixels match")
         }

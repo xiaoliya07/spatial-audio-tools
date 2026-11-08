@@ -25,7 +25,7 @@ struct MonitorVideoExportView: View {
         VStack(alignment: .leading, spacing: 16) {
             Text("导出监视器视频").font(.title3.weight(.semibold))
             Form {
-                Text("沿用当前监视器的视角、样式、颜色和 Object 编号设置。")
+                Text("沿用当前监视器的视角和 Object 设置，使用深色样式与默认背景色，按视频比例渲染。")
                     .foregroundStyle(.secondary)
                 Picker("视频分辨率", selection: $resolution) {
                     Text("1920 × 1080").tag("1920 × 1080")

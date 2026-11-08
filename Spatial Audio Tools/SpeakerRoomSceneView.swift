@@ -278,6 +278,10 @@ final class SpeakerRoomSceneCanvas: SCNView {
     private var displayedColorScheme = ColorScheme.dark
     private var monitorStyle = ObjectMonitorStyle.logicPro
     var currentMonitorStyle: ObjectMonitorStyle { monitorStyle }
+    var currentColorScheme: ColorScheme { displayedColorScheme }
+    var hasTransparentBackground: Bool { transparentSurface }
+    private var exportViewport: CGSize?
+    private var presentationSize: CGSize { exportViewport ?? bounds.size }
     private(set) var isExportingPresentation = false
     var currentObjects: [ADMObjectPosition] { displayedObjects }
     private struct MaterialAppearance {
@@ -823,13 +827,14 @@ final class SpeakerRoomSceneCanvas: SCNView {
     }
 
     func updateCamera() {
-        guard bounds.width > 0, bounds.height > 0 else { return }
-        let input = CameraInput(size: bounds.size, yaw: yaw, pitch: pitch, zoom: zoom)
+        let size = presentationSize
+        guard size.width > 0, size.height > 0 else { return }
+        let input = CameraInput(size: size, yaw: yaw, pitch: pitch, zoom: zoom)
         guard input != lastCameraInput else { return }
         lastCameraInput = input
         SCNTransaction.begin()
         SCNTransaction.disableActions = true
-        let projectionInput = ProjectionInput(size: bounds.size, zoom: zoom, style: monitorStyle)
+        let projectionInput = ProjectionInput(size: size, zoom: zoom, style: monitorStyle)
         if lastProjectionInput != projectionInput {
             configureProjection()
             lastProjectionInput = projectionInput
@@ -850,7 +855,8 @@ final class SpeakerRoomSceneCanvas: SCNView {
     /// The calibrated projection depends on the viewport, style and zoom,
     /// never on orbit angles. Avoid rebuilding the reference camera per frame.
     private func configureProjection() {
-        let aspect = Double(bounds.width / bounds.height)
+        let size = presentationSize
+        let aspect = Double(size.width / size.height)
         let targetHeight = monitorStyle.usesRendererRoom ? roomHeight / 2 : Self.logicCameraTargetHeight
         let verticalScale = monitorStyle.usesRendererRoom ? 1 : Self.logicProjectionVerticalScale
         let verticalExtent = max(targetHeight, roomHeight - targetHeight)
@@ -866,7 +872,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         projectionCamera.fieldOfView = fieldOfView
         projectionCamera.zNear = cameraNode.camera?.zNear ?? 0.01
         projectionCamera.zFar = cameraNode.camera?.zFar ?? 200
-        var projection = simd_float4x4(projectionCamera.projectionTransform(withViewportSize: bounds.size))
+        var projection = simd_float4x4(projectionCamera.projectionTransform(withViewportSize: size))
         projection.columns.1.y *= Float(verticalScale)
         cameraNode.camera?.fieldOfView = 2 * atan(tan(fieldOfView * .pi / 360) / verticalScale) * 180 / .pi
         // Calibrate the lens shift at the reference angle, then keep the orbit
@@ -898,9 +904,9 @@ final class SpeakerRoomSceneCanvas: SCNView {
         if monitorStyle.usesRendererRoom {
             // Translate the complete projection and its orbit pivot together.
             // Use points so both Dolby styles move by the same amount on resize.
-            projection.columns.2.y += Float(2 * 22 / bounds.height)
+            projection.columns.2.y += Float(2 * 22 / size.height)
         } else {
-            projection.columns.2.y += Float(2 * 4 / bounds.height)
+            projection.columns.2.y += Float(2 * 4 / size.height)
         }
         cameraNode.camera?.projectionTransform = SCNMatrix4(projection)
     }
@@ -1256,8 +1262,16 @@ final class SpeakerRoomSceneCanvas: SCNView {
     }
 
     func endExportPresentation() {
+        setExportViewport(nil)
         isExportingPresentation = false
         updateDisplayLink()
+    }
+
+    func setExportViewport(_ size: CGSize?) {
+        exportViewport = size
+        lastCameraInput = nil
+        lastProjectionInput = nil
+        updateCamera()
     }
 
     /// Freeze the actual monitor graph, including its calibrated projection,
@@ -1266,8 +1280,12 @@ final class SpeakerRoomSceneCanvas: SCNView {
     func makeExportSegment(startFrame: Int, frames: [[ADMObjectPosition]], fps: Int,
                            origin: TimeInterval) throws -> MonitorRenderSegment {
         guard let scene else { throw CocoaError(.fileReadUnknown) }
+        SCNTransaction.begin()
+        SCNTransaction.disableActions = true
+        defer { SCNTransaction.commit() }
         let detached = SCNScene()
-        detached.background.contents = scene.background.contents
+        detached.background.contents = CGColor(red: 26.0 / 255.0, green: 25.0 / 255.0,
+                                               blue: 29.0 / 255.0, alpha: 1)
         detached.lightingEnvironment.contents = scene.lightingEnvironment.contents
         detached.lightingEnvironment.intensity = scene.lightingEnvironment.intensity
         let objectIDs = Set(objectNodes.values.map(ObjectIdentifier.init))
@@ -1285,13 +1303,14 @@ final class SpeakerRoomSceneCanvas: SCNView {
             frozenFrames.append(objects.compactMap { objectNodes[$0.id] }.map(Self.copyExportNode))
         }
         return MonitorRenderSegment(startFrame: startFrame, scene: detached, camera: camera,
-                                    frames: frozenFrames, antialiasing: antialiasingMode,
-                                    renderSize: convertToBacking(bounds).size)
+                                    frames: frozenFrames, antialiasing: antialiasingMode)
     }
 
     private static func copyExportNode(_ node: SCNNode) -> SCNNode {
         let copy = node.clone()
         func detach(_ source: SCNNode, _ target: SCNNode) {
+            target.removeAllAnimations()
+            target.removeAllActions()
             if let geometry = source.geometry?.copy() as? SCNGeometry {
                 geometry.materials = source.geometry!.materials.map { $0.copy() as! SCNMaterial }
                 target.geometry = geometry
@@ -1670,12 +1689,13 @@ final class SpeakerRoomSceneCanvas: SCNView {
     /// Place labels in camera space, not along room height: overhead and low
     /// views keep Logic labels above, Renderer labels below the sphere.
     private func updateObjectNumbers() {
-        guard bounds.width > 0, bounds.height > 0, lastCameraInput != nil else { return }
+        let size = presentationSize
+        guard size.width > 0, size.height > 0, lastCameraInput != nil else { return }
         let cameraTransform = cameraNode.simdWorldTransform
         let up = SIMD3(cameraTransform.columns.1.x, cameraTransform.columns.1.y, cameraTransform.columns.1.z)
         let forward = -SIMD3(cameraTransform.columns.2.x, cameraTransform.columns.2.y, cameraTransform.columns.2.z)
         let fieldOfView = cameraNode.camera?.fieldOfView ?? 35
-        let pixelAngle = Float(2 * tan(fieldOfView * .pi / 360)) / Float(bounds.height)
+        let pixelAngle = Float(2 * tan(fieldOfView * .pi / 360)) / Float(size.height)
         for object in displayedObjects {
             guard let node = objectNodes[object.id],
                   let marker = node.childNode(withName: "ADMObjectSphere", recursively: false) else { continue }
