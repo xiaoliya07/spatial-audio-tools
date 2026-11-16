@@ -4,3 +4,6 @@ build/
 *.xcuserstate
 EngineSources/**/bin/
 EngineSources/**/obj/
+
+# 发布用的源码打包副本，内容与仓库重复，不入库。
+Spatial Audio Tools-*-source.zip

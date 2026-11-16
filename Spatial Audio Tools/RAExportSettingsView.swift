@@ -162,21 +162,27 @@ struct RAExportSettingsView: View {
                         Toggle("多声道 WAV", isOn: Binding(
                             get: { model.exportLayouts.contains(.multichannel) },
                             set: model.setMultichannelOutput))
+                        .frame(height: 24, alignment: .leading)
                         if model.format == .audioVivid {
                             Toggle("音频对象", isOn: Binding(
                                 get: { model.exportLayouts.contains(.objects) },
                                 set: { model.setObjectOutput($0) }))
                                 .disabled(model.speakerLayout.objectCount == 0)
+                                .frame(height: 24, alignment: .leading)
                         }
                         Toggle("全选", isOn: Binding(
                             get: { allMonoSelected },
                             set: { model.selectAllMonoChannels($0) }))
                             .help("选择或取消选择全部单声道")
+                            .frame(height: 24, alignment: .leading)
                         if model.format != .audioVivid {
                             channelLayerToggle("地面层")
+                                .frame(height: 24, alignment: .leading)
                         }
                         channelLayerToggle("人耳层")
+                            .frame(height: 24, alignment: .leading)
                         channelLayerToggle("空中层")
+                            .frame(height: 24, alignment: .leading)
                     }
                     .toggleStyle(ExportSelectionToggleStyle())
                     .controlSize(.small).font(.system(size: 11))

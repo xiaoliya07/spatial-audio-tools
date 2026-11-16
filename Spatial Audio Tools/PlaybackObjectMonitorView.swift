@@ -8,7 +8,6 @@ struct PlaybackObjectMonitorView: View {
     var directADM = false
     var audioVivid = false
     var fixedDecoderTitle: String? = nil
-    var exportPlayer: PlaybackModel? = nil
     var active = true
     var fullscreen = false
     var sharedOrbit: SpeakerMonitorOrbitState? = nil
@@ -18,7 +17,8 @@ struct PlaybackObjectMonitorView: View {
     @State private var isPlaying = false
     @State private var objectSeekRevision = 0
     @State private var objectsPreparingSeek = false
-    @State private var monitorCanvas = MonitorCanvasReference()
+    @State private var localMonitorCanvas = MonitorCanvasReference()
+    var canvasReference: MonitorCanvasReference? = nil
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("playbackObjectMonitorStyle") private var monitorStyle: ObjectMonitorStyle = .dolbyAtmosRenderer
     @AppStorage("playbackObjectMonitorShowsNumbers") private var showsObjectNumbers = true
@@ -32,11 +32,13 @@ struct PlaybackObjectMonitorView: View {
                 SpeakerObjectMonitorView(speakers: SpeakerMonitorLayout(), showsSpeakers: false,
                     objectFrameProvider: frameProvider, objectsAnimating: isPlaying && active,
                     smoothsObjectMotion: smoothsObjectMotion, zoomEnabled: !fullscreen,
-                    monitorStyle: monitorStyle, drawsChrome: false,
+                    monitorStyle: monitorStyle,
+                    logicScale: fullscreen ? SpeakerMonitorViewpoint.logicFullscreenScale : SpeakerMonitorViewpoint.logicDefaultScale,
+                    drawsChrome: false,
                     showsObjectNumbers: showsObjectNumbers, showsObjectColors: showsObjectColors,
                     objectSeekRevision: objectSeekRevision, objectsPreparingSeek: objectsPreparingSeek,
                     sharedOrbit: sharedOrbit, sceneOnly: true, fixedViewpoint: fixedViewpoint,
-                    onCanvasReady: { monitorCanvas.canvas = $0 })
+                    onCanvasReady: { resolvedCanvas.canvas = $0 })
             } else {
                 workspaceMonitor
             }
@@ -57,11 +59,6 @@ struct PlaybackObjectMonitorView: View {
         .onReceive(state.$muteBedObjects.removeDuplicates()) { _ in
             // Refresh the snapshot even when playback and the display link are paused.
             frameProvider = state.frameProvider.map { provider in { provider() } }
-        }
-        .sheet(isPresented: $showsVideoExport) {
-            if let exportPlayer {
-                MonitorVideoExportView(player: exportPlayer, canvasReference: monitorCanvas)
-            }
         }
     }
 
@@ -90,14 +87,17 @@ struct PlaybackObjectMonitorView: View {
                                              showsObjectColors: showsObjectColors,
                                              objectSeekRevision: objectSeekRevision, objectsPreparingSeek: objectsPreparingSeek,
                                              sharedOrbit: sharedOrbit,
-                                             onCanvasReady: { monitorCanvas.canvas = $0 })
+                                             onCanvasReady: { resolvedCanvas.canvas = $0 })
                         .frame(width: max(280, viewport.size.width * 0.68))
                         .frame(maxHeight: .infinity)
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .shadow(color: .black.opacity(MonitorSurfaceShadowStyle.opacity),
+                                radius: MonitorSurfaceShadowStyle.radius,
+                                x: 0, y: MonitorSurfaceShadowStyle.verticalOffset)
                     Divider().padding(.vertical, 12)
                     ADMObjectListView(state: state, monitorStyle: monitorStyle, showsObjectColors: showsObjectColors)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                   }
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .background(WorkspacePanelSurface(
                     fallback: Color(nsColor: SpeakerRoomSceneCanvas.surfaceColor(for: colorScheme, style: monitorStyle)),
                     cornerRadius: 16))
@@ -156,15 +156,12 @@ struct PlaybackObjectMonitorView: View {
                 .labelsHidden()
                 .fixedSize()
             }
-                if !fullscreen, exportPlayer != nil {
-                Button("导出监视器视频") { showsVideoExport = true }
-                    .controlSize(.small)
-                    .help("导出完整歌曲的监视器视频")
-            }
         }
     }
 
-    @State private var showsVideoExport = false
+    private var resolvedCanvas: MonitorCanvasReference {
+        canvasReference ?? localMonitorCanvas
+    }
 
     private var admRendererChoice: Binding<ADMEngineMenuOption> {
         Binding(get: {

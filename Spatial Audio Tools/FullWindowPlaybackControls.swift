@@ -3,21 +3,28 @@ import SwiftUI
 struct FullWindowPlaybackControls: View {
     @ObservedObject var player: PlaybackModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// 歌名与专辑共用同一条位移曲线。
+    @StateObject private var scrollSync = ScrollingTextSync()
 
     var body: some View {
         VStack(spacing: 16) {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(player.file.map { player.title(for: $0) } ?? "未在播放")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.95))
-                        .lineLimit(2)
-                    Text(player.file == nil ? " " : subtitle)
-                        .font(.system(size: 13))
-                        .foregroundStyle(.white.opacity(0.6))
-                        .lineLimit(1)
+                    ScrollingText(text: player.file.map { player.title(for: $0) } ?? "未在播放",
+                                  font: .system(size: 18, weight: .semibold),
+                                  foreground: .white.opacity(0.95),
+                                  sync: scrollSync)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    ScrollingText(text: player.file == nil ? " " : subtitle,
+                                  font: .system(size: 13),
+                                  foreground: .white.opacity(0.6),
+                                  sync: scrollSync)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+
+                // 歌名与专辑右侧、进度条右侧的更多操作入口。
+                FullWindowTrackActions(player: player)
             }
             FullWindowPlaybackProgress(player: player, clock: player.clock)
             HStack(spacing: 32) {
@@ -39,6 +46,9 @@ struct FullWindowPlaybackControls: View {
                         .accessibilityLabel("正在解码")
                 }
             }
+        }
+        .onChange(of: player.file) { _, _ in
+            scrollSync.restart()
         }
     }
 
@@ -156,5 +166,51 @@ struct PlaybackListeningGlass: ViewModifier {
         } else {
             content.background(.ultraThinMaterial, in: Capsule())
         }
+    }
+}
+
+
+/// 全屏播放的三点菜单：前往专辑 / 下载杜比全景声 / 下载无损（或 Hi-Res）/ 下载歌词。
+private struct FullWindowTrackActions: View {
+    @ObservedObject var player: PlaybackModel
+    @ObservedObject private var bridge = MusicPlaybackBridge.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var hasTrack: Bool { player.file != nil && bridge.origin != nil }
+
+    private var losslessLabel: String {
+        let traits = (bridge.origin?.audioTraits ?? []).map { $0.lowercased() }
+        let hiRes = traits.contains { $0.contains("hi-res") || $0.contains("hires") }
+        return hiRes ? "下载高解析度无损" : "下载无损"
+    }
+
+    var body: some View {
+        Menu {
+            Button("前往专辑", systemImage: "square.stack") { bridge.goToAlbum() }
+                .disabled(bridge.origin?.albumID == nil)
+            Divider()
+            Button("下载杜比全景声", systemImage: "hifispeaker.2") {
+                bridge.downloadCurrent(kind: .atmos)
+            }
+            Button(losslessLabel, systemImage: "waveform") {
+                bridge.downloadCurrent(kind: .alac)
+            }
+            Button("下载歌词", systemImage: "text.quote") {
+                bridge.downloadCurrent(kind: .lyricsWord)
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white.opacity(hasTrack ? 0.85 : 0.35))
+                .frame(width: 32, height: 32)
+                .contentShape(Circle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .frame(width: 32, height: 32)
+        .modifier(PlaybackListeningGlass(interactive: true))
+        .disabled(!hasTrack)
+        .help("更多操作")
+        .accessibilityLabel("更多操作")
     }
 }

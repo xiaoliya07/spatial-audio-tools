@@ -9,6 +9,7 @@ struct PlaybackView: View {
     private var usesSpeakerMonitor: Bool { player.isMPEGH || player.isChannelAudio }
     var dolbyOrbit: SpeakerMonitorOrbitState? = nil
     var raOrbit: RAMonitorOrbitState? = nil
+    var monitorCanvas: MonitorCanvasReference? = nil
     @FocusState private var playbackFocused: Bool
     var body: some View {
         ScrollView {
@@ -19,15 +20,16 @@ struct PlaybackView: View {
                 )) {
                     if usesSpeakerMonitor {
                         RAPlaybackMonitorView(player: player, fullscreen: false,
-                            active: active && objectMonitorExpanded, sharedOrbit: raOrbit)
+                            active: active && objectMonitorExpanded, sharedOrbit: raOrbit,
+                            canvasReference: monitorCanvas)
                     } else {
                         PlaybackObjectMonitorView(state: player.objectMonitor, renderer: $player.objectRenderer,
                             dolbyResearchCompatibility: $player.dolbyResearchCompatibility,
                             directADM: player.isADMBWF, audioVivid: player.isAudioVivid,
                             fixedDecoderTitle: player.isAC4IMS ? "Dolby AC-4 IMS" : (player.isAC4AJOC ? "Dolby A-JOC" : nil),
-                            exportPlayer: player,
                             active: active && objectMonitorExpanded,
-                            fullscreen: false, sharedOrbit: dolbyOrbit)
+                            fullscreen: false, sharedOrbit: dolbyOrbit,
+                            canvasReference: monitorCanvas)
                     }
                 }
                 .font(.callout.weight(.medium))

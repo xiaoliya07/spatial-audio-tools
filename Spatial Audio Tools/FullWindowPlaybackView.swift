@@ -65,7 +65,6 @@ struct FullWindowPlaybackView: View {
             .overlay(alignment: .top) { header }
             .overlay(alignment: .bottomTrailing) { paneControls.padding(20) }
         }
-        .environment(\.colorScheme, .dark)
         .tint(.white.opacity(0.85))
         .focusable()
         .focusEffectDisabled()
@@ -175,7 +174,9 @@ struct FullWindowPlaybackView: View {
         }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: 10))
-        .shadow(color: .black.opacity(0.24), radius: 22, y: 14)
+        .shadow(color: .black.opacity(MonitorSurfaceShadowStyle.opacity),
+                radius: MonitorSurfaceShadowStyle.radius,
+                y: MonitorSurfaceShadowStyle.verticalOffset)
         .shadow(color: .black.opacity(0.12), radius: 5, y: 3)
         .accessibilityLabel("专辑封面")
     }

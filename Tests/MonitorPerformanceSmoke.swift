@@ -16,7 +16,53 @@ private final class MonitorFrameProbe: NSObject, SCNSceneRendererDelegate, @unch
 }
 
 @main struct MonitorPerformanceSmoke {
+    static func require(_ condition: @autoclosure () -> Bool, _ message: String) throws {
+        guard condition() else { throw NSError(domain: "MonitorPerformanceSmoke", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
+    }
     static func report(_ message: String) { FileHandle.standardOutput.write(Data((message + "\n").utf8)) }
+    @MainActor static func verifyLogicProjection() throws {
+        let canvas = SpeakerRoomSceneCanvas(frame: .zero)
+        canvas.updateMonitorStyle(.logicPro)
+        let preset = SpeakerMonitorViewpoint.anglePreset(for: .logicPro)
+        canvas.yaw = preset.yaw; canvas.pitch = preset.pitch; canvas.zoom = 1
+        let expected: [Double] = [-54.56, 20.70, 19.96, 0.7410, 1.0334]
+        try require(abs(canvas.yaw * 180 / .pi - expected[0]) < 0.02 &&
+                    abs(canvas.pitch * 180 / .pi - expected[1]) < 0.02 &&
+                    abs(SpeakerMonitorViewpoint.logicDistance(pitch: canvas.pitch) - expected[2]) < 0.001 &&
+                    abs(SpeakerMonitorViewpoint.logicTargetHeight(pitch: canvas.pitch) - expected[3]) < 0.001 &&
+                    abs(SpeakerMonitorViewpoint.logicVerticalScale(pitch: canvas.pitch) - expected[4]) < 0.001,
+                    "Logic angle must retain the measured reference camera calibration")
+        let positions: [SCNVector3] = [
+            SCNVector3(-2, 0, -2), SCNVector3(2, 0, -2), SCNVector3(-2, 0, 2), SCNVector3(2, 0, 2),
+            SCNVector3(-2, 2.5, -2), SCNVector3(2, 2.5, -2), SCNVector3(-2, 2.5, 2), SCNVector3(2, 2.5, 2)
+        ]
+        let reference = [CGPoint(x:177.351,y:1048.828),CGPoint(x:855.718,y:721.491),
+            CGPoint(x:1121.529,y:1351.022),CGPoint(x:1731.893,y:944.685),CGPoint(x:140.260,y:340.393),
+            CGPoint(x:851.077,y:98.281),CGPoint(x:1129.474,y:566.662),CGPoint(x:1765.909,y:263.031)]
+        canvas.setExportViewport(CGSize(width: 1910, height: 1394)); canvas.updateCamera()
+        let actual = positions.map { p -> CGPoint in
+            let projected = canvas.projectPoint(p)
+            return CGPoint(x: projected.x, y: 1394 - projected.y)
+        }
+        let count = CGFloat(actual.count)
+        let center = actual.reduce(CGPoint.zero) { CGPoint(x:$0.x+$1.x/count,y:$0.y+$1.y/count) }
+        let targetCenter = reference.reduce(CGPoint.zero) { CGPoint(x:$0.x+$1.x/count,y:$0.y+$1.y/count) }
+        var numerator = 0.0, denominator = 0.0
+        for i in actual.indices {
+            numerator += (actual[i].x-center.x)*(reference[i].x-targetCenter.x)+(actual[i].y-center.y)*(reference[i].y-targetCenter.y)
+            denominator += pow(actual[i].x-center.x,2)+pow(actual[i].y-center.y,2)
+        }
+        let scale=numerator/denominator
+        var error = 0.0
+        for i in actual.indices {
+            let dx = (actual[i].x - center.x) * scale + targetCenter.x - reference[i].x
+            let dy = (actual[i].y - center.y) * scale + targetCenter.y - reference[i].y
+            error = max(error, hypot(dx, dy))
+        }
+        try require(error < 0.5, "Logic room reference corners must match within 0.5 px: \(error)")
+        canvas.setExportViewport(nil)
+    }
+
     @MainActor static func run() async throws {
         verifyFixedCameras()
         let player = PlaybackModel()
@@ -33,6 +79,7 @@ private final class MonitorFrameProbe: NSObject, SCNSceneRendererDelegate, @unch
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 700),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
+        try verifyLogicProjection()
         let canvas = RASphericalMonitorCanvas(top: false)
         window.contentView = canvas
         window.makeKeyAndOrderFront(nil)

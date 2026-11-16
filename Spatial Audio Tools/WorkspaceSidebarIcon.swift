@@ -17,7 +17,12 @@ struct WorkspaceSidebarIcon: View {
 
     var body: some View {
         Group {
-            if page == .admRendering {
+            if page == .appleMusicDownload {
+                Image("SidebarAppleMusic")
+                    .renderingMode(.original)
+                    .resizable()
+                    .scaledToFit()
+            } else if page == .admRendering {
                 ZStack {
                     ZStack {
                         Image("SidebarAtmos")

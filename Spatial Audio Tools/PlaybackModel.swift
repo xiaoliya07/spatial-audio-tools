@@ -2,6 +2,7 @@ import AVFoundation
 import SwiftUI
 import Combine
 import UniformTypeIdentifiers
+import os
 
 /// Visual state is sampled at one display frame. Decode progress and file IO
 /// remain independently throttled so the 60 Hz presentation loop stays light.
@@ -549,11 +550,117 @@ final class PlaybackModel: ObservableObject {
         clearPeaks()
         duration = 0
         elapsed = 0
+        startupTimings = [:]
         status = "导入歌曲，选择声床布局后播放。"
     }
 
     func title(for url: URL) -> String {
-        metadata[url]?.title ?? url.deletingPathExtension().lastPathComponent
+        metadata[url]?.title ?? bufferingTitle ?? url.deletingPathExtension().lastPathComponent
+    }
+
+    /// 把下载器已拿到的封面直接挂到音频文件上。
+    /// 已下载过的老文件可能没有内嵌封面，这条路径保证播放条一定有图。
+    func setArtwork(_ image: NSImage, for url: URL) {
+        artwork[url.standardizedFileURL] = image
+    }
+
+    // MARK: - 下载器播放缓冲占位
+
+    /// 下载器点播时先落一个占位，让播放条立刻显示曲目信息与封面，
+    /// 进度条则充当缓冲指示器，直到真实文件接管。
+    @Published private(set) var bufferingTitle: String?
+    @Published private(set) var bufferingArtist: String?
+    @Published private(set) var bufferingAlbum: String?
+    /// 0...1；nil 表示进度未知，用不确定态展示。
+    @Published private(set) var bufferingProgress: Double?
+    /// 缓冲期间播放条要展示的封面。独立字段，不依赖 artwork 字典的键。
+    @Published private(set) var bufferingArtwork: NSImage?
+    var isBufferingTrack: Bool { bufferingTitle != nil }
+
+    private var bufferingArtworkTask: Task<Void, Never>?
+
+    /// 登记一个正在下载的曲目，让播放条立刻显示信息与封面。
+    func beginBuffering(title: String, artist: String?, album: String?,
+                        artworkURL: URL?) {
+        bufferingTitle = title
+        bufferingArtist = artist
+        bufferingAlbum = album
+        bufferingProgress = nil
+        status = "正在获取音源：\(title)"
+
+        bufferingArtworkTask?.cancel()
+        bufferingArtwork = nil
+        guard let artworkURL else { return }
+        bufferingArtworkTask = Task { [weak self] in
+            var request = URLRequest(url: artworkURL, timeoutInterval: 12)
+            request.cachePolicy = .returnCacheDataElseLoad
+            guard let (data, _) = try? await URLSession.shared.data(for: request),
+                  let image = NSImage(data: data) else { return }
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self, self.bufferingTitle == title else { return }
+                self.bufferingArtwork = image
+            }
+        }
+    }
+
+    func updateBufferingProgress(_ value: Double?) {
+        bufferingProgress = value.map { min(max($0, 0), 1) }
+        if let value {
+            status = "正在获取音源 \(Int((min(max(value, 0), 1) * 100).rounded(.down)))%"
+        }
+    }
+
+    func endBuffering() {
+        bufferingArtworkTask?.cancel()
+        bufferingArtworkTask = nil
+        bufferingTitle = nil
+        bufferingArtist = nil
+        bufferingAlbum = nil
+        bufferingProgress = nil
+        bufferingArtwork = nil
+    }
+
+    /// Prepare only the decoder state required by monitor-video export.
+    /// Export must not start the PCM playback pipeline or advance the song.
+    @MainActor
+    func prepareMonitorExportSource(_ url: URL) async throws {
+        if file != url {
+            select(url, autoplay: false)
+        }
+        for _ in 0..<200 {
+            try Task.checkCancellation()
+            if !isClassifyingInput { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        guard !isClassifyingInput else {
+            throw NSError(domain: "MonitorVideoExport", code: -11,
+                          userInfo: [NSLocalizedDescriptionKey: "等待音频格式识别超时"])
+        }
+        if isAudioVivid {
+            if currentVividSession() == nil { _ = decodedSession(for: url) }
+            return
+        }
+        if isMPEGH || isChannelAudio { return }
+        guard let preparedSession = objectSession(for: url) else {
+            throw NSError(domain: "MonitorVideoExport", code: -3,
+                          userInfo: [NSLocalizedDescriptionKey: "无法准备监视器 Object 解码会话"])
+        }
+        // `objectSession(for:)` caches the decoder but does not make it the
+        // active playback session when the song is paused. Export needs an
+        // explicit session reference because it must work without playback.
+        objectSession = preparedSession
+        monitorExportSession = preparedSession
+        // `select(..., autoplay: false)` intentionally avoids starting audio,
+        // but it also clears the normal playback provider. Keep the monitor
+        // usable and render a deterministic paused frame until playback starts
+        // again or the exporter installs its own frame provider.
+        objectMonitor.frameProvider = { [weak self] in
+            guard let self, let session = self.objectSession else { return [] }
+            let snapshot = session.snapshot(at: max(0, self.elapsed))
+            return self.objectMonitor.applyingControls(snapshot.positions)
+        }
+        objectMonitor.updateLevels(objectMonitor.frameProvider?() ?? [])
     }
 
     var canPlayNext: Bool {
@@ -785,7 +892,8 @@ final class PlaybackModel: ObservableObject {
 
     private func objectSession(for url: URL, at seconds: Double = 0) -> ADMVisualizationSession? {
         if let cached = objectSessions.first(where: {
-            guard $0.file == url, $0.renderer == objectRenderer, $0.snapshot(at: seconds).error == nil else { return false }
+            guard $0.file == url, $0.renderer == objectRenderer,
+                  !$0.isCancelled, $0.snapshot(at: seconds).error == nil else { return false }
             let audio = $0.audio.snapshot
             let continuousInput = isADMObjectInput && !$0.ac4AJOC
             return abs($0.startSeconds - seconds) < 0.1 || objectRenderer != .dolby || continuousInput ||
@@ -859,12 +967,12 @@ final class PlaybackModel: ObservableObject {
         state.muteBedObjects = objectMonitor.muteBedObjects
         monitorExportState = state
         monitorExportRetried = false
-        guard !isAudioVivid else { return }
-        guard var session = objectSession else {
+        guard !isAudioVivid && !isMPEGH && !isChannelAudio else { return }
+        guard var session = monitorExportSession ?? objectSession else {
             throw NSError(domain: "MonitorVideoExport", code: -3,
                           userInfo: [NSLocalizedDescriptionKey: "监视器当前没有已准备好的 Object 会话"])
         }
-        if session.startSeconds > 0.00002 || session.wasInterrupted {
+        if session.startSeconds > 0.00002 || session.wasInterrupted || session.isCancelled {
             guard let resources else {
                 throw CocoaError(.fileReadNoSuchFile)
             }
@@ -886,18 +994,50 @@ final class PlaybackModel: ObservableObject {
     }
 
     @MainActor
+    func monitorExportDiagnostic(duration: Double) -> String {
+        let source = file?.lastPathComponent ?? "未知文件"
+        let format = isADMBWF ? "ADM BWF" : isAudioVivid ? "Audio Vivid" : isMPEGH ? "MPEG-H" : isChannelAudio ? "普通多声道音频" : "ADM/JOC Object"
+        if isAudioVivid {
+            let session = currentVividSession()
+            let state = session?.snapshot
+            let timeline = session?.vividTimeline
+            let first = timeline?.frame(at: 0)?.visible.count ?? 0
+            let last = timeline?.frame(at: max(0, duration - 1 / 30))?.visible.count ?? 0
+            return "源=\(source)，格式=\(format)，时间线声道=\(timeline?.sourceChannelCount ?? 0)，首帧可见对象=\(first)，末帧可见对象=\(last)，解码PCM=\(state?.frames ?? 0)帧@\(state?.rate ?? 0)Hz，结束=\(state?.finished ?? false)，错误=\(state?.error ?? "无")"
+        }
+        guard let session = monitorExportSession ?? objectSession else {
+            return "源=\(source)，格式=\(format)，Object会话=不存在"
+        }
+        let end = session.snapshot(at: max(0, duration - 1 / 30))
+        let audio = session.audio.snapshot
+        let sampleTimes = [0.0, min(0.5, duration), min(1.0, duration), max(0, duration - 1 / 30)]
+        let positions = sampleTimes.map { String(format: "%.2f:%d", $0, session.snapshot(at: $0).positions.count) }
+            .joined(separator: ",")
+        return "源=\(source)，格式=\(format)，引擎=\(session.renderer.rawValue)，Object轨道=\(end.objectCount)，覆盖=\(String(format: "%.2f", end.availableUntil))s/\(String(format: "%.2f", duration))s，采样位置数[秒:对象数]=[\(positions)]，Object PCM=\(audio.frames)帧@\(audio.rate)Hz，结束=\(end.finished)，错误=\(end.error ?? "无")"
+    }
+
+    @MainActor
     func monitorExportFrames(startFrame: Int, count: Int, duration: Double, fps: Int) async throws -> [[ADMObjectPosition]] {
         guard let exportState = monitorExportState else {
             throw NSError(domain: "MonitorVideoExport", code: -10,
                           userInfo: [NSLocalizedDescriptionKey: "视频导出状态未初始化"])
         }
         if isAudioVivid {
-            return (startFrame..<(startFrame + count)).map { frame in
+            var frames: [[ADMObjectPosition]] = []
+            frames.reserveCapacity(count)
+            for frame in startFrame..<(startFrame + count) {
+                try Task.checkCancellation()
                 let seconds = Double(frame) / Double(fps)
                 let objects = currentVividSession()?.vividTimeline?.frame(at: seconds)?.visible ?? []
                 exportState.updateLevels(objects, interval: 1 / Double(fps))
-                return exportState.applyingControls(objects)
+                frames.append(exportState.applyingControls(objects))
+                await Task.yield()
             }
+            stabilizeInitialExportFrames(&frames, startFrame: startFrame)
+            return frames
+        }
+        if isMPEGH || isChannelAudio {
+            return Array(repeating: [], count: count)
         }
         guard var session = monitorExportSession else {
             throw NSError(domain: "MonitorVideoExport", code: -3,
@@ -906,6 +1046,7 @@ final class PlaybackModel: ObservableObject {
         let lastFrameTime = min(duration, Double(startFrame + count - 1) / Double(fps))
         var deadline = Date.timeIntervalSinceReferenceDate + 180
         while true {
+            try Task.checkCancellation()
             let snapshot = session.snapshot(at: lastFrameTime)
             if let error = snapshot.error {
                 if session.wasInterrupted, !monitorExportRetried, let resources {
@@ -945,12 +1086,29 @@ final class PlaybackModel: ObservableObject {
         var frames: [[ADMObjectPosition]] = []
         frames.reserveCapacity(count)
         for frame in startFrame..<(startFrame + count) {
+            try Task.checkCancellation()
             let seconds = Double(frame) / Double(fps)
             let objects = session.snapshot(at: seconds).positions
             exportState.updateLevels(objects, interval: 1 / Double(fps))
             frames.append(exportState.applyingControls(objects))
+            await Task.yield()
         }
+        stabilizeInitialExportFrames(&frames, startFrame: startFrame)
         return frames
+    }
+
+    /// Decoder engines can publish their first automation block a few frames
+    /// after time zero. The monitor video must begin with a stable model state;
+    /// otherwise every camera view opens on an empty room and then pops in.
+    private func stabilizeInitialExportFrames(_ frames: inout [[ADMObjectPosition]], startFrame: Int) {
+        let hasVisibleObject: ([ADMObjectPosition]) -> Bool = { frame in
+            !frame.isEmpty && frame.contains { ($0.visibility ?? 1) > 0.001 }
+        }
+        guard startFrame == 0, let firstVisible = frames.firstIndex(where: hasVisibleObject), firstVisible > 0 else { return }
+        let initial = frames[firstVisible]
+        for index in 0..<firstVisible { frames[index] = initial }
+        Logger(subsystem: "com.xiaoliya.spatools", category: "MonitorVideoExport")
+            .info("Primed (firstVisible, privacy: .public) initial monitor frames from first decoded Object state")
     }
 
     @MainActor

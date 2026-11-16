@@ -45,8 +45,6 @@ private struct WorkspaceArtworkTint: View {
             PlaybackArtworkBackground(artwork: player.file.flatMap { player.artwork[$0] }, trackID: player.file,
                     isEmpty: player.file == nil,
                     playing: player.playing && !player.paused, active: active)
-                    // A restrained tint leaves the native gray/white surface
-                    // dominant in either appearance, including bright covers.
                     .opacity(contrast == .increased ? 0.10 : (colorScheme == .dark ? 0.32 : 0.20))
         }
         .ignoresSafeArea()

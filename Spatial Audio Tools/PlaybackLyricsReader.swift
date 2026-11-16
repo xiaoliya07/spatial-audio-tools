@@ -5,6 +5,10 @@ import Foundation
 enum PlaybackLyricsReader {
     static func read(_ url: URL) async throws -> String? {
         try Task.checkCancellation()
+        // 下载器解析播放时带回来的独立歌词文件优先，它通常是逐字 TTML。
+        if let cached = MusicLyricsCache.text(for: url), let text = normalized(cached) {
+            return text
+        }
         let asset = AVURLAsset(url: url)
         let native = try? await asset.load(.lyrics)
         try Task.checkCancellation()

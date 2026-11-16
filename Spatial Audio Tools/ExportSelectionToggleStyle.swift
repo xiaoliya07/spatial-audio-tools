@@ -12,7 +12,7 @@ struct ExportSelectionToggleStyle: ToggleStyle {
           .buttonStyle(.bordered)
       }
     }
-    .frame(width: 84, height: 30, alignment: .leading)
+    .frame(width: 84, height: 24, alignment: .leading)
     .accessibilityValue(configuration.isOn ? "已选择" : "未选择")
     .accessibilityAddTraits(configuration.isOn ? .isSelected : [])
   }

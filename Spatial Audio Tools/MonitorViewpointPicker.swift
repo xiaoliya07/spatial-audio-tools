@@ -30,7 +30,9 @@ struct FullWindowMonitorStage<Scene: View, Controls: View>: View {
         scene()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .offset(y: 24)
-            .shadow(color: .black.opacity(0.22), radius: 18, y: 12)
+            .shadow(color: .black.opacity(MonitorSurfaceShadowStyle.opacity),
+                    radius: MonitorSurfaceShadowStyle.radius,
+                    y: MonitorSurfaceShadowStyle.verticalOffset)
             .modifier(PlaybackFlipSurface())
             .overlay {
                 GeometryReader { viewport in

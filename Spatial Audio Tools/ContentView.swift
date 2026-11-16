@@ -16,9 +16,14 @@ struct ContentView: View {
     @StateObject private var raDecoder = RADecoderModel()
     @StateObject private var vividDecoder = RADecoderModel(format: .audioVivid)
     @StateObject private var admEncoder = ADMEncodingModel()
+    // 下载器状态提升到这里：切换页面时视图会被销毁重建，模型必须活在更外层，
+    // 否则搜索结果与专辑详情会丢失。
+    @StateObject private var musicDownload = AppleMusicDownloadModel()
+    @StateObject private var monitorExportQueue = MonitorVideoExportQueue.shared
     @State private var dolbyMonitorOrbit = SpeakerMonitorOrbitState()
     @State private var raMonitorOrbit = RAMonitorOrbitState()
     @State private var speakerLayoutState = SpeakerLayoutWorkspaceState()
+    @State private var monitorCanvas = MonitorCanvasReference()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(WorkspacePlaybackBackground.storageKey) private var followsPlaybackBackground = false
 
@@ -91,9 +96,9 @@ struct ContentView: View {
 
     private var detailContent: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if navigation.page != .speakerLayout {
+            if navigation.page != .speakerLayout && navigation.page != .appleMusicDownload {
                 HStack(alignment: .top) {
-                    if navigation.page != .home {
+                    if navigation.page != .home && navigation.page != .appleMusicDownload {
                         Text(pageTitle)
                             .font(.largeTitle.weight(.semibold))
                             .contentTransition(.opacity)
@@ -107,7 +112,8 @@ struct ContentView: View {
             ZStack(alignment: .topLeading) {
                 PlaybackView(player: player, exportCurrentFile: exportPlaybackFile,
                              active: !navigation.objectMonitorFullscreen && navigation.page == .spatialPlayback,
-                             dolbyOrbit: dolbyMonitorOrbit, raOrbit: raMonitorOrbit)
+                             dolbyOrbit: dolbyMonitorOrbit, raOrbit: raMonitorOrbit,
+                             monitorCanvas: monitorCanvas)
                     .opacity(navigation.page == .spatialPlayback ? 1 : 0)
                     .allowsHitTesting(navigation.page == .spatialPlayback)
                     .accessibilityHidden(navigation.page != .spatialPlayback)
@@ -126,6 +132,13 @@ struct ContentView: View {
                 } else if navigation.page == .admRendering {
                     ADMEncodingView(model: admEncoder, addToPlaylist: { player.addFiles([$0]) })
                         .transition(.opacity)
+                } else if navigation.page == .monitorVideoExport {
+                    MonitorVideoExportView(player: player, canvasReference: monitorCanvas,
+                                           queue: monitorExportQueue)
+                        .transition(.opacity)
+                } else if navigation.page == .appleMusicDownload {
+                    AppleMusicDownloadView(model: musicDownload, transportBottomInset: PlaybackTransportView.height + 32)
+                        .transition(.opacity)
                 } else if navigation.page != .spatialPlayback {
                     exportContent
                         .id(navigation.page)
@@ -135,6 +148,13 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             // Crossfade pages while retaining the player's native 3D host.
             .animation(AppMotion.transition(reduceMotion: reduceMotion), value: navigation.page)
+        }
+        .padding(.top, -12)
+        // Search content scrolls behind the floating transport. Other workspaces
+        // retain their existing usable height for forms and native 3D surfaces.
+        .padding(.bottom, floatsTransportOverContent ? 0 : PlaybackTransportView.height + 32)
+        .padding(.horizontal, 24)
+        .overlay(alignment: .bottom) {
             GeometryReader { geometry in
                 transport
                     .frame(width: min(geometry.size.width, max(420, geometry.size.width * 0.88)))
@@ -147,10 +167,9 @@ struct ContentView: View {
                     }
             }
             .frame(height: PlaybackTransportView.height)
+            .padding(.horizontal, 24)
+            .padding(.bottom, 20)
         }
-        .padding(.top, -12)
-        .padding(.bottom, 20)
-        .padding(.horizontal, 24)
         .onAppear {
             registerShutdown(shutdownID) { [player, model, raDecoder, vividDecoder, admEncoder] in
                 player.stop()
@@ -162,6 +181,7 @@ struct ContentView: View {
                 if model.isBusy || model.canCancelRender { model.cancel() }
             }
             configurePage(navigation.page)
+            MusicPlaybackBridge.shared.attach(player: player, navigation: navigation, downloader: musicDownload)
         }
         .onChange(of: navigation.page) { _, page in configurePage(page) }
         .onChange(of: model.outputMode) { _, _ in model.updateOutputNames() }
@@ -177,6 +197,10 @@ struct ContentView: View {
         } message: {
             Text("一个或多个目标文件已存在。替换会覆盖它们的内容。")
         }
+    }
+
+    private var floatsTransportOverContent: Bool {
+        navigation.page == .appleMusicDownload && musicDownload.section == .search
     }
 
     private var transport: some View {
@@ -243,11 +267,12 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 22) {
                 VStack(spacing: 0) {
                     sidebarButton(.home)
-                    sidebarButton(.speakerLayout)
+                    sidebarButton(.appleMusicDownload)
                 }
                 sidebarSection("播放器", pages: [.spatialPlayback])
                 sidebarSection("解码", pages: [.atmosRendering, .decode360RA, .decodeAudioVivid])
                 sidebarSection("渲染", pages: [.admRendering])
+                sidebarSection("其他", pages: [.monitorVideoExport, .speakerLayout])
             }
             Spacer()
             ScrollView {
@@ -580,12 +605,14 @@ struct ContentView: View {
     private var pageTitle: String {
         switch navigation.page {
         case .home: return navigation.page.title
+        case .appleMusicDownload: return ""
         case .speakerLayout: return navigation.page.title
         case .spatialPlayback: return "空间音频播放器"
         case .atmosRendering:
             return "Dolby Atmos 解码"
         case .admRendering: return "Dolby Atmos 渲染器"
         case .decode360RA, .decodeAudioVivid: return navigation.page.title
+        case .monitorVideoExport: return navigation.page.title
         }
     }
 

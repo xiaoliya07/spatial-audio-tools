@@ -1,5 +1,6 @@
 import AppKit
 import QuartzCore
+import SwiftUI
 
 @main struct PlaybackVisualSmoke {
     @MainActor static func verifyLyrics() {
@@ -455,6 +456,15 @@ import QuartzCore
         let hues = palette.colors.map(\.hueComponent)
         precondition(hues.contains { $0 > 0.80 && $0 < 0.98 } && hues.contains { $0 > 0.06 && $0 < 0.20 },
                      "Complementary artwork colors must survive extraction instead of being averaged")
+        let warmAndViolet = NSImage(size: CGSize(width: 100, height: 100), flipped: false) { rect in
+            NSColor(srgbRed: 0.70, green: 0.36, blue: 0.20, alpha: 1).setFill(); rect.fill()
+            NSColor(srgbRed: 0.48, green: 0.08, blue: 0.52, alpha: 1).setFill()
+            CGRect(x: 0, y: 0, width: 100, height: 43).fill()
+            return true
+        }
+        let warmAndVioletPalette = PlaybackArtworkPalette(image: warmAndViolet)
+        precondition(warmAndVioletPalette.dynamicBackgroundColor.hueComponent > 0.72,
+                     "A darker saturated secondary hue must ground the dynamic background")
         precondition(palette.colors.allSatisfy { PlaybackArtworkPalette.luminance($0) <= 0.191 })
         let gray = NSImage(size: CGSize(width: 100, height: 100), flipped: false) { rect in
             NSColor.white.setFill(); rect.fill(); return true
@@ -515,11 +525,13 @@ import QuartzCore
             view.configure(artwork: artwork, trackID: URL(fileURLWithPath: "/track-\(index).flac"),
                 isEmpty: false, animating: false, reduceMotion: false, simplified: false, increasedContrast: false)
             CATransaction.flush()
-            try await Task.sleep(for: .milliseconds(50))
             let base = field.sublayers![0] as! CAGradientLayer
-            let expected = PlaybackArtworkPalette(image: artwork).colors[0].cgColor
+            let expected = PlaybackArtworkPalette(image: artwork).dynamicBackgroundColor.cgColor
+            precondition((base.colors as! [CGColor]).allSatisfy { $0 == expected },
+                         "Paused track changes must immediately set the new target palette")
+            try await Task.sleep(for: .milliseconds(700))
             precondition((base.presentation()!.colors as! [CGColor]).allSatisfy { $0 == expected },
-                         "Paused track changes must immediately update actual presentation colors")
+                         "Paused artwork transitions must reach the target palette")
             precondition(clouds[0].presentation()!.position == frozen,
                          "Changing the artwork must not unfreeze paused motion")
         }
@@ -540,6 +552,16 @@ import QuartzCore
                          "Opaque color base must follow all window edges")
         }
         window.setContentSize(CGSize(width: 1100, height: 720)); view.layoutSubtreeIfNeeded()
+        for appearance in [SwiftUI.ColorScheme.dark, .light] {
+            view.configure(artwork: actualImage, isEmpty: false, animating: true,
+                reduceMotion: false, simplified: false, increasedContrast: false, monitorAppearance: appearance)
+            let base = field.sublayers![0] as! CAGradientLayer
+            let expected = PlaybackArtworkPalette(image: actualImage).monitorBackground(for: appearance).cgColor
+            precondition((base.colors as! [CGColor]).allSatisfy { $0 == expected },
+                         "Monitor preview must use the same sRGB background as video export")
+            precondition(clouds.allSatisfy { $0.isHidden && ($0.animationKeys()?.isEmpty ?? true) },
+                         "Static monitor backgrounds must not add animated colors")
+        }
         if let path = ProcessInfo.processInfo.environment["ARTWORK_SNAPSHOT_PATH"] {
             let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
             view.cacheDisplay(in: view.bounds, to: bitmap)

@@ -1,0 +1,23 @@
+{
+  "source": "Spatial Audio Tools/SpeakerRoomSceneView.swift",
+  "sha256": "9a62d00bf66027beca6534b09a3fe2fdd118349750bbd7a32cb2b529f69b8fb8",
+  "invariants": {
+    "camera_and_projection_unchanged": true,
+    "listener_mesh_builder_unchanged": true,
+    "room_geometry_builder_unchanged": true,
+    "screen_width_height_unchanged": true
+  },
+  "build": "BUILD SUCCEEDED",
+  "capture": "SceneKit SCNRenderer, current source, empty objects, dark appearance, original mesh, zoom 1",
+  "referenceOrbitsRadians": {
+    "rear": [
+      -0.00103466347,
+      0.00784986059
+    ],
+    "right": [
+      1.56313139,
+      0.00392604341
+    ]
+  },
+  "applicationPresetOrbitsModified": false
+}

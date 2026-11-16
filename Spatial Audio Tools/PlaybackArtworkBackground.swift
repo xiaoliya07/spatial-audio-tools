@@ -9,6 +9,8 @@ struct PlaybackArtworkBackground: View {
     var isEmpty = false
     var playing = false
     var active = true
+    var animateMonitorColors = false
+    var monitorAppearance: ColorScheme? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
@@ -17,7 +19,8 @@ struct PlaybackArtworkBackground: View {
         PlaybackArtworkColorField(artwork: artwork, trackID: trackID, isEmpty: isEmpty,
             animating: playing && active && !reduceMotion && !reduceTransparency,
             reduceMotion: reduceMotion, simplified: reduceTransparency,
-            increasedContrast: contrast == .increased)
+            increasedContrast: contrast == .increased, monitorAppearance: monitorAppearance,
+            animateMonitorColors: animateMonitorColors)
             .ignoresSafeArea()
             .allowsHitTesting(false)
             .accessibilityHidden(true)
@@ -32,11 +35,14 @@ private struct PlaybackArtworkColorField: NSViewRepresentable {
     let reduceMotion: Bool
     let simplified: Bool
     let increasedContrast: Bool
+    let monitorAppearance: ColorScheme?
+    let animateMonitorColors: Bool
 
     func makeNSView(context: Context) -> PlaybackArtworkColorFieldView { PlaybackArtworkColorFieldView() }
     func updateNSView(_ view: PlaybackArtworkColorFieldView, context: Context) {
         view.configure(artwork: artwork, trackID: trackID, isEmpty: isEmpty, animating: animating,
-            reduceMotion: reduceMotion, simplified: simplified, increasedContrast: increasedContrast)
+            reduceMotion: reduceMotion, simplified: simplified, increasedContrast: increasedContrast,
+            monitorAppearance: monitorAppearance, animateMonitorColors: animateMonitorColors)
     }
     static func dismantleNSView(_ view: PlaybackArtworkColorFieldView, coordinator: ()) { view.stop() }
 }
@@ -54,6 +60,7 @@ final class PlaybackArtworkColorFieldView: NSView {
     private var requestedAnimation = false
     private var reduceMotion = false
     private var paused = false
+    private var monitorAppearance: ColorScheme?
     private var previousSize = CGSize.zero
     private let motionAnimationKeys = ["artworkDrift", "artworkMorph", "artworkFlow"]
 
@@ -81,9 +88,11 @@ final class PlaybackArtworkColorFieldView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     func configure(artwork: NSImage?, trackID: URL? = nil, isEmpty: Bool, animating: Bool,
-                   reduceMotion: Bool, simplified: Bool, increasedContrast: Bool) {
+                   reduceMotion: Bool, simplified: Bool, increasedContrast: Bool,
+                   monitorAppearance: ColorScheme? = nil, animateMonitorColors: Bool = false) {
         let changed = !configured || self.artwork !== artwork || self.trackID != trackID || empty != isEmpty
-        let styleChanged = !configured || self.simplified != simplified
+        let styleChanged = !configured || self.simplified != simplified || self.monitorAppearance != monitorAppearance
+        self.monitorAppearance = monitorAppearance
         self.artwork = artwork
         self.trackID = trackID
         empty = isEmpty
@@ -96,7 +105,8 @@ final class PlaybackArtworkColorFieldView: NSView {
                 let previousColors = gradient.presentation()?.colors ?? gradient.colors
                 gradient.removeAnimation(forKey: "artworkPalette")
                 gradient.colors = colors
-                if configured && window != nil && !reduceMotion, let previousColors {
+                if configured && window != nil && !reduceMotion && !isEmpty && !simplified
+                    && (monitorAppearance == nil || animateMonitorColors), let previousColors {
                     let transition = CABasicAnimation(keyPath: "colors")
                     transition.fromValue = previousColors
                     transition.toValue = colors
@@ -107,7 +117,9 @@ final class PlaybackArtworkColorFieldView: NSView {
             }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            setColors([palette.colors[0].cgColor, palette.colors[0].cgColor], on: base)
+            let background = monitorAppearance.map { palette.monitorBackground(for: $0) }
+                ?? palette.dynamicBackgroundColor
+            setColors([background.cgColor, background.cgColor], on: base)
             base.startPoint = CGPoint(x: 0.2, y: 0)
             base.endPoint = CGPoint(x: 0.8, y: 1)
             // Separate regions retain the cover's secondary color instead of
@@ -117,15 +129,19 @@ final class PlaybackArtworkColorFieldView: NSView {
                 let color = palette.colors[index]
                 setColors([color.cgColor, color.withAlphaComponent(0.80).cgColor,
                     color.withAlphaComponent(0.26).cgColor, color.withAlphaComponent(0).cgColor], on: cloud)
-                cloud.isHidden = isEmpty || simplified
+                cloud.isHidden = isEmpty || simplified || monitorAppearance != nil
             }
             CATransaction.commit()
+        }
+        if reduceMotion || (monitorAppearance != nil && !animateMonitorColors) {
+            for gradient in [base] + clouds { gradient.removeAnimation(forKey: "artworkPalette") }
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let darkness: CGFloat = increasedContrast ? 0.38 : 0.08
         shade.colors = [NSColor.black.withAlphaComponent(0.01).cgColor,
                         NSColor.black.withAlphaComponent(darkness).cgColor]
+        shade.isHidden = monitorAppearance != nil
         CATransaction.commit()
         configured = true
         needsLayout = true
@@ -165,7 +181,7 @@ final class PlaybackArtworkColorFieldView: NSView {
     }
 
     private func updateAnimation() {
-        if empty || simplified || reduceMotion || window == nil {
+        if empty || simplified || reduceMotion || window == nil || monitorAppearance != nil {
             stop()
             return
         }
@@ -265,6 +281,23 @@ struct PlaybackArtworkPalette {
         NSColor(white: 0.12, alpha: 1), NSColor(white: 0.25, alpha: 1)])
     static let empty = PlaybackArtworkPalette(colors: Array(repeating: NSColor(white: 0.35, alpha: 1), count: 3))
     private init(colors: [NSColor]) { self.colors = colors }
+
+    var dynamicBackgroundColor: NSColor {
+        let primary = colors[0].usingColorSpace(.sRGB)!
+        let secondary = colors[1].usingColorSpace(.sRGB)!
+        let secondaryIsDarkAccent = secondary.saturationComponent >= primary.saturationComponent * 0.85
+            && secondary.brightnessComponent < primary.brightnessComponent * 0.78
+        return secondaryIsDarkAccent ? secondary : primary
+    }
+
+    func monitorBackground(for appearance: ColorScheme) -> NSColor {
+        let base = colors[0].usingColorSpace(.sRGB)!
+        let amount: CGFloat = appearance == .light ? 0.82 : 0.22
+        let target: CGFloat = appearance == .light ? 1 : 0
+        return NSColor(srgbRed: base.redComponent * (1 - amount) + target * amount,
+                       green: base.greenComponent * (1 - amount) + target * amount,
+                       blue: base.blueComponent * (1 - amount) + target * amount, alpha: 1)
+    }
 
     init(image: NSImage?) {
         guard let image, let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {

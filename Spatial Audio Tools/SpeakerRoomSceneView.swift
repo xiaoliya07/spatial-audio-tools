@@ -4,11 +4,19 @@ import SwiftUI
 import simd
 import QuartzCore
 import CoreVideo
+import os
+
+enum MonitorSurfaceShadowStyle {
+    // Keep this in lockstep with FullWindowMonitorStage's monitor shadow.
+    static let opacity = 0.32
+    static let radius: CGFloat = 16
+    static let verticalOffset: CGFloat = 10
+}
 
 enum ObjectMonitorStyle: String, CaseIterable, Identifiable {
     case logicPro = "Logic Pro"
     case dolbyAtmosRenderer = "Dolby Atmos Renderer"
-    case dolbyReferencePlayerPerson = "Dolby Reference Player - Person"
+    case dolbyReferencePlayerPerson = "Dolby Atmos Renderer - Person"
     var id: Self { self }
     var usesRendererRoom: Bool { self != .logicPro }
 
@@ -23,7 +31,7 @@ enum ObjectMonitorStyle: String, CaseIterable, Identifiable {
         switch self {
         case .logicPro: "Logic Pro"
         case .dolbyAtmosRenderer: "Dolby Reference Player - Room"
-        case .dolbyReferencePlayerPerson: "Dolby Reference Player - Person"
+        case .dolbyReferencePlayerPerson: "Dolby Atmos Renderer - Person"
         }
     }
 }
@@ -32,17 +40,19 @@ enum ObjectMonitorStyle: String, CaseIterable, Identifiable {
 /// an AppKit view must not mutate SwiftUI State during make/updateNSView.
 @MainActor
 final class MonitorCanvasReference {
-    weak var canvas: SpeakerRoomSceneCanvas?
+    // The reference is shared by the playback and export pages. Keep the
+    // current canvas alive while SwiftUI swaps page content; the canvas does
+    // not retain this reference, so this does not create a cycle.
+    var canvas: SpeakerRoomSceneCanvas?
 
     func resolve() throws -> SpeakerRoomSceneCanvas {
-        guard let canvas, let window = canvas.window else {
+        guard let canvas else {
             throw NSError(domain: "MonitorVideoExport", code: -7,
-                          userInfo: [NSLocalizedDescriptionKey: "监视器未显示，请展开监视器后导出"])
+                          userInfo: [NSLocalizedDescriptionKey: "监视器尚未初始化，请先打开播放页面"])
         }
-        window.contentView?.layoutSubtreeIfNeeded()
-        guard canvas.scene != nil, canvas.bounds.width > 0, canvas.bounds.height > 0 else {
+        guard canvas.scene != nil else {
             throw NSError(domain: "MonitorVideoExport", code: -7,
-                          userInfo: [NSLocalizedDescriptionKey: "监视器正在布局，请稍后导出"])
+                          userInfo: [NSLocalizedDescriptionKey: "监视器场景尚未准备好"])
         }
         return canvas
     }
@@ -64,6 +74,7 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
     var objectsAnimating = false
     var smoothsObjectMotion = true
     var monitorStyle: ObjectMonitorStyle = .logicPro
+    var logicScale = SpeakerMonitorViewpoint.logicDefaultScale
     var showsObjectNumbers = false
     var showsObjectColors = false
     var objectSeekRevision = 0
@@ -95,6 +106,7 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
         guard !view.isExportingPresentation else { return }
         view.updateSurfaceColor(for: colorScheme, transparent: transparentBackground)
         view.updateMonitorStyle(monitorStyle)
+        view.logicScale = logicScale
         view.smoothsObjectMotion = smoothsObjectMotion
         view.updateObjectSeek(revision: objectSeekRevision, preparing: objectsPreparingSeek)
         view.showsObjectNumbers = showsObjectNumbers
@@ -268,9 +280,10 @@ final class SpeakerRoomSceneHost: NSView {
 
 final class SpeakerRoomSceneCanvas: SCNView {
     private static let lightEdgeColor = NSColor(calibratedRed: 0.48, green: 0.56, blue: 0.63, alpha: 1)
-    private static let darkEdgeColor = NSColor(calibratedRed: 0.32, green: 0.43, blue: 0.55, alpha: 1)
-    static let surfaceColor = NSColor(calibratedRed: 0.09, green: 0.12, blue: 0.16, alpha: 1)
-    private static let rendererSurfaceColor = NSColor(srgbRed: 26.0 / 255, green: 25.0 / 255,
+    private static let darkEdgeColor = NSColor(srgbRed: 74.0 / 255, green: 103.0 / 255, blue: 128.0 / 255, alpha: 1)
+    static let surfaceColor = NSColor(srgbRed: 22.0 / 255, green: 31.0 / 255, blue: 41.0 / 255, alpha: 1)
+    // Dolby's dark canvas matches the neutral charcoal reference (#19191D).
+    private static let rendererSurfaceColor = NSColor(srgbRed: 25.0 / 255, green: 25.0 / 255,
                                                      blue: 29.0 / 255, alpha: 1)
     private static let rendererLightSurfaceColor = NSColor(srgbRed: 236.0 / 255, green: 236.0 / 255,
                                                           blue: 238.0 / 255, alpha: 1)
@@ -281,7 +294,13 @@ final class SpeakerRoomSceneCanvas: SCNView {
     var currentColorScheme: ColorScheme { displayedColorScheme }
     var hasTransparentBackground: Bool { transparentSurface }
     private var exportViewport: CGSize?
-    private var presentationSize: CGSize { exportViewport ?? bounds.size }
+    private var exportCameraLocked = false
+    private var lastValidCanvasSize = CGSize(width: 16, height: 9)
+    private var presentationSize: CGSize {
+        if let exportViewport, exportViewport.width > 0, exportViewport.height > 0 { return exportViewport }
+        if bounds.width > 0, bounds.height > 0 { return bounds.size }
+        return lastValidCanvasSize
+    }
     private(set) var isExportingPresentation = false
     var currentObjects: [ADMObjectPosition] { displayedObjects }
     private struct MaterialAppearance {
@@ -290,12 +309,14 @@ final class SpeakerRoomSceneCanvas: SCNView {
         let dark: Any
     }
     private var materialAppearances: [MaterialAppearance] = []
-    private enum RoomMaterialRole { case surface, floor, ceilingExterior, edge }
+    private enum RoomMaterialRole { case surface, frontWall, floor, ceilingExterior, edge }
     private var roomMaterials: [(SCNMaterial, RoomMaterialRole)] = []
     private var roomTransforms: [(SCNNode, simd_float4x4)] = []
     private var roomFrameEdges: [SCNNode] = []
     private var rendererScreen: SCNNode?
     private var headMaterial: SCNMaterial?
+    private var originalListenerNodes: [SCNNode] = []
+    private var logicListenerNodes: [SCNNode] = []
     private struct RoomIllumination {
         let light: NSImage
         let dark: NSImage
@@ -310,9 +331,8 @@ final class SpeakerRoomSceneCanvas: SCNView {
     // distance fixed when resizing; fit the lens instead of changing perspective.
     private static let rendererRoomCameraDistance = 7.170842588323703
     // Fit to the Logic reference's eight red frame corners. The room remains 4×4×2.5.
-    private static let logicCameraDistance = 19.790741835458689
-    private static let logicCameraTargetHeight = 0.834989027320764
-    private static let logicProjectionVerticalScale = 1.032792130846545
+    private var logicCameraDistance: Double { SpeakerMonitorViewpoint.logicDistance(pitch: pitch) }
+    private var logicCameraTargetHeight: Double { SpeakerMonitorViewpoint.logicTargetHeight(pitch: pitch) }
     private var roomHalfWidth: Double { monitorStyle.usesRendererRoom ? Self.rendererRoomWidth / 2 : 2 }
     private var roomHalfDepth: Double { monitorStyle.usesRendererRoom ? Self.rendererRoomDepth / 2 : 2 }
 
@@ -343,7 +363,9 @@ final class SpeakerRoomSceneCanvas: SCNView {
         scene?.background.contents = color
         backgroundColor = color
         layer?.backgroundColor = color.cgColor
-        for appearance in materialAppearances {
+        let styledMaterials = Set(roomMaterials.map { ObjectIdentifier($0.0) })
+        for appearance in materialAppearances where !styledMaterials.contains(ObjectIdentifier(appearance.material))
+            && appearance.material !== headMaterial {
             appearance.material.diffuse.contents = colorScheme == .light ? appearance.light : appearance.dark
         }
         updateRoomAppearance()
@@ -365,6 +387,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         cancelOrbitTransition()
         orbitRequestID = nil
         monitorStyle = style
+        antialiasingMode = style == .logicPro ? .multisampling4X : .multisampling2X
         SCNTransaction.begin()
         SCNTransaction.disableActions = true
         // Keep the native scene and its meshes alive across style changes.
@@ -429,22 +452,31 @@ final class SpeakerRoomSceneCanvas: SCNView {
         for (material, role) in roomMaterials {
             if monitorStyle == .logicPro {
                 material.lightingModel = .constant
-                if let appearance = materialAppearances.first(where: { $0.material === material }) {
+                material.shaderModifiers = nil
+                // Assign only the final contents. Replacing a texture with a
+                // color repeatedly in one SceneKit transaction can retain the
+                // intermediate texture when an offscreen canvas changes theme.
+                if displayedColorScheme == .dark, role == .frontWall {
+                    material.diffuse.contents = NSColor(srgbRed: 40.0 / 255, green: 63.0 / 255, blue: 86.0 / 255, alpha: 1)
+                } else if let appearance = materialAppearances.first(where: { $0.material === material }) {
                     material.diffuse.contents = displayedColorScheme == .light ? appearance.light : appearance.dark
                 }
-                material.transparency = role == .ceilingExterior ? 0.20 : 1
+                // Logic has an open top: no translucent lid washing out the room.
+                material.transparency = role == .ceilingExterior ? 0 : 1
             } else {
+                material.shaderModifiers = nil
                 let light = displayedColorScheme == .light
                 switch role {
                 case .edge:
-                    material.diffuse.contents = NSColor(calibratedWhite: light ? 0.27 : 0.22, alpha: 1)
+                    material.diffuse.contents = NSColor(srgbRed: light ? 0.25 : 0.10,
+                        green: light ? 0.25 : 0.10, blue: light ? 0.25 : 0.115, alpha: 1)
                     material.transparency = 1
                     material.lightingModel = .constant
                 case .floor:
                     material.diffuse.contents = rendererIlluminationTextures[ObjectIdentifier(material)].map { light ? $0.light : $0.dark }
                     material.transparency = 1
                     material.lightingModel = .constant
-                case .surface, .ceilingExterior:
+                case .surface, .frontWall, .ceilingExterior:
                     material.diffuse.contents = rendererIlluminationTextures[ObjectIdentifier(material)].map { light ? $0.light : $0.dark }
                     material.transparency = role == .ceilingExterior ? 0.16 : 1
                     material.lightingModel = .constant
@@ -453,7 +485,12 @@ final class SpeakerRoomSceneCanvas: SCNView {
         }
         headMaterial?.diffuse.contents = monitorStyle == .dolbyReferencePlayerPerson
             ? NSColor(calibratedWhite: 0.55, alpha: 1)
-            : (displayedColorScheme == .light ? Self.lightEdgeColor : Self.darkEdgeColor)
+            : (displayedColorScheme == .light ? Self.lightEdgeColor : NSColor(srgbRed: 78.0 / 255, green: 110.0 / 255, blue: 143.0 / 255, alpha: 1))
+        headMaterial?.lightingModel = .constant
+        headMaterial?.shaderModifiers = [.surface: monitorStyle == .logicPro
+            ? Self.logicListenerSurface : Self.rendererListenerSurface]
+        for node in originalListenerNodes { node.isHidden = monitorStyle == .logicPro && !logicListenerNodes.isEmpty }
+        for node in logicListenerNodes { node.isHidden = monitorStyle != .logicPro }
         rendererScreen?.isHidden = monitorStyle != .dolbyAtmosRenderer
         updateRoomEdgeVisibility()
     }
@@ -462,6 +499,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         didSet { pitch = SpeakerMonitorViewpoint.boundedPitch(pitch) }
     }
     var zoom = 1.0
+    var logicScale = SpeakerMonitorViewpoint.logicDefaultScale
     var cameraInteractionEnabled = true
     var onRotate: ((Double, Double) -> Void)?
     var onZoom: ((Double) -> Void)?
@@ -537,7 +575,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
             if highlightedSpeaker != oldValue { updateSpeakerHighlight() }
         }
     }
-    private let cameraNode = SCNNode()
+    private var cameraNode = SCNNode()
     private let projectionCamera = SCNCamera()
     private var roomHeight: Double { monitorStyle.usesRendererRoom ? Self.rendererRoomHeight : SpeakerRoomGeometry.height }
     private var speakerNodes: [String: SCNNode] = [:]
@@ -583,7 +621,13 @@ final class SpeakerRoomSceneCanvas: SCNView {
             guard showsObjectNumbers != oldValue else { return }
             SCNTransaction.begin()
             SCNTransaction.disableActions = true
-            updateObjectNumbers()
+            if showsObjectNumbers {
+                updateObjectNumbers()
+            } else {
+                for node in objectNodes.values {
+                    node.childNode(withName: "ADMObjectNumber", recursively: false)?.isHidden = true
+                }
+            }
             SCNTransaction.commit()
             needsDisplay = true
         }
@@ -593,7 +637,10 @@ final class SpeakerRoomSceneCanvas: SCNView {
     private struct ProjectionInput: Equatable {
         let size: CGSize
         let zoom: Double
+        let logicScale: Double
         let style: ObjectMonitorStyle
+        let logicYaw: Double
+        let logicPitch: Double
     }
     private var resizeCameraUpdateScheduled = false
     private var batchesObjectPresentation = false
@@ -604,10 +651,12 @@ final class SpeakerRoomSceneCanvas: SCNView {
         let yaw: Double
         let pitch: Double
         let zoom: Double
+        let logicScale: Double
     }
 
     override init(frame: NSRect, options: [String: Any]? = nil) {
         super.init(frame: frame, options: options)
+        if frame.width > 0, frame.height > 0 { lastValidCanvasSize = frame.size }
         let scene = SCNScene()
         let background = Self.surfaceColor
         scene.background.contents = background
@@ -624,7 +673,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         scene.rootNode.addChildNode(cameraNode)
         pointOfView = cameraNode
         // Keep sphere edges smooth while leaving GPU time for the full room.
-        antialiasingMode = .multisampling2X
+        antialiasingMode = .multisampling4X
         preferredFramesPerSecond = 60
         rendersContinuously = false
         allowsCameraControl = false
@@ -632,6 +681,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         buildHead(in: scene)
         buildObjectLights(in: scene)
         buildSpeakers(in: scene)
+        updateRoomAppearance()
         setAccessibilityLabel("3D 对象监视器，可拖动旋转和缩放")
     }
 
@@ -747,8 +797,9 @@ final class SpeakerRoomSceneCanvas: SCNView {
         updateCamera()
         let transition = MonitorCameraTransition(start: .init(yaw: yaw, pitch: pitch, zoom: zoom),
             request: request,
-            distance: monitorStyle.usesRendererRoom ? Self.rendererRoomCameraDistance : Self.logicCameraDistance,
-            height: monitorStyle.usesRendererRoom ? roomHeight / 2 : Self.logicCameraTargetHeight)
+            distance: monitorStyle.usesRendererRoom ? Self.rendererRoomCameraDistance : logicCameraDistance,
+            height: monitorStyle.usesRendererRoom ? roomHeight / 2 : logicCameraTargetHeight,
+            tracksLogicCalibration: monitorStyle == .logicPro)
         cameraTransition = transition
         cameraNode.runAction(transition.action(), forKey: "monitorOrbit")
         updateDisplayLink()
@@ -771,11 +822,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        guard cameraInteractionEnabled else { super.scrollWheel(with: event); return }
-        guard let onZoom else {
-            super.scrollWheel(with: event)
-            return
-        }
+        guard cameraInteractionEnabled, let onZoom else { return }
         onInteractionBegan?()
         onZoom(exp(Double(event.scrollingDeltaY) * 0.015))
     }
@@ -799,6 +846,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
+        if newSize.width > 0, newSize.height > 0 { lastValidCanvasSize = newSize }
         scheduleCameraUpdate()
     }
 
@@ -829,22 +877,38 @@ final class SpeakerRoomSceneCanvas: SCNView {
     func updateCamera() {
         let size = presentationSize
         guard size.width > 0, size.height > 0 else { return }
-        let input = CameraInput(size: size, yaw: yaw, pitch: pitch, zoom: zoom)
+        if exportCameraLocked {
+            let overhead = pitch > 70.0 * .pi / 180
+            scene?.rootNode.childNode(withName: "roomCeiling", recursively: false)?.isHidden = overhead
+            scene?.rootNode.childNode(withName: "roomCeilingExterior", recursively: false)?.isHidden = overhead
+            updateRoomEdgeVisibility()
+            updateObjectPresentation()
+            needsDisplay = true
+            return
+        }
+        let input = CameraInput(size: size, yaw: yaw, pitch: pitch, zoom: zoom, logicScale: logicScale)
         guard input != lastCameraInput else { return }
         lastCameraInput = input
         SCNTransaction.begin()
         SCNTransaction.disableActions = true
-        let projectionInput = ProjectionInput(size: size, zoom: zoom, style: monitorStyle)
+        let projectionInput = ProjectionInput(size: size, zoom: zoom, logicScale: logicScale, style: monitorStyle,
+            logicYaw: monitorStyle == .logicPro ? yaw : 0, logicPitch: monitorStyle == .logicPro ? pitch : 0)
         if lastProjectionInput != projectionInput {
             configureProjection()
             lastProjectionInput = projectionInput
         }
-        let targetHeight = monitorStyle.usesRendererRoom ? roomHeight / 2 : Self.logicCameraTargetHeight
-        let distance = monitorStyle.usesRendererRoom ? Self.rendererRoomCameraDistance : Self.logicCameraDistance
+        let targetHeight = monitorStyle.usesRendererRoom ? roomHeight / 2 : logicCameraTargetHeight
+        let distance = monitorStyle.usesRendererRoom ? Self.rendererRoomCameraDistance : logicCameraDistance
         if cameraTransition == nil {
             MonitorCameraTransition.placeCamera(cameraNode, orbit: .init(yaw: yaw, pitch: pitch, zoom: zoom),
                                                 distance: distance, height: targetHeight)
         }
+        // An overhead monitor looks into the room. Hide the ceiling before
+        // cloning the scene for export so the floor and Object positions remain
+        // visible in the top-view movie.
+        let overhead = pitch > 70.0 * .pi / 180
+        scene?.rootNode.childNode(withName: "roomCeiling", recursively: false)?.isHidden = overhead
+        scene?.rootNode.childNode(withName: "roomCeilingExterior", recursively: false)?.isHidden = overhead
         updateRoomEdgeVisibility()
         updateObjectPresentation()
         SCNTransaction.commit()
@@ -852,21 +916,74 @@ final class SpeakerRoomSceneCanvas: SCNView {
         if !inLiveResize { needsDisplay = true }
     }
 
-    /// The calibrated projection depends on the viewport, style and zoom,
-    /// never on orbit angles. Avoid rebuilding the reference camera per frame.
-    private func configureProjection() {
+    func prepareExportViewpoint(_ orbit: SpeakerMonitorViewpoint.Orbit) {
+        cancelOrbitTransition()
+        dragPosition = nil
+        synchronizeOrbit(yaw: orbit.yaw, pitch: orbit.pitch, zoom: orbit.zoom, animating: false)
+        lastCameraInput = nil
+        updateCamera()
+        SCNTransaction.begin()
+        SCNTransaction.disableActions = true
+        configureProjection(calibratingFor: orbit)
+        SCNTransaction.commit()
+        SCNTransaction.flush()
+        let logger = Logger(subsystem: "com.xiaoliya.spatools", category: "MonitorVideoExport")
+        logger.info("Prepared export camera yaw=\(orbit.yaw, privacy: .public) pitch=\(orbit.pitch, privacy: .public) zoom=\(orbit.zoom, privacy: .public) position=(\(self.cameraNode.position.x, privacy: .public), \(self.cameraNode.position.y, privacy: .public), \(self.cameraNode.position.z, privacy: .public))")
+    }
+
+    /// Logic fits its calibrated room at each orbit; Dolby retains its fixed
+    /// reference lens unless export explicitly requests a fitted viewpoint.
+    private func configureProjection(calibratingFor requestedOrbit: SpeakerMonitorViewpoint.Orbit? = nil) {
+        if monitorStyle == .logicPro {
+            configureLogicProjection(orbit: requestedOrbit ?? .init(yaw: yaw, pitch: pitch, zoom: zoom))
+            return
+        }
         let size = presentationSize
         let aspect = Double(size.width / size.height)
-        let targetHeight = monitorStyle.usesRendererRoom ? roomHeight / 2 : Self.logicCameraTargetHeight
-        let verticalScale = monitorStyle.usesRendererRoom ? 1 : Self.logicProjectionVerticalScale
+        let targetHeight = monitorStyle.usesRendererRoom ? roomHeight / 2 : logicCameraTargetHeight
+        let verticalScale = monitorStyle.usesRendererRoom ? 1 : SpeakerMonitorViewpoint.logicVerticalScale(pitch: pitch)
         let verticalExtent = max(targetHeight, roomHeight - targetHeight)
         let radius = sqrt(roomHalfWidth * roomHalfWidth + roomHalfDepth * roomHalfDepth + verticalExtent * verticalExtent)
             + (monitorStyle.usesRendererRoom ? Self.objectRadius(for: monitorStyle) : 0)
-        // Resize the lens, keeping the camera orbit and perspective fixed.
-        let distance = monitorStyle.usesRendererRoom ? Self.rendererRoomCameraDistance : Self.logicCameraDistance
-        let fitHalfAngle = asin(min(0.95, radius * 1.01 / (distance * zoom)))
-        let fieldOfView = 2 * atan(tan(fitHalfAngle) / min(1, aspect)) * 180 / .pi
-        let target = SCNVector3(0, targetHeight, 0)
+        // The live monitor keeps one conservative lens for its default angle.
+        // Exports can request a side orbit, where the room's projected width is
+        // much smaller than its 3D diagonal. Fit the actual projected corners so
+        // rear/left/right videos use the canvas instead of shrinking into it.
+        let distance = monitorStyle.usesRendererRoom ? Self.rendererRoomCameraDistance : logicCameraDistance
+        let fieldOfView: Double
+        if let requestedOrbit {
+            let reference = SCNNode()
+            MonitorCameraTransition.placeCamera(reference, orbit: requestedOrbit,
+                                                distance: distance, height: targetHeight)
+            let worldToCamera = simd_inverse(reference.simdWorldTransform)
+            let objectMargin = Self.objectRadius(for: monitorStyle) * 1.8
+            let fittedHalfWidth = roomHalfWidth + objectMargin
+            let fittedHalfDepth = roomHalfDepth + objectMargin
+            let fittedBottom = -objectMargin
+            let fittedTop = roomHeight + objectMargin
+            var horizontalHalfAngle = 0.0
+            var verticalHalfAngle = 0.0
+            for x in [-fittedHalfWidth, fittedHalfWidth] {
+                for y in [fittedBottom, fittedTop] {
+                    for z in [-fittedHalfDepth, fittedHalfDepth] {
+                        let point = worldToCamera * SIMD4<Float>(Float(x), Float(y), Float(z), 1)
+                        let depth = max(0.01, Double(-point.z))
+                        horizontalHalfAngle = max(horizontalHalfAngle,
+                            atan2(abs(Double(point.x)), depth))
+                        verticalHalfAngle = max(verticalHalfAngle,
+                            atan2(abs(Double(point.y)), depth))
+                    }
+                }
+            }
+            let horizontalAsVertical = atan(tan(horizontalHalfAngle) / max(0.1, aspect))
+            // Leave room for boundary objects and their labels, which can sit
+            // just outside the wall corners in the monitor layout.
+            let halfAngle = min(1.2, max(0.08, max(verticalHalfAngle, horizontalAsVertical) * 1.20))
+            fieldOfView = 2 * halfAngle * 180 / .pi
+        } else {
+            let fitHalfAngle = asin(min(0.95, radius * 1.01 / (distance * zoom)))
+            fieldOfView = 2 * atan(tan(fitHalfAngle) / min(1, aspect)) * 180 / .pi
+        }
         // Generate a fresh native perspective matrix so a style switch cannot
         // reuse the previous style's custom lens. Correction applies only to Logic.
         projectionCamera.fieldOfView = fieldOfView
@@ -879,12 +996,9 @@ final class SpeakerRoomSceneCanvas: SCNView {
         // pivot fixed on screen. Re-centering every frame makes rotation translate.
         // An off-axis lens shift translates the image without changing the
         // calibrated perspective, edge slopes, or relative edge lengths.
-        let referenceOrbit = SpeakerMonitorViewpoint.anglePreset(for: monitorStyle)
+        let referenceOrbit = requestedOrbit ?? SpeakerMonitorViewpoint.anglePreset(for: monitorStyle)
         let reference = SCNNode()
-        reference.position = SCNVector3(distance * sin(referenceOrbit.yaw) * cos(referenceOrbit.pitch),
-                                       targetHeight + distance * sin(referenceOrbit.pitch),
-                                       distance * cos(referenceOrbit.yaw) * cos(referenceOrbit.pitch))
-        reference.look(at: target, up: SCNVector3(0, 1, 0), localFront: SCNVector3(0, 0, -1))
+        MonitorCameraTransition.placeCamera(reference, orbit: referenceOrbit, distance: distance, height: targetHeight)
         let worldToClip = projection * simd_inverse(reference.simdWorldTransform)
         var minimum = SIMD2<Float>(repeating: .greatestFiniteMagnitude)
         var maximum = SIMD2<Float>(repeating: -.greatestFiniteMagnitude)
@@ -908,6 +1022,40 @@ final class SpeakerRoomSceneCanvas: SCNView {
         } else {
             projection.columns.2.y += Float(2 * 4 / size.height)
         }
+        cameraNode.camera?.projectionTransform = SCNMatrix4(projection)
+    }
+
+    /// Keep one projection calibrated to the default Logic angle. Orbit changes
+    /// move only the camera; zoom changes come exclusively from the zoom control.
+    private func configureLogicProjection(orbit: SpeakerMonitorViewpoint.Orbit) {
+        let size = presentationSize
+        let reference = SCNNode()
+        let calibrationOrbit = SpeakerMonitorViewpoint.anglePreset(for: .logicPro)
+        MonitorCameraTransition.placeCamera(reference, orbit: calibrationOrbit,
+            distance: SpeakerMonitorViewpoint.logicDistance(pitch: calibrationOrbit.pitch),
+            height: SpeakerMonitorViewpoint.logicTargetHeight(pitch: calibrationOrbit.pitch))
+        let worldToCamera = simd_inverse(reference.simdWorldTransform)
+        let verticalScale = SpeakerMonitorViewpoint.logicVerticalScale(pitch: calibrationOrbit.pitch)
+        var minimum = SIMD2<Float>(repeating: .greatestFiniteMagnitude)
+        var maximum = SIMD2<Float>(repeating: -.greatestFiniteMagnitude)
+        for x in [-2.0, 2] { for y in [0.0, roomHeight] { for z in [-2.0, 2] {
+            let p = worldToCamera * SIMD4<Float>(Float(x), Float(y), Float(z), 1)
+            let projected = SIMD2(p.x, p.y * Float(verticalScale)) / -p.z
+            minimum = simd_min(minimum, projected)
+            maximum = simd_max(maximum, projected)
+        } } }
+        let span = maximum - minimum
+        let focal = min(Float(size.width) * 0.88 / span.x, Float(size.height) * 0.88 / span.y)
+            * Float(logicScale * orbit.zoom)
+        let center = (minimum + maximum) / 2
+        projectionCamera.zNear = 0.01
+        projectionCamera.zFar = 200
+        var projection = simd_float4x4(projectionCamera.projectionTransform(withViewportSize: size))
+        projection.columns.0.x = 2 * focal / Float(size.width)
+        projection.columns.1.y = 2 * focal * Float(verticalScale) / Float(size.height)
+        projection.columns.2.x = 2 * focal * center.x / Float(size.width)
+        projection.columns.2.y = 2 * focal * center.y / Float(size.height)
+        cameraNode.camera?.fieldOfView = 2 * atan(Double(size.height) / (2 * Double(focal) * verticalScale)) * 180 / .pi
         cameraNode.camera?.projectionTransform = SCNMatrix4(projection)
     }
 
@@ -935,9 +1083,10 @@ final class SpeakerRoomSceneCanvas: SCNView {
         gridMaterial.lightingModel = .constant
         gridMaterial.readsFromDepthBuffer = true
         gridMaterial.writesToDepthBuffer = false
+        gridMaterial.shaderModifiers = nil
         configureAppearance(gridMaterial,
                             light: NSColor(calibratedRed: 0.53, green: 0.61, blue: 0.68, alpha: 1),
-                            dark: NSColor(calibratedRed: 0.40, green: 0.51, blue: 0.62, alpha: 1))
+                            dark: NSColor(srgbRed: 61.0 / 255, green: 86.0 / 255, blue: 109.0 / 255, alpha: 1))
         let grid = SCNNode()
         grid.name = "roomFloorGrid"
         for boundary in SpeakerRoomGeometry.horizontalBoundaries where abs(boundary) < 2 {
@@ -955,7 +1104,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         var frontWall: SCNNode?
         for (name, x, z, angle) in wallSpecifications {
             let wallMaterial = roomMaterial(columns: 4, height: roomHeight, showGrid: false)
-            roomMaterials.append((wallMaterial, .surface))
+            roomMaterials.append((wallMaterial, name == "roomFrontWall" ? .frontWall : .surface))
             wallMaterial.writesToDepthBuffer = false
             // Cull the near exterior wall to keep the room interior visible.
             wallMaterial.cullMode = .front
@@ -1023,7 +1172,10 @@ final class SpeakerRoomSceneCanvas: SCNView {
         screenGroup.name = "rendererScreenGroup"
         // Screen center is matched to the red overlay: slightly left of center
         // and almost at the room's mid-height, viewed from the room interior.
-        screenGroup.position = SCNVector3(0.01626, 0.01234, -0.02)
+        // Keep the screen flush with the wall. A depth offset introduces
+        // visible parallax in the top and side views. Rendering order separates
+        // these surfaces, so moving the screen into the room is unnecessary.
+        screenGroup.position = SCNVector3(0.01626, 0.01234, 0)
         frontWall.addChildNode(screenGroup)
 
         let screenMaterial = SCNMaterial()
@@ -1031,8 +1183,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         screenMaterial.cullMode = .front
         let lightScreenColor = NSColor(srgbRed: 0xF7 / 255, green: 0xF7 / 255,
                                        blue: 0xF9 / 255, alpha: 1)
-        let darkScreenColor = NSColor(srgbRed: 0x8D / 255, green: 0x8E / 255,
-                                      blue: 0x91 / 255, alpha: 1)
+        let darkScreenColor = rendererScreenTexture()
         configureAppearance(screenMaterial, light: lightScreenColor, dark: darkScreenColor)
         screenMaterial.emission.contents = NSColor.black
         screenMaterial.transparency = 1
@@ -1059,6 +1210,32 @@ final class SpeakerRoomSceneCanvas: SCNView {
         screenGroup.addChildNode(exterior)
         rendererScreen = screenGroup
         screenGroup.isHidden = true
+    }
+
+    private func rendererScreenTexture() -> NSImage {
+        let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 128, pixelsHigh: 128,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        let bytes = bitmap.bitmapData!
+        for row in 0..<128 {
+            for column in 0..<128 {
+                // A restrained luminance ramp gives the matte screen the same
+                // soft falloff as the adjacent walls, without a luminous border.
+                let u = Double(column) / 127
+                let v = Double(row) / 127
+                // The interior is the back face of this plane, so its U axis
+                // runs from the viewer's right to left.
+                let luminance = 0.585 - 0.09 * (1 - u) - 0.02 * v
+                let offset = row * bitmap.bytesPerRow + column * 4
+                bytes[offset] = UInt8(luminance * 255)
+                bytes[offset + 1] = UInt8(luminance * 255)
+                bytes[offset + 2] = UInt8((luminance + 0.008) * 255)
+                bytes[offset + 3] = 255
+            }
+        }
+        let image = NSImage(size: NSSize(width: 128, height: 128))
+        image.addRepresentation(bitmap)
+        return image
     }
 
     /// Bake a soft rectangular emitter once, in room coordinates. Reusing these
@@ -1094,19 +1271,29 @@ final class SpeakerRoomSceneCanvas: SCNView {
                             (1 + distanceSquared * 0.5)
                     }
                 }
-                let brightness = min(0.62, 0.235 + illumination / 9 * 0.46)
+                // A broad diffuse pool spans adjacent faces without seams. Its
+                // longitudinal falloff keeps the rear floor charcoal rather
+                // than lifting the entire room to the screen-wall brightness.
+                let lightOffset = (point - SIMD3<Float>(-0.28, 0.93, -1.14))
+                    / SIMD3<Float>(3.11, 2.28, 1.72)
+                let floorBounce: Float = inwardNormal.y > 0.5
+                    ? 0.055 * exp(-pow((point.z + 1.55) / 0.8, 2)) : 0
+                let rearBounce: Float = inwardNormal.z < -0.5 ? 0.045 : 0
+                // Match the Dolby reference's charcoal room and soft grey falloff.
+                let brightness = 0.175 + 0.197 * exp(-simd_length_squared(lightOffset))
+                    + floorBounce + rearBounce
                 let offset = row * bitmap.bytesPerRow + column * 4
                 bytes[offset] = UInt8(brightness * 255)
                 bytes[offset + 1] = UInt8(brightness * 255)
-                bytes[offset + 2] = UInt8(min(1, brightness * 1.025) * 255)
+                bytes[offset + 2] = UInt8(min(1, brightness + 0.018) * 255)
                 bytes[offset + 3] = 255
                 // Retain the same emitter and falloff, with a pale grey base in light mode.
                 let lightBrightness = min(0.94, 0.73 + illumination / 9 * 0.26)
-                let lightOffset = row * lightBitmap.bytesPerRow + column * 4
-                lightBytes[lightOffset] = UInt8(lightBrightness * 255)
-                lightBytes[lightOffset + 1] = UInt8(lightBrightness * 255)
-                lightBytes[lightOffset + 2] = UInt8(min(1, lightBrightness * 1.015) * 255)
-                lightBytes[lightOffset + 3] = 255
+                let lightPixelOffset = row * lightBitmap.bytesPerRow + column * 4
+                lightBytes[lightPixelOffset] = UInt8(lightBrightness * 255)
+                lightBytes[lightPixelOffset + 1] = UInt8(lightBrightness * 255)
+                lightBytes[lightPixelOffset + 2] = UInt8(min(1, lightBrightness * 1.015) * 255)
+                lightBytes[lightPixelOffset + 3] = 255
             }
         }
         let image = NSImage(size: NSSize(width: 128, height: 128))
@@ -1131,7 +1318,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         let span = max(0.001, maximumDepth - minimumDepth)
         for (edge, depth) in zip(roomFrameEdges, depths) {
             let normalizedDepth = min(1, max(0, (depth - minimumDepth) / span))
-            edge.opacity = CGFloat(0.32 + pow(1 - normalizedDepth, 1.5) * 0.68)
+            edge.opacity = CGFloat(0.24 + pow(1 - normalizedDepth, 1.5) * 0.66)
         }
     }
 
@@ -1159,7 +1346,20 @@ final class SpeakerRoomSceneCanvas: SCNView {
                 geometry.materials = [material]
             }
         }
-        for node in imported.rootNode.childNodes { head.addChildNode(node) }
+        originalListenerNodes = imported.rootNode.childNodes
+        for node in originalListenerNodes { head.addChildNode(node) }
+        if let listenerURL = Bundle.main.url(forResource: "LogicListener", withExtension: "obj"),
+           let listener = try? SCNScene(url: listenerURL, options: [.checkConsistency: true]) {
+            listener.rootNode.enumerateChildNodes { node, _ in
+                node.categoryBitMask = 2
+                node.geometry?.materials = [material]
+            }
+            logicListenerNodes = listener.rootNode.childNodes
+            for node in logicListenerNodes {
+                node.scale = SCNVector3(0.216 / 0.224, 0.216 / 0.224, 0.216 / 0.224)
+                head.addChildNode(node)
+            }
+        }
         headMaterial = material
 
         scene.rootNode.addChildNode(head)
@@ -1271,21 +1471,121 @@ final class SpeakerRoomSceneCanvas: SCNView {
         exportViewport = size
         lastCameraInput = nil
         lastProjectionInput = nil
+        let wasCameraLocked = exportCameraLocked
+        // The camera pose comes from the playback page, but the projection
+        // matrix must be rebuilt for the video's actual viewport. Reusing a
+        // matrix calibrated for the window aspect compresses the room vertically.
+        exportCameraLocked = false
         updateCamera()
+        exportCameraLocked = wasCameraLocked
+    }
+
+    func exportCameraPoseMatches(_ other: SpeakerRoomSceneCanvas) -> Bool {
+        simd_distance(cameraNode.simdWorldPosition, other.cameraNode.simdWorldPosition) < 0.0001
+            && simd_length(cameraNode.simdWorldOrientation.vector - other.cameraNode.simdWorldOrientation.vector) < 0.0001
+    }
+
+    /// Build a private canvas for video export. Rendering and frame updates must
+    /// not mutate the visible playback monitor or require its window to remain
+    /// on screen while the export runs.
+    func makeExportCanvas() -> SpeakerRoomSceneCanvas {
+        let sourceSize = presentationSize.width > 0 && presentationSize.height > 0
+            ? presentationSize : CGSize(width: 16, height: 9)
+        let copy = SpeakerRoomSceneCanvas(frame: NSRect(origin: .zero, size: sourceSize))
+        copy.updateMonitorStyle(monitorStyle)
+        copy.updateSurfaceColor(for: displayedColorScheme, transparent: transparentSurface)
+        // Use the same registered materials as playback. Replacing geometry
+        // materials with live copies disconnects later style/appearance updates.
+        // Worker snapshots detach resources only after settings are finalized.
+        copy.logicScale = logicScale
+        copy.showsObjectColors = showsObjectColors
+        copy.showsObjectNumbers = showsObjectNumbers
+        copy.smoothsObjectMotion = smoothsObjectMotion
+        if let displayedSpeakers {
+            copy.updateSpeakers(displayedSpeakers, visible: showsSpeakers)
+        }
+        copy.highlightedSpeaker = highlightedSpeaker
+        if let scene {
+            let exportScene = SCNScene()
+            exportScene.background.contents = scene.background.contents
+            exportScene.lightingEnvironment.contents = scene.lightingEnvironment.contents
+            exportScene.lightingEnvironment.intensity = scene.lightingEnvironment.intensity
+
+            var nodeCopies: [ObjectIdentifier: SCNNode] = [:]
+            var materialCopies: [ObjectIdentifier: SCNMaterial] = [:]
+            func indexCopies(_ source: SCNNode, _ target: SCNNode) {
+                nodeCopies[ObjectIdentifier(source)] = target
+                if let sourceGeometry = source.geometry, let targetGeometry = target.geometry {
+                    var materials = targetGeometry.materials
+                    for index in sourceGeometry.materials.indices where index < materials.count {
+                        let sourceMaterial = sourceGeometry.materials[index]
+                        let key = ObjectIdentifier(sourceMaterial)
+                        if let existing = materialCopies[key] {
+                            materials[index] = existing
+                        } else {
+                            materialCopies[key] = materials[index]
+                        }
+                    }
+                    targetGeometry.materials = materials
+                }
+                for (oldChild, newChild) in zip(source.childNodes, target.childNodes) {
+                    indexCopies(oldChild, newChild)
+                }
+            }
+            for node in scene.rootNode.childNodes {
+                let nodeCopy = Self.copyExportNode(node)
+                exportScene.rootNode.addChildNode(nodeCopy)
+                indexCopies(node, nodeCopy)
+            }
+            copy.scene = exportScene
+            if let clonedCamera = nodeCopies[ObjectIdentifier(cameraNode)] {
+                copy.cameraNode = clonedCamera
+                copy.pointOfView = clonedCamera
+            }
+            copy.objectNodes = objectNodes.compactMapValues { nodeCopies[ObjectIdentifier($0)] }
+            copy.speakerNodes = speakerNodes.compactMapValues { nodeCopies[ObjectIdentifier($0)] }
+            copy.roomMaterials = roomMaterials.compactMap { material, role in
+                materialCopies[ObjectIdentifier(material)].map { ($0, role) }
+            }
+            copy.materialAppearances = materialAppearances.compactMap { appearance in
+                materialCopies[ObjectIdentifier(appearance.material)].map {
+                    .init(material: $0, light: appearance.light, dark: appearance.dark)
+                }
+            }
+            copy.roomTransforms = roomTransforms.compactMap { node, transform in
+                nodeCopies[ObjectIdentifier(node)].map { ($0, transform) }
+            }
+            copy.roomFrameEdges = roomFrameEdges.compactMap { nodeCopies[ObjectIdentifier($0)] }
+            copy.rendererScreen = rendererScreen.flatMap { nodeCopies[ObjectIdentifier($0)] }
+            copy.headMaterial = headMaterial.flatMap { materialCopies[ObjectIdentifier($0)] }
+            copy.originalListenerNodes = originalListenerNodes.compactMap { nodeCopies[ObjectIdentifier($0)] }
+            copy.logicListenerNodes = logicListenerNodes.compactMap { nodeCopies[ObjectIdentifier($0)] }
+            copy.rendererIlluminationTextures = Dictionary(uniqueKeysWithValues:
+                rendererIlluminationTextures.compactMap { sourceID, textures in
+                    guard let sourceMaterial = roomMaterials.first(where: { ObjectIdentifier($0.0) == sourceID })?.0,
+                          let targetMaterial = materialCopies[ObjectIdentifier(sourceMaterial)] else { return nil }
+                    return (ObjectIdentifier(targetMaterial), textures)
+                })
+            copy.displayedObjects = displayedObjects
+        }
+        copy.exportViewport = sourceSize
+        copy.exportCameraLocked = true
+        return copy
     }
 
     /// Freeze the actual monitor graph, including its calibrated projection,
     /// meshes, materials, labels and lights. Workers never access the NSView or
     /// share mutable SceneKit resources with the monitor or another worker.
     func makeExportSegment(startFrame: Int, frames: [[ADMObjectPosition]], fps: Int,
-                           origin: TimeInterval) throws -> MonitorRenderSegment {
+                           origin: TimeInterval,
+                           width: Int, height: Int,
+                           backgroundComponents: [CGFloat] = [26.0 / 255.0, 25.0 / 255.0, 29.0 / 255.0, 1]) async throws -> MonitorRenderSegment {
         guard let scene else { throw CocoaError(.fileReadUnknown) }
         SCNTransaction.begin()
         SCNTransaction.disableActions = true
         defer { SCNTransaction.commit() }
         let detached = SCNScene()
-        detached.background.contents = CGColor(red: 26.0 / 255.0, green: 25.0 / 255.0,
-                                               blue: 29.0 / 255.0, alpha: 1)
+        detached.background.contents = NSColor.clear
         detached.lightingEnvironment.contents = scene.lightingEnvironment.contents
         detached.lightingEnvironment.intensity = scene.lightingEnvironment.intensity
         let objectIDs = Set(objectNodes.values.map(ObjectIdentifier.init))
@@ -1297,23 +1597,57 @@ final class SpeakerRoomSceneCanvas: SCNView {
         }
         guard let camera else { throw CocoaError(.fileReadUnknown) }
         var frozenFrames: [[SCNNode]] = []
+        var objectGeometryCache: [ExportObjectGeometryKey: SCNGeometry] = [:]
         for (offset, objects) in frames.enumerated() {
+            try Task.checkCancellation()
             updateObjects(objects, at: origin + Double(startFrame + offset) / Double(fps))
             updateCamera()
-            frozenFrames.append(objects.compactMap { objectNodes[$0.id] }.map(Self.copyExportNode))
+            frozenFrames.append(objects.compactMap { objectNodes[$0.id] }.map {
+                Self.copyExportNode($0, objectGeometryCache: &objectGeometryCache)
+            })
+            await Task.yield()
         }
         return MonitorRenderSegment(startFrame: startFrame, scene: detached, camera: camera,
-                                    frames: frozenFrames, antialiasing: antialiasingMode)
+                                    frames: frozenFrames, antialiasing: antialiasingMode,
+                                    backgroundComponents: backgroundComponents,
+                                    monitorAspectRatio: Double(presentationSize.width / presentationSize.height))
     }
 
     private static func copyExportNode(_ node: SCNNode) -> SCNNode {
+        var cache: [ExportObjectGeometryKey: SCNGeometry] = [:]
+        return copyExportNode(node, objectGeometryCache: &cache)
+    }
+
+    private struct ExportObjectGeometryKey: Hashable {
+        let geometry: ObjectIdentifier
+        let diffuse: [AnyHashable]
+        let coreLift: [Double]
+    }
+
+    private static func copyExportNode(_ node: SCNNode,
+        objectGeometryCache: inout [ExportObjectGeometryKey: SCNGeometry]) -> SCNNode {
         let copy = node.clone()
         func detach(_ source: SCNNode, _ target: SCNNode) {
             target.removeAllAnimations()
             target.removeAllActions()
-            if let geometry = source.geometry?.copy() as? SCNGeometry {
-                geometry.materials = source.geometry!.materials.map { $0.copy() as! SCNMaterial }
-                target.geometry = geometry
+            if let sourceGeometry = source.geometry {
+                // Only frame transforms/opacity change when this key matches.
+                // Reuse immutable meshes within this worker to keep SceneKit
+                // from rebuilding identical GPU resources for every frame.
+                let reusable = source.name == "ADMObjectSphere" || source.name == "ADMObjectNumber"
+                let key = ExportObjectGeometryKey(geometry: ObjectIdentifier(sourceGeometry),
+                    diffuse: sourceGeometry.materials.map { ($0.diffuse.contents as? NSObject).map(AnyHashable.init) ?? AnyHashable(0) },
+                    coreLift: sourceGeometry.materials.map {
+                        $0.shaderModifiers?[.surface]?.contains("logicCoreLift") == true
+                            ? ($0.value(forKey: "logicCoreLift") as? NSNumber)?.doubleValue ?? 0 : 0
+                    })
+                if reusable, let geometry = objectGeometryCache[key] {
+                    target.geometry = geometry
+                } else if let geometry = sourceGeometry.copy() as? SCNGeometry {
+                    geometry.materials = sourceGeometry.materials.map { $0.copy() as! SCNMaterial }
+                    target.geometry = geometry
+                    if reusable { objectGeometryCache[key] = geometry }
+                }
             }
             target.camera = source.camera?.copy() as? SCNCamera
             if let camera = source.camera {
@@ -1557,6 +1891,26 @@ final class SpeakerRoomSceneCanvas: SCNView {
         }
     }
 
+    /// A broad camera-relative key keeps the listener legible in every preset,
+    /// without changing the flat colors of the room or the audio objects.
+    private static let rendererListenerSurface = """
+    #pragma body
+    float3 normal = normalize(_surface.normal);
+    float3 light = normalize(float3(-0.45, 0.75, 0.35));
+    float diffuse = max(0.0, dot(normal, light));
+    _surface.diffuse.rgb *= 0.74 + 0.18 * diffuse;
+    """
+
+    private static let logicListenerSurface = """
+    #pragma body
+    float3 normal = normalize(_surface.normal);
+    float3 light = normalize(float3(-0.30, 0.55, 1.0));
+    float diffuse = max(0.0, dot(normal, light));
+    float3 halfVector = normalize(light + normalize(_surface.view));
+    float highlight = pow(max(0.0, dot(normal, halfVector)), 18.0);
+    _surface.diffuse.rgb *= 0.25 + 0.60 * diffuse + 0.15 * highlight;
+    """
+
     private static let logicObjectSurface = """
     #pragma arguments
     float logicCoreLift;
@@ -1689,8 +2043,10 @@ final class SpeakerRoomSceneCanvas: SCNView {
     /// Place labels in camera space, not along room height: overhead and low
     /// views keep Logic labels above, Renderer labels below the sphere.
     private func updateObjectNumbers() {
+        guard showsObjectNumbers else { return }
         let size = presentationSize
         guard size.width > 0, size.height > 0, lastCameraInput != nil else { return }
+        let cameraPosition = cameraNode.simdWorldPosition
         let cameraTransform = cameraNode.simdWorldTransform
         let up = SIMD3(cameraTransform.columns.1.x, cameraTransform.columns.1.y, cameraTransform.columns.1.z)
         let forward = -SIMD3(cameraTransform.columns.2.x, cameraTransform.columns.2.y, cameraTransform.columns.2.z)
@@ -1707,7 +2063,9 @@ final class SpeakerRoomSceneCanvas: SCNView {
                 configureAppearance(material,
                                     light: NSColor.clear, dark: NSColor.clear)
                 material.isDoubleSided = true
-                material.readsFromDepthBuffer = true
+                // Renderer labels sit below each sphere in screen space. Depth
+                // testing clips their upper glyphs against the sphere.
+                material.readsFromDepthBuffer = false
                 material.writesToDepthBuffer = false
                 plane.materials = [material]
                 let number = SCNNode(geometry: plane)
@@ -1732,7 +2090,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
             // Compute directly from the current camera transform. SceneKit's
             // projectPoint can still refer to the previous presentation matrix
             // while an orbit transaction is being committed.
-            let depth = max(0.01, simd_dot(center - cameraNode.simdWorldPosition, forward))
+            let depth = max(0.01, simd_dot(center - cameraPosition, forward))
             let pixelScale = depth * pixelAngle
             let direction: Float = monitorStyle.usesRendererRoom ? -1 : 1
             label.simdWorldPosition = center + up * direction * (Float(Self.objectRadius(for: monitorStyle)) + pixelScale * 9)
@@ -1911,7 +2269,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         image.lockFocus()
         let baseColor = isLight
             ? NSColor(calibratedRed: 0.92, green: 0.94, blue: 0.96, alpha: 1)
-            : NSColor(calibratedRed: 0.14, green: 0.21, blue: 0.29, alpha: 1)
+            : NSColor(srgbRed: 32.0 / 255, green: 52.0 / 255, blue: 72.0 / 255, alpha: 1)
         let gridColor = isLight
             ? NSColor(calibratedRed: 0.74, green: 0.79, blue: 0.83, alpha: 1)
             : NSColor(calibratedRed: 0.29, green: 0.39, blue: 0.49, alpha: 1)
@@ -1937,8 +2295,9 @@ final class SpeakerRoomSceneCanvas: SCNView {
 
     private func addEdge(from start: SIMD3<Float>, to end: SIMD3<Float>, material: SCNMaterial, in scene: SCNScene, parent: SCNNode? = nil) {
         let delta = end - start
-        let edge = SCNCylinder(radius: CGFloat(Self.frameRadius), height: CGFloat(simd_length(delta)))
-        edge.radialSegmentCount = 6
+        let radius = parent == nil ? (monitorStyle.usesRendererRoom ? Self.rendererFrameRadius : Self.frameRadius) : (monitorStyle == .logicPro ? 0.008 : Self.rendererFrameRadius)
+        let edge = SCNCylinder(radius: CGFloat(radius), height: CGFloat(simd_length(delta)))
+        edge.radialSegmentCount = 24
         edge.materials = [material]
         let node = SCNNode(geometry: edge)
         node.name = "roomFrameEdge"

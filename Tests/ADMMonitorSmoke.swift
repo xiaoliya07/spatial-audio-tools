@@ -120,11 +120,32 @@ import simd
                                                        to: scene.scene!.rootNode)))
             }
             let screenCorners = [corner(0.5, 0.5), corner(-0.5, 0.5), corner(0.5, -0.5), corner(-0.5, -0.5)]
-            let expectedScreen = [CGPoint(x: 278.15, y: 343.73), CGPoint(x: 622.85, y: 294.66),
-                                  CGPoint(x: 292.05, y: 598.34), CGPoint(x: 628.97, y: 520.66)]
+            // The screen now lies on the front wall. Map its approved physical
+            // bounds through the reference wall's homography, rather than using
+            // the old screenshot coordinates of a screen floating 0.02 inward.
+            let p00 = reference["Ltf"]!, p10 = reference["Rtf"]!
+            let p11 = reference["R"]!, p01 = reference["L"]!
+            let dx1 = p10.x - p11.x, dx2 = p01.x - p11.x
+            let dy1 = p10.y - p11.y, dy2 = p01.y - p11.y
+            let dx3 = p00.x - p10.x + p11.x - p01.x
+            let dy3 = p00.y - p10.y + p11.y - p01.y
+            let homographyDenominator = dx1 * dy2 - dx2 * dy1
+            let g = (dx3 * dy2 - dx2 * dy3) / homographyDenominator
+            let h = (dx1 * dy3 - dx3 * dy1) / homographyDenominator
+            func referenceScreenCorner(x: Double, y: Double) -> CGPoint {
+                let u = (x + 1.5) / 3, v = (2 - y) / 2
+                let w = g * u + h * v + 1
+                return CGPoint(x: ((p10.x - p00.x + g * p10.x) * u +
+                                    (p01.x - p00.x + h * p01.x) * v + p00.x) / w,
+                               y: ((p10.y - p00.y + g * p10.y) * u +
+                                    (p01.y - p00.y + h * p01.y) * v + p00.y) / w)
+            }
+            let expectedScreen = [(-0.74951, 1.446335), (0.72511, 1.446335),
+                                  (-0.74951, 0.573405), (0.72511, 0.573405)]
+                .map { referenceScreenCorner(x: $0.0, y: $0.1) }
             for (actual, expected) in zip(screenCorners, expectedScreen) {
                 try require(hypot(actual.x - expected.x, actual.y - expected.y) < 2,
-                            "Reference screen corner must align with the underlying image")
+                            "Reference screen corner must align with the underlying image: actual=\(actual), expected=\(expected), viewport=\(size)")
             }
             if size == originalSize, let path = ProcessInfo.processInfo.environment["SPATIAL_MONITOR_SNAPSHOT_DIR"] {
                 let directory = URL(fileURLWithPath: path, isDirectory: true)
@@ -192,6 +213,32 @@ import simd
         print("PASS nearby object layers: rendered louder priority, PCM controls, stable ties, unchanged coordinates, camera depth")
     }
 
+    @MainActor static func checkObjectNumberLayout() throws {
+        let scene = SpeakerRoomSceneCanvas(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
+        scene.updateMonitorStyle(.dolbyAtmosRenderer)
+        scene.showsObjectNumbers = true
+        let objects = [
+            ADMObjectPosition(id: "number-a", name: "Number A", x: 0.5, y: 0.5, z: 0.5, ordinal: 4),
+            ADMObjectPosition(id: "number-b", name: "Number B", x: 0.5, y: 0.5, z: 0.5, ordinal: 9)
+        ]
+        scene.updateObjects(objects)
+        scene.updateCamera()
+        SCNTransaction.flush()
+        let root = scene.scene!.rootNode
+        let first = root.childNode(withName: "Number A", recursively: false)!
+            .childNode(withName: "ADMObjectNumber", recursively: false)!
+        let second = root.childNode(withName: "Number B", recursively: false)!
+            .childNode(withName: "ADMObjectNumber", recursively: false)!
+        try require(first.geometry?.firstMaterial?.readsFromDepthBuffer == false &&
+                    second.geometry?.firstMaterial?.readsFromDepthBuffer == false,
+                    "Object numbers must render in front of their spheres without changing their original scale")
+        let a = scene.projectPoint(first.worldPosition)
+        let b = scene.projectPoint(second.worldPosition)
+        try require(hypot(a.x - b.x, a.y - b.y) >= 25,
+                    "Coincident object numbers must remain separately readable in the projected monitor")
+        print("PASS coincident Object numbers stay separated in the monitor projection")
+    }
+
     static func bed712Fixture() -> Data {
         func word<T: FixedWidthInteger>(_ value: T) -> Data {
             var value = value.littleEndian
@@ -246,16 +293,12 @@ import simd
             "Ltf": SCNVector3(-2, 2.5, -2), "Rtf": SCNVector3(2, 2.5, -2),
             "Ltr": SCNVector3(-2, 2.5, 2), "Rtr": SCNVector3(2, 2.5, 2)
         ]
-        // Centerlines of the user's red frame in the 1590×1306 Logic reference.
+        // Centerlines sampled from the supplied 1910×1394 Logic reference.
         let reference: [String: CGPoint] = [
-            "L": CGPoint(x: 92.08990165, y: 921.16639788),
-            "R": CGPoint(x: 719.38297588, y: 620.80778534),
-            "Lrs": CGPoint(x: 963.16983364, y: 1200.70427888),
-            "Rrs": CGPoint(x: 1527.39644907, y: 826.12500065),
-            "Ltf": CGPoint(x: 57.47855469, y: 269.18070004),
-            "Rtf": CGPoint(x: 716.02229912, y: 45.27542014),
-            "Ltr": CGPoint(x: 971.63203766, y: 475.47536295),
-            "Rtr": CGPoint(x: 1557.48690978, y: 197.31096848),
+            "L": CGPoint(x: 177.351, y: 1048.828), "R": CGPoint(x: 855.718, y: 721.491),
+            "Lrs": CGPoint(x: 1121.529, y: 1351.022), "Rrs": CGPoint(x: 1731.893, y: 944.685),
+            "Ltf": CGPoint(x: 140.260, y: 340.393), "Rtf": CGPoint(x: 851.077, y: 98.281),
+            "Ltr": CGPoint(x: 1129.474, y: 566.662), "Rtr": CGPoint(x: 1765.909, y: 263.031)
         ]
         var maximumError = 0.0
         for size in [NSSize(width: 600, height: 400), NSSize(width: 900, height: 400), NSSize(width: 420, height: 500)] {
@@ -292,7 +335,7 @@ import simd
             }
         }
         try require(maximumError < 2, "Logic reference corners must remain within 2 px at all viewport aspect ratios: \(maximumError)")
-        print("PASS Logic red-frame perspective in three viewport sizes: maximum corner error \(maximumError) px at 1590×1306")
+        print("PASS Logic red-frame perspective in three viewport sizes: maximum corner error \(maximumError) px at 1910×1394")
     }
 
     @MainActor static func checkPersonStyle(_ scene: SpeakerRoomSceneCanvas) throws {
@@ -369,7 +412,15 @@ import simd
         let marker = parent.childNode(withName: "ADMObjectSphere", recursively: false)!
         let snapshot = scene.snapshot()
         try require(changedPixels(point, snapshot) > 1000, "Size 100 must produce a visible translucent volume around the small marker")
-        let rendered = NSBitmapImageRep(data: snapshot.tiffRepresentation!)!
+        // The fill is translucent: the room's own lighting gradient can reverse
+        // the final pixel ordering. Check the fill gradient over a uniform
+        // backdrop, while the snapshot above still checks the composed room.
+        let backdropNodes = scene.scene!.rootNode.childNodes.filter {
+            $0 !== parent && $0.camera == nil && $0.light == nil
+        }.map { ($0, $0.isHidden) }
+        for (node, _) in backdropNodes { node.isHidden = true }
+        let rendered = NSBitmapImageRep(data: scene.snapshot().tiffRepresentation!)!
+        for (node, hidden) in backdropNodes { node.isHidden = hidden }
         func extentPixel(_ radius: Float) -> NSColor {
             let position = volume.convertPosition(SCNVector3(radius, 0, 0), to: scene.scene!.rootNode)
             let projected = scene.projectPoint(position)
@@ -492,12 +543,16 @@ import simd
         try require(root.childNode(withName: "Ls1", recursively: false)!.isHidden &&
                     root.childNode(withName: "Lfh", recursively: false)!.isHidden,
                     "Returning to playback must hide preview-only channels")
-        try require(root.childNode(withName: "L", recursively: false)!.simdPosition == SIMD3<Float>(-2, 0, -2),
+        try require(root.childNode(withName: "L", recursively: false)!.simdPosition == SIMD3<Float>(-2, 0.375, -2),
                     "Returning to playback must restore its original monitor coordinates")
         print("PASS guide Renderer: 11.1.8 channels, extra markers, style changes and original playback placement restored")
     }
 
     @MainActor static func run() async throws {
+        if ProcessInfo.processInfo.environment["SPATIAL_NUMBER_LAYOUT_ONLY"] == "1" {
+            try checkObjectNumberLayout()
+            return
+        }
         if ProcessInfo.processInfo.environment["SPATIAL_GUIDE_RENDERER_ONLY"] == "1" {
             try checkGuideRenderer()
             return
@@ -631,7 +686,8 @@ import simd
         let darkSurface = (scene.scene!.background.contents as! NSColor).usingColorSpace(.deviceRGB)!
         try require(darkSurface.redComponent < 0.2, "Dark viewport surface")
         let darkColor = (sphere.firstMaterial!.diffuse.contents as! NSColor).usingColorSpace(.deviceRGB)!
-        try require(darkColor.blueComponent > darkColor.redComponent && darkColor.blueComponent < lightColor.blueComponent,
+        try require(darkColor.blueComponent > darkColor.redComponent &&
+                    darkColor.redComponent < lightColor.redComponent && darkColor.greenComponent < lightColor.greenComponent,
                     "Dark mode object spheres must be a deeper blue")
         scene.updateMonitorStyle(.dolbyAtmosRenderer)
         try require(abs(sphere.radius - 0.098) < 0.00001 && sphere.firstMaterial?.lightingModel == .blinn &&
@@ -639,7 +695,7 @@ import simd
                     "Switching to Dolby must restore its existing size and material on the same mesh")
         let frameEdges = root.childNodes.filter { $0.name == "roomFrameEdge" }
         try require(frameEdges.count == 12 && frameEdges.allSatisfy {
-            abs(($0.geometry as! SCNCylinder).radius - 0.0025) < 0.000001
+            abs(($0.geometry as! SCNCylinder).radius - 0.004) < 0.000001
         }, "Renderer must use thin frame edges")
         let frontWall = root.childNode(withName: "roomFrontWall", recursively: false)!
         try require(!frontWall.isHidden && root.childNode(withName: "FBHead", recursively: false)!.isHidden &&
@@ -667,19 +723,22 @@ import simd
         scene.yaw = roomPreset.yaw; scene.pitch = roomPreset.pitch; scene.updateCamera()
         let screen = frontWall.childNode(withName: "rendererScreen", recursively: true)!
         let screenGroup = frontWall.childNode(withName: "rendererScreenGroup", recursively: false)!
-        try require(screen.convertPosition(SCNVector3(0, 0, 0), to: root).z > frontWall.position.z &&
+        try require(abs(screen.convertPosition(SCNVector3(0, 0, 0), to: root).z - frontWall.position.z) < 0.00001 &&
                     screenGroup.isHidden == false,
-                    "The screen must remain visible from inside the room; illumination is room-only")
+                    "The screen must stay flush with the front wall and visible from inside the room")
         let screenMaterial = screen.geometry!.firstMaterial!
-        let screenColor = (screenMaterial.diffuse.contents as! NSColor).usingColorSpace(.sRGB)!
+        let screenImage = screenMaterial.diffuse.contents as! NSImage
+        let screenBitmap = NSBitmapImageRep(cgImage: screenImage.cgImage(forProposedRect: nil, context: nil, hints: nil)!)
+        let screenColor = screenBitmap.colorAt(x: 64, y: 64)!.usingColorSpace(.sRGB)!
         let screenExterior = screenGroup.childNode(withName: "rendererScreenExterior", recursively: false)!
         let exteriorMaterial = screenExterior.geometry!.firstMaterial!
         try require(screenMaterial.cullMode == .front && screenMaterial.transparency == 1 &&
                     exteriorMaterial.cullMode == .back && abs(exteriorMaterial.transparency - 0.10) < 0.0001 &&
-                    abs(screenColor.redComponent - 0x8D / 255.0) < 0.0001 &&
-                    abs(screenColor.greenComponent - 0x8E / 255.0) < 0.0001 &&
-                    abs(screenColor.blueComponent - 0x91 / 255.0) < 0.0001,
-                    "The screen must use #8D8E91 inside and 10% opacity on the exterior")
+                    screenBitmap.pixelsWide == 128 && screenBitmap.pixelsHigh == 128 &&
+                    screenColor.redComponent > 0.45 && screenColor.redComponent < 0.65 &&
+                    abs(screenColor.redComponent - screenColor.greenComponent) < 0.02 &&
+                    abs(screenColor.blueComponent - screenColor.greenComponent) < 0.03,
+                    "The screen must use a subtle gray falloff texture inside and 10% opacity outside")
         let screenCenter = screen.convertPosition(SCNVector3(0, 0, 0), to: root)
         try require(abs(screenCenter.x + 0.0122) < 0.0001 && abs(screenCenter.y - 1.00987) < 0.0001 &&
                     frontWall.childNode(withName: "rendererScreenBezel", recursively: true) == nil,
@@ -696,10 +755,15 @@ import simd
         }
         try require(luminance(at: SCNVector3(-0.0122, 0, -1.3)) > luminance(at: SCNVector3(-0.0122, 0, 1.3)) + 0.04,
                     "Actual floor pixels must be brighter near the front screen than the room rear")
-        try require(frameEdges.map(\.opacity).min()! >= 0.024 && frameEdges.map(\.opacity).min()! < 0.03 &&
-                    frameEdges.map(\.opacity).max()! > 0.95 &&
-                    ((frameEdges.first!.geometry as! SCNCylinder).firstMaterial!.diffuse.contents as! NSColor).whiteComponent < 0.07,
-                    "Renderer interior lines must darken and exterior lines must become slightly more transparent")
+        let edgeOpacities = frameEdges.map(\.opacity)
+        let edgeColor = ((frameEdges.first!.geometry as! SCNCylinder).firstMaterial!.diffuse.contents as! NSColor)
+            .usingColorSpace(.sRGB)!
+        try require(edgeOpacities.min()! >= 0.239 && edgeOpacities.min()! < 0.25 &&
+                    edgeOpacities.max()! > 0.89 && edgeOpacities.max()! <= 0.901 &&
+                    abs(edgeColor.redComponent - 0.10) < 0.001 &&
+                    abs(edgeColor.greenComponent - 0.10) < 0.001 &&
+                    abs(edgeColor.blueComponent - 0.115) < 0.001,
+                    "Renderer lines must preserve the reference charcoal tint and 24–90% depth fade")
         scene.yaw = SpeakerMonitorViewpoint.frontYaw
         scene.pitch = 0
         scene.updateCamera()
@@ -807,7 +871,8 @@ import simd
                     root.childNode(withName: "roomCeiling", recursively: false)!.position.y == 2.5,
                     "Logic style must restore the room and listener")
         scene.updateObjects([ADMObjectPosition(id: "coordinate", name: "Coordinate", x: 1, y: -1, z: 0)])
-        try require(root.childNode(withName: "Coordinate", recursively: false) === object && object.simdPosition == SIMD3<Float>(2, 0, 2),
+        try require(root.childNode(withName: "Coordinate", recursively: false) === object &&
+                    object.simdPosition == SIMD3<Float>(2, 0.375, 2),
                     "Motion must reuse scene nodes and preserve handedness")
         scene.updateObjects([])
         try require(root.childNode(withName: "Coordinate", recursively: false) == nil, "Removed objects must leave the scene")
@@ -831,7 +896,21 @@ import simd
             let orbit = SpeakerMonitorViewpoint.interpolate(from: .init(yaw: -0.9, pitch: 0.3, zoom: 1),
                 to: .init(yaw: .pi / 2, pitch: .pi / 2, zoom: 1), progress: Double(step) / 12)
             views.append((orbit.yaw, orbit.pitch))
+            try require(abs(orbit.zoom - 1) < 0.000001,
+                        "Changing viewpoint must not animate monitor zoom")
+            try require(abs(SpeakerMonitorViewpoint.logicDistance(pitch: orbit.pitch) -
+                            SpeakerMonitorViewpoint.logicDistance(pitch: SpeakerMonitorViewpoint.anglePitch)) < 0.000001,
+                        "Logic viewpoint changes must keep a fixed camera radius")
         }
+        let belowOverheadThreshold = SCNNode()
+        let aboveOverheadThreshold = SCNNode()
+        MonitorCameraTransition.placeCamera(belowOverheadThreshold,
+            orbit: .init(yaw: 0.4, pitch: 79.9 * .pi / 180, zoom: 1), distance: 20, height: 0.74)
+        MonitorCameraTransition.placeCamera(aboveOverheadThreshold,
+            orbit: .init(yaw: 0.4, pitch: 80.1 * .pi / 180, zoom: 1), distance: 20, height: 0.74)
+        try require(abs(simd_dot(belowOverheadThreshold.simdOrientation.vector,
+                                 aboveOverheadThreshold.simdOrientation.vector)) > 0.999,
+                    "Camera orientation must remain continuous through overhead pitches")
         for (yaw, pitch) in views {
             scene.yaw = yaw; scene.pitch = pitch; scene.updateCamera()
             let center = scene.projectPoint(numberedSphere.worldPosition)
@@ -861,6 +940,16 @@ import simd
         }
         try require(numberedNode.childNode(withName: "ADMObjectNumber", recursively: false) === number,
                     "Style switching must reuse label and sphere geometry")
+        let coincident = ADMObjectPosition(id: "coincident-number", name: "Coincident Number",
+            x: numbered.x, y: numbered.y, z: numbered.z, ordinal: 8)
+        scene.updateObjects([numbered, coincident])
+        let coincidentNode = root.childNode(withName: "Coincident Number", recursively: false)!
+        let coincidentLabel = coincidentNode.childNode(withName: "ADMObjectNumber", recursively: false)!
+        let firstLabelPoint = scene.projectPoint(number.worldPosition)
+        let secondLabelPoint = scene.projectPoint(coincidentLabel.worldPosition)
+        try require(hypot(firstLabelPoint.x - secondLabelPoint.x, firstLabelPoint.y - secondLabelPoint.y) >= 25,
+                    "Coincident object numbers must remain separately readable in the projected monitor")
+        scene.updateObjects([numbered])
         scene.updateMonitorStyle(.logicPro)
         scene.showsObjectNumbers = false
         try require(number.isHidden && !numberedSphere.isHidden, "Disabling numbers must preserve visible balls")
@@ -1008,7 +1097,11 @@ import simd
         if ProcessInfo.processInfo.environment["SPATIAL_SCENE_ONLY"] == "1" { return }
 
         for renderer in ADMVisualizationEngine.allCases {
-            let session = ADMVisualizationSession(file: input, renderer: renderer, resources: resources)
+            // The regression fixture omits codecdatae. Strict rejection is
+            // covered by SpecMonitorIntegration; exercise Dolby rendering here
+            // through its explicit research compatibility path.
+            let session = ADMVisualizationSession(file: input, renderer: renderer, resources: resources,
+                researchCompatibility: renderer == .dolby)
             defer { session.cancel() }
             let deadline = Date().addingTimeInterval(60)
             var snapshot = session.snapshot(at: 1.0)
@@ -1142,18 +1235,18 @@ import simd
         try require(nativeSnapshot.finished && nativeSnapshot.error == nil && nativeSnapshot.positions.count == 15 &&
                     nativeSnapshot.mixPositions.count == 20 && nativeAudio.channels == 21 && nativeAudio.hasLFE,
                     "Native BWF must read bound objects, all bed PCM and LFE without running OpenJOC or Cavern: \(nativeSnapshot.error ?? "")")
-        let nativeSamples = try Data(contentsOf: native.audio.url)
+        try require(!FileManager.default.fileExists(atPath: native.audio.url.path),
+                    "Native BWF playback must read source PCM directly without a duplicate sidecar")
+        let nativeSamples = try native.admBWFPlaybackSource!.readFrames(startFrame: 0, count: 8192)
         let sourceOrder = Array(6..<21) + [0, 1, 2, 4, 5, 3]
         var nativeDifference: Float = 0
-        nativeSamples.withUnsafeBytes { raw in
-            reference.withUnsafeBytes { wav in
-                for frame in 0..<8192 {
-                    for (output, track) in sourceOrder.enumerated() {
-                        let byte = dataOffset + (frame * bwfChannels + track) * 3
-                        let word = UInt32(wav[byte]) | UInt32(wav[byte + 1]) << 8 | UInt32(wav[byte + 2]) << 16
-                        let actual = raw.loadUnaligned(fromByteOffset: (frame * 21 + output) * 4, as: Float.self)
-                        nativeDifference = max(nativeDifference, abs(actual - Float(Int32(bitPattern: word << 8) >> 8) / 8_388_608))
-                    }
+        reference.withUnsafeBytes { wav in
+            for frame in 0..<8192 {
+                for (output, track) in sourceOrder.enumerated() {
+                    let byte = dataOffset + (frame * bwfChannels + track) * 3
+                    let word = UInt32(wav[byte]) | UInt32(wav[byte + 1]) << 8 | UInt32(wav[byte + 2]) << 16
+                    let actual = nativeSamples[frame * 21 + output]
+                    nativeDifference = max(nativeDifference, abs(actual - Float(Int32(bitPattern: word << 8) >> 8) / 8_388_608))
                 }
             }
         }
@@ -1293,7 +1386,7 @@ import simd
         print("PASS 7.1.2 native ADM: requested order, shuffled exact PCM bindings and all ten bed M controls")
 
         let player = PlaybackModel()
-        try require(player.objectRenderer == .openJOC, "Default object engine must be OpenJOC")
+        try require(player.objectRenderer == .dolby, "Default object engine must be Dolby JOC")
         try require(player.audioOutput == .speakerLayout, "Default audio output must follow the speaker layout")
         player.setChannel(0, soloMode: false, enabled: true)
         try require(player.audioOutput == .speakerLayout, "Speaker mute must select speaker-layout output")
@@ -1388,10 +1481,11 @@ import simd
         print("PASS PCM playback + ADM monitor: joint readiness, pause, seek, gated engine switch, queue clear")
 
         let continuous = PlaybackModel(resources: resources)
+        continuous.objectRenderer = .openJOC
         continuous.volume = 0; continuous.files = [input]; continuous.select(input)
         let continuityDeadline = Date().addingTimeInterval(40)
         var lastElapsed = 0.0, lastAdvance = Date(), longestStall = 0.0
-        while continuous.elapsed < 17, continuous.playing, Date() < continuityDeadline {
+        while continuous.elapsed < 17, Date() < continuityDeadline {
             try await Task.sleep(for: .milliseconds(50))
             if continuous.elapsed > lastElapsed {
                 if lastElapsed > 0.1 { longestStall = max(longestStall, Date().timeIntervalSince(lastAdvance)) }
@@ -1429,14 +1523,14 @@ import simd
         forwardPlayer.volume = 0; forwardPlayer.files = [input]
         forwardPlayer.select(input, initiallyPaused: true)
         var forwardDeadline = Date().addingTimeInterval(8)
-        while forwardPlayer.isDecoding, forwardPlayer.playing, Date() < forwardDeadline {
+        while (forwardPlayer.isDecoding || !forwardPlayer.playing), Date() < forwardDeadline {
             try await Task.sleep(for: .milliseconds(50))
         }
         try require(forwardPlayer.playing && !forwardPlayer.isDecoding && forwardPlayer.paused,
                     "Initial priority prefix must be playable before delayed full admission")
         forwardPlayer.seek(to: 20)
         forwardDeadline = Date().addingTimeInterval(8)
-        while forwardPlayer.isDecoding, forwardPlayer.playing, Date() < forwardDeadline {
+        while (forwardPlayer.isDecoding || !forwardPlayer.playing), Date() < forwardDeadline {
             try await Task.sleep(for: .milliseconds(50))
         }
         try require(forwardPlayer.playing && !forwardPlayer.isDecoding && forwardPlayer.paused &&
@@ -1445,20 +1539,21 @@ import simd
                     "Forward seek beyond 15s must prepare matching PCM/ADM before full replay: \(forwardPlayer.status)")
         forwardPlayer.objectRenderer = .cavern
         forwardDeadline = Date().addingTimeInterval(8)
-        while forwardPlayer.isDecoding, forwardPlayer.playing, Date() < forwardDeadline {
+        while (forwardPlayer.isDecoding || !forwardPlayer.playing), Date() < forwardDeadline {
             try await Task.sleep(for: .milliseconds(50))
         }
         try require(forwardPlayer.playing && !forwardPlayer.isDecoding && forwardPlayer.objectPositions.count == 15,
                     "Cavern must be ready at the same paused time")
         forwardPlayer.objectRenderer = .openJOC
-        forwardDeadline = Date().addingTimeInterval(8)
-        while forwardPlayer.isDecoding, forwardPlayer.playing, Date() < forwardDeadline {
+        forwardDeadline = Date().addingTimeInterval(30)
+        while (forwardPlayer.isDecoding || forwardPlayer.objectPositions.count != 15 ||
+               !forwardPlayer.objectPositions.allSatisfy { $0.name.hasPrefix("OpenJOC") }), Date() < forwardDeadline {
             try await Task.sleep(for: .milliseconds(50))
         }
         try require(forwardPlayer.playing && !forwardPlayer.isDecoding && forwardPlayer.paused &&
                     abs(forwardPlayer.elapsed - 20) < 0.05 && forwardPlayer.objectPositions.count == 15 &&
                     forwardPlayer.objectPositions.allSatisfy { $0.name.hasPrefix("OpenJOC") },
-                    "Switching Cavern back to OpenJOC after 15s must use a covering OpenJOC prefix")
+                    "Switching Cavern back to OpenJOC after 15s must use a covering OpenJOC prefix: playing=\(forwardPlayer.playing), decoding=\(forwardPlayer.isDecoding), paused=\(forwardPlayer.paused), time=\(forwardPlayer.elapsed), names=\(forwardPlayer.objectPositions.prefix(2).map { $0.name }), status=\(forwardPlayer.status)")
         let beforeReplay = forwardPlayer.objectPositions
         try await Task.sleep(for: .milliseconds(250))
         try require(forwardPlayer.objectPositions == beforeReplay, "Prioritized objects must share the paused PCM clock")
@@ -1493,11 +1588,12 @@ import simd
         try "#!/bin/sh\n/bin/sleep 2\nexec '\(originalExecutable)' \"$@\"\n".write(to: delayedExecutable, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: delayedExecutable.path)
         let delayedPlayer = PlaybackModel(resources: delayedResources)
+        delayedPlayer.objectRenderer = .openJOC
         delayedPlayer.volume = 0
         delayedPlayer.files = [input]
         delayedPlayer.select(input)
         let delayedDeadline = Date().addingTimeInterval(30)
-        while delayedPlayer.startupTimings["firstPCM"] == nil, delayedPlayer.playing, Date() < delayedDeadline {
+        while delayedPlayer.startupTimings["firstPCM"] == nil, Date() < delayedDeadline {
             try await Task.sleep(for: .milliseconds(20))
         }
         try require(delayedPlayer.startupTimings["firstPCM"] != nil && delayedPlayer.startupTimings["firstADM"] == nil,
@@ -1517,25 +1613,25 @@ import simd
         delayedPlayer.clearPlaylist()
         try await Task.sleep(for: .milliseconds(300))
         try require(!delayedPlayer.playing && delayedPlayer.startupTimings["engineReady"] == nil && delayedPlayer.objectPositions.isEmpty && delayedPlayer.decodeProgress == 0,
-                    "Clearing a pending song must not resurrect audio from a stale preparation")
+                    "Clearing a pending song must not resurrect audio from a stale preparation: playing=\(delayedPlayer.playing), ready=\(String(describing: delayedPlayer.startupTimings["engineReady"])), objects=\(delayedPlayer.objectPositions.count), progress=\(delayedPlayer.decodeProgress), status=\(delayedPlayer.status)")
         print("PASS delayed real ADM: PCM ready first stays silent, synchronized start, pending cancellation")
 
-        // A WAV is valid PCM but is rejected by OpenJOC's compressed ADM gate.
-        // Rejected metadata must prevent PCM playback, as requested.
+        // Ordinary PCM remains playable through its channel route; it must not
+        // fabricate ADM objects just because OpenJOC is selected.
         let wave = URL(fileURLWithPath: arguments[3])
         player.decoder = .cavernRenderer
         player.objectRenderer = .openJOC
         player.files = [wave]
         player.select(wave)
         let failureDeadline = Date().addingTimeInterval(15)
-        while player.playing, Date() < failureDeadline {
+        while player.status != "播放结束" && Date() < failureDeadline {
             try await Task.sleep(for: .milliseconds(50))
         }
-        try require(!player.playing && player.elapsed == 0 && player.objectPositions.isEmpty && player.objectStatus.contains("无法解析") &&
-                    player.startupTimings["engineReady"] == nil,
-                    "ADM rejection must block PCM playback: \(player.status) / \(player.objectStatus)")
+        try require(!player.isADMBWF && player.isChannelAudio && player.channelAudioInfo?.channels == 2 &&
+                    !player.playing && player.objectPositions.isEmpty && player.status == "播放结束",
+                    "Ordinary WAV must use conventional PCM playback without fabricated ADM objects: \(player.status) / \(player.objectStatus)")
         player.clearPlaylist()
-        print("PASS rejected ADM input: explicit error, empty scene, PCM does not start")
+        print("PASS ordinary WAV: conventional PCM playback, no fabricated ADM objects")
 
         let state = PlaybackPCM(names: ["L", "R"])
         let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!

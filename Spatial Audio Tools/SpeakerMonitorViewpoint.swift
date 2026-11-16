@@ -2,8 +2,8 @@ import Foundation
 
 /// The monitor uses SceneKit -Z as the room's front direction.
 enum SpeakerMonitorViewpoint {
-    static let angleYaw = -54.50446670363903 * .pi / 180
-    static let anglePitch = 20.39847402900042 * .pi / 180
+    static let angleYaw = -0.9520484231840891
+    static let anglePitch = 0.36127651353304163
     static let rendererRoomYaw = -45.0 * .pi / 180
     static let rendererRoomPitch = 15.0 * .pi / 180
     // Camera yaw 0 looks from +Z toward the room. The room front is -Z,
@@ -16,6 +16,22 @@ enum SpeakerMonitorViewpoint {
     static let overheadYaw = 0.0
     static let minimumPitch = -20.0 * .pi / 180
     static let maximumPitch = Double.pi / 2
+    static let logicDefaultScale = 0.75
+    static let logicFullscreenScale = 0.9
+
+    static func logicTargetHeight(pitch: Double) -> Double {
+        0.7410295458898022
+    }
+
+    static func logicDistance(pitch: Double) -> Double {
+        // Orbit changes direction around one fixed camera radius. Pitch-based
+        // distance fitting made the room visibly zoom during preset changes.
+        19.9598365939
+    }
+
+    static func logicVerticalScale(pitch: Double) -> Double {
+        1.0333872465
+    }
 
     static func boundedPitch(_ value: Double) -> Double {
         min(maximumPitch, max(minimumPitch, value))

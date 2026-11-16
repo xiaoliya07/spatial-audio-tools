@@ -4,6 +4,7 @@ import SwiftUI
 struct WorkspaceHomeView: View {
     @ScaledMetric(relativeTo: .largeTitle) private var headingSize = 34
     @AppStorage(WorkspacePlaybackBackground.storageKey) private var followsPlaybackBackground = false
+    @AppStorage(AppAppearance.storageKey) private var appearance = AppAppearance.system
 
     var body: some View {
         GeometryReader { geometry in
@@ -14,6 +15,15 @@ struct WorkspaceHomeView: View {
                     VStack(alignment: .leading, spacing: 16) {
                         ThemeColorButton()
                             .frame(width: 220)
+                        Picker(selection: $appearance) {
+                            ForEach(AppAppearance.allCases) { option in
+                                Text(option.title).tag(option)
+                            }
+                        } label: {
+                            Label("外观", systemImage: "circle.lefthalf.filled")
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(width: 300)
                         Toggle("全局背景跟随播放页", isOn: $followsPlaybackBackground)
                             .toggleStyle(.switch)
                         Text("使用播放页的封面背景色，保留深色模式的灰度与浅色模式的白度。")

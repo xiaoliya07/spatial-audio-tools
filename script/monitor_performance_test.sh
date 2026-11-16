@@ -12,10 +12,10 @@ cat > "$TEST_APP/Contents/Info.plist" <<'PLIST'
 <plist version="1.0"><dict><key>CFBundleExecutable</key><string>MonitorPerformance</string><key>CFBundleIdentifier</key><string>com.xiaoliya.spatools.monitorperformance</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>
 PLIST
 SOURCES=()
-for name in ConversionModel OutputLog ChannelAudioInfo PlaybackTrackMetadata PlaybackSliderValues PlaybackDecodeSession \
+for name in AC4DecoderOptions ConversionModel OutputLog ChannelAudioInfo PlaybackTrackMetadata PlaybackSliderValues PlaybackDecodeSession \
     PlaybackEngineWarmup PlaybackPCM PlaybackModel RADecoderModel RASpeakerLayout+Playback \
     ADMObjectTimeline ADMBWFInput ADMVisualizationSession ADMObjectAudio ADMObjectColors \
-    SpeakerMonitorLayout SpeakerMonitorViewpoint MonitorCameraTransition SpeakerRoomGeometry SpeakerRoomSceneView RASphericalMonitorSceneView; do
+    SpeakerMonitorLayout SpeakerMonitorViewpoint MonitorCameraTransition SpeakerRoomGeometry MonitorSegmentRenderer SpeakerRoomSceneView RASphericalMonitorSceneView; do
     SOURCES+=("$PROJECT_ROOT/Spatial Audio Tools/$name.swift")
 done
 xcrun swiftc "$PROJECT_ROOT/Spatial Audio Tools/AudioVividDecoder.swift" -O -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \

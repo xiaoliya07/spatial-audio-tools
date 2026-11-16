@@ -29,6 +29,7 @@ struct SpeakerObjectMonitorView: View {
     var verticalControls = false
     var showsOverheadPreset = true
     var monitorStyle: ObjectMonitorStyle = .logicPro
+    var logicScale = SpeakerMonitorViewpoint.logicDefaultScale
     var monitorStyleSelection: Binding<ObjectMonitorStyle>? = nil
     var onSpeakerHover: ((String?) -> Void)? = nil
     var sceneInteractionEnabled = true
@@ -44,6 +45,7 @@ struct SpeakerObjectMonitorView: View {
     @State private var localOrbit = SpeakerMonitorOrbitState()
     @Namespace private var viewpointSelectionNamespace
     private var orbit: SpeakerMonitorOrbitState { sharedOrbit ?? localOrbit }
+    private var allowsZoom: Bool { zoomEnabled }
     private var yaw: Double { get { orbit.yaw } nonmutating set { orbit.yaw = newValue } }
     private var pitch: Double { get { orbit.pitch } nonmutating set { orbit.pitch = newValue } }
     private var zoom: Double { get { orbit.zoom } nonmutating set { orbit.zoom = newValue } }
@@ -61,7 +63,7 @@ struct SpeakerObjectMonitorView: View {
     var body: some View {
         monitor
             .onAppear {
-                if fixedViewpoint == nil { zoom = zoomEnabled ? boundedZoom(zoom) : 1 }
+                if fixedViewpoint == nil { zoom = allowsZoom ? boundedZoom(zoom) : 1 }
                 guard fixedViewpoint == nil, !initializedView else { return }
                 initializedView = true
                 let initial = SpeakerMonitorViewpoint.anglePreset(for: monitorStyle)
@@ -70,6 +72,7 @@ struct SpeakerObjectMonitorView: View {
             }
             .onChange(of: monitorStyle) { _, _ in
                 guard fixedViewpoint == nil else { return }
+                if !allowsZoom { zoom = 1 }
                 let target = SpeakerMonitorViewpoint.anglePreset(for: monitorStyle)
                 setView(yaw: target.yaw, pitch: target.pitch)
             }
@@ -128,18 +131,19 @@ struct SpeakerObjectMonitorView: View {
 
     private var sceneViewport: some View {
         SpeakerRoomSceneView(yaw: fixedViewpoint?.yaw ?? yaw, pitch: fixedViewpoint?.pitch ?? pitch,
-                                 zoom: fixedViewpoint?.zoom ?? zoom, speakers: speakers,
+                                 zoom: fixedViewpoint?.zoom ?? (allowsZoom ? zoom : 1), speakers: speakers,
                                  highlightedSpeaker: highlightedSpeaker, showsSpeakers: showsSpeakers,
                                  objects: objects, transparentBackground: sceneOnly || (followsPlaybackBackground && !reduceTransparency), roundsBottomCorners: verticalControls,
                                  objectFrameProvider: objectFrameProvider, objectsAnimating: objectsAnimating,
                                  smoothsObjectMotion: smoothsObjectMotion,
-                                 monitorStyle: monitorStyle, showsObjectNumbers: showsObjectNumbers,
+                                 monitorStyle: monitorStyle, logicScale: logicScale,
+                                 showsObjectNumbers: showsObjectNumbers,
                                  showsObjectColors: showsObjectColors,
                                  objectSeekRevision: objectSeekRevision, objectsPreparingSeek: objectsPreparingSeek,
                                  orbitTransition: viewTransition,
                                  onOrbitChanged: nativeOrbitChanged,
                                  onRotate: { dx, dy in rotate(dx: dx, dy: dy) },
-                                 onZoom: zoomEnabled ? { factor in setZoom(zoom * factor) } : nil,
+                                 onZoom: allowsZoom ? { factor in setZoom(zoom * factor) } : nil,
                                  onInteractionBegan: stopViewTransition, cameraInteractionEnabled: fixedViewpoint == nil && sceneInteractionEnabled,
                                  onSpeakerHover: onSpeakerHover, sceneInteractionEnabled: sceneInteractionEnabled,
                                  onCanvasReady: onCanvasReady)
@@ -151,7 +155,7 @@ struct SpeakerObjectMonitorView: View {
                 .onKeyPress(.downArrow) { rotate(dx: 0, dy: 16.7); return .handled }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay(alignment: .topTrailing) {
-                    if zoomEnabled && !sceneOnly && fixedViewpoint == nil {
+                    if allowsZoom && fixedViewpoint == nil {
                         HStack(spacing: 8) {
                             if let monitorStyleSelection {
                                 Picker("监视器样式", selection: monitorStyleSelection) {
@@ -240,7 +244,7 @@ struct SpeakerObjectMonitorView: View {
     }
 
     private func setZoom(_ value: Double) {
-        guard zoomEnabled else { return }
+        guard allowsZoom else { return }
         stopViewTransition()
         zoom = boundedZoom(value)
         customOrbit = .init(yaw: yaw, pitch: pitch, zoom: zoom)
@@ -253,7 +257,7 @@ struct SpeakerObjectMonitorView: View {
     private func apply(_ orbit: SpeakerMonitorViewpoint.Orbit) {
         yaw = orbit.yaw
         pitch = SpeakerMonitorViewpoint.boundedPitch(orbit.pitch)
-        zoom = zoomEnabled ? boundedZoom(orbit.zoom) : 1
+        zoom = allowsZoom ? boundedZoom(orbit.zoom) : 1
     }
 
     private func nativeOrbitChanged(_ orbit: SpeakerMonitorViewpoint.Orbit, finished: Bool) {
@@ -310,7 +314,7 @@ struct SpeakerObjectMonitorView: View {
 
     private func setView(yaw targetYaw: Double, pitch targetPitch: Double, zoom targetZoom: Double? = nil) {
         stopViewTransition()
-        let target = SpeakerMonitorViewpoint.Orbit(yaw: targetYaw, pitch: SpeakerMonitorViewpoint.boundedPitch(targetPitch), zoom: zoomEnabled ? boundedZoom(targetZoom ?? zoom) : 1)
+        let target = SpeakerMonitorViewpoint.Orbit(yaw: targetYaw, pitch: SpeakerMonitorViewpoint.boundedPitch(targetPitch), zoom: allowsZoom ? boundedZoom(targetZoom ?? zoom) : 1)
         if reduceMotion {
             apply(target)
             return

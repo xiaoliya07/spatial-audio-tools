@@ -8,6 +8,7 @@ TEST_DIR="$(mktemp -d /tmp/SpatialAudioADMMonitor.XXXXXX)"
 TEST_BUNDLE="$TEST_DIR/ADMMonitorSmoke.app"
 mkdir -p "$TEST_BUNDLE/Contents/MacOS"
 ditto "$APP_BUNDLE/Contents/Resources" "$TEST_BUNDLE/Contents/Resources"
+cp "$PROJECT_ROOT/Spatial Audio Tools/LogicListener.obj" "$TEST_BUNDLE/Contents/Resources/"
 cat > "$TEST_BUNDLE/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict><key>CFBundleExecutable</key><string>ADMMonitorSmoke</string><key>CFBundleIdentifier</key><string>com.xiaoliya.spatools.admmonitorsmoke</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>
@@ -37,6 +38,7 @@ xcrun swiftc "$PROJECT_ROOT/Spatial Audio Tools/AudioVividDecoder.swift" -parse-
   "$PROJECT_ROOT/Spatial Audio Tools/SpeakerMonitorViewpoint.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/MonitorCameraTransition.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/SpeakerRoomGeometry.swift" \
+  "$PROJECT_ROOT/Spatial Audio Tools/MonitorSegmentRenderer.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/SpeakerRoomSceneView.swift" \
   "$PROJECT_ROOT/Tests/ADMMonitorSmoke.swift" -o "$TEST_BUNDLE/Contents/MacOS/ADMMonitorSmoke"
 "$TEST_BUNDLE/Contents/MacOS/ADMMonitorSmoke" "$SOURCE" "$TEST_BUNDLE/Contents/Resources" "$TEST_DIR/no-objects.wav" "${SPATIAL_MONITOR_SNAPSHOT_DIR:-$TEST_DIR/rendered}" "$TEST_DIR/reference.wav" "$TEST_DIR/reference-input.m4a"

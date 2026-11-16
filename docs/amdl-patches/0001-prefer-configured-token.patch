@@ -1,0 +1,26 @@
+diff --git a/internal/app/run.go b/internal/app/run.go
+index da6a281..9df6f47 100644
+--- a/internal/app/run.go
++++ b/internal/app/run.go
+@@ -118,11 +118,16 @@ func Main() {
+ 		fmt.Printf("proxy config error: %v\n", err)
+ 		return
+ 	}
+-	token, err := ampapi.GetToken()
+-	if err != nil {
+-		if r.Config.General.AuthorizationToken != "" && r.Config.General.AuthorizationToken != "your-authorization-token" {
+-			token = strings.Replace(r.Config.General.AuthorizationToken, "Bearer ", "", -1)
+-		} else {
++	// Prefer a configured token: scraping music.apple.com costs two network
++	// round trips (~3s) that a caller doing single-track playback cannot afford.
++	var token string
++	configured := strings.Replace(r.Config.General.AuthorizationToken, "Bearer ", "", -1)
++	if configured != "" && configured != "your-authorization-token" {
++		token = configured
++	} else {
++		var err error
++		token, err = ampapi.GetToken()
++		if err != nil {
+ 			fmt.Println("Failed to get token.")
+ 			return
+ 		}

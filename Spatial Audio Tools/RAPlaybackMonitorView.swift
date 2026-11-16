@@ -42,8 +42,8 @@ struct RAPlaybackMonitorView: View {
     @State private var localOrbit = RAMonitorOrbitState()
     @State private var viewTransition: SpeakerMonitorViewpoint.Transition?
     @AppStorage("raSpatialMonitorStyle") private var monitorStyle = RASpatialMonitorStyle.walkMix
-    @State private var showsVideoExport = false
-    @State private var monitorCanvas = MonitorCanvasReference()
+    @State private var localMonitorCanvas = MonitorCanvasReference()
+    var canvasReference: MonitorCanvasReference? = nil
     private var style: RASpatialMonitorStyle { player.isMPEGH ? monitorStyle : .dolbyRoom }
     private var orbit: RAMonitorOrbitState { sharedOrbit ?? localOrbit }
     private var yaw: Double { get { orbit.yaw } nonmutating set { orbit.yaw = newValue } }
@@ -69,13 +69,15 @@ struct RAPlaybackMonitorView: View {
     }
 
     init(player: PlaybackModel, fullscreen: Bool = false, active: Bool = true, sharedOrbit: RAMonitorOrbitState? = nil,
-         sceneOnly: Bool = false, fixedViewpoint: SpeakerMonitorViewpoint.Orbit? = nil) {
+         sceneOnly: Bool = false, fixedViewpoint: SpeakerMonitorViewpoint.Orbit? = nil,
+         canvasReference: MonitorCanvasReference? = nil) {
         self.player = player
         self.fullscreen = fullscreen
         self.active = active
         self.sharedOrbit = sharedOrbit
         self.sceneOnly = sceneOnly
         self.fixedViewpoint = fixedViewpoint
+        self.canvasReference = canvasReference
     }
 
     var body: some View {
@@ -97,9 +99,6 @@ struct RAPlaybackMonitorView: View {
                         ForEach(RASpatialMonitorStyle.allCases) { Text($0.displayName).tag($0) }
                     }.labelsHidden().fixedSize()
                 } else { Text(style.displayName).foregroundStyle(.secondary) }
-                Button("导出监视器视频") { showsVideoExport = true }
-                    .controlSize(.small)
-                    .help("导出完整歌曲的监视器视频")
                 Spacer(minLength: 0)
                 Text(player.isChannelAudio ? "源文件 · \(player.meterLayout.name)" : (player.isAudioVivid ? "AV3A · \(player.layout.name)" : "CICP \(player.mpegHLayout.cicp) · \(player.mpegHLayout.title)"))
                     .foregroundStyle(.secondary)
@@ -108,6 +107,9 @@ struct RAPlaybackMonitorView: View {
             .frame(height: fullscreen ? nil : 340)
             .background(WorkspacePanelSurface(fallback: monitorBackground, cornerRadius: 14))
             .clipShape(RoundedRectangle(cornerRadius: 14))
+            .shadow(color: .black.opacity(MonitorSurfaceShadowStyle.opacity),
+                    radius: MonitorSurfaceShadowStyle.radius,
+                    y: MonitorSurfaceShadowStyle.verticalOffset)
             .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.primary.opacity(0.18), lineWidth: 1))
           }.padding(.top, 8)
           }
@@ -115,9 +117,10 @@ struct RAPlaybackMonitorView: View {
         .onAppear { synchronizeStyle() }
         .onChange(of: style) { _, _ in synchronizeStyle() }
         .onDisappear { viewTransition = nil }
-        .sheet(isPresented: $showsVideoExport) {
-            MonitorVideoExportView(player: player, canvasReference: monitorCanvas)
-        }
+    }
+
+    private var resolvedCanvas: MonitorCanvasReference {
+        canvasReference ?? localMonitorCanvas
     }
 
     private var monitor: some View {
@@ -162,7 +165,7 @@ struct RAPlaybackMonitorView: View {
                     pitch = SpeakerMonitorViewpoint.boundedPitch(pitch + dy * 0.006)
                 }, onZoom: fullscreen ? nil : { setZoom(zoom * $0) },
                 onInteractionBegan: { viewTransition = nil }, cameraInteractionEnabled: fixedViewpoint == nil,
-                onCanvasReady: { monitorCanvas.canvas = $0 })
+                onCanvasReady: { resolvedCanvas.canvas = $0 })
                 .accessibilityLabel("空间音频 \(style.displayName) 监视器")
         } else {
         RASphericalMonitorSceneView(positions: [], top: fixedViewpoint?.pitch == .pi / 2,

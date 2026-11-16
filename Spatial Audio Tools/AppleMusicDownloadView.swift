@@ -1,0 +1,3708 @@
+import AVFoundation
+import AppKit
+import Combine
+import SwiftUI
+
+enum MusicSection: String, CaseIterable, Identifiable {
+    case search = "搜索", download = "下载", settings = "设置"
+    var id: Self { self }
+    var symbol: String {
+        switch self {
+        case .download: "arrow.down.circle"
+        case .search: "magnifyingglass"
+        case .settings: "slider.horizontal.3"
+        }
+    }
+}
+
+struct MusicSearchResult: Identifiable, Decodable {
+    let trackId: Int?
+    let collectionId: Int?
+    let trackName: String?
+    let collectionName: String?
+    let artistName: String?
+    let artworkUrl100: String?
+    let trackViewUrl: String?
+    let collectionViewUrl: String?
+    let kind: String?
+    let primaryGenreName: String?
+    var audioTraits: [String] = []
+    /// 是否带 Explicit 标记。
+    var isExplicit: Bool = false
+    /// 艺人结果的艺人 id。艺人没有 trackId/collectionId，单独存一份避免借用其它字段。
+    var artistID: String? = nil
+    private enum CodingKeys: String, CodingKey {
+        case trackId, collectionId, trackName, collectionName, artistName, artworkUrl100, trackViewUrl, collectionViewUrl, kind, primaryGenreName
+    }
+    /// 解析艺人 id：优先用显式 artistID，iTunes 回退路径没有它时从 url 末段取数字。
+    var resolvedArtistID: String? {
+        if let artistID, !artistID.isEmpty { return artistID }
+        let last = url.split(separator: "/").last ?? ""
+        let digits = last.prefix { $0.isNumber }
+        return digits.isEmpty ? nil : String(digits)
+    }
+    var id: String { "\(artistID ?? trackId.map(String.init) ?? collectionId.map(String.init) ?? "0")-\(trackName ?? collectionName ?? artistName ?? "result")" }
+    var title: String { trackName ?? collectionName ?? "未命名" }
+    var subtitle: String { collectionName == nil || collectionName == title ? (artistName ?? "Apple Music") : "\(artistName ?? "Apple Music") · \(collectionName!)" }
+    var url: String { trackViewUrl ?? collectionViewUrl ?? "" }
+    /// 列表缩略图 34pt、播放条 36pt，100×100 已覆盖 2x 屏，无需拉 600×600 大图。
+    var artworkURL: URL? { artworkUrl100.flatMap { URL(string: $0) } }
+}
+
+struct MusicSearchResponse: Decodable { let results: [MusicSearchResult] }
+
+/// 专辑详情：专辑信息 + 曲目列表，用于点开专辑后挑选歌曲。
+struct MusicAlbumDetail: Identifiable {
+    struct Track: Identifiable {
+        let id: String
+        let number: Int
+        let disc: Int
+        let title: String
+        let durationMilliseconds: Int
+        let audioTraits: [String]
+        let url: String
+        let artist: String
+        /// 是否带 Explicit 标记。
+        let isExplicit: Bool
+        /// 是否为视频曲目（MV）。专辑曲目里没有该字段，通过 url 是否含 music-video 判定。
+        let isVideo: Bool
+        /// 是否为热门歌曲（网页版 showPopularityIndicator）。
+        var isPopular: Bool = false
+
+        var durationText: String {
+            guard durationMilliseconds > 0 else { return "--:--" }
+            let total = durationMilliseconds / 1000
+            return String(format: "%d:%02d", total / 60, total % 60)
+        }
+    }
+
+    let id: String
+    let name: String
+    let artist: String
+    /// 高清静态封面（不小于 1200px），专辑页用它，避免放大后发虚。
+    let artworkURL: URL?
+    /// 动态封面：HLS m3u8。为空表示该专辑没有动态封面。
+    let animatedVideoURL: URL?
+    let genre: String?
+    let releaseDate: String?
+    let copyright: String?
+    /// 专辑是否带 Explicit 标记（Apple 的 contentRating == "explicit"）。
+    let isExplicit: Bool
+    let audioTraits: [String]
+    var tracks: [Track]
+
+    /// 其他版本（views=other-versions 返回的数据）。
+    var otherVersions: [OtherVersion] = []
+
+    struct OtherVersion: Identifiable {
+        let id: String
+        let name: String
+        let artistName: String?
+        let isExplicit: Bool
+        let artworkURL: URL?
+        let url: String
+        let trackCount: Int
+    }
+
+    var releaseYear: String? {
+        guard let releaseDate, releaseDate.count >= 4 else { return nil }
+        return String(releaseDate.prefix(4))
+    }
+}
+
+/// 艺人页数据：基本资料 + 热门歌曲 + 专辑列表。
+struct ArtistProfile: Identifiable {
+    let id: String
+    let name: String
+    let artworkURL: URL?
+    let genre: String?
+    let topSongs: [MusicSearchResult]
+    let albums: [MusicSearchResult]
+}
+
+/// 综合搜索结果：专辑、单曲、艺人混排。
+enum MusicSearchHit: Identifiable {
+    case album(MusicSearchResult)
+    case song(MusicSearchResult)
+    case artist(MusicSearchResult)
+
+    var result: MusicSearchResult {
+        switch self {
+        case let .album(r), let .song(r), let .artist(r): r
+        }
+    }
+
+    var id: String {
+        switch self {
+        case let .album(r): "album-\(r.id)"
+        case let .song(r): "song-\(r.id)"
+        case let .artist(r): "artist-\(r.id)"
+        }
+    }
+}
+
+/// 一条下载任务，用于在下载页以 GUI 形式呈现。
+struct MusicDownloadJob: Identifiable, Equatable {
+    enum Kind: String {
+        case atmos = "杜比全景声"
+        case alac = "ALAC 无损"
+        case aac = "AAC"
+        case lyricsPlain = "LRC 歌词"
+        case lyricsLine = "TTML 逐句歌词"
+        case lyricsWord = "TTML 逐字歌词"
+        case animated = "动态插图"
+    }
+    enum State: Equatable {
+        case queued
+        case running(percent: Int?)
+        case finished
+        case failed(String)
+    }
+
+    let id = UUID()
+    let title: String
+    let artist: String?
+    let artworkURL: URL?
+    let kind: Kind
+    /// 具体品质档位描述，如「AAC · 128 Kbps · 下混」，显示在任务列表里。
+    var qualityDetail: String?
+    var state: State = .queued
+
+    var stateText: String {
+        switch state {
+        case .queued: "排队中"
+        case let .running(percent): percent.map { "\($0)%" } ?? "下载中"
+        case .finished: "已完成"
+        case let .failed(message): message
+        }
+    }
+
+    var isActive: Bool {
+        if case .running = state { return true }
+        if case .queued = state { return true }
+        return false
+    }
+}
+
+@MainActor
+final class AppleMusicDownloadModel: ObservableObject {
+    @Published var section: MusicSection = .search
+    @Published var urlText = ""
+    @Published var quality = "alac"
+    /// 搜索类型：all 综合（默认）/ album / song / artist。
+    @Published var searchMode = "all"
+    @Published var searchText = ""
+    /// 综合搜索结果（专辑 / 单曲 / 艺人混排）。
+    @Published var searchResults: [MusicSearchHit] = []
+    @Published var isSearching = false
+    @Published var searchError: String?
+    /// 最近一次真正发起过的搜索词；为空表示还没搜过，搜索页此时展示浏览分类。
+    @Published var lastSearchedTerm = ""
+    /// 已打开的分类页；非 nil 时搜索页让位给分类内容。
+    @Published var openedCategory: BrowseCategory?
+    @Published var categoryAlbums: [MusicSearchResult] = []
+    @Published var isLoadingCategory = false
+    @Published var categoryError: String?
+    /// 已打开的艺人页；与分类页互斥，进入新的一页会先清掉另一个。
+    @Published var openedArtist: ArtistProfile?
+    @Published var isLoadingArtist = false
+    @Published var artistError: String?
+    /// 已打开的专辑详情；nil 表示停留在搜索结果列表。
+    @Published var openedAlbum: MusicAlbumDetail?
+    @Published var isLoadingAlbum = false
+    @Published var albumError: String?
+    /// 当前查看音频档位的曲目 id 与分析结果。
+    @Published var audioProfileTrackID: String?
+    @Published var audioProfile: TrackAudioProfile?
+    /// 制作人员（出演艺人 / 作曲作词 / 制作混音）。
+    @Published var credits: [TrackCreditsSection] = []
+    /// 专辑聚合后的档位类别（下载其他品质面板使用）。
+    @Published var albumCategories: [TrackAudioProfile.VariantCategory] = []
+    /// 每首歌的档位缓存（trackID → profile），供按档位下载整张专辑。
+    private var albumProfiles: [String: TrackAudioProfile] = [:]
+    @Published var isLoadingAudioProfile = false
+    /// 「下载」悬浮窗是否展开。
+    @Published var downloadVariantsPresented = false
+    /// 悬浮窗是否为专辑聚合模式（只显示音乐，不含歌词/元数据）。
+    @Published var isAlbumVariantsMode = false
+    /// 当前要下载档位的曲目（供档位面板取标题与链接）。
+    @Published var variantTrack: MusicAlbumDetail.Track?
+    @Published var variantAlbum: MusicAlbumDetail?
+    /// 下载任务列表（搜索页不再显示，统一在下载页呈现）。
+    @Published var jobs: [MusicDownloadJob] = []
+    @Published var queuedCount = 0
+    @Published var selectionInput = ""
+    @Published var awaitingSelection = false
+    @Published var output = ""
+    @Published var isRunning = false
+    @Published var library: [URL] = []
+    @Published var configText = ""
+    @Published var config = AMDLConfigValues()
+    @Published var statusExpanded = false
+    @Published var loginPresented = false
+    @Published var username = ""
+    @Published var password = ""
+    @Published var twoFactorCode = ""
+    @Published var needsTwoFactor = false
+    @Published var loginInProgress = false
+    @Published var loginStep = ""
+    @Published var loginDetail = ""
+    @Published var wrapperRunning = false
+    @Published var loginCached = false
+    @Published var ffmpegAvailable = false
+    @Published var statusMessage = ""
+
+    private var process: Process?
+    private var inputPipe: Pipe?
+    private var pendingCommands: [(URL, [String], Bool, UUID)] = []
+    private var loginMonitor: Task<Void, Never>?
+    private let support = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/amdl", isDirectory: true)
+    private var configURL: URL { support.appendingPathComponent("config.yaml") }
+    private var wrapperData: URL { support.appendingPathComponent("wrapper-data", isDirectory: true) }
+    private var downloadRoot: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music/amdl", isDirectory: true) }
+    private var wrapperAddress: URL { URL(string: "http://127.0.0.1:12340/status")! }
+
+    var coreURL: URL? {
+        if let bundled = Bundle.main.resourceURL?.appendingPathComponent("AppleMusic/amdl"),
+           FileManager.default.isExecutableFile(atPath: bundled.path) { return bundled }
+        return nil
+    }
+
+    private var bundledResources: URL? { Bundle.main.resourceURL?.appendingPathComponent("AppleMusic", isDirectory: true) }
+    private var bundledFFmpeg: URL? {
+        guard let bundledResources else { return nil }
+        let url = bundledResources.appendingPathComponent("ffmpeg")
+        return FileManager.default.isExecutableFile(atPath: url.path) ? url : nil
+    }
+
+    func refresh() {
+        loginCached = FileManager.default.fileExists(atPath: wrapperData.appendingPathComponent("token_cache.json").path)
+            || !(configValue("authorization-token") ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        ffmpegAvailable = bundledFFmpeg != nil
+        wrapperRunning = false
+        Task {
+            var request = URLRequest(url: wrapperAddress, timeoutInterval: 2)
+            request.httpMethod = "GET"
+            do {
+                let (_, response) = try await URLSession.shared.data(for: request)
+                wrapperRunning = (response as? HTTPURLResponse).map { $0.statusCode < 500 } ?? false
+            } catch { wrapperRunning = false }
+        }
+        if coreURL == nil { statusMessage = "未找到 amdl 核心" }
+        else { statusMessage = wrapperRunning ? "wrapper-lite 已连接" : loginCached ? "已登录，可启动 wrapper-lite" : "需要登录 Apple Music" }
+    }
+
+    func loadLibrary() {
+        let paths = ["AM-Lossless", "AM-Atmos", "AM-AAC", "AM-MV"].map { downloadRoot.appendingPathComponent($0, isDirectory: true) }
+        library = paths.filter { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    func loadConfig() {
+        try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        if !FileManager.default.fileExists(atPath: configURL.path),
+           let template = Bundle.main.url(forResource: "config.yaml.example", withExtension: nil, subdirectory: "AppleMusic"),
+           let templateText = try? String(contentsOf: template, encoding: .utf8) {
+            try? templateText.write(to: configURL, atomically: true, encoding: .utf8)
+        }
+        let text = (try? String(contentsOf: configURL, encoding: .utf8)) ?? "# amdl config.yaml\n"
+        configText = text
+        config = AMDLConfigCodec.decodeValues(from: text)
+    }
+
+    func saveConfig() {
+        do {
+            try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+            try configText.write(to: configURL, atomically: true, encoding: .utf8)
+            append("配置已保存：\(configURL.path)")
+        } catch { append("保存配置失败：\(error.localizedDescription)") }
+    }
+
+    /// GUI 表单字段变动后立即写回 config.yaml，并保留注释与空行。
+    private var configSaveTask: Task<Void, Never>?
+    func persistConfigChange() {
+        configSaveTask?.cancel()
+        configSaveTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard let self, !Task.isCancelled else { return }
+            let updated = AMDLConfigCodec.encode(self.config, into: self.configText)
+            guard updated != self.configText else { return }
+            self.configText = updated
+            do {
+                try FileManager.default.createDirectory(at: self.support, withIntermediateDirectories: true)
+                try updated.write(to: self.configURL, atomically: true, encoding: .utf8)
+            } catch { self.append("写入配置失败：\(error.localizedDescription)") }
+        }
+    }
+
+    func startDownload(search: Bool = false) {
+        let values = search ? [searchText.trimmingCharacters(in: .whitespacesAndNewlines)] : urlText
+            .components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard !values.isEmpty else { append(search ? "请输入搜索关键词" : "请先粘贴 Apple Music 链接"); return }
+        guard let binary = coreURL else { append("没有找到 amdl 核心，请将下载器放入 ~/Downloads/amdl"); return }
+        let kind: MusicDownloadJob.Kind = quality == "atmos" ? .atmos : .alac
+        pendingCommands = values.map { value in
+            var args = ["--config", configURL.path]
+            if search { args += ["--search", searchMode, value] }
+            else { if quality == "atmos" { args.append("--atmos") }; if quality == "aac" { args.append("--aac") }; args.append(value) }
+            let job = MusicDownloadJob(title: value, artist: nil, artworkURL: nil, kind: kind)
+            jobs.insert(job, at: 0)
+            return (binary, args, search, job.id)
+        }
+        queuedCount = pendingCommands.count
+        runNext()
+    }
+
+    /// 综合搜索：等同 Apple Music 的直接搜索，一次返回专辑、单曲与艺人。
+    /// 走 amp-api（有完整 audioTraits），失败回退 iTunes search。
+    func searchCatalog() {
+        let term = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 空关键词不是错误：搜索页此时本来就应该停在浏览分类。
+        guard !term.isEmpty else { return }
+
+        // 在任何页面发起搜索，都跳回搜索结果页。
+        section = .search
+        openedAlbum = nil
+        albumError = nil
+        lastSearchedTerm = term
+
+        loadConfig()
+        searchError = nil
+
+        guard let token = catalogToken() else {
+            searchResults = []
+            searchError = loginCached
+                ? "登录状态已存在，但没有找到 Apple Music Catalog token。请重新启动 wrapper-lite 后重试。"
+                : "请先登录 Apple Music，登录后会自动保存登录 token。"
+            return
+        }
+
+        isSearching = true
+        searchResults = []
+        let storefront = configValue("storefront") ?? "us"
+
+        Task {
+            defer { isSearching = false }
+            if let hits = await fetchCombinedSearch(term: term, storefront: storefront, token: token) {
+                searchResults = hits
+                return
+            }
+            // 回退：iTunes search 只给单一类型，按当前选择取一种。
+            if let hits = await fetchLegacySearch(term: term) {
+                searchResults = hits
+            } else {
+                searchError = "搜索失败，请稍后重试"
+            }
+        }
+    }
+
+    private func fetchCombinedSearch(term: String, storefront: String, token: String) async -> [MusicSearchHit]? {
+        // 综合是默认；选了具体类型就只请求那一种。
+        let types: String
+        switch searchMode {
+        case "album": types = "albums"
+        case "song": types = "songs"
+        case "artist": types = "artists"
+        default: types = "albums,songs,artists"
+        }
+        var components = URLComponents(string: "https://amp-api.music.apple.com/v1/catalog/\(storefront)/search")!
+        components.queryItems = [
+            URLQueryItem(name: "term", value: term),
+            URLQueryItem(name: "types", value: types),
+            URLQueryItem(name: "limit", value: "25"),
+        ]
+        var request = URLRequest(url: components.url!, timeoutInterval: 15)
+        request.setValue("Bearer \(token.replacingOccurrences(of: "Bearer ", with: ""))", forHTTPHeaderField: "Authorization")
+        request.setValue("https://music.apple.com", forHTTPHeaderField: "Origin")
+        request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let results = root["results"] as? [String: Any] else { return nil }
+
+        var hits: [MusicSearchHit] = []
+
+        // 专辑
+        if let albums = (results["albums"] as? [String: Any])?["data"] as? [[String: Any]] {
+            for entry in albums {
+                guard let attributes = entry["attributes"] as? [String: Any],
+                      let name = attributes["name"] as? String else { continue }
+                hits.append(.album(MusicSearchResult(
+                    trackId: nil,
+                    collectionId: Int(entry["id"] as? String ?? ""),
+                    trackName: nil,
+                    collectionName: name,
+                    artistName: attributes["artistName"] as? String,
+                    artworkUrl100: artworkTemplate(attributes["artwork"], size: 100),
+                    trackViewUrl: nil,
+                    collectionViewUrl: attributes["url"] as? String,
+                    kind: "album",
+                    primaryGenreName: (attributes["genreNames"] as? [String])?.first,
+                    audioTraits: (attributes["audioTraits"] as? [String] ?? []).map { $0.lowercased() },
+                    isExplicit: (attributes["contentRating"] as? String)?.lowercased() == "explicit"
+                )))
+            }
+        }
+
+        // 单曲
+        if let songs = (results["songs"] as? [String: Any])?["data"] as? [[String: Any]] {
+            for entry in songs {
+                guard let attributes = entry["attributes"] as? [String: Any],
+                      let name = attributes["name"] as? String else { continue }
+                hits.append(.song(MusicSearchResult(
+                    trackId: Int(entry["id"] as? String ?? ""),
+                    collectionId: nil,
+                    trackName: name,
+                    collectionName: attributes["albumName"] as? String,
+                    artistName: attributes["artistName"] as? String,
+                    artworkUrl100: artworkTemplate(attributes["artwork"], size: 100),
+                    trackViewUrl: attributes["url"] as? String,
+                    collectionViewUrl: nil,
+                    kind: "song",
+                    primaryGenreName: (attributes["genreNames"] as? [String])?.first,
+                    audioTraits: (attributes["audioTraits"] as? [String] ?? []).map { $0.lowercased() },
+                    isExplicit: (attributes["contentRating"] as? String)?.lowercased() == "explicit"
+                )))
+            }
+        }
+
+        // 艺人
+        if let artists = (results["artists"] as? [String: Any])?["data"] as? [[String: Any]] {
+            for entry in artists {
+                guard let attributes = entry["attributes"] as? [String: Any],
+                      let name = attributes["name"] as? String else { continue }
+                hits.append(.artist(MusicSearchResult(
+                    trackId: nil,
+                    collectionId: nil,
+                    trackName: nil,
+                    collectionName: name,
+                    artistName: nil,
+                    artworkUrl100: artworkTemplate(attributes["artwork"], size: 100),
+                    trackViewUrl: nil,
+                    collectionViewUrl: attributes["url"] as? String,
+                    kind: "artist",
+                    primaryGenreName: (attributes["genreNames"] as? [String])?.first,
+                    audioTraits: [],
+                    artistID: entry["id"] as? String
+                )))
+            }
+        }
+
+        return hits.isEmpty ? nil : hits
+    }
+
+    private func fetchLegacySearch(term: String) async -> [MusicSearchHit]? {
+        let entity = searchMode == "artist" ? "musicArtist" : searchMode == "album" ? "album" : "song"
+        var components = URLComponents(string: "https://itunes.apple.com/search")!
+        components.queryItems = [
+            URLQueryItem(name: "term", value: term),
+            URLQueryItem(name: "entity", value: entity),
+            URLQueryItem(name: "media", value: "music"),
+            URLQueryItem(name: "limit", value: "40"),
+            URLQueryItem(name: "country", value: "us"),
+        ]
+        guard let url = components.url,
+              let (data, response) = try? await URLSession.shared.data(from: url),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let decoded = try? JSONDecoder().decode(MusicSearchResponse.self, from: data) else { return nil }
+        let hits = decoded.results.map { result -> MusicSearchHit in
+            if result.trackId != nil { return .song(result) }
+            if result.collectionId != nil { return .album(result) }
+            return .artist(result)
+        }
+        return hits.isEmpty ? nil : hits
+    }
+
+    /// Apple Music 的封面模板是 `{w}x{h}bb.jpg`，替换成具体尺寸。
+    private func artworkTemplate(_ artwork: Any?, size: Int) -> String? {
+        guard let dict = artwork as? [String: Any], let template = dict["url"] as? String else { return nil }
+        return template
+            .replacingOccurrences(of: "{w}", with: "\(size)")
+            .replacingOccurrences(of: "{h}", with: "\(size)")
+            .replacingOccurrences(of: "{f}", with: "jpg")
+    }
+
+    /// 打开专辑详情，列出全部曲目供挑选。
+    /// 优先走 amp-api（能拿到 audioTraits、类别与动态封面），失败回退 iTunes lookup。
+    func openAlbum(collectionID: String, fallbackName: String, fallbackArtist: String?, artworkURL: URL?) {
+        // 只有当前没有打开任何专辑时才显示整页加载态；
+        // 从「其他版本」跳转时保留旧内容，等新数据到达后平滑替换，避免闪白。
+        let isSwitching = openedAlbum != nil
+        albumError = nil
+        if !isSwitching { isLoadingAlbum = true }
+        let storefront = configValue("storefront") ?? "us"
+
+        Task {
+            defer { isLoadingAlbum = false }
+
+            // 主请求：不带 views，最快返回曲目列表并立即渲染。
+            if let token = catalogToken(),
+               let detail = await fetchAlbumViaAPI(collectionID: collectionID, storefront: storefront, token: token) {
+                openedAlbum = detail
+            } else if let detail = await fetchAlbumViaLookup(collectionID: collectionID,
+                                                             name: fallbackName,
+                                                             artist: fallbackArtist,
+                                                             artworkURL: artworkURL) {
+                openedAlbum = detail
+            } else {
+                albumError = "无法加载专辑曲目，请稍后重试"
+                return
+            }
+
+            // 其他版本是慢接口（实测 4 秒），主数据就绪后异步补充，不阻塞渲染。
+            if let token = catalogToken(),
+               let versions = await fetchOtherVersions(collectionID: collectionID, storefront: storefront, token: token) {
+                openedAlbum?.otherVersions = versions
+            }
+
+            // 热门标记来自网页版专辑页 HTML，异步补充到曲目。
+            if let popularity = await fetchPopularity(collectionID: collectionID),
+               var album = openedAlbum {
+                for index in album.tracks.indices {
+                    album.tracks[index].isPopular = popularity[album.tracks[index].id] ?? false
+                }
+                openedAlbum = album
+            }
+        }
+    }
+
+    func closeAlbum() {
+        openedAlbum = nil
+        albumError = nil
+    }
+
+    // MARK: - 分类页
+
+    /// 进入分类页：按分类关键词拉一批专辑，作为该分类的内容。
+    func openCategory(_ category: BrowseCategory) {
+        openedCategory = category
+        openedArtist = nil
+        openedAlbum = nil
+        categoryError = nil
+        categoryAlbums = []
+        isLoadingCategory = true
+
+        let storefront = configValue("storefront") ?? "us"
+        Task {
+            defer { isLoadingCategory = false }
+            guard let token = catalogToken() else {
+                categoryError = "需要先登录 Apple Music 才能浏览分类内容。"
+                return
+            }
+            if let genreID = category.genreID {
+                // 有 genre id 时按分类拉排行榜：结果严格落在该分类内。
+                if let albums = await fetchGenreCharts(genreID: genreID, storefront: storefront, token: token) {
+                    categoryAlbums = albums
+                    return
+                }
+            }
+            // 编辑类入口（年度艺人、Replay 等）没有 genre，回退到关键词搜索。
+            if let albums = await fetchCategoryAlbums(term: category.query, storefront: storefront, token: token) {
+                categoryAlbums = albums
+            } else {
+                categoryError = "该分类暂时没有内容，换一个试试。"
+            }
+        }
+    }
+
+    func closeCategory() {
+        openedCategory = nil
+        categoryAlbums = []
+        categoryError = nil
+    }
+
+    // MARK: - 艺人页
+
+    /// 进入艺人页：拉艺人资料、热门歌曲与专辑列表。
+    func openArtist(artistID: String, fallbackName: String, artworkURL: URL?) {
+        openedArtist = ArtistProfile(id: artistID, name: fallbackName,
+                                     artworkURL: artworkURL, genre: nil,
+                                     topSongs: [], albums: [])
+        openedCategory = nil
+        openedAlbum = nil
+        artistError = nil
+        isLoadingArtist = true
+
+        let storefront = configValue("storefront") ?? "us"
+        Task {
+            defer { isLoadingArtist = false }
+            guard let token = catalogToken() else {
+                artistError = "需要先登录 Apple Music 才能查看艺人。"
+                return
+            }
+            if let profile = await fetchArtistProfile(artistID: artistID, storefront: storefront, token: token) {
+                openedArtist = profile
+            } else if openedArtist != nil {
+                artistError = "艺人资料加载失败，请稍后重试。"
+            }
+        }
+    }
+
+    func closeArtist() {
+        openedArtist = nil
+        artistError = nil
+    }
+
+    /// 详情页的返回按钮统一走这里：优先退回上一级，而不是直接跳回分类墙。
+    func goBackFromDetail() {
+        if openedAlbum != nil {
+            closeAlbum()
+        } else if openedArtist != nil {
+            closeArtist()
+        } else if openedCategory != nil {
+            closeCategory()
+        }
+    }
+
+    /// 按 genre 拉排行榜专辑：比关键词搜索精确，是分类页的首选数据源。
+    private func fetchGenreCharts(genreID: String, storefront: String, token: String) async -> [MusicSearchResult]? {
+        var components = URLComponents(string: "https://amp-api.music.apple.com/v1/catalog/\(storefront)/charts")!
+        components.queryItems = [
+            URLQueryItem(name: "types", value: "albums"),
+            URLQueryItem(name: "genre", value: genreID),
+            URLQueryItem(name: "limit", value: "24"),
+            URLQueryItem(name: "l", value: "en-US"),
+        ]
+        var request = URLRequest(url: components.url!, timeoutInterval: 15)
+        request.setValue("Bearer \(token.replacingOccurrences(of: "Bearer ", with: ""))", forHTTPHeaderField: "Authorization")
+        request.setValue("https://music.apple.com", forHTTPHeaderField: "Origin")
+        request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let results = root["results"] as? [String: Any],
+              let albums = results["albums"] as? [[String: Any]],
+              let chart = albums.first,
+              let entries = chart["data"] as? [[String: Any]] else { return nil }
+
+        var items: [MusicSearchResult] = []
+        for entry in entries {
+            guard let attributes = entry["attributes"] as? [String: Any],
+                  let name = attributes["name"] as? String else { continue }
+            items.append(MusicSearchResult(
+                trackId: nil,
+                collectionId: Int(entry["id"] as? String ?? ""),
+                trackName: nil,
+                collectionName: name,
+                artistName: attributes["artistName"] as? String,
+                artworkUrl100: artworkTemplate(attributes["artwork"], size: 300),
+                trackViewUrl: nil,
+                collectionViewUrl: attributes["url"] as? String,
+                kind: "album",
+                primaryGenreName: (attributes["genreNames"] as? [String])?.first,
+                audioTraits: (attributes["audioTraits"] as? [String] ?? []).map { $0.lowercased() },
+                isExplicit: (attributes["contentRating"] as? String)?.lowercased() == "explicit"
+            ))
+        }
+        return items.isEmpty ? nil : items
+    }
+
+    /// 分类内容：复用搜索接口，限定只取专辑。
+    private func fetchCategoryAlbums(term: String, storefront: String, token: String) async -> [MusicSearchResult]? {
+        var components = URLComponents(string: "https://amp-api.music.apple.com/v1/catalog/\(storefront)/search")!
+        components.queryItems = [
+            URLQueryItem(name: "term", value: term),
+            URLQueryItem(name: "types", value: "albums"),
+            URLQueryItem(name: "limit", value: "24"),
+            URLQueryItem(name: "l", value: "en-US"),
+        ]
+        var request = URLRequest(url: components.url!, timeoutInterval: 15)
+        request.setValue("Bearer \(token.replacingOccurrences(of: "Bearer ", with: ""))", forHTTPHeaderField: "Authorization")
+        request.setValue("https://music.apple.com", forHTTPHeaderField: "Origin")
+        request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let results = root["results"] as? [String: Any],
+              let albums = (results["albums"] as? [String: Any])?["data"] as? [[String: Any]] else { return nil }
+
+        var items: [MusicSearchResult] = []
+        for entry in albums {
+            guard let attributes = entry["attributes"] as? [String: Any],
+                  let name = attributes["name"] as? String else { continue }
+            items.append(MusicSearchResult(
+                trackId: nil,
+                collectionId: Int(entry["id"] as? String ?? ""),
+                trackName: nil,
+                collectionName: name,
+                artistName: attributes["artistName"] as? String,
+                artworkUrl100: artworkTemplate(attributes["artwork"], size: 300),
+                trackViewUrl: nil,
+                collectionViewUrl: attributes["url"] as? String,
+                kind: "album",
+                primaryGenreName: (attributes["genreNames"] as? [String])?.first,
+                audioTraits: (attributes["audioTraits"] as? [String] ?? []).map { $0.lowercased() },
+                isExplicit: (attributes["contentRating"] as? String)?.lowercased() == "explicit"
+            ))
+        }
+        return items.isEmpty ? nil : items
+    }
+
+    /// 艺人资料：一次取回基本信息、热门歌曲与专辑。
+    private func fetchArtistProfile(artistID: String, storefront: String, token: String) async -> ArtistProfile? {
+        var components = URLComponents(string: "https://amp-api.music.apple.com/v1/catalog/\(storefront)/artists/\(artistID)")!
+        components.queryItems = [
+            URLQueryItem(name: "views", value: "top-songs"),
+            URLQueryItem(name: "include", value: "albums"),
+            URLQueryItem(name: "l", value: "en-US"),
+        ]
+        var request = URLRequest(url: components.url!, timeoutInterval: 20)
+        request.setValue("Bearer \(token.replacingOccurrences(of: "Bearer ", with: ""))", forHTTPHeaderField: "Authorization")
+        request.setValue("https://music.apple.com", forHTTPHeaderField: "Origin")
+        request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let entries = root["data"] as? [[String: Any]],
+              let entry = entries.first else { return nil }
+
+        let attributes = entry["attributes"] as? [String: Any] ?? [:]
+        let name = attributes["name"] as? String ?? "未知艺人"
+        let artwork = artworkTemplate(attributes["artwork"], size: 600).flatMap { URL(string: $0) }
+        let genre = (attributes["genreNames"] as? [String])?.first
+
+        // 热门歌曲
+        var topSongs: [MusicSearchResult] = []
+        if let views = entry["views"] as? [String: Any],
+           let topSongView = views["top-songs"] as? [String: Any],
+           let songs = topSongView["data"] as? [[String: Any]] {
+            for song in songs {
+                guard let songAttributes = song["attributes"] as? [String: Any],
+                      let songName = songAttributes["name"] as? String else { continue }
+                topSongs.append(MusicSearchResult(
+                    trackId: Int(song["id"] as? String ?? ""),
+                    collectionId: nil,
+                    trackName: songName,
+                    collectionName: songAttributes["albumName"] as? String,
+                    artistName: songAttributes["artistName"] as? String,
+                    artworkUrl100: artworkTemplate(songAttributes["artwork"], size: 100),
+                    trackViewUrl: songAttributes["url"] as? String,
+                    collectionViewUrl: nil,
+                    kind: "song",
+                    primaryGenreName: (songAttributes["genreNames"] as? [String])?.first,
+                    audioTraits: (songAttributes["audioTraits"] as? [String] ?? []).map { $0.lowercased() },
+                    isExplicit: (songAttributes["contentRating"] as? String)?.lowercased() == "explicit"
+                ))
+            }
+        }
+
+        // 专辑
+        var albums: [MusicSearchResult] = []
+        if let relationships = entry["relationships"] as? [String: Any],
+           let albumRelationship = relationships["albums"] as? [String: Any],
+           let albumEntries = albumRelationship["data"] as? [[String: Any]] {
+            for albumEntry in albumEntries {
+                guard let albumAttributes = albumEntry["attributes"] as? [String: Any],
+                      let albumName = albumAttributes["name"] as? String else { continue }
+                albums.append(MusicSearchResult(
+                    trackId: nil,
+                    collectionId: Int(albumEntry["id"] as? String ?? ""),
+                    trackName: nil,
+                    collectionName: albumName,
+                    artistName: albumAttributes["artistName"] as? String,
+                    artworkUrl100: artworkTemplate(albumAttributes["artwork"], size: 300),
+                    trackViewUrl: nil,
+                    collectionViewUrl: albumAttributes["url"] as? String,
+                    kind: "album",
+                    primaryGenreName: (albumAttributes["genreNames"] as? [String])?.first,
+                    audioTraits: (albumAttributes["audioTraits"] as? [String] ?? []).map { $0.lowercased() },
+                    isExplicit: (albumAttributes["contentRating"] as? String)?.lowercased() == "explicit"
+                ))
+            }
+        }
+
+        return ArtistProfile(id: artistID, name: name, artworkURL: artwork,
+                             genre: genre, topSongs: topSongs, albums: albums)
+    }
+
+    /// 打开歌曲下载悬浮窗：先拉档位，再弹出「品质 / 歌词 / 元数据」。
+    func openDownloadVariants(track: MusicAlbumDetail.Track, album: MusicAlbumDetail) {
+        variantTrack = track
+        variantAlbum = album
+        isAlbumVariantsMode = false
+        loadAudioProfileIfNeeded(trackID: track.id)
+        downloadVariantsPresented = true
+    }
+
+    /// 打开「下载其他品质」悬浮窗：聚合整张专辑所有曲目的档位，只显示音乐。
+    func openAlbumVariants(album: MusicAlbumDetail) {
+        variantAlbum = album
+        variantTrack = album.tracks.first
+        isAlbumVariantsMode = true
+        isLoadingAudioProfile = true
+        albumCategories = []
+        downloadVariantsPresented = true
+
+        Task {
+            defer { isLoadingAudioProfile = false }
+            // 并行解析所有曲目档位。
+            var profiles: [TrackAudioProfile] = []
+            for track in album.tracks {
+                if Task.isCancelled { return }
+                if let profile = await fetchAudioProfile(trackID: track.id) {
+                    profiles.append(profile)
+                    albumProfiles[track.id] = profile
+                }
+            }
+            albumCategories = TrackAudioProfile.categories(from: profiles)
+            if let first = profiles.first { audioProfile = first }
+            if albumCategories.isEmpty {
+                append("未获取到任何音频档位信息")
+            }
+        }
+    }
+
+    /// 按某个档位下载整张专辑：只下载支持该档位的曲目。
+    func enqueueAlbumVariant(album: MusicAlbumDetail, variant: AudioVariant) {
+        let jobKind: MusicDownloadJob.Kind
+        switch variant.kind {
+        case .atmos, .ac3: jobKind = .atmos
+        case .alac: jobKind = .alac
+        case .aac: jobKind = .aac
+        }
+        var downloaded = 0
+        for track in album.tracks {
+            guard let profile = albumProfiles[track.id] else { continue }
+            // 找到该曲目里与目标档位匹配（同 groupID）的变体。
+            guard profile.variants.contains(where: { $0.groupID == variant.groupID }) else { continue }
+            enqueue(title: track.title, artist: track.artist,
+                    artworkURL: album.artworkURL, url: track.url,
+                    kind: jobKind, includeLyrics: false,
+                    variant: variant)
+            downloaded += 1
+        }
+        if downloaded == 0 {
+            append("该专辑没有支持此档位的曲目")
+        }
+    }
+
+    private func loadAudioProfileIfNeeded(trackID: String) {
+        guard audioProfileTrackID != trackID || audioProfile == nil else { return }
+        audioProfileTrackID = trackID
+        audioProfile = nil
+        credits = []
+        isLoadingAudioProfile = true
+        Task {
+            defer { isLoadingAudioProfile = false }
+            // 档位与制作人员并行拉取。
+            async let profileTask = fetchAudioProfile(trackID: trackID)
+            async let creditsTask = fetchCredits(trackID: trackID)
+            let (profile, fetchedCredits) = await (profileTask, creditsTask)
+            if let profile {
+                audioProfile = profile
+            } else {
+                append("无法获取音频档位信息")
+            }
+            if let fetchedCredits {
+                credits = fetchedCredits
+            }
+        }
+    }
+
+    private func fetchAlbumViaAPI(collectionID: String, storefront: String, token: String) async -> MusicAlbumDetail? {
+        var components = URLComponents(string: "https://amp-api.music.apple.com/v1/catalog/\(storefront)/albums/\(collectionID)")!
+        components.queryItems = [
+            URLQueryItem(name: "include", value: "tracks"),
+            URLQueryItem(name: "extend", value: "editorialVideo,extendedAssetUrls"),
+        ]
+        var request = URLRequest(url: components.url!, timeoutInterval: 15)
+        request.setValue("Bearer \(token.replacingOccurrences(of: "Bearer ", with: ""))", forHTTPHeaderField: "Authorization")
+        request.setValue("https://music.apple.com", forHTTPHeaderField: "Origin")
+        request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let entries = root["data"] as? [[String: Any]],
+              let album = entries.first,
+              let attributes = album["attributes"] as? [String: Any] else { return nil }
+
+        let tracks = (album["relationships"] as? [String: Any])
+            .flatMap { $0["tracks"] as? [String: Any] }
+            .flatMap { $0["data"] as? [[String: Any]] } ?? []
+
+        var items: [MusicAlbumDetail.Track] = []
+        for (index, track) in tracks.enumerated() {
+            guard let trackAttributes = track["attributes"] as? [String: Any],
+                  let name = trackAttributes["name"] as? String else { continue }
+            items.append(MusicAlbumDetail.Track(
+                id: track["id"] as? String ?? "\(index)",
+                number: trackAttributes["trackNumber"] as? Int ?? index + 1,
+                disc: trackAttributes["discNumber"] as? Int ?? 1,
+                title: name,
+                durationMilliseconds: trackAttributes["durationInMillis"] as? Int ?? 0,
+                audioTraits: (trackAttributes["audioTraits"] as? [String] ?? []).map { $0.lowercased() },
+                url: trackAttributes["url"] as? String ?? "",
+                artist: trackAttributes["artistName"] as? String ?? (attributes["artistName"] as? String ?? ""),
+                isExplicit: (trackAttributes["contentRating"] as? String)?.lowercased() == "explicit",
+                isVideo: ((track["attributes"] as? [String: Any])?["playParams"] as? [String: Any])?["kind"] as? String == "musicVideo"
+            ))
+        }
+        guard !items.isEmpty else { return nil }
+
+        // 专辑页封面用 1200px，避免放大发虚。
+        let artwork = artworkTemplate(attributes["artwork"], size: 1200).flatMap { URL(string: $0) }
+        // 动态封面取方形 motionDetailSquare 的 HLS 流。
+        let editorial = attributes["editorialVideo"] as? [String: Any]
+        let motion = (editorial?["motionDetailSquare"] as? [String: Any])?["video"] as? String
+        let animated = motion.flatMap { URL(string: $0) }
+
+        // 其他版本由 fetchOtherVersions 单独异步加载，主请求不再等待。
+
+        return MusicAlbumDetail(
+            id: collectionID,
+            name: attributes["name"] as? String ?? "",
+            artist: attributes["artistName"] as? String ?? "",
+            artworkURL: artwork,
+            animatedVideoURL: animated,
+            genre: (attributes["genreNames"] as? [String])?.first,
+            releaseDate: attributes["releaseDate"] as? String,
+            copyright: attributes["copyright"] as? String,
+            isExplicit: (attributes["contentRating"] as? String)?.lowercased() == "explicit",
+            audioTraits: (attributes["audioTraits"] as? [String] ?? []).map { $0.lowercased() },
+            tracks: items,
+            otherVersions: []
+        )
+    }
+
+    /// 其他版本独立请求：Apple 侧对 views=other-versions 计算很慢（实测约 4 秒），
+    /// 单独拉取避免拖慢专辑页首屏。
+    private func fetchOtherVersions(collectionID: String, storefront: String, token: String) async -> [MusicAlbumDetail.OtherVersion]? {
+        var components = URLComponents(string: "https://amp-api.music.apple.com/v1/catalog/\(storefront)/albums/\(collectionID)")!
+        components.queryItems = [
+            URLQueryItem(name: "views", value: "other-versions"),
+        ]
+        var request = URLRequest(url: components.url!, timeoutInterval: 15)
+        request.setValue("Bearer \(token.replacingOccurrences(of: "Bearer ", with: ""))", forHTTPHeaderField: "Authorization")
+        request.setValue("https://music.apple.com", forHTTPHeaderField: "Origin")
+        request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let entries = root["data"] as? [[String: Any]],
+              let album = entries.first,
+              let views = album["views"] as? [String: Any],
+              let other = views["other-versions"] as? [String: Any],
+              let versionList = other["data"] as? [[String: Any]] else { return nil }
+
+        var versions: [MusicAlbumDetail.OtherVersion] = []
+        for entry in versionList {
+            let va = entry["attributes"] as? [String: Any]
+            guard let vid = entry["id"] as? String,
+                  let vname = va?["name"] as? String else { continue }
+            versions.append(MusicAlbumDetail.OtherVersion(
+                id: vid,
+                name: vname,
+                artistName: va?["artistName"] as? String,
+                isExplicit: (va?["contentRating"] as? String)?.lowercased() == "explicit",
+                artworkURL: artworkTemplate(va?["artwork"], size: 1200).flatMap { URL(string: $0) },
+                url: va?["url"] as? String ?? "",
+                trackCount: va?["trackCount"] as? Int ?? 0
+            ))
+        }
+        return versions
+    }
+
+    /// 回退路径：iTunes lookup 没有 audioTraits 与动态封面，但足以列出曲目。
+    private func fetchAlbumViaLookup(collectionID: String, name: String,
+                                     artist: String?, artworkURL: URL?) async -> MusicAlbumDetail? {
+        var components = URLComponents(string: "https://itunes.apple.com/lookup")!
+        components.queryItems = [
+            URLQueryItem(name: "id", value: collectionID),
+            URLQueryItem(name: "entity", value: "song"),
+            URLQueryItem(name: "limit", value: "200"),
+        ]
+        guard let url = components.url,
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let results = root["results"] as? [[String: Any]] else { return nil }
+
+        var items: [MusicAlbumDetail.Track] = []
+        for entry in results {
+            guard (entry["wrapperType"] as? String) == "track",
+                  let id = entry["trackId"] as? Int,
+                  let title = entry["trackName"] as? String else { continue }
+            items.append(MusicAlbumDetail.Track(
+                id: String(id),
+                number: entry["trackNumber"] as? Int ?? items.count + 1,
+                disc: entry["discNumber"] as? Int ?? 1,
+                title: title,
+                durationMilliseconds: entry["trackTimeMillis"] as? Int ?? 0,
+                audioTraits: [],
+                url: entry["trackViewUrl"] as? String ?? "",
+                artist: entry["artistName"] as? String ?? (artist ?? ""),
+                isExplicit: (entry["contentRating"] as? String)?.lowercased() == "explicit",
+                isVideo: ((entry["playParams"] as? [String: Any])?["kind"] as? String) == "musicVideo"
+            ))
+        }
+        guard !items.isEmpty else { return nil }
+
+        let albumEntry = results.first { ($0["wrapperType"] as? String) == "collection" }
+        // 回退时用 1200px 大图，避免模糊。
+        var big = artworkURL
+        if let template = albumEntry?["artworkUrl100"] as? String {
+            let resized = template.replacingOccurrences(of: "100x100", with: "1200x1200")
+            if let url = URL(string: resized) { big = url }
+        }
+        return MusicAlbumDetail(
+            id: collectionID,
+            name: albumEntry?["collectionName"] as? String ?? name,
+            artist: albumEntry?["artistName"] as? String ?? (artist ?? ""),
+            artworkURL: big,
+            animatedVideoURL: nil,
+            genre: albumEntry?["primaryGenreName"] as? String,
+            releaseDate: albumEntry?["releaseDate"] as? String,
+            copyright: albumEntry?["copyright"] as? String,
+            isExplicit: (albumEntry?["contentRating"] as? String)?.lowercased() == "explicit",
+            audioTraits: [],
+            tracks: items
+        )
+    }
+
+    private func artworkURL(from artwork: [String: Any]?) -> URL? {
+        guard let template = artwork?["url"] as? String else { return nil }
+        let sized = template
+            .replacingOccurrences(of: "{w}", with: "100")
+            .replacingOccurrences(of: "{h}", with: "100")
+            .replacingOccurrences(of: "{f}", with: "jpg")
+        return URL(string: sized)
+    }
+
+    private func enrichAudioTraits(_ results: inout [MusicSearchResult], term: String) async {
+        guard let token = catalogToken() else { return }
+        let storefront = configValue("storefront") ?? "us"
+        let entity = searchMode == "album" ? "albums" : "songs"
+        var components = URLComponents(string: "https://amp-api.music.apple.com/v1/catalog/\(storefront)/search")!
+        components.queryItems = [URLQueryItem(name: "term", value: term), URLQueryItem(name: "types", value: entity), URLQueryItem(name: "limit", value: "40")]
+        var request = URLRequest(url: components.url!)
+        request.setValue("Bearer \(token.replacingOccurrences(of: "Bearer ", with: ""))", forHTTPHeaderField: "Authorization")
+        request.setValue("https://music.apple.com", forHTTPHeaderField: "Origin")
+        request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        guard let (data, response) = try? await URLSession.shared.data(for: request) else { return }
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+            if (response as? HTTPURLResponse)?.statusCode == 401 { output = "Apple Music authorization-token 已失效，请重新登录。" }
+            return
+        }
+        guard
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let resultsObject = root["results"] as? [String: Any],
+              let entries = resultsObject[entity] as? [String: Any],
+              let items = entries["data"] as? [[String: Any]] else { return }
+        var traitsByName: [String: Set<String>] = [:]
+        for item in items {
+            guard let attributes = item["attributes"] as? [String: Any], let name = attributes["name"] as? String else { continue }
+            let artist = attributes["artistName"] as? String ?? ""
+            let traits = Set((attributes["audioTraits"] as? [String] ?? []).map { $0.lowercased() })
+            traitsByName[searchKey(name, artist)] = traits
+            traitsByName[searchKey(name, "")] = traits
+        }
+        for index in results.indices {
+            results[index].audioTraits = Array(traitsByName[searchKey(results[index].title, results[index].artistName ?? "")] ?? traitsByName[searchKey(results[index].title, "")] ?? [])
+        }
+    }
+
+    private func searchKey(_ title: String, _ artist: String) -> String {
+        let value = "\(title) \(artist)".folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+        return value.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(String.init).joined()
+    }
+
+    func configValue(_ key: String) -> String? {
+        guard let text = try? String(contentsOf: configURL, encoding: .utf8) else { return nil }
+        for line in text.split(separator: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard trimmed.hasPrefix("\(key):") else { continue }
+            return trimmed.dropFirst(key.count + 1).split(separator: "#", maxSplits: 1).first.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "\\\"'")) }
+        }
+        return nil
+    }
+
+    private func authorizationToken() -> String? { configValue("authorization-token") }
+
+    private func catalogToken() -> String? {
+        if let configured = authorizationToken()?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !configured.isEmpty, configured != "your-authorization-token" {
+            return configured.replacingOccurrences(of: "Bearer ", with: "")
+        }
+        let tokenCache = wrapperData.appendingPathComponent("token_cache.json")
+        if let data = try? Data(contentsOf: tokenCache),
+           let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let token = object["dev_token"] as? String, !token.isEmpty {
+            return token
+        }
+        let devTokenURL = wrapperData.appendingPathComponent("DEV_TOKEN")
+        if let token = try? String(contentsOf: devTokenURL, encoding: .utf8) {
+            let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        return nil
+    }
+
+    /// 拉取一首歌的音频档位：先拿 enhancedHls m3u8，再解析主播放列表变体。
+    /// 拉取制作人员（出演艺人 / 作曲作词 / 制作混音）。
+    /// 通过 amp-api 的 include=credits 直接获取，无需抓网页版 HTML。
+    func fetchCredits(trackID: String) async -> [TrackCreditsSection]? {
+        guard let token = catalogToken() else { return nil }
+        let storefront = configValue("storefront") ?? "us"
+
+        var components = URLComponents(string: "https://amp-api.music.apple.com/v1/catalog/\(storefront)/songs/\(trackID)")!
+        components.queryItems = [URLQueryItem(name: "include", value: "credits")]
+        var request = URLRequest(url: components.url!, timeoutInterval: 15)
+        request.setValue("Bearer \(token.replacingOccurrences(of: "Bearer ", with: ""))", forHTTPHeaderField: "Authorization")
+        request.setValue("https://music.apple.com", forHTTPHeaderField: "Origin")
+        request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let entries = root["data"] as? [[String: Any]],
+              let song = entries.first,
+              let relationships = song["relationships"] as? [String: Any],
+              let creditsRel = relationships["credits"] as? [String: Any],
+              let categories = creditsRel["data"] as? [[String: Any]] else { return nil }
+
+        var sections: [TrackCreditsSection] = []
+        for category in categories {
+            let attrs = category["attributes"] as? [String: Any]
+            let kind = attrs?["kind"] as? String ?? ""
+            let rawTitle = attrs?["title"] as? String ?? "制作人员"
+            let title = TrackCreditsSection.localizedTitle(forKind: kind, rawTitle: rawTitle)
+            let categoryID = category["id"] as? String ?? title
+
+            let artistsRel = category["relationships"] as? [String: Any]
+            let artists = (artistsRel?["credit-artists"] as? [String: Any])?["data"] as? [[String: Any]] ?? []
+
+            var people: [TrackCreditsSection.TrackCreditPerson] = []
+            for artist in artists {
+                let a = artist["attributes"] as? [String: Any]
+                guard let name = a?["name"] as? String else { continue }
+                let roles = (a?["roleNames"] as? [String] ?? []).map { TrackCreditsSection.localizedRole($0) }
+                let personID = artist["id"] as? String ?? name
+                people.append(TrackCreditsSection.TrackCreditPerson(id: personID, name: name, roles: roles))
+            }
+            if !people.isEmpty {
+                sections.append(TrackCreditsSection(id: categoryID, title: title, items: people))
+            }
+        }
+        return sections.isEmpty ? nil : sections
+    }
+
+    /// 抓网页版专辑页 HTML，解析每首歌的 showPopularityIndicator（热门标记）。
+    /// 该字段只存在于网页版内嵌序列化 JSON，amp-api 不提供。
+    func fetchPopularity(collectionID: String) async -> [String: Bool]? {
+        guard let url = URL(string: "https://music.apple.com/us/album/\(collectionID)") else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: 15)
+        request.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36", forHTTPHeaderField: "User-Agent")
+
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let html = String(data: data, encoding: .utf8) else { return nil }
+
+        // 解析 "id":"track-lockup - <album> - <trackID>" 与对应 showPopularityIndicator。
+        var result: [String: Bool] = [:]
+        let lockupPattern = #""id":"track-lockup - \d+ - (\d+)""#
+        guard let lockupRegex = try? NSRegularExpression(pattern: lockupPattern) else { return nil }
+        let popPattern = #""showPopularityIndicator":(true|false)"#
+        guard let popRegex = try? NSRegularExpression(pattern: popPattern) else { return nil }
+
+        let ns = html as NSString
+        var lockupRanges: [(trackID: String, range: NSRange)] = []
+        for match in lockupRegex.matches(in: html, range: NSRange(location: 0, length: ns.length)) {
+            guard match.numberOfRanges >= 2 else { continue }
+            lockupRanges.append((ns.substring(with: match.range(at: 1)), match.range))
+        }
+        for (trackID, lockupRange) in lockupRanges {
+            // 在 lockup 之后 2500 字符内找 popularity。
+            let searchStart = lockupRange.location
+            let searchLen = min(2500, ns.length - searchStart)
+            let searchRange = NSRange(location: searchStart, length: searchLen)
+            if let pop = popRegex.firstMatch(in: html, range: searchRange), pop.numberOfRanges >= 2 {
+                let value = ns.substring(with: pop.range(at: 1))
+                result[trackID] = value == "true"
+            }
+        }
+        return result.isEmpty ? nil : result
+    }
+
+    func fetchAudioProfile(trackID: String) async -> TrackAudioProfile? {
+        guard let token = catalogToken() else { return nil }
+        let storefront = configValue("storefront") ?? "us"
+
+        // 1. 拿 enhancedHls m3u8 地址。
+        var songComponents = URLComponents(string: "https://amp-api.music.apple.com/v1/catalog/\(storefront)/songs/\(trackID)")!
+        songComponents.queryItems = [URLQueryItem(name: "extend", value: "extendedAssetUrls")]
+        var songRequest = URLRequest(url: songComponents.url!, timeoutInterval: 15)
+        songRequest.setValue("Bearer \(token.replacingOccurrences(of: "Bearer ", with: ""))", forHTTPHeaderField: "Authorization")
+        songRequest.setValue("https://music.apple.com", forHTTPHeaderField: "Origin")
+        songRequest.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+
+        guard let (songData, songResp) = try? await URLSession.shared.data(for: songRequest),
+              (songResp as? HTTPURLResponse)?.statusCode == 200,
+              let songRoot = try? JSONSerialization.jsonObject(with: songData) as? [String: Any],
+              let entries = songRoot["data"] as? [[String: Any]],
+              let attrs = entries.first?["attributes"] as? [String: Any],
+              let extended = attrs["extendedAssetUrls"] as? [String: Any],
+              let hls = extended["enhancedHls"] as? String,
+              let hlsURL = URL(string: hls) else { return nil }
+
+        // 2. 拉主播放列表。
+        guard let (m3u8Data, m3u8Resp) = try? await URLSession.shared.data(from: hlsURL),
+              (m3u8Resp as? HTTPURLResponse)?.statusCode == 200,
+              let playlist = String(data: m3u8Data, encoding: .utf8) else { return nil }
+
+        let variants = AudioVariantParser.parse(masterPlaylist: playlist)
+        guard !variants.isEmpty else { return nil }
+        var profile = TrackAudioProfile(trackID: trackID, variants: variants)
+        // 保留完整 catalog attributes，供「查询原数据」面板展示所有字段。
+        profile.metadata = attrs
+        return profile
+    }
+
+    /// 按品质过滤出支持该品质的曲目，逐个入队（只下载支持的曲目）。
+    func enqueueAlbum(album: MusicAlbumDetail, kind: MusicDownloadJob.Kind) {
+        let supported: [MusicAlbumDetail.Track]
+        switch kind {
+        case .atmos:
+            supported = album.tracks.filter { track in
+                track.audioTraits.contains { $0.lowercased().contains("atmos") || $0.lowercased().contains("spatial") }
+            }
+        case .alac:
+            supported = album.tracks.filter { track in
+                track.audioTraits.contains { t in
+                    let l = t.lowercased()
+                    return l.contains("lossless") || l.contains("hi-res") || l.contains("hires")
+                }
+            }
+        default:
+            supported = album.tracks
+        }
+
+        guard !supported.isEmpty else {
+            append("该专辑没有支持此品质的曲目")
+            return
+        }
+        for track in supported {
+            enqueue(title: track.title, artist: track.artist,
+                    artworkURL: album.artworkURL, url: track.url,
+                    kind: kind, includeLyrics: kind != .lyricsPlain && kind != .lyricsLine && kind != .lyricsWord)
+        }
+    }
+
+    /// 统一的入队入口：搜索页、专辑页都走这里，任务列表在下载页呈现。
+    func enqueue(title: String, artist: String?, artworkURL: URL?, url: String,
+                 kind: MusicDownloadJob.Kind, includeLyrics: Bool = false,
+                 variant: AudioVariant? = nil) {
+        guard !url.isEmpty else { append("该条目没有可用的 Apple Music 链接"); return }
+        guard let binary = coreURL else { append("没有找到 amdl 核心，请将下载器放入 ~/Downloads/amdl"); return }
+
+        var job = MusicDownloadJob(title: title, artist: artist, artworkURL: artworkURL, kind: kind)
+        if let variant {
+            job.qualityDetail = variant.displayTitle
+        }
+        jobs.insert(job, at: 0)
+
+        // 动态插图不经过 amdl：直接拉 Apple 的 HLS 动态封面。
+        if kind == .animated {
+            pendingAnimated.append((job.id, title, url))
+            queuedCount = pendingAnimated.count + pendingCommands.count
+            append("已加入动态插图队列：\(title)")
+            runNextAnimated()
+            return
+        }
+
+        // 歌词不经过 amdl：直接调 wrapper-lite /lyrics 拉 TTML 并落盘。
+        if kind == .lyricsPlain || kind == .lyricsLine || kind == .lyricsWord {
+            let adamID = Self.trackAdamID(from: url) ?? title
+            pendingLyrics.append((job.id, adamID, url, title, kind))
+            queuedCount = pendingAnimated.count + pendingCommands.count + pendingLyrics.count
+            append("已加入歌词队列：\(title)")
+            runNextLyrics()
+            return
+        }
+
+        var args = ["--config", configURL.path, "--json"]
+        switch kind {
+        case .atmos:
+            args.append("--atmos")
+            // 指定 Atmos 码率档位（低码率 2448 / 高码率 2768 等）。
+            if let variant, variant.kind == .atmos {
+                args.append(contentsOf: ["--atmos-max", String(variant.bitrateOrSampleRate)])
+            }
+        case .aac:
+            args.append("--aac")
+            // 指定 AAC 精确档位：传 groupID 作为 --aac-type。
+            if let variant, variant.kind == .aac, let aacType = variant.aacType {
+                args.append(contentsOf: ["--aac-type", aacType])
+            }
+        case .alac:
+            // 指定 ALAC 采样率上限。
+            if let variant, variant.kind == .alac {
+                args.append(contentsOf: ["--alac-max", String(variant.bitrateOrSampleRate)])
+            }
+        case .lyricsPlain, .lyricsLine, .lyricsWord, .animated: break
+        }
+        args.append(url)
+
+        pendingCommands.append((binary, args, false, job.id))
+
+        if includeLyrics {
+            // 歌词单独再跑一次：只落 ttml，不重复下载音频。
+            var lyricArgs = ["--config", configURL.path, "--json"]
+            if kind == .atmos { lyricArgs.append("--atmos") }
+            lyricArgs.append(url)
+            pendingCommands.append((binary, lyricArgs, false, job.id))
+        }
+
+        queuedCount = pendingAnimated.count + pendingCommands.count + pendingLyrics.count
+        if isRunning {
+            append("已加入队列（第 \(queuedCount) 位）：\(title)")
+        } else {
+            append("开始下载：\(title)")
+            runNext()
+        }
+    }
+
+    private func markJob(_ id: UUID, _ state: MusicDownloadJob.State) {
+        guard let index = jobs.firstIndex(where: { $0.id == id }) else { return }
+        jobs[index].state = state
+    }
+
+    private func runNext() {
+        guard !isRunning, !pendingCommands.isEmpty else { queuedCount = pendingCommands.count; return }
+        let (binary, arguments, interactive, jobID) = pendingCommands.removeFirst()
+        queuedCount = pendingCommands.count
+        markJob(jobID, .running(percent: nil))
+        let task = Process()
+        task.executableURL = binary
+        task.arguments = arguments
+        task.currentDirectoryURL = downloadRoot
+        var env = ProcessInfo.processInfo.environment
+        let bundledBin = bundledResources?.path ?? ""
+        env["PATH"] = "\(bundledBin):/opt/homebrew/bin:/usr/local/bin:\(env["PATH"] ?? "/usr/bin:/bin")"
+        task.environment = env
+        let pipe = Pipe()
+        let stdin = Pipe()
+        task.standardOutput = pipe
+        task.standardError = pipe
+        task.standardInput = stdin
+        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            guard !data.isEmpty, let line = String(data: data, encoding: .utf8) else { return }
+            let percent = Self.parsePercent(line)
+            Task { @MainActor in
+                if let percent { self?.markJob(jobID, .running(percent: percent)) }
+                self?.append(line.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+        }
+        task.terminationHandler = { [weak self] finished in
+            pipe.fileHandleForReading.readabilityHandler = nil
+            Task { @MainActor in
+                self?.markJob(jobID, finished.terminationStatus == 0 ? .finished : .failed("失败"))
+                self?.isRunning = false
+                self?.awaitingSelection = false
+                self?.inputPipe = nil
+                self?.runNext()
+            }
+        }
+        do {
+            try FileManager.default.createDirectory(at: downloadRoot, withIntermediateDirectories: true)
+            try task.run()
+            process = task
+            inputPipe = stdin
+            isRunning = true
+            awaitingSelection = interactive
+            append("$ amdl \(arguments.dropFirst(2).joined(separator: " "))")
+        } catch { append("启动失败：\(error.localizedDescription)") }
+    }
+
+    private var pendingAnimated: [(id: UUID, title: String, url: String)] = []
+    private var animatedRunning = false
+
+    private var pendingLyrics: [(id: UUID, adamID: String, url: String, title: String, kind: MusicDownloadJob.Kind)] = []
+    private var lyricsRunning = false
+
+    /// 从歌曲 URL 里提取 adamId（i= 参数）。
+    private static func trackAdamID(from url: String) -> String? {
+        guard let components = URLComponents(string: url),
+              let items = components.queryItems else { return nil }
+        return items.first { $0.name == "i" }?.value
+    }
+
+    /// 歌词独立执行：直接调 wrapper-lite /lyrics 拉 TTML 落盘。
+    private func runNextLyrics() {
+        guard !lyricsRunning, !pendingLyrics.isEmpty else { return }
+        let (jobID, adamID, url, title, kind) = pendingLyrics.removeFirst()
+        queuedCount = pendingAnimated.count + pendingCommands.count + pendingLyrics.count
+        lyricsRunning = true
+        markJob(jobID, .running(percent: nil))
+
+        Task {
+            defer {
+                Task { @MainActor in
+                    self.lyricsRunning = false
+                    self.runNextLyrics()
+                }
+            }
+            let resolvedID = adamID.isEmpty ? Self.trackAdamID(from: url) ?? "" : adamID
+            let syllable = kind == .lyricsWord ? "1" : "0"
+            var components = URLComponents(url: URL(string: "http://127.0.0.1:12340/lyrics")!, resolvingAgainstBaseURL: false)
+            components?.queryItems = [
+                URLQueryItem(name: "adamId", value: resolvedID),
+                URLQueryItem(name: "language", value: ""),
+                URLQueryItem(name: "syllable", value: syllable),
+            ]
+            guard let endpoint = components?.url else {
+                await MainActor.run {
+                    self.markJob(jobID, .failed("歌词地址无效"))
+                    self.append("歌词下载失败：地址无效")
+                }
+                return
+            }
+
+            var request = URLRequest(url: endpoint, timeoutInterval: 15)
+            request.httpMethod = "GET"
+            guard let (data, response) = try? await URLSession.shared.data(for: request),
+                  (response as? HTTPURLResponse)?.statusCode == 200 else {
+                await MainActor.run {
+                    self.markJob(jobID, .failed("歌词请求失败"))
+                    self.append("歌词下载失败：\(title)")
+                }
+                return
+            }
+
+            struct Envelope: Decodable {
+                let code: Int?
+                let data: Payload?
+                struct Payload: Decodable { let lyrics: String? }
+            }
+            guard let envelope = try? JSONDecoder().decode(Envelope.self, from: data),
+                  (envelope.code ?? 0) == 0,
+                  let ttml = envelope.data?.lyrics?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !ttml.isEmpty else {
+                await MainActor.run {
+                    self.markJob(jobID, .failed("无歌词"))
+                    self.append("该曲目没有可用歌词：\(title)")
+                }
+                return
+            }
+
+            // 落盘到 AM-Lyrics 目录。
+            let dir = self.downloadRoot.appendingPathComponent("AM-Lyrics", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let safe = title.replacingOccurrences(of: "/", with: "_")
+            let ext = kind == .lyricsPlain ? "lrc" : "ttml"
+            let output = dir.appendingPathComponent("\(safe).\(ext)")
+
+            let content: String
+            if kind == .lyricsPlain {
+                content = Self.plainText(fromTTML: ttml)
+            } else {
+                content = ttml
+            }
+
+            do {
+                try content.write(to: output, atomically: true, encoding: .utf8)
+                await MainActor.run {
+                    self.markJob(jobID, .finished)
+                    self.append("歌词已保存：\(output.lastPathComponent)")
+                }
+            } catch {
+                await MainActor.run {
+                    self.markJob(jobID, .failed("写入失败"))
+                    self.append("歌词写入失败：\(title)")
+                }
+            }
+        }
+    }
+
+    /// 从 Line 时间轴 TTML 转成 LRC 格式（普通歌词）：
+    /// 每行 `[mm:ss.cc] 歌词文本`。TTML 的 p 元素 begin 属性就是逐句时间。
+    private static func plainText(fromTTML ttml: String) -> String {
+        // 逐行扫描 <p begin="...">文字</p>，提取 begin 时间与正文。
+        var lines: [String] = []
+        let pattern = #"<p begin="([^"]+)"[^>]*>([^<]*)</p>"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return ttml }
+        let ns = ttml as NSString
+        for match in regex.matches(in: ttml, range: NSRange(location: 0, length: ns.length)) {
+            guard match.numberOfRanges >= 3 else { continue }
+            let begin = ns.substring(with: match.range(at: 1))
+            let text = ns.substring(with: match.range(at: 2))
+                .replacingOccurrences(of: "\n", with: " ")
+                .trimmingCharacters(in: .whitespaces)
+            guard !text.isEmpty else { continue }
+            lines.append("\(Self.lrcTimeTag(from: begin)) \(text)")
+        }
+        return lines.isEmpty ? ttml : lines.joined(separator: "\n")
+    }
+
+    /// 把 TTML 的 begin 时间（如 "11.368"、"1:02.749"）转成 LRC 标签 [mm:ss.cc]。
+    private static func lrcTimeTag(from begin: String) -> String {
+        var value = begin.trimmingCharacters(in: .whitespaces)
+        value = value.replacingOccurrences(of: "s", with: "")
+        let parts = value.split(separator: ":")
+        var centiseconds = 0
+        // 最后一段是秒（可能带小数）。
+        let last = String(parts.last ?? "")
+        let secondsPart = last.split(separator: ".")
+        centiseconds += (Int(secondsPart.first ?? "0") ?? 0) * 100
+        if secondsPart.count > 1 {
+            var frac = String(secondsPart[1])
+            if frac.count > 2 { frac = String(frac.prefix(2)) }
+            frac += String(repeating: "0", count: max(0, 2 - frac.count))
+            centiseconds += Int(frac) ?? 0
+        }
+        // 前面的段是分钟（或小时），每段乘 60 秒。
+        for field in parts.dropLast() {
+            centiseconds += (Int(field) ?? 0) * 6000
+        }
+        let minutes = centiseconds / 6000
+        let seconds = (centiseconds % 6000) / 100
+        let cs = centiseconds % 100
+        return String(format: "[%02d:%02d.%02d]", minutes, seconds, cs)
+    }
+
+    /// 动态插图独立执行：用 ffmpeg 把专辑的 HLS 动态封面存成 mp4。
+    private func runNextAnimated() {
+        guard !animatedRunning, !pendingAnimated.isEmpty else { return }
+        let (jobID, title, albumURL) = pendingAnimated.removeFirst()
+        queuedCount = pendingAnimated.count + pendingCommands.count
+        animatedRunning = true
+        markJob(jobID, .running(percent: nil))
+
+        Task {
+            defer {
+                Task { @MainActor in
+                    self.animatedRunning = false
+                    self.runNextAnimated()
+                }
+            }
+            guard let collectionID = Self.collectionID(from: albumURL) else {
+                await MainActor.run {
+                    self.markJob(jobID, .failed("链接里没有专辑 ID"))
+                    self.append("动态插图失败：无法解析专辑 ID")
+                }
+                return
+            }
+            guard let videoURL = await self.fetchMotionArtworkURL(collectionID: collectionID) else {
+                await MainActor.run {
+                    self.markJob(jobID, .failed("该专辑没有动态封面"))
+                    self.append("动态插图失败：该专辑没有动态封面")
+                }
+                return
+            }
+            let target = self.downloadRoot.appendingPathComponent("AM-Artwork", isDirectory: true)
+            try? FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+            let safe = title.replacingOccurrences(of: "/", with: "_")
+            let output = target.appendingPathComponent("\(safe)-animated.mp4")
+
+            let ok = await self.runFFmpeg(videoURL: videoURL, output: output, jobID: jobID)
+            await MainActor.run {
+                if ok {
+                    self.markJob(jobID, .finished)
+                    self.append("动态插图已保存：\(output.lastPathComponent)")
+                } else {
+                    self.markJob(jobID, .failed("下载失败"))
+                    self.append("动态插图失败：\(title)")
+                }
+            }
+        }
+    }
+
+    /// 从 Apple Music 专辑链接里取 collectionId。
+    nonisolated static func collectionID(from url: String) -> String? {
+        guard let components = URLComponents(string: url) else { return nil }
+        let parts = components.path.split(separator: "/")
+        guard let index = parts.firstIndex(of: "album"), index + 1 < parts.count else { return nil }
+        let candidate = parts[index + 1]
+        // 形如 /us/album/name/123456 或 /us/album/123456
+        if candidate.allSatisfy(\.isNumber) { return String(candidate) }
+        if index + 2 < parts.count {
+            let id = parts[index + 2]
+            return id.allSatisfy(\.isNumber) ? String(id) : nil
+        }
+        return nil
+    }
+
+    /// 查专辑的 editorialVideo，取方形动态封面的 HLS 地址。
+    private func fetchMotionArtworkURL(collectionID: String) async -> URL? {
+        guard let token = catalogToken() else { return nil }
+        let storefront = configValue("storefront") ?? "us"
+        var components = URLComponents(string: "https://amp-api.music.apple.com/v1/catalog/\(storefront)/albums/\(collectionID)")!
+        components.queryItems = [URLQueryItem(name: "extend", value: "editorialVideo")]
+        var request = URLRequest(url: components.url!, timeoutInterval: 15)
+        request.setValue("Bearer \(token.replacingOccurrences(of: "Bearer ", with: ""))", forHTTPHeaderField: "Authorization")
+        request.setValue("https://music.apple.com", forHTTPHeaderField: "Origin")
+        request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let entries = root["data"] as? [[String: Any]],
+              let attributes = entries.first?["attributes"] as? [String: Any],
+              let editorial = attributes["editorialVideo"] as? [String: Any],
+              let square = editorial["motionDetailSquare"] as? [String: Any],
+              let video = square["video"] as? String else { return nil }
+        return URL(string: video)
+    }
+
+    /// 用 ffmpeg 把 HLS 拉成本地 mp4，并回报进度。
+    private func runFFmpeg(videoURL: URL, output: URL, jobID: UUID) async -> Bool {
+        let ffmpeg = bundledFFmpeg ?? URL(fileURLWithPath: "/opt/homebrew/bin/ffmpeg")
+        guard FileManager.default.isExecutableFile(atPath: ffmpeg.path) else { return false }
+
+        let process = Process()
+        process.executableURL = ffmpeg
+        process.arguments = ["-loglevel", "error", "-y", "-i", videoURL.absoluteString,
+                             "-c", "copy", output.path]
+        process.standardInput = FileHandle.nullDevice
+        let pipe = Pipe()
+        process.standardError = pipe
+        pipe.fileHandleForReading.readabilityHandler = { handle in
+            let data = handle.availableData
+            guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
+            Task { @MainActor in self.append(text.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        }
+
+        return await withCheckedContinuation { continuation in
+            process.terminationHandler = { finished in
+                pipe.fileHandleForReading.readabilityHandler = nil
+                continuation.resume(returning: finished.terminationStatus == 0)
+            }
+            do { try process.run() } catch { continuation.resume(returning: false) }
+        }
+    }
+
+    /// 从 amdl 的 `Decrypting... 45%` 进度行里取百分比。
+    nonisolated private static func parsePercent(_ text: String) -> Int? {
+        guard let regex = try? NSRegularExpression(pattern: #"(\d{1,3})%"#) else { return nil }
+        var found: Int?
+        for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+            guard let range = Range(match.range(at: 1), in: text),
+                  let value = Int(text[range]), value <= 100 else { continue }
+            found = value
+        }
+        return found
+    }
+
+    func clearFinishedJobs() {
+        jobs.removeAll { !$0.isActive }
+    }
+
+    func stop() {
+        pendingCommands.removeAll()
+        queuedCount = 0
+        for index in jobs.indices where jobs[index].isActive { jobs[index].state = .failed("已停止") }
+        process?.terminate()
+    }
+    func sendSelection() {
+        guard let inputPipe, !selectionInput.isEmpty else { return }
+        inputPipe.fileHandleForWriting.write(Data((selectionInput + "\n").utf8))
+        selectionInput = ""
+    }
+    func clearOutput() { output = "" }
+    private func append(_ line: String) {
+        guard !line.isEmpty else { return }
+        output += (output.isEmpty ? "" : "\n") + line
+        if output.count > 80_000 { output = String(output.suffix(60_000)) }
+    }
+
+    func startWrapper() {
+        guard loginCached else { loginPresented = true; return }
+        docker(["rm", "-f", "wrapper-lite"], silent: true)
+        docker(["run", "-d", "--name", "wrapper-lite", "--privileged", "-p", "127.0.0.1:12340:12340", "-v", "\(wrapperData.path):/app/rootfs/data", "--entrypoint", "/app/wrapper-lite-rootless", "wrapper-lite-app:latest", "--base-dir", "/data", "--host", "0.0.0.0", "--port", "12340"])
+        refresh()
+    }
+
+    func login() {
+        guard !username.isEmpty, !password.isEmpty else { loginStep = "请输入 Apple Music 账号和密码"; statusMessage = loginStep; return }
+        guard dockerURL != nil else { loginStep = "未找到 Docker。请安装并启动 Docker Desktop 后重试"; statusMessage = loginStep; return }
+        needsTwoFactor = false
+        loginInProgress = true
+        loginCached = false
+        loginDetail = ""
+        loginStep = "正在启动登录服务…"
+        statusMessage = loginStep
+        try? FileManager.default.createDirectory(at: wrapperData, withIntermediateDirectories: true)
+        docker(["rm", "-f", "wrapper-lite"], silent: true)
+        let loginValue = "\(username):\(password)"
+        password = ""
+        docker(["run", "-d", "--name", "wrapper-lite", "--privileged", "-p", "127.0.0.1:12340:12340", "-v", "\(wrapperData.path):/app/rootfs/data", "--entrypoint", "/app/wrapper-lite-rootless", "wrapper-lite-app:latest", "--login", loginValue, "--code-from-file", "--base-dir", "/data", "--host", "0.0.0.0", "--port", "12340"])
+        loginMonitor?.cancel()
+        loginMonitor = Task {
+            for _ in 0..<100 {
+                if Task.isCancelled { return }
+                let logs = dockerOutput(["logs", "wrapper-lite"])
+                if logs.localizedCaseInsensitiveContains("two-factor") || logs.localizedCaseInsensitiveContains("2fa") || logs.localizedCaseInsensitiveContains("verification code") {
+                    needsTwoFactor = true
+                    loginStep = "Apple Music 要求验证码，请输入验证码后提交"
+                    statusMessage = loginStep
+                } else if logs.localizedCaseInsensitiveContains("invalid") || logs.localizedCaseInsensitiveContains("failed") || logs.localizedCaseInsensitiveContains("error") {
+                    loginStep = "登录失败"
+                    loginDetail = loginFailureDetail(from: logs)
+                    statusMessage = loginStep
+                    loginInProgress = false
+                    loginMonitor?.cancel()
+                }
+                refresh()
+                if loginCached && wrapperRunning && loginDetail.isEmpty {
+                    loginInProgress = false
+                    loginStep = "登录完成，authorization-token 已保存"
+                    statusMessage = loginStep
+                    loginPresented = false
+                    return
+                }
+                try? await Task.sleep(for: .seconds(2))
+            }
+            loginInProgress = false
+            if !loginCached { loginStep = "登录超时，请查看 Docker 日志后重试"; statusMessage = loginStep }
+        }
+    }
+
+    private func loginFailureDetail(from logs: String) -> String {
+        let lines = logs.split(whereSeparator: \.isNewline).map(String.init)
+        if let server = lines.last(where: { $0.localizedCaseInsensitiveContains("server message:") }) {
+            return server.replacingOccurrences(of: "server message:", with: "", options: .caseInsensitive).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let auth = lines.last(where: { $0.localizedCaseInsensitiveContains("auth error:") }) {
+            return auth.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return "请检查 Apple Music 账号、密码，或确认账号所在地区与网络可用。"
+    }
+
+    func submitCode() {
+        let code = twoFactorCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !code.isEmpty else { return }
+        try? FileManager.default.createDirectory(at: wrapperData, withIntermediateDirectories: true)
+        try? (code + "\n").write(to: wrapperData.appendingPathComponent("2fa.txt"), atomically: true, encoding: .utf8)
+        twoFactorCode = ""
+        loginStep = "验证码已提交，等待 Apple Music 完成验证…"
+        statusMessage = loginStep
+    }
+
+    private func dockerOutput(_ args: [String]) -> String {
+        guard let docker = dockerURL else { return "" }
+        let task = Process(); task.executableURL = docker; task.arguments = args
+        let pipe = Pipe(); task.standardOutput = pipe; task.standardError = pipe
+        do { try task.run(); let data = pipe.fileHandleForReading.readDataToEndOfFile(); task.waitUntilExit(); return String(data: data, encoding: .utf8) ?? "" } catch { return "" }
+    }
+
+    private var dockerURL: URL? { ["/opt/homebrew/bin/docker", "/usr/local/bin/docker"].map(URL.init(fileURLWithPath:)).first { FileManager.default.isExecutableFile(atPath: $0.path) } }
+    private func docker(_ args: [String], silent: Bool = false) {
+        guard let dockerURL else { statusMessage = "登录需要 Docker；下载核心已内置"; return }
+        let task = Process(); task.executableURL = dockerURL; task.arguments = args
+        let pipe = Pipe(); task.standardOutput = pipe; task.standardError = pipe
+        do { try task.run(); let data = pipe.fileHandleForReading.readDataToEndOfFile(); task.waitUntilExit(); let result = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""; if !silent { statusMessage = task.terminationStatus == 0 ? "\(result.isEmpty ? "wrapper-lite 启动中" : result)" : result } } catch { statusMessage = error.localizedDescription }
+    }
+}
+
+struct AppleMusicDownloadView: View {
+    @ObservedObject var model: AppleMusicDownloadModel
+    var transportBottomInset: CGFloat = 0
+    @ObservedObject private var bridge = MusicPlaybackBridge.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                navigationButtons
+                Spacer()
+                statusControl
+            }
+            .padding(.bottom, 2)
+            Group {
+                switch model.section {
+                case .download: downloadSection
+                case .search: searchSection
+                case .settings: settingsSection
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            // 页面切换：淡入 + 轻微位移，方向跟随标签顺序。
+            .transition(.asymmetric(
+                insertion: .opacity.combined(with: .offset(y: 10)),
+                removal: .opacity.combined(with: .offset(y: -8))
+            ))
+            // .id 保证 section 变化时视图身份改变，transition 才会触发。
+            .id(model.section)
+        }
+        .padding(.top, 4)
+        .onAppear { model.refresh(); model.loadLibrary() }
+        .onChange(of: model.section) { _, _ in
+            // 切换页面时先关掉页内过渡，等这一轮插入动画结束再恢复。
+            pageSettled = false
+            Task {
+                try? await Task.sleep(for: .milliseconds(260))
+                pageSettled = true
+            }
+        }
+        .task {
+            try? await Task.sleep(for: .milliseconds(260))
+            pageSettled = true
+        }
+        .sheet(isPresented: $model.loginPresented) { loginSheet.frame(width: 380).padding(24) }
+    }
+
+    private var navigationButtons: some View {
+        WorkspaceModePicker(selection: Binding(
+            get: { MusicSection.allCases.firstIndex(of: model.section) ?? 0 },
+            set: { index in
+                guard MusicSection.allCases.indices.contains(index) else { return }
+                withAnimation(AppMotion.transition(reduceMotion: reduceMotion)) {
+                    model.section = MusicSection.allCases[index]
+                }
+            }),
+            labels: MusicSection.allCases.map(\.rawValue),
+            toolTips: ["搜索 Apple Music", "下载音乐", "下载器设置"],
+            accessibilityLabel: "下载器页面", identifier: "appleMusicModePicker")
+            .frame(width: 300, height: 40)
+    }
+
+    private var statusControl: some View {
+        VStack(alignment: .trailing, spacing: 8) {
+            Button { withAnimation(AppMotion.transition(reduceMotion: reduceMotion)) { model.statusExpanded.toggle(); model.refresh() } } label: {
+                ZStack { Circle().fill(.thinMaterial); Circle().strokeBorder(.white.opacity(0.28)); VStack(spacing: 2) { statusDot(model.wrapperRunning ? .green : (model.loginCached ? .orange : .secondary)); statusDot(model.coreURL == nil ? .red : .green); statusDot(model.ffmpegAvailable ? .green : .secondary) } }.frame(width: 34, height: 34)
+            }.buttonStyle(.plain).help("登录与插件状态").accessibilityLabel("登录与插件状态")
+            if model.statusExpanded {
+                VStack(alignment: .leading, spacing: 12) {
+                    statusRow("Apple Music", value: model.loginCached ? "已登录" : "未登录", good: model.loginCached)
+                    statusRow("wrapper-lite", value: model.wrapperRunning ? "已连接" : "未运行", good: model.wrapperRunning)
+                    statusRow("amdl 核心", value: model.coreURL == nil ? "未找到" : "就绪", good: model.coreURL != nil)
+                    statusRow("ffmpeg", value: model.ffmpegAvailable ? "已安装" : "未安装", good: model.ffmpegAvailable)
+                    Divider()
+                    if model.loginCached { Button("启动 wrapper-lite", systemImage: "play.fill") { model.startWrapper() }.disabled(model.wrapperRunning) }
+                    Button(model.loginCached ? "切换 Apple Music 账号…" : "登录 Apple Music…", systemImage: "person.crop.circle") { model.loginPresented = true }
+                    if !model.statusMessage.isEmpty { Text(model.statusMessage).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                }
+                .padding(14).frame(width: 252, alignment: .leading)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.15)))
+                .shadow(color: .black.opacity(0.14), radius: 18, y: 8)
+                .transition(.asymmetric(insertion: .scale(scale: 0.94, anchor: .topTrailing).combined(with: .opacity), removal: .opacity))
+            }
+        }.zIndex(2)
+    }
+
+    private func statusDot(_ color: Color) -> some View { Circle().fill(color).frame(width: 5, height: 5) }
+    private func statusRow(_ name: String, value: String, good: Bool) -> some View { HStack { Circle().fill(good ? .green : .orange).frame(width: 7, height: 7); Text(name); Spacer(); Text(value).foregroundStyle(.secondary) }.font(.caption) }
+
+    private var downloadSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            // 链接下载
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("链接下载").font(.headline)
+                    Spacer()
+                    Picker("音质", selection: $model.quality) {
+                        Text("杜比全景声").tag("atmos")
+                        Text("ALAC 无损").tag("alac")
+                        Text("AAC").tag("aac")
+                    }
+                    .labelsHidden()
+                    .frame(width: 150)
+                }
+                TextEditor(text: $model.urlText)
+                    .font(.system(.body, design: .monospaced))
+                    .scrollContentBackground(.hidden)
+                    .padding(8)
+                    .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+                    .frame(height: 76)
+                    .overlay(alignment: .topLeading) {
+                        if model.urlText.isEmpty {
+                            Text("https://music.apple.com/…")
+                                .foregroundStyle(.tertiary)
+                                .padding(.leading, 13).padding(.top, 14)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                HStack(spacing: 8) {
+                    Button { model.startDownload() } label: {
+                        Label("开始下载", systemImage: "arrow.down")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(model.isRunning)
+
+                    if model.isRunning {
+                        Button(role: .destructive) { model.stop() } label: {
+                            Label("停止", systemImage: "stop.fill")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    Spacer()
+                    Text("\(model.queuedCount) 个待处理")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .padding(12)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+
+            // 任务列表
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("下载任务").font(.headline)
+                    Spacer()
+                    Button("清理已完成", systemImage: "trash") { model.clearFinishedJobs() }
+                        .buttonStyle(.borderless)
+                        .controlSize(.small)
+                        .disabled(model.jobs.isEmpty)
+                }
+                if model.jobs.isEmpty {
+                    Text("暂无下载任务").font(.callout).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 10)
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(Array(model.jobs.enumerated()), id: \.element.id) { index, job in
+                                if index > 0 { Divider().padding(.leading, 52) }
+                                downloadJobRow(job)
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 220)
+                }
+            }
+            .padding(12)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+
+            // 日志固定在底部
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("日志").font(.headline)
+                    Spacer()
+                    Button("清空", systemImage: "trash") { model.clearOutput() }
+                        .buttonStyle(.borderless)
+                        .controlSize(.small)
+                }
+                logView
+            }
+            .padding(12)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+        }
+        .padding(.vertical, 8)
+    }
+
+    private func downloadJobRow(_ job: MusicDownloadJob) -> some View {
+        HStack(spacing: 10) {
+            AsyncImage(url: job.artworkURL) { phase in
+                if let image = phase.image {
+                    image.resizable().scaledToFill()
+                } else {
+                    ZStack { Rectangle().fill(.quaternary); Image(systemName: "music.note").foregroundStyle(.secondary) }
+                }
+            }
+            .frame(width: 32, height: 32)
+            .clipShape(RoundedRectangle(cornerRadius: 5))
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(job.title).font(.callout).lineLimit(1)
+                Text([job.artist, job.kind.rawValue].compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 6) {
+                if case let .running(percent) = job.state, let percent {
+                    ProgressView(value: Double(percent), total: 100)
+                        .frame(width: 60)
+                } else if job.isActive {
+                    ProgressView().controlSize(.mini)
+                }
+                Text(job.stateText)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(job.isActive ? .secondary : .tertiary)
+                    .frame(minWidth: 46, alignment: .trailing)
+            }
+        }
+        .padding(.vertical, 6)
+    }
+
+    private var searchSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            searchHeader
+
+            // 详情层级：专辑 > 艺人 > 分类 > 搜索结果。进入任一详情时都让出列表位置。
+            if let album = model.openedAlbum {
+                albumDetailView(album)
+                    // 切换专辑（含其他版本跳转）时用叠加过渡：旧内容淡出、新内容淡入。
+                    // 只有从搜索结果页首次进入时才用横向滑入。
+                    .transition(pageSettled
+                        ? .asymmetric(insertion: .opacity, removal: .opacity)
+                        : .opacity)
+            } else if let artist = model.openedArtist {
+                artistDetailView(artist)
+                    .transition(.opacity)
+            } else if let category = model.openedCategory {
+                categoryDetailView(category)
+                    .transition(.opacity)
+            } else {
+                searchResultsList
+                    .transition(.opacity)
+            }
+        }
+        .padding(.top, 8)
+        .animation(AppMotion.transition(reduceMotion: reduceMotion), value: detailIdentity)
+    }
+
+    /// 详情页身份：任何一个层级切换都触发一次统一过渡。
+    private var detailIdentity: String {
+        if let album = model.openedAlbum { return "album-\(album.id)" }
+        if let artist = model.openedArtist { return "artist-\(artist.id)" }
+        if let category = model.openedCategory { return "category-\(category.id)" }
+        return "list"
+    }
+
+    /// 页面刚插入时先等过渡走完，避免内层 transition 与外层页面上滑相互干扰。
+    @State private var pageSettled = false
+
+    /// 顶部搜索栏：综合搜索，一次返回专辑 / 单曲 / 艺人。
+    private var searchHeader: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                Picker("类型", selection: $model.searchMode) {
+                    Text("综合").tag("all")
+                    Text("专辑").tag("album")
+                    Text("单曲").tag("song")
+                    Text("艺人").tag("artist")
+                }
+                .labelsHidden()
+                .frame(width: 92)
+                .onChange(of: model.searchMode) { _, _ in
+                    if !model.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        model.searchCatalog()
+                    }
+                }
+
+                TextField("", text: $model.searchText)
+                    .textFieldStyle(.roundedBorder)
+                    .overlay(alignment: .center) {
+                        // 占位提示居中显示，输入时自动隐藏。
+                        if model.searchText.isEmpty {
+                            Text("搜索 Apple Music")
+                                .foregroundStyle(.secondary)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .onSubmit { model.searchCatalog() }
+
+                Button("搜索", systemImage: "magnifyingglass") { model.searchCatalog() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.isSearching)
+            }
+
+            if model.isSearching {
+                ProgressView("正在查找目录…").controlSize(.small).frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(.bottom, 10)
+    }
+
+    @ViewBuilder private var searchResultsList: some View {
+        if model.searchResults.isEmpty {
+            if !model.isSearching {
+                // 三态区分：出错 / 还没有有效搜索（浏览分类）/ 搜过但没命中。
+                if let error = model.searchError {
+                    ContentUnavailableView("搜索失败", systemImage: "exclamationmark.magnifyingglass",
+                                           description: Text(error))
+                } else if model.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            || model.lastSearchedTerm.isEmpty {
+                    // 清空搜索框即回到浏览分类，和网页版行为一致。
+                    browseCategoriesGrid
+                } else {
+                    ContentUnavailableView("没有搜索结果", systemImage: "music.note.list",
+                                           description: Text("换个关键词试试"))
+                }
+            }
+        } else {
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(model.searchResults.enumerated()), id: \.element.id) { index, hit in
+                        if index > 0 { Divider().padding(.leading, 62) }
+                        searchResultRow(hit)
+                    }
+                }
+                .padding(.vertical, 2)
+                .padding(.bottom, transportBottomInset)
+            }
+        }
+    }
+
+    /// 「浏览分类」卡片墙：复刻 Apple Music 网页版搜索页未输入时的分类入口。
+    /// 自适应列数：按可用宽度算出能放下几张最小宽 170pt 的卡片，最少两列。
+    private var browseCategoriesGrid: some View {
+        GeometryReader { proxy in
+            let spacing: CGFloat = 12
+            let minWidth: CGFloat = 170
+            let columns = max(2, Int((proxy.size.width + spacing) / (minWidth + spacing)))
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("浏览分类")
+                        .font(.title3.weight(.semibold))
+                        .padding(.leading, 2)
+
+                    LazyVGrid(
+                        columns: Array(repeating: GridItem(.flexible(), spacing: spacing), count: columns),
+                        spacing: spacing
+                    ) {
+                        ForEach(BrowseCategory.all) { category in
+                            BrowseCategoryCard(category: category) {
+                                model.openCategory(category)
+                            }
+                        }
+                    }
+                }
+                .padding(.bottom, transportBottomInset)
+            }
+        }
+    }
+
+    /// 专辑页返回按钮的文字：说明会退到哪一层。
+    private var albumBackTitle: String {
+        if model.openedArtist != nil { return "艺人" }
+        if model.openedCategory != nil { return "分类" }
+        return "搜索结果"
+    }
+
+    // MARK: - 分类页
+
+    /// 分类页：顶部返回 + 分类标题，下面是该分类的专辑网格。
+    private func categoryDetailView(_ category: BrowseCategory) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            detailBackButton(title: "浏览分类")
+
+            HStack(spacing: 12) {
+                // 分类色块缩略图，让页面顶部保留该分类的识别色。
+                AsyncImage(url: category.artworkURL(width: 88)) { phase in
+                    if let image = phase.image {
+                        image.resizable().scaledToFill()
+                    } else {
+                        category.backgroundColor
+                    }
+                }
+                .frame(width: 88, height: 50)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+
+                Text(category.name)
+                    .font(.title.weight(.bold))
+                Spacer()
+            }
+            .padding(.bottom, 14)
+
+            if model.isLoadingCategory {
+                ProgressView("正在载入分类内容…")
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 12)
+            } else if let error = model.categoryError {
+                Text(error)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 12)
+            } else if model.categoryAlbums.isEmpty {
+                ContentUnavailableView("该分类暂无内容", systemImage: "square.grid.2x2",
+                                       description: Text("换一个分类试试"))
+            } else {
+                ScrollView {
+                    LazyVGrid(
+                        columns: [GridItem(.adaptive(minimum: 150, maximum: 220), spacing: 16)],
+                        spacing: 18
+                    ) {
+                        ForEach(model.categoryAlbums) { album in
+                            CategoryAlbumTile(album: album) {
+                                openAlbumIfAvailable(album)
+                            }
+                        }
+                    }
+                    .padding(.bottom, transportBottomInset)
+                }
+            }
+        }
+    }
+
+    // MARK: - 艺人页
+
+    /// 艺人页：返回按钮 + 艺人头部 + 热门歌曲 + 专辑网格。
+    private func artistDetailView(_ artist: ArtistProfile) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            detailBackButton(title: "搜索结果")
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    artistHeader(artist)
+
+                    if model.isLoadingArtist {
+                        ProgressView("正在载入艺人资料…")
+                            .controlSize(.small)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+
+                    if let error = model.artistError {
+                        Text(error).font(.callout).foregroundStyle(.secondary)
+                    }
+
+                    if !artist.topSongs.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("热门歌曲").font(.title3.weight(.semibold))
+                            VStack(spacing: 0) {
+                                ForEach(Array(artist.topSongs.enumerated()), id: \.element.id) { index, song in
+                                    if index > 0 { Divider().padding(.leading, 46) }
+                                    ArtistSongRow(song: song,
+                                                  badges: qualityBadges(for: song.audioTraits),
+                                                  play: { playArtistSong(song) })
+                                }
+                            }
+                        }
+                    }
+
+                    if !artist.albums.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("专辑").font(.title3.weight(.semibold))
+                            LazyVGrid(
+                                columns: [GridItem(.adaptive(minimum: 150, maximum: 220), spacing: 16)],
+                                spacing: 18
+                            ) {
+                                ForEach(artist.albums) { album in
+                                    CategoryAlbumTile(album: album) {
+                                        openAlbumIfAvailable(album)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if !model.isLoadingArtist && artist.topSongs.isEmpty && artist.albums.isEmpty
+                        && model.artistError == nil {
+                        ContentUnavailableView("暂无内容", systemImage: "person.crop.circle",
+                                               description: Text("该艺人没有可浏览的作品"))
+                    }
+                }
+                .padding(.bottom, transportBottomInset)
+            }
+        }
+    }
+
+    /// 艺人头部：圆形头像 + 名称 + 类别。
+    private func artistHeader(_ artist: ArtistProfile) -> some View {
+        HStack(alignment: .center, spacing: 16) {
+            AsyncImage(url: artist.artworkURL) { phase in
+                if let image = phase.image {
+                    image.resizable().scaledToFill()
+                } else {
+                    ZStack {
+                        Circle().fill(.quaternary)
+                        Image(systemName: "person.fill").foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .frame(width: 96, height: 96)
+            .clipShape(Circle())
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text(artist.name).font(.title.weight(.bold)).lineLimit(2)
+                if let genre = artist.genre {
+                    Text(genre).font(.callout).foregroundStyle(.secondary)
+                }
+                if !artist.albums.isEmpty {
+                    Text("\(artist.albums.count) 张专辑").font(.caption).foregroundStyle(.tertiary)
+                }
+            }
+            Spacer()
+        }
+    }
+
+    private func playArtistSong(_ song: MusicSearchResult) {
+        bridge.play(id: song.id,
+                    url: song.url,
+                    title: song.title,
+                    artist: song.artistName,
+                    album: song.collectionName,
+                    artworkURL: song.artworkURL,
+                    trackID: song.trackId.map(String.init),
+                    collectionID: nil,
+                    audioTraits: song.audioTraits)
+    }
+
+    /// 详情页统一的返回按钮：文字随层级变化，行为都退回上一级。
+    private func detailBackButton(title: String) -> some View {
+        Button {
+            model.goBackFromDetail()
+        } label: {
+            Label("返回\(title.isEmpty ? "" : "到\(title)")", systemImage: "chevron.left")
+        }
+        .buttonStyle(.borderless)
+        .padding(.bottom, 10)
+        .keyboardShortcut(.escape, modifiers: [])
+        .help("返回上一级")
+    }
+
+    private func searchResultRow(_ hit: MusicSearchHit) -> some View {
+        SearchHitRow(
+            hit: hit,
+            badges: qualityBadges(for: hit.result.audioTraits),
+            play: { playSearchHit(hit) },
+            openAlbum: { openAlbumIfAvailable(hit.result) },
+            download: { kind in
+                model.enqueue(title: hit.result.title,
+                              artist: hit.result.artistName,
+                              artworkURL: hit.result.artworkURL,
+                              url: hit.result.url,
+                              kind: kind,
+                              includeLyrics: false)
+            }
+        )
+    }
+
+    /// 单曲直接播；专辑进入详情挑选。
+    private func playSearchHit(_ hit: MusicSearchHit) {
+        switch hit {
+        case let .album(result):
+            openAlbumIfAvailable(result)
+        case let .song(result):
+            bridge.play(id: result.id,
+                        url: result.url,
+                        title: result.title,
+                        artist: result.artistName,
+                        album: result.collectionName,
+                        artworkURL: result.artworkURL,
+                        trackID: result.trackId.map(String.init),
+                        collectionID: result.collectionId.map(String.init),
+                        audioTraits: result.audioTraits)
+        case let .artist(result):
+            // 艺人进入独立艺人页，而不是把名字再丢回搜索框。
+            guard let artistID = result.resolvedArtistID else { return }
+            model.openArtist(artistID: artistID,
+                             fallbackName: result.title,
+                             artworkURL: result.artworkURL)
+        }
+    }
+
+    private func openAlbumIfAvailable(_ result: MusicSearchResult) {
+        guard let collectionID = result.collectionId else { return }
+        model.openAlbum(collectionID: String(collectionID),
+                        fallbackName: result.collectionName ?? result.title,
+                        fallbackArtist: result.artistName,
+                        artworkURL: result.artworkURL)
+    }
+
+    // MARK: - 专辑详情
+
+    private func albumDetailView(_ album: MusicAlbumDetail) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // 返回目标随进入路径变化：从艺人页进就退回艺人页，从分类进就退回分类。
+            detailBackButton(title: albumBackTitle)
+
+            // 右侧信息整体与封面纵向居中对齐。
+            HStack(alignment: .center, spacing: 20) {
+                AlbumArtworkView(album: album)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    // 专辑名按词自然换行：一个词放不下就折到下一行，不截断单词。
+                    (
+                        Text(album.name)
+                        + Text(album.isExplicit ? " 🅴" : "")
+                    )
+                    .font(.title.weight(.bold))
+                    .lineLimit(nil)
+                    Text(album.artist).font(.title3.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1)
+                    // 类别 · 年 · 杜比全景声 · 无损/高解析度无损，统一用 · 分隔且同一基线。
+                    albumMetaRow(album)
+                        .padding(.bottom, 10)
+
+                    // 按专辑实际支持的品质显示按钮；都没有时只给「下载专辑（AAC）」。
+                    HStack(spacing: 8) {
+                        if supportsAtmos(album) {
+                            Button {
+                                model.enqueueAlbum(album: album, kind: .atmos)
+                            } label: {
+                                BrandLogoButtonLabel(asset: "SidebarAtmos", title: "杜比全景声", text: "下载杜比全景声")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .help("只下载支持杜比全景声的曲目")
+                        }
+
+                        if supportsLossless(album) {
+                            Button {
+                                model.enqueueAlbum(album: album, kind: .alac)
+                            } label: {
+                                BrandLogoButtonLabel(asset: "SidebarLossless", title: losslessTitle(album),
+                                                     text: "下载\(losslessTitle(album))")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .help("只下载支持无损的曲目")
+                        }
+
+                        if album.animatedVideoURL != nil {
+                            Button {
+                                model.enqueue(title: album.name, artist: album.artist,
+                                              artworkURL: album.artworkURL, url: albumURL(album),
+                                              kind: .animated, includeLyrics: false)
+                            } label: {
+                                Label("动态插图", systemImage: "square.stack.3d.down.right")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .help("只下载专辑的动态插图")
+                        }
+
+                        // 下载其他品质：聚合整张专辑所有曲目的档位。
+                        if !album.tracks.isEmpty {
+                            Button {
+                                model.openAlbumVariants(album: album)
+                            } label: {
+                                Label("下载其他品质", systemImage: "slider.horizontal.3")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .help("聚合整张专辑的码率与格式")
+                        }
+
+                        // 三种都没有（或只有 AAC）时，给一个兜底下载入口。
+                        if !supportsAtmos(album) && !supportsLossless(album) {
+                            Button {
+                                model.enqueue(title: album.name, artist: album.artist,
+                                              artworkURL: album.artworkURL, url: albumURL(album),
+                                              kind: .aac, includeLyrics: true)
+                            } label: {
+                                Label("下载专辑（AAC）", systemImage: "arrow.down.circle")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .help("下载整张专辑的 AAC")
+                        }
+                    }
+                    .padding(.top, 2)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.leading, albumContentLeading)
+            .padding(.bottom, 12)
+
+            if model.isLoadingAlbum {
+                ProgressView("正在载入曲目…").controlSize(.small).padding(.vertical, 12)
+            } else if let error = model.albumError {
+                Text(error).font(.callout).foregroundStyle(.secondary).padding(.vertical, 12)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(discGroups(album), id: \.disc) { group in
+                            // 多光盘专辑才显示「光盘 N」标题，单碟不显示。
+                            if group.discs > 1 {
+                                Text("光盘 \(group.disc)")
+                                    .font(.headline)
+                                    .foregroundStyle(.primary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 6)
+                                    .padding(.top, group.disc == 1 ? 2 : 14)
+                                    .padding(.bottom, 4)
+                            }
+                            ForEach(Array(group.tracks.enumerated()), id: \.element.id) { index, track in
+                                if index > 0 { Divider().padding(.leading, 34) }
+                                albumTrackRow(track, album: album)
+                            }
+                        }
+                        // 分隔线紧贴最后一首歌的行框，不留空隙。
+                        Divider()
+                            .padding(.leading, albumContentLeading)
+                        albumFooter(album)
+
+                        // 其他版本（如 Clean/Explicit、不同演绎版本）。
+                        if !album.otherVersions.isEmpty {
+                            otherVersionsSection(album)
+                                .padding(.horizontal, -24)
+                                .padding(.top, 8)
+                        }
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 2)
+                    .padding(.bottom, transportBottomInset)
+                }
+                .padding(.horizontal, -24)
+            }
+        }
+        .sheet(isPresented: $model.downloadVariantsPresented) {
+            downloadVariantsSheet(album: album)
+        }
+    }
+
+    /// 「下载其他品质」面板：列出全部档位，点击即下载。
+    private func downloadVariantsSheet(album: MusicAlbumDetail) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(model.isAlbumVariantsMode ? "下载其他品质" : "下载").font(.title3.weight(.semibold))
+                Spacer()
+                Button("关闭") { model.downloadVariantsPresented = false }
+                    .keyboardShortcut(.cancelAction)
+            }
+
+            if model.isLoadingAudioProfile {
+                ProgressView("正在解析…").controlSize(.small)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                let categories = model.isAlbumVariantsMode ? model.albumCategories
+                    : (model.audioProfile.map { TrackAudioProfile.categories(from: [$0]) } ?? [])
+                if categories.isEmpty {
+                    Text("未获取到音频档位信息").font(.callout).foregroundStyle(.secondary)
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 14) {
+                            // 音乐品质：按类别分行，行内横向排列各码率按钮。
+                            ForEach(categories) { category in
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack(spacing: 8) {
+                                        Text(category.title)
+                                            .font(.callout.weight(.medium))
+                                            .foregroundStyle(.secondary)
+                                        ForEach(category.variants) { variant in
+                                            Button {
+                                                if model.isAlbumVariantsMode {
+                                                    model.enqueueAlbumVariant(album: album, variant: variant)
+                                                } else {
+                                                    let track = model.variantTrack
+                                                    model.enqueue(title: track?.title ?? album.name,
+                                                                  artist: track?.artist ?? album.artist,
+                                                                  artworkURL: album.artworkURL,
+                                                                  url: track?.url ?? albumURL(album),
+                                                                  kind: kind(for: variant),
+                                                                  includeLyrics: false,
+                                                                  variant: variant)
+                                                }
+                                                model.downloadVariantsPresented = false
+                                            } label: {
+                                                Text(variant.shortTitle)
+                                                    .font(.caption.monospacedDigit())
+                                                    .lineLimit(1)
+                                                    .fixedSize()
+                                                    .padding(.horizontal, 10)
+                                                    .padding(.vertical, 4)
+                                                    .background(.quaternary.opacity(0.5),
+                                                                in: RoundedRectangle(cornerRadius: 4))
+                                            }
+                                            .buttonStyle(.plain)
+                                            .fixedSize()
+                                            .help(variant.displayTitle)
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 歌曲级才显示歌词三种 + 元数据。
+                            if !model.isAlbumVariantsMode {
+                                Divider()
+                                Text("歌词").font(.headline)
+                                HStack(spacing: 8) {
+                                    ForEach([MusicDownloadJob.Kind.lyricsPlain,
+                                             .lyricsLine,
+                                             .lyricsWord], id: \.self) { lyricKind in
+                                        Button {
+                                            let track = model.variantTrack
+                                            model.enqueue(title: track?.title ?? album.name,
+                                                          artist: track?.artist ?? album.artist,
+                                                          artworkURL: album.artworkURL,
+                                                          url: track?.url ?? albumURL(album),
+                                                          kind: lyricKind,
+                                                          includeLyrics: false)
+                                            model.downloadVariantsPresented = false
+                                        } label: {
+                                            Text(lyricKind.rawValue)
+                                                .font(.caption)
+                                                .lineLimit(1)
+                                                .fixedSize()
+                                                .padding(.horizontal, 10)
+                                                .padding(.vertical, 4)
+                                                .background(.quaternary.opacity(0.5),
+                                                            in: RoundedRectangle(cornerRadius: 4))
+                                        }
+                                        .buttonStyle(.plain)
+                                        .fixedSize()
+                                    }
+                                }
+
+                                // 元数据：完整 catalog 字段。
+                                if let profile = model.audioProfile {
+                                    Divider()
+                                    Text("元数据").font(.headline)
+                                    ForEach(Array(profile.allMetadataLines.enumerated()), id: \.offset) { index, item in
+                                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                                            Text(item.label)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                                .frame(width: 100, alignment: .leading)
+                                            Text(item.value)
+                                                .font(.caption)
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                        }
+                                        .padding(.vertical, 1)
+                                    }
+                                }
+
+                                // 制作人员。
+                                if !model.credits.isEmpty {
+                                    Divider()
+                                    Text("制作人员").font(.headline)
+                                    ForEach(model.credits) { section in
+                                        Text(section.title)
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.secondary)
+                                            .padding(.top, 4)
+                                        ForEach(section.items) { person in
+                                            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                                                Text(person.name)
+                                                    .font(.caption)
+                                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                                Text(person.roles.joined(separator: "、"))
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                                    .frame(width: 180, alignment: .trailing)
+                                            }
+                                            .padding(.vertical, 1)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 420)
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
+    }
+
+    /// 按光盘号分组，保持原有曲序。
+    private func discGroups(_ album: MusicAlbumDetail) -> [DiscGroup] {
+        let totalDiscs = Set(album.tracks.map(\.disc)).count
+        let grouped = Dictionary(grouping: album.tracks, by: \.disc)
+        return grouped.keys.sorted().map { disc in
+            DiscGroup(disc: disc, discs: totalDiscs, tracks: grouped[disc] ?? [])
+        }
+    }
+
+    struct DiscGroup: Identifiable {
+        let disc: Int
+        let discs: Int
+        let tracks: [MusicAlbumDetail.Track]
+        var id: Int { disc }
+    }
+
+    /// 歌曲列表底部的专辑信息：发行日期、曲目数与总时长、版权。
+    /// 专辑页内容的统一前导偏移：封面与底部信息共用，保证左缘严格对齐。
+    private var albumContentLeading: CGFloat { 6 }
+
+    /// 其他版本列表：横向一行排列，点击切换专辑。
+    /// 平铺的版本区域；封面、两行标题与曲目数对齐展示。
+    private func otherVersionsSection(_ album: MusicAlbumDetail) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("其他版本")
+                .font(.title3.weight(.bold))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 24 + albumContentLeading)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 20) {
+                    ForEach(album.otherVersions) { version in
+                        Button {
+                            // 切换专辑：用叠加过渡，避免整页跳变。
+                            withAnimation(AppMotion.transition(reduceMotion: reduceMotion)) {
+                                model.openAlbum(collectionID: version.id,
+                                                fallbackName: version.name,
+                                                fallbackArtist: version.artistName,
+                                                artworkURL: version.artworkURL)
+                            }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                OtherVersionArtwork(url: version.artworkURL)
+
+                                // 长标题最多两行，保持完整的版本名称。
+                                (Text(version.name)
+                                    + Text(version.isExplicit ? " 🅴" : ""))
+                                    .font(.callout)
+                                    .lineLimit(2)
+                                    .truncationMode(.tail)
+                                    .frame(width: 150, alignment: .leading)
+
+                                // 第二行：曲目数。
+                                Text(version.trackCount > 0 ? "\(version.trackCount) 首歌曲" : " ")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 150, alignment: .leading)
+                            }
+                            .frame(width: 150)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                // 首项缩进与标题对齐；横向滚动时内容可延伸到栏边缘。
+                .padding(.horizontal, 24 + albumContentLeading)
+            }
+            // 滚动视口延伸到分栏边缘，首项仍与标题对齐。
+            .defaultScrollAnchor(.leading)
+            .id(album.id)
+            .frame(maxWidth: .infinity)
+        }
+        .padding(.vertical, 10)
+        .background {
+            Rectangle()
+                .fill(.quaternary.opacity(0.2))
+
+        }
+    }
+
+    /// 其他版本封面：高清手动加载，避免 AsyncImage 用低清图导致模糊。
+    private struct OtherVersionArtwork: View {
+        let url: URL?
+        @State private var image: NSImage?
+
+        var body: some View {
+            Group {
+                if let image {
+                    Image(nsImage: image).resizable().scaledToFill()
+                } else {
+                    ZStack {
+                        Rectangle().fill(.quaternary)
+                        Image(systemName: "music.note").foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .frame(width: 150, height: 150)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .task(id: url) {
+                guard let url else { return }
+                if let cached = AlbumArtworkCache.image(for: url) { image = cached; return }
+                guard let (data, _) = try? await URLSession.shared.data(from: url),
+                      let loaded = NSImage(data: data) else { return }
+                AlbumArtworkCache.store(loaded, for: url)
+                image = loaded
+            }
+        }
+    }
+
+    private func albumFooter(_ album: MusicAlbumDetail) -> some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 4) {
+                if let date = albumDateText(album) {
+                    Text(date)
+                }
+                Text(albumSummaryText(album))
+                if let copyright = album.copyright, !copyright.isEmpty {
+                    Text(copyright)
+                }
+            }
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .textSelection(.enabled)
+            Spacer(minLength: 0)
+        }
+        // 与专辑封面左缘共用同一个前导常量，两者必然对齐。
+        .padding(.leading, albumContentLeading)
+        .padding(.trailing, 6)
+        // 上下留白对称，让版权块垂直居中于最后一首歌分隔线与「其他版本」区域之间。
+        .padding(.vertical, 24)
+    }
+
+    /// 类别 · 年 · 音质 logo 的整行，logo 与文字同高、同基线，中间用 · 分隔。
+    private func albumMetaRow(_ album: MusicAlbumDetail) -> some View {
+        // 杜比全景声排在最前，其次无损/高解析度无损。
+        let ordered: [QualityBadge] = {
+            let all = qualityBadges(for: album.audioTraits)
+            return all.filter { $0 == .atmos } + all.filter { $0 != .atmos }
+        }()
+        let words = [album.genre, album.releaseYear].compactMap { $0 }.filter { !$0.isEmpty }
+
+        return HStack(alignment: .center, spacing: 3) {
+            ForEach(Array(words.enumerated()), id: \.offset) { index, word in
+                if index > 0 { Text("·").foregroundStyle(.tertiary) }
+                Text(word)
+            }
+            ForEach(ordered, id: \.self) { badge in
+                Text("·").foregroundStyle(.tertiary)
+                qualityBadgeView(badge, height: 10)
+            }
+        }
+        .font(.callout.weight(.semibold))
+        .foregroundStyle(.secondary)
+    }
+
+    /// 「2024年5月17日」；只有年份就只显示年份。
+    private func albumDateText(_ album: MusicAlbumDetail) -> String? {
+        guard let raw = album.releaseDate, !raw.isEmpty else { return nil }
+        let parts = raw.prefix(10).split(separator: "-")
+        guard parts.count == 3, let month = Int(parts[1]), let day = Int(parts[2]) else {
+            return album.releaseYear.map { "\($0)年" }
+        }
+        return "\(parts[0])年\(month)月\(day)日"
+    }
+
+    private func supportsAtmos(_ album: MusicAlbumDetail) -> Bool {
+        // 专辑级优先，其次任一曲目支持即可（部分曲目支持杜比的场景）。
+        let albumHas = album.audioTraits.contains { trait in
+            let t = trait.lowercased()
+            return t.contains("atmos") || t.contains("spatial")
+        }
+        if albumHas { return true }
+        return album.tracks.contains { track in
+            track.audioTraits.contains { trait in
+                let t = trait.lowercased()
+                return t.contains("atmos") || t.contains("spatial")
+            }
+        }
+    }
+
+    /// 只有真正带无损（或 hi-res）才给无损下载按钮。
+    private func supportsLossless(_ album: MusicAlbumDetail) -> Bool {
+        let albumHas = album.audioTraits.contains { trait in
+            let t = trait.lowercased()
+            return t.contains("lossless") || t.contains("hi-res") || t.contains("hires")
+        }
+        if albumHas { return true }
+        return album.tracks.contains { track in
+            track.audioTraits.contains { trait in
+                let t = trait.lowercased()
+                return t.contains("lossless") || t.contains("hi-res") || t.contains("hires")
+            }
+        }
+    }
+
+    /// 专辑带 hi-res 时显示「高解析度无损」，否则显示「无损」。
+    private func losslessTitle(_ album: MusicAlbumDetail) -> String {
+        let lowered = album.audioTraits.map { $0.lowercased() }
+        let hasHiRes = lowered.contains { trait in
+            trait.contains("hi-res") || trait.contains("hires") || trait.contains("hi_res")
+        }
+        return hasHiRes ? "高解析度无损" : "无损"
+    }
+
+    /// 「11 首歌曲，42 分钟」
+    private func albumSummaryText(_ album: MusicAlbumDetail) -> String {
+        let count = album.tracks.count
+        let totalSeconds = album.tracks.reduce(0) { $0 + $1.durationMilliseconds / 1000 }
+        guard totalSeconds > 0 else { return "\(count) 首歌曲" }
+        let minutes = max(1, Int((Double(totalSeconds) / 60).rounded()))
+        return "\(count) 首歌曲，\(minutes) 分钟"
+    }
+
+    /// 「类别 · 年」；音质由 logo 负责，不再重复文字。
+    /// 类别 · 年（曲目数量与时长统一放到列表底部）。
+    private func albumMetaLine(_ album: MusicAlbumDetail) -> String {
+        [album.genre, album.releaseYear]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+    }
+
+    private func albumURL(_ album: MusicAlbumDetail) -> String {
+        album.tracks.first?.url ?? "https://music.apple.com/album/\(album.id)"
+    }
+
+    private func albumTrackRow(_ track: MusicAlbumDetail.Track, album: MusicAlbumDetail) -> some View {
+        AlbumTrackRow(
+            track: track,
+            albumArtist: album.artist,
+            badges: qualityBadges(for: track.audioTraits),
+            isPlaying: bridge.playingTrackID == track.id,
+            play: {
+                bridge.play(id: track.id,
+                            url: track.url,
+                            title: track.title,
+                            artist: track.artist,
+                            album: album.name,
+                            artworkURL: album.artworkURL,
+                            trackID: track.id,
+                            collectionID: album.id,
+                            audioTraits: track.audioTraits)
+            },
+            openVariants: {
+                model.openDownloadVariants(track: track, album: album)
+            }
+        )
+    }
+
+    /// 音频档位 → 下载任务类型。
+    private func kind(for variant: AudioVariant) -> MusicDownloadJob.Kind {
+        switch variant.kind {
+        case .atmos: return .atmos
+        case .alac: return .alac
+        case .ac3: return .atmos
+        case .aac: return .aac
+        }
+    }
+
+    private func qualityBadgeView(_ badge: QualityBadge, height: CGFloat = 15) -> some View {
+        QualityBadgeIcon(badge: badge, height: height)
+    }
+
+    private var librarySection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack { VStack(alignment: .leading, spacing: 4) { Text("已下载曲库").font(.title3.weight(.semibold)); Text("\(model.library.count) 个目录 · ~/Music/amdl").font(.caption).foregroundStyle(.secondary) }; Spacer(); Button("刷新", systemImage: "arrow.clockwise") { model.loadLibrary() }.buttonStyle(.bordered) }
+            ScrollView { LazyVStack(spacing: 0) { ForEach(model.library, id: \.path) { folder in Button { NSWorkspace.shared.open(folder) } label: { HStack(spacing: 12) { Image(systemName: "folder.fill").font(.title2).foregroundStyle(.secondary); VStack(alignment: .leading, spacing: 3) { Text(folder.lastPathComponent).font(.body.weight(.medium)); Text(folder.path).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }; Spacer(); Image(systemName: "arrow.up.right.square").foregroundStyle(.tertiary) }.padding(.vertical, 12).contentShape(Rectangle()) }.buttonStyle(.plain); Divider() } }.padding(.horizontal, 8) }.background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 8))
+        }.padding(.vertical, 8)
+    }
+
+    private var settingsSection: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("下载器配置").font(.title3.weight(.semibold))
+                        Text(modelConfigPath).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer()
+                    Button("重载", systemImage: "arrow.clockwise") { model.loadConfig() }.buttonStyle(.bordered)
+                    saveConfigButton
+                }
+
+                AMDLConfigFormSection(
+                    config: $model.config,
+                    onFieldChange: { model.persistConfigChange() }
+                )
+            }
+            .padding(.vertical, 8)
+        }
+        .onAppear { if model.configText.isEmpty { model.loadConfig() } }
+    }
+
+    private var saveConfigButton: some View {
+        Button { model.persistConfigChange() } label: {
+            if saveConfigNeeded { Label("保存", systemImage: "square.and.arrow.down") }
+            else { Label("已保存", systemImage: "checkmark.circle") }
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(!saveConfigNeeded)
+        .help("所有字段的改动都会自动写回 config.yaml")
+    }
+
+    private var saveConfigNeeded: Bool {
+        AMDLConfigCodec.encode(model.config, into: model.configText) != model.configText
+    }
+
+    private var modelConfigPath: String { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/amdl/config.yaml").path }
+    private var logView: some View { ScrollViewReader { proxy in ScrollView { Text(model.output.isEmpty ? "等待任务…" : model.output).font(.system(size: 12, design: .monospaced)).foregroundStyle(model.output.isEmpty ? .tertiary : .primary).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled).padding(12).id("tail") }.background(.black.opacity(0.035), in: RoundedRectangle(cornerRadius: 8)).onChange(of: model.output) { _, _ in withAnimation(.easeOut(duration: 0.16)) { proxy.scrollTo("tail", anchor: .bottom) } } }.frame(minHeight: 140, maxHeight: .infinity) }
+
+    private var loginSheet: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Apple Music 登录").font(.title2.weight(.semibold))
+            Text("登录信息交由本机 wrapper-lite 处理，并保存在 amdl 的本地登录缓存中。").font(.callout).foregroundStyle(.secondary)
+            TextField("Apple Music 账号", text: $model.username).textFieldStyle(.roundedBorder)
+            SecureField("密码", text: $model.password).textFieldStyle(.roundedBorder)
+            if model.needsTwoFactor {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("需要 Apple Music 双重认证", systemImage: "checkmark.shield").font(.callout.weight(.medium))
+                    TextField("输入 Apple 验证码", text: $model.twoFactorCode).textFieldStyle(.roundedBorder)
+                        .onSubmit { model.submitCode() }
+                    Button("提交验证码", systemImage: "arrow.up.circle.fill") { model.submitCode() }
+                        .buttonStyle(.borderedProminent).disabled(model.twoFactorCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }.padding(12).background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 9))
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+            if model.loginInProgress { ProgressView().controlSize(.small) }
+            if !model.loginStep.isEmpty { Text(model.loginStep).font(.callout).foregroundStyle(model.needsTwoFactor ? .primary : .secondary).fixedSize(horizontal: false, vertical: true) }
+            else if !model.statusMessage.isEmpty { Text(model.statusMessage).font(.caption).foregroundStyle(.secondary) }
+            if !model.loginDetail.isEmpty { Text(model.loginDetail).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+            HStack { Spacer(); Button("关闭") { model.loginPresented = false }.keyboardShortcut(.cancelAction); Button(model.loginInProgress ? "正在登录…" : "登录") { model.login() }.buttonStyle(.borderedProminent).disabled(model.loginInProgress || model.needsTwoFactor) }
+        }
+        .animation(.easeInOut(duration: 0.22), value: model.needsTwoFactor)
+    }
+}
+
+/// 分类页 / 艺人页的专辑磁贴：方形封面 + 名称 + 艺人，悬停浮起。
+private struct CategoryAlbumTile: View {
+    let album: MusicSearchResult
+    var action: () -> Void
+
+    @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 6) {
+                GeometryReader { proxy in
+                    AsyncImage(url: album.artworkURL) { phase in
+                        if let image = phase.image {
+                            image.resizable().scaledToFill()
+                        } else {
+                            ZStack {
+                                Rectangle().fill(.quaternary)
+                                Image(systemName: "music.note").foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .frame(width: proxy.size.width, height: proxy.size.width)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .shadow(color: .black.opacity(hovering ? 0.24 : 0),
+                            radius: hovering ? 10 : 0, y: hovering ? 4 : 0)
+                }
+                .aspectRatio(1, contentMode: .fit)
+
+                (Text(album.title) + Text(album.isExplicit ? " 🅴" : ""))
+                    .font(.callout.weight(.medium))
+                    .lineLimit(1)
+                    .foregroundStyle(.primary)
+                if let artist = album.artistName, !artist.isEmpty {
+                    Text(artist)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: hovering)
+        .accessibilityLabel("\(album.title) \(album.artistName ?? "")")
+    }
+}
+
+/// 艺人页的热门歌曲行：序号 + 封面 + 曲名 + 音质标记 + 播放。
+private struct ArtistSongRow: View {
+    let song: MusicSearchResult
+    let badges: [QualityBadge]
+    var play: () -> Void
+
+    @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ZStack {
+                if hovering {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.primary)
+                } else {
+                    AsyncImage(url: song.artworkURL) { phase in
+                        if let image = phase.image {
+                            image.resizable().scaledToFill()
+                        } else {
+                            Rectangle().fill(.quaternary)
+                        }
+                    }
+                    .frame(width: 34, height: 34)
+                    .clipShape(RoundedRectangle(cornerRadius: 5))
+                }
+            }
+            .frame(width: 34, height: 34)
+
+            VStack(alignment: .leading, spacing: 2) {
+                (Text(song.title) + Text(song.isExplicit ? " 🅴" : ""))
+                    .font(.body)
+                    .lineLimit(1)
+                if let album = song.collectionName {
+                    Text(album).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            ForEach(badges, id: \.self) { badge in
+                QualityBadgeIcon(badge: badge, height: 10)
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 6)
+        .background(hovering ? Color.primary.opacity(0.06) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 6))
+        .contentShape(Rectangle())
+        .onTapGesture(perform: play)
+        .onHover { hovering = $0 }
+        .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: hovering)
+    }
+}
+
+/// 分类卡片：16:9 封面 + 左下角白色标题，悬停时轻微放大并浮起阴影。
+private struct BrowseCategoryCard: View {
+    let category: BrowseCategory
+    var action: () -> Void
+
+    @State private var hovering = false
+    @State private var loaded = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Button(action: action) {
+            GeometryReader { proxy in
+                ZStack(alignment: .bottomLeading) {
+                    // 底色先铺上：封面未到达时也是 Apple 卡片同色块，不会闪白。
+                    category.backgroundColor
+                    AsyncImage(url: category.artworkURL(width: proxy.size.width)) { phase in
+                        if let image = phase.image {
+                            image
+                                .resizable()
+                                .scaledToFill()
+                                .onAppear { loaded = true }
+                        }
+                    }
+                    // 底部渐变压暗，保证白色标题在任何封面上都可读。
+                    LinearGradient(
+                        colors: [.clear, .black.opacity(0.55)],
+                        startPoint: .center,
+                        endPoint: .bottom
+                    )
+                    Text(category.name)
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                        .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 10)
+                }
+                .frame(width: proxy.size.width, height: proxy.size.width * 9 / 16)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(.white.opacity(0.08))
+                }
+                .shadow(color: .black.opacity(hovering ? 0.22 : 0), radius: hovering ? 10 : 0, y: hovering ? 4 : 0)
+                .scaleEffect(hovering && !reduceMotion ? 1.015 : 1)
+                .opacity(loaded || !hovering ? 1 : 0.92)
+            }
+            .aspectRatio(16 / 9, contentMode: .fit)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: hovering)
+        .help("搜索 \(category.name)")
+        .accessibilityLabel(category.name)
+    }
+}
+
+/// 搜索结果行：悬停时整行背景变亮；下载按钮展开提供三种下载选项。
+private struct SearchHitRow: View {
+    let hit: MusicSearchHit
+    let badges: [QualityBadge]
+    var play: () -> Void
+    var openAlbum: () -> Void
+    var download: (MusicDownloadJob.Kind) -> Void
+
+    /// 右侧音质 logo 与下载按钮的统一高度。
+    static let controlHeight: CGFloat = 11
+
+    @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var result: MusicSearchResult { hit.result }
+    private var isAlbum: Bool {
+        if case .album = hit { return true }
+        return false
+    }
+    private var kindLabel: String {
+        switch hit {
+        case .album: "专辑"
+        case .song: "单曲"
+        case .artist: "艺人"
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            // 序号位在悬停时变成播放按钮。
+            ZStack {
+                if hovering {
+                    Button(action: play) {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 34, height: 34)
+                            .background(.quaternary, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .transition(.opacity)
+                } else {
+                    AsyncImage(url: result.artworkURL) { phase in
+                        if let image = phase.image {
+                            image.resizable().scaledToFill()
+                        } else {
+                            ZStack {
+                                Rectangle().fill(.quaternary)
+                                Image(systemName: "music.note").foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .frame(width: 34, height: 34)
+                    .clipShape(RoundedRectangle(cornerRadius: 5))
+                }
+            }
+            .frame(width: 34, height: 34)
+
+            VStack(alignment: .leading, spacing: 2) {
+                (Text(result.title)
+                    + Text(result.isExplicit ? " 🅴" : ""))
+                    .font(.body.weight(.semibold))
+                    .lineLimit(1)
+                HStack(spacing: 5) {
+                    Text(kindLabel).font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .background(.quaternary, in: Capsule())
+                    Text(result.subtitle).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture { isAlbum ? openAlbum() : play() }
+
+            // 音质 logo 与下载按钮统一按同一高度渲染，视觉上严格等高。
+            HStack(alignment: .center, spacing: 8) {
+                ForEach(badges, id: \.self) { badge in
+                    QualityBadgeIcon(badge: badge, height: SearchHitRow.controlHeight)
+                }
+
+                Menu {
+                    Button("下载杜比全景声", systemImage: "hifispeaker.2") { download(.atmos) }
+                    Button("下载 ALAC 无损", systemImage: "waveform") { download(.alac) }
+                    Button("LRC 歌词", systemImage: "text.quote") { download(.lyricsPlain) }
+                    Button("TTML 逐句歌词", systemImage: "text.quote") { download(.lyricsLine) }
+                    Button("TTML 逐字歌词", systemImage: "text.quote") { download(.lyricsWord) }
+                } label: {
+                    Image(systemName: "arrow.down.circle")
+                        .font(.system(size: SearchHitRow.controlHeight - 2))
+                        .frame(width: SearchHitRow.controlHeight,
+                               height: SearchHitRow.controlHeight)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .frame(width: SearchHitRow.controlHeight, height: SearchHitRow.controlHeight)
+                .help("选择下载方式")
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 7)
+        .background(hovering ? Color.primary.opacity(0.06) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 6))
+        .onHover { hovering = $0 }
+        .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: hovering)
+    }
+}
+
+/// 专辑曲目行：同样的悬停行为与下载菜单。
+private struct AlbumTrackRow: View {
+    let track: MusicAlbumDetail.Track
+    let albumArtist: String
+    let badges: [QualityBadge]
+    /// 该曲目正在播放：序号位换成跳动的播放指示条。
+    var isPlaying = false
+    var play: () -> Void
+    /// 打开下载悬浮窗（品质 / 歌词 / 元数据）。
+    var openVariants: () -> Void
+
+    @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// 曲目艺人与专辑艺人一致（忽略大小写与首尾空白）时不显示。
+    private var showsTrackArtist: Bool {
+        let trackArtist = track.artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        let owner = albumArtist.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trackArtist.isEmpty else { return false }
+        return trackArtist.compare(owner, options: [.caseInsensitive, .diacriticInsensitive]) != .orderedSame
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                if isPlaying {
+                    NowPlayingBars()
+                } else if hovering {
+                    Button(action: play) {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.primary)
+                    }
+                    .buttonStyle(.plain)
+                    .transition(.opacity)
+                } else {
+                    Text("\(track.number)")
+                        .font(.callout.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: 24, alignment: .trailing)
+            .overlay(alignment: .leading) {
+                // 热门标记：浮在序号左侧，不参与布局、不挤压其他元素。
+                if track.isPopular && !isPlaying && !hovering {
+                    Text("∙")
+                        .font(.system(size: 20, weight: .bold))
+                        .foregroundStyle(.gray)
+                        .offset(x: -8)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    if track.isVideo {
+                        Image(systemName: "play.rectangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    (Text(track.title)
+                        + Text(track.isExplicit ? " 🅴" : ""))
+                        .font(.body)
+                        .lineLimit(1)
+                }
+                // 曲目艺人与专辑艺人一致时整行不渲染；用固定高度的容器兜住，
+                // 保证有无艺人行的行高完全一致，且不留占位文字。
+                if showsTrackArtist {
+                    Text(track.artist)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            // 曲名 + 艺人两行所需高度，固定住。
+            .frame(height: 36, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: play)
+
+            ForEach(badges, id: \.self) { badge in
+                QualityBadgeIcon(badge: badge, height: 10)
+            }
+            Text(track.durationText)
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+
+            // 下载按钮：点击直接弹出悬浮窗（品质 + 歌词 + 元数据）。
+            Button(action: openVariants) {
+                Image(systemName: "arrow.down.circle")
+            }
+            .buttonStyle(.borderless)
+            .frame(width: 24)
+            .help("下载（品质 / 歌词 / 元数据）")
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 7)
+        .background(hovering ? Color.primary.opacity(0.06) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 6))
+        .onHover { hovering = $0 }
+        .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: hovering)
+    }
+}
+
+/// 专辑封面：有动态封面时循环播放 HLS，否则显示高清静态图。
+/// 专辑封面：有动态封面时循环播放 HLS，否则显示高清静态图。
+/// 静态图用 Image(nsImage:) 渲染 → 跟随 SwiftUI 所有几何变换（包括页面切换动画）。
+/// 动态图用 NSViewRepresentable → 只在页面稳定后挂上，避免它跳过过渡。
+private struct AlbumArtworkView: View {
+    let album: MusicAlbumDetail
+    @State private var player: AVPlayer?
+    @State private var animatedReady = false
+    @State private var allowsPlayerLayer = false
+    /// 手动加载的静态封面，用 Image(nsImage:) 渲染。
+    /// 不用 AsyncImage：它的图挂在独立 CALayer 上，页面切换时只有边框动、图不动。
+    @State private var staticImage: NSImage?
+
+    init(album: MusicAlbumDetail) {
+        self.album = album
+        // 命中缓存就直接用，切回页面不闪占位图。
+        _staticImage = State(initialValue: album.artworkURL.flatMap { AlbumArtworkCache.image(for: $0) })
+    }
+
+    var body: some View {
+        ZStack {
+            if let staticImage {
+                Image(nsImage: staticImage)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                ZStack {
+                    Rectangle().fill(.quaternary)
+                    Image(systemName: "square.stack").foregroundStyle(.secondary)
+                }
+            }
+
+            if let player, animatedReady, allowsPlayerLayer {
+                AnimatedArtworkPlayer(player: player)
+                    .transition(.opacity)
+            }
+        }
+        .frame(width: 180, height: 180)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .animation(.easeInOut(duration: 0.3), value: album.id)
+        .animation(.easeInOut(duration: 0.3), value: animatedReady)
+        .task(id: album.id) {
+            // 切换专辑时同时重置静态图与动态封面，避免残留上一版本。
+            allowsPlayerLayer = false
+            animatedReady = false
+            player?.pause()
+            player = nil
+            await loadStaticArtwork()
+            guard !Task.isCancelled, let url = album.animatedVideoURL else { return }
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            allowsPlayerLayer = true
+            await loadAndPlay(url: url)
+        }
+        .onDisappear {
+            player?.pause()
+            player = nil
+            animatedReady = false
+            allowsPlayerLayer = false
+        }
+    }
+
+    private func loadStaticArtwork() async {
+        // 切换专辑时先清掉旧图，否则会残留上一版本的封面。
+        staticImage = nil
+        guard let url = album.artworkURL else { return }
+        if let cached = AlbumArtworkCache.image(for: url) { staticImage = cached; return }
+        guard let (data, _) = try? await URLSession.shared.data(from: url),
+              let image = NSImage(data: data) else { return }
+        AlbumArtworkCache.store(image, for: url)
+        guard !Task.isCancelled else { return }
+        staticImage = image
+    }
+
+    @MainActor
+    private func loadAndPlay(url: URL) async {
+        let item = AVPlayerItem(url: url)
+        let created = AVPlayer(playerItem: item)
+        created.isMuted = true
+        created.actionAtItemEnd = .none
+        player = created
+
+        for _ in 0..<40 {
+            if Task.isCancelled { return }
+            if item.status == .readyToPlay,
+               let tracks = item.tracks as [AVPlayerItemTrack]?,
+               tracks.contains(where: { $0.assetTrack?.mediaType == .video }),
+               created.currentItem?.presentationSize != .zero {
+                break
+            }
+            if item.status == .failed { return }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        guard !Task.isCancelled, item.status == .readyToPlay else { return }
+        created.play()
+        animatedReady = true
+
+        NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
+        ) { _ in
+            created.seek(to: .zero)
+            created.play()
+        }
+    }
+}
+
+
+/// 静态封面内存缓存：切回页面时立刻有图，不会先闪占位符。
+private enum AlbumArtworkCache {
+    nonisolated(unsafe) private static let cache = NSCache<NSURL, NSImage>()
+    static func image(for url: URL) -> NSImage? { cache.object(forKey: url as NSURL) }
+    static func store(_ image: NSImage, for url: URL) { cache.setObject(image, forKey: url as NSURL) }
+}
+
+private struct AnimatedArtworkPlayer: NSViewRepresentable {
+    let player: AVPlayer
+
+    func makeNSView(context: Context) -> NSView {
+        let view = PlayerLayerView()
+        view.wantsLayer = true
+        let layer = view.layer as? AVPlayerLayer
+        layer?.player = player
+        // AVPlayerLayer 用 videoGravity 控制缩放；.resizeAspectFill 填满不留黑边。
+        layer?.videoGravity = .resizeAspectFill
+        layer?.masksToBounds = true
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        let layer = view.layer as? AVPlayerLayer
+        layer?.player = player
+        layer?.videoGravity = .resizeAspectFill
+        layer?.masksToBounds = true
+    }
+
+    private final class PlayerLayerView: NSView {
+        override func makeBackingLayer() -> CALayer {
+            let layer = AVPlayerLayer()
+            layer.videoGravity = .resizeAspectFill
+            layer.masksToBounds = true
+            return layer
+        }
+    }
+}
+
+/// 正在播放指示：三根高度交替起伏的竖条。
+private struct NowPlayingBars: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var tall = false
+
+    private let shortHeights: [CGFloat] = [5, 11, 7]
+    private let tallHeights: [CGFloat] = [12, 5, 11]
+
+    var body: some View {
+        let heights = tall ? tallHeights : shortHeights
+        HStack(alignment: .center, spacing: 2) {
+            ForEach(Array(heights.enumerated()), id: \.offset) { _, height in
+                Capsule()
+                    .fill(Color.accentColor)
+                    .frame(width: 3, height: height)
+            }
+        }
+        .frame(width: 24, height: 16)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.5), value: tall)
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 0.5).repeatForever(autoreverses: true)) {
+                tall = true
+            }
+        }
+        .accessibilityLabel("正在播放")
+    }
+}
+
+/// 品牌 logo 按钮内容：用矢量 logo 代替文字，保持按钮为浅色描边样式。
+private struct BrandLogoButtonLabel: View {
+    let asset: String
+    let title: String
+    /// 按钮上显示的文字；logo 在前，文字在后。
+    var text: String
+    /// 侧栏 logo 是 20×20 方形，按钮里按 14pt 呈现。
+    var side: CGFloat = 14
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(asset)
+                .resizable()
+                .scaledToFit()
+                .frame(width: side, height: side)
+            Text(text)
+        }
+        .accessibilityLabel(title)
+        .help(title)
+    }
+}
+
+/// 音质 logo。当前先用内置英文素材，等中文/官方素材到位后替换即可。
+private struct QualityBadgeIcon: View {
+    let badge: QualityBadge
+    /// 目标渲染高度；素材 viewBox 高 15，按此高度等比缩放。
+    var height: CGFloat = 15
+
+    var body: some View {
+        Image(badge.asset)
+            .resizable()
+            .scaledToFit()
+            .frame(height: height)
+            .foregroundStyle(.secondary)
+            .accessibilityLabel(badge.title)
+            .help(badge.title)
+    }
+}
+
+/// 搜索结果的封面播放按钮：鼠标悬停浮出灰色遮罩与播放键，点击即解析播放。
+/// 解析期间遮罩常显，并叠一圈进度环与百分比，让等待可见。
+private struct MusicArtworkTile: View {
+    let url: URL?
+    var stage: MusicPlaybackStage?
+    var play: () -> Void
+
+    @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private let side: CGFloat = 34
+
+    private var busy: Bool { stage != nil }
+
+    var body: some View {
+        AsyncImage(url: url) { phase in
+            if let image = phase.image {
+                image.resizable().scaledToFill()
+            } else {
+                ZStack {
+                    Rectangle().fill(.quaternary)
+                    Image(systemName: "music.note").foregroundStyle(.secondary)
+                }
+            }
+        }
+        .frame(width: side, height: side)
+        .overlay {
+            ZStack {
+                Color.black.opacity(busy ? 0.55 : (hovering ? 0.45 : 0))
+                if let stage {
+                    stageIndicator(stage)
+                } else if hovering {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.white)
+                }
+            }
+            .allowsHitTesting(false)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 5))
+        .contentShape(RoundedRectangle(cornerRadius: 5))
+        .onHover { hovering = $0 && !busy }
+        .onTapGesture(perform: play)
+        .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: hovering)
+        .help(stage?.summary ?? "以杜比全景声播放")
+        .accessibilityLabel(stage?.summary ?? "播放这首歌曲")
+        .accessibilityAddTraits(.isButton)
+    }
+
+    /// 有百分比就画环形进度，否则画不确定转圈。
+    @ViewBuilder private func stageIndicator(_ stage: MusicPlaybackStage) -> some View {
+        if let percent = stage.percent {
+            ZStack {
+                Circle().strokeBorder(.white.opacity(0.28), lineWidth: 2)
+                Circle()
+                    .trim(from: 0, to: CGFloat(min(max(percent, 0), 100)) / 100)
+                    .stroke(.white, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                Text("\(percent)")
+                    .font(.system(size: 8, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+                    .monospacedDigit()
+            }
+            .frame(width: 22, height: 22)
+        } else {
+            ProgressView().controlSize(.mini).tint(.white)
+        }
+    }
+}
+
+/// 音质标签。Apple Music 的 audioTraits 同一条目可能同时带 hi-res 与 lossless，
+/// 展示时按信息量从高到低去重。
+enum QualityBadge: String, CaseIterable {
+    case hiRes, lossless, atmos
+
+    var asset: String {
+        switch self {
+        case .hiRes: "QualityHiRes"
+        case .lossless: "QualityLossless"
+        case .atmos: "QualityDolbyAtmos"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .hiRes: "高解析度无损"
+        case .lossless: "无损"
+        case .atmos: "杜比全景声"
+        }
+    }
+
+}
+
+extension AppleMusicDownloadView {
+    func qualityBadges(for traits: [String]) -> [QualityBadge] {
+        let lowered = traits.map { $0.lowercased() }
+        func has(_ needles: [String]) -> Bool { lowered.contains { trait in needles.contains { trait.contains($0) } } }
+        var badges: [QualityBadge] = []
+        if has(["hi-res", "hires", "hi_res"]) { badges.append(.hiRes) }
+        else if has(["lossless"]) { badges.append(.lossless) }
+        if has(["atmos", "spatial"]) { badges.append(.atmos) }
+        return badges
+    }
+
+    func preferredQuality(for traits: [String]) -> String {
+        let lowered = traits.map { $0.lowercased() }
+        if lowered.contains(where: { $0.contains("atmos") || $0.contains("spatial") }) { return "atmos" }
+        return "alac"
+    }
+}

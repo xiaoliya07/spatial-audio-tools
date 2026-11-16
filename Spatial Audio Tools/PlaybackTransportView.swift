@@ -27,6 +27,8 @@ struct PlaybackTransportView: View {
     @State private var scrubbing = false
     @State private var position = 0.0
     @State private var scrubbedFile: URL?
+    /// 歌名与副标题共用同一条位移曲线。
+    @StateObject private var scrollSync = ScrollingTextSync()
 
     init(player: PlaybackModel, playlistPresented: Binding<Bool>, lyricsPresented: Binding<Bool>, showFullscreenMonitor: @escaping () -> Void = {}) {
         self.player = player
@@ -154,7 +156,11 @@ struct PlaybackTransportView: View {
         .frame(height: Self.height - 4)
         .padding(.vertical, 2)
         .modifier(PlaybackTransportGlass())
-        .onChange(of: player.file) { _, _ in hoveredPosition = nil }
+        .onChange(of: player.file) { _, _ in
+            hoveredPosition = nil
+            // 换曲时重开滚动周期，新标题从原位开始。
+            scrollSync.restart()
+        }
     }
 
     private var trackProgress: some View {
@@ -162,19 +168,30 @@ struct PlaybackTransportView: View {
             Group {
                 HStack(spacing: 7) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(player.file.map { player.title(for: $0) } ?? "未选择歌曲")
-                                .font(.system(size: 14, weight: .semibold))
-                                .lineLimit(1)
+                            // inset 为负：首字符整体向左挪约一个字符宽度。
+                            ScrollingText(text: player.isBufferingTrack ? (player.bufferingTitle ?? "未选择歌曲") : (player.file.map { player.title(for: $0) } ?? "未选择歌曲"),
+                                          font: .system(size: 14, weight: .semibold),
+                                          inset: -7,
+                                          sync: scrollSync)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                            Text(trackSubtitle)
-                                .font(.system(size: 12))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                            ScrollingText(text: player.isBufferingTrack ? " " : trackSubtitle,
+                                          font: .system(size: 12),
+                                          foreground: .secondary,
+                                          inset: -6,
+                                          sync: scrollSync)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         Spacer(minLength: 0)
-                        if player.seeking || player.isDecoding {
+                        if player.isBufferingTrack {
+                            HStack(spacing: 5) {
+                                ProgressView().controlSize(.small)
+                                Text(bufferingLabel)
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            .fixedSize()
+                            .accessibilityLabel(bufferingLabel)
+                        } else if player.seeking || player.isDecoding {
                             HStack(spacing: 5) {
                                 ProgressView().controlSize(.small)
                                 Text("解码中 \(Int((player.decodeProgress * 100).rounded(.down)))%")
@@ -193,29 +210,99 @@ struct PlaybackTransportView: View {
         .frame(height: Self.height - 4)
     }
 
+    /// 缓冲时优先显示下载器推来的占位标题，避免播放条短暂空着。
+    private var displayTitle: String {
+        if player.isBufferingTrack, let title = player.bufferingTitle { return title }
+        return player.file.map { player.title(for: $0) } ?? "未选择歌曲"
+    }
+
+    private var bufferingLabel: String {
+        guard let progress = player.bufferingProgress else { return "正在缓冲…" }
+        return "缓冲 \(Int((progress * 100).rounded(.down)))%"
+    }
+
     private var seekTrack: some View {
-        PlaybackSeekTrack(value: Binding(
-                get: { scrubbing ? position : min(max(0, clock.elapsed), max(1, player.duration)) },
-                set: { position = $0 }
-            ), maximum: max(1, player.duration), onEditingChanged: { editing in
-                if editing {
-                    position = clock.elapsed
-                    scrubbedFile = player.file
-                    scrubbing = true
-                } else {
-                    scrubbing = false
-                    if scrubbedFile == player.file { player.seek(to: position) }
-                    scrubbedFile = nil
+        Group {
+            if player.isBufferingTrack {
+                bufferingTrack
+            } else {
+                PlaybackSeekTrack(value: Binding(
+                        get: { scrubbing ? position : min(max(0, clock.elapsed), max(1, player.duration)) },
+                        set: { position = $0 }
+                    ), maximum: max(1, player.duration), onEditingChanged: { editing in
+                        if editing {
+                            position = clock.elapsed
+                            scrubbedFile = player.file
+                            scrubbing = true
+                        } else {
+                            scrubbing = false
+                            if scrubbedFile == player.file { player.seek(to: position) }
+                            scrubbedFile = nil
+                        }
+                    }, onHoverPositionChanged: { hoveredPosition = $0 })
+                    .disabled(player.duration <= 0)
+                    .accessibilityLabel("播放进度")
+                    .accessibilityValue("\(time(clock.elapsed))，共 \(time(player.duration))")
+            }
+        }
+    }
+
+    /// 缓冲期间进度条充当缓冲指示器。
+    /// 有百分比画确定进度；没有百分比（例如命中已下载文件时 amdl 不输出进度）画流动条纹，
+    /// 两者都必须可见——否则用户会觉得进度条消失了。
+    private var bufferingTrack: some View {
+        VStack(spacing: 0) {
+            if let progress = player.bufferingProgress {
+                GeometryReader { geometry in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.primary.opacity(0.18))
+                        Capsule()
+                            .fill(Color.accentColor)
+                            .frame(width: max(2, geometry.size.width * progress))
+                    }
                 }
-            }, onHoverPositionChanged: { hoveredPosition = $0 })
-            .disabled(player.duration <= 0)
-            .accessibilityLabel("播放进度")
-            .accessibilityValue("\(time(clock.elapsed))，共 \(time(player.duration))")
+                .frame(height: 3)
+            } else {
+                // 不确定态：一小段高亮沿轨道来回滑动。
+                TimelineView(.animation(minimumInterval: 1 / 30)) { context in
+                    GeometryReader { geometry in
+                        let width = geometry.size.width
+                        let segment = max(28, width * 0.24)
+                        let cycle = 1.3
+                        let phase = context.date.timeIntervalSinceReferenceDate
+                            .truncatingRemainder(dividingBy: cycle) / cycle
+                        let travel = max(0, width - segment)
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.primary.opacity(0.18))
+                            Capsule()
+                                .fill(Color.accentColor.opacity(0.8))
+                                .frame(width: segment)
+                                .offset(x: travel * (phase < 0.5 ? phase * 2 : (1 - phase) * 2))
+                        }
+                    }
+                    .frame(height: 3)
+                }
+            }
+        }
+        .frame(height: 20, alignment: .center)
+        .allowsHitTesting(false)
+        .accessibilityElement()
+        .accessibilityLabel("缓冲进度")
+        .accessibilityValue(bufferingLabel)
     }
 
     private var artwork: some View {
         Group {
-            if let file = player.file, let image = player.artwork[file] {
+            if player.isBufferingTrack {
+                if let image = player.bufferingArtwork {
+                    Image(nsImage: image).resizable().scaledToFill()
+                } else {
+                    ZStack {
+                        Color.secondary.opacity(0.12)
+                        ProgressView().controlSize(.mini)
+                    }
+                }
+            } else if let file = player.file, let image = player.artwork[file] {
                 Image(nsImage: image).resizable().scaledToFill()
             } else {
                 ZStack {
@@ -230,6 +317,10 @@ struct PlaybackTransportView: View {
     }
 
     private var trackSubtitle: String {
+        if player.isBufferingTrack {
+            let parts = [player.bufferingArtist, player.bufferingAlbum].compactMap { $0 }.filter { !$0.isEmpty }
+            return parts.isEmpty ? "正在获取音源…" : parts.joined(separator: " — ")
+        }
         if player.file != nil && player.duration > 0 && (scrubbing || hoveredPosition != nil || progressHovered) {
             return "\(time(scrubbing ? position : (hoveredPosition ?? clock.elapsed))) / \(time(player.duration))"
         }

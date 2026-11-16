@@ -14,6 +14,26 @@ for relative in DRPCore/Contents/Frameworks/GStreamer.framework OpenJOC/lib AppI
     fi
 done
 /usr/bin/ditto "$RUNTIME" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
+# Bundle the existing amdl core when its source checkout is available. The
+# SwiftUI page invokes this binary directly and uses amdl's shared user config.
+AMDL_SOURCE_ROOT="${AMDL_SOURCE_ROOT:-$HOME/Downloads/amdl}"
+AMDL_BINARY="$AMDL_SOURCE_ROOT/build/Apple Music 下载器.app/Contents/Resources/amdl"
+if [ -x "$AMDL_BINARY" ]; then
+    AMDL_RESOURCES="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/AppleMusic"
+    /bin/mkdir -p "$AMDL_RESOURCES"
+    /bin/cp "$AMDL_BINARY" "$AMDL_RESOURCES/amdl"
+    if [ -f "$AMDL_SOURCE_ROOT/LICENSE" ]; then
+        /bin/cp "$AMDL_SOURCE_ROOT/LICENSE" "$AMDL_RESOURCES/LICENSE"
+    fi
+    /bin/cp "$AMDL_SOURCE_ROOT/cmd/amdl-gui/config.yaml.example" "$AMDL_RESOURCES/config.yaml.example"
+    if [ -x /opt/homebrew/bin/ffmpeg ]; then
+    /bin/rm -f "$AMDL_RESOURCES/ffmpeg"
+    /bin/cp /opt/homebrew/bin/ffmpeg "$AMDL_RESOURCES/ffmpeg"
+    elif [ -x /usr/local/bin/ffmpeg ]; then
+        /bin/rm -f "$AMDL_RESOURCES/ffmpeg"
+        /bin/cp /usr/local/bin/ffmpeg "$AMDL_RESOURCES/ffmpeg"
+    fi
+fi
 # Compile the small wrapper when its source changes; bundled DRP stays pinned.
 HELPER_BUILD="$DERIVED_FILE_DIR/DolbyHelper"
 /bin/mkdir -p "$HELPER_BUILD"

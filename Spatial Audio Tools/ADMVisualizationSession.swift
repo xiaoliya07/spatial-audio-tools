@@ -62,11 +62,14 @@ final class ADMMonitorState: ObservableObject {
 
     func effectiveMuted(in positions: [ADMObjectPosition]) -> Set<String> {
         guard muteBedObjects else { return muted }
-        return muted.union(positions.filter(\.matchesSpeakerBed).map(\.id))
+        var automatic = Set(positions.filter(\.matchesSpeakerBed).map(\.id))
+        if lfe != nil { automatic.insert(ADMObjectPosition.lfeID) }
+        return muted.union(automatic)
     }
 
     func isAutomaticallyMuted(_ id: String) -> Bool {
-        muteBedObjects && positions.contains { $0.id == id && $0.matchesSpeakerBed }
+        muteBedObjects && (id == ADMObjectPosition.lfeID && lfe != nil ||
+            (positions + beds).contains { $0.id == id && $0.matchesSpeakerBed })
     }
 
     func controlIsActive(_ id: String, soloMode: Bool) -> Bool {
@@ -80,8 +83,9 @@ final class ADMMonitorState: ObservableObject {
         let dt = min(0.1, max(0.001, interval ?? (now - lastLevelUpdate))); lastLevelUpdate = now
         var next: [String: Float] = [:]
         var nextVisibility: [String: Float] = [:]
-        let automaticallyMutedObjectIDs = muteBedObjects
-            ? Set(positions.filter(\.matchesSpeakerBed).map(\.id)) : []
+        var automaticallyMutedObjectIDs = muteBedObjects
+            ? Set((positions + beds + (lfe.map { [$0] } ?? [])).filter(\.matchesSpeakerBed).map(\.id)) : []
+        if muteBedObjects, lfe != nil { automaticallyMutedObjectIDs.insert(ADMObjectPosition.lfeID) }
         for object in positions + beds + (lfe.map { [$0] } ?? []) {
             let bedMuted = automaticallyMutedObjectIDs.contains(object.id)
             let target: Float = bedMuted || muted.contains(object.id) || (!solo.isEmpty && !solo.contains(object.id)) ? 0 : object.level
@@ -170,6 +174,7 @@ final class ADMVisualizationSession: @unchecked Sendable {
 
     var admBWFPlaybackSource: ADMBWFInput.Prepared? { lock.withLock { directADMPlaybackSource } }
     var wasInterrupted: Bool { lock.withLock { interrupted } }
+    var isCancelled: Bool { lock.withLock { cancelled } }
 
     init(file: URL, renderer: ADMVisualizationEngine, resources: URL, priorityUntil: Double = priorityDuration,
          sourceDuration: Double = 0,
