@@ -692,6 +692,39 @@ final class AppleMusicDownloadModel: ObservableObject {
     }
 
     /// Apple Music 的封面模板是 `{w}x{h}bb.jpg`，替换成具体尺寸。
+    /// 批量查询曲目的专辑 / 艺人 id。
+    /// 播放列表的 tracks 关系不返回子关系，只能单独查 songs 端点。
+    private func fetchTrackRelations(ids: [String], storefront: String,
+                                     token: String) async -> [String: (album: String?, artist: String?)] {
+        // 单次最多 100 个 id，超出分批。
+        var result: [String: (album: String?, artist: String?)] = [:]
+        for chunk in stride(from: 0, to: ids.count, by: 100) {
+            let slice = Array(ids[chunk..<min(chunk + 100, ids.count)])
+            var components = URLComponents(string: "https://amp-api.music.apple.com/v1/catalog/\(storefront)/songs")!
+            components.queryItems = [
+                URLQueryItem(name: "ids", value: slice.joined(separator: ",")),
+                URLQueryItem(name: "include", value: "albums,artists"),
+                URLQueryItem(name: "l", value: "en-US"),
+            ]
+            var request = URLRequest(url: components.url!, timeoutInterval: 20)
+            request.setValue("Bearer \(token.replacingOccurrences(of: "Bearer ", with: ""))", forHTTPHeaderField: "Authorization")
+            request.setValue("https://music.apple.com", forHTTPHeaderField: "Origin")
+            request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+
+            guard let (data, response) = try? await URLSession.shared.data(for: request),
+                  (response as? HTTPURLResponse)?.statusCode == 200,
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let entries = root["data"] as? [[String: Any]] else { continue }
+
+            for entry in entries {
+                guard let trackID = entry["id"] as? String else { continue }
+                result[trackID] = (album: relationshipID(entry, "albums"),
+                                   artist: relationshipID(entry, "artists"))
+            }
+        }
+        return result
+    }
+
     /// 从条目的 relationships 里取第一个关联对象的 id。
     /// 播放列表曲目靠它拿专辑 / 艺人 id，供列表内跳转使用。
     private func relationshipID(_ entry: [String: Any], _ key: String) -> String? {
@@ -930,6 +963,19 @@ final class AppleMusicDownloadModel: ObservableObject {
                     artistID: relationshipID(track, "artists"),
                     albumID: relationshipID(track, "albums")
                 ))
+            }
+        }
+
+        // 曲目自带的 relationships 是空的（include 对 tracks 关系无效），
+        // 单独批量查一次 songs 才能拿到专辑与艺人 id，用于列表内跳转。
+        let ids = tracks.compactMap { $0.trackId.map(String.init) }
+        if !ids.isEmpty {
+            let relations = await fetchTrackRelations(ids: ids, storefront: storefront, token: token)
+            for index in tracks.indices {
+                guard let key = tracks[index].trackId.map(String.init),
+                      let rel = relations[key] else { continue }
+                tracks[index].albumID = rel.album
+                tracks[index].artistID = rel.artist
             }
         }
 
