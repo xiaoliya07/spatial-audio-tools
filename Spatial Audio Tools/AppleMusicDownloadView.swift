@@ -338,6 +338,10 @@ final class AppleMusicDownloadModel: ObservableObject {
     @Published var variantPlaylist: PlaylistDetail?
     /// 是否隐藏音质 logo、直接显示每首歌的最高质量。
     @Published var detectBestQuality = false
+    /// 每首歌的真实最高品质描述（trackID → 文本），由 m3u8 解析得到。
+    @Published var bestQualityLabels: [String: String] = [:]
+    /// 正在探测的曲目，避免重复请求。
+    private var probingQuality: Set<String> = []
     /// 下载任务列表（搜索页不再显示，统一在下载页呈现）。
     @Published var jobs: [MusicDownloadJob] = []
     @Published var queuedCount = 0
@@ -1721,8 +1725,37 @@ final class AppleMusicDownloadModel: ObservableObject {
     }
 
     /// 切换「检测最高品质」：隐藏音质 logo，改显示每首歌的最高质量。
+    /// 开启时逐首解析 m3u8 拿真实规格，解析失败才回退到 traits 推断。
     func toggleDetectBestQuality() {
         detectBestQuality.toggle()
+        guard detectBestQuality else { return }
+        let ids = currentTrackIDs()
+        Task {
+            for trackID in ids {
+                guard !bestQualityLabels.keys.contains(trackID),
+                      !probingQuality.contains(trackID) else { continue }
+                probingQuality.insert(trackID)
+                defer { probingQuality.remove(trackID) }
+                if let profile = await fetchAudioProfile(trackID: trackID),
+                   let text = profile.bestQualityDescription {
+                    bestQualityLabels[trackID] = text
+                }
+            }
+        }
+    }
+
+    /// 当前页面（专辑或播放列表）里所有可探测的曲目 id。
+    private func currentTrackIDs() -> [String] {
+        if let album = openedAlbum {
+            return album.tracks.map(\.id).filter { !$0.isEmpty }
+        }
+        if let playlist = variantPlaylist {
+            return playlist.tracks.compactMap { $0.trackId.map(String.init) }
+        }
+        if let playlist = openedPlaylist {
+            return playlist.tracks.compactMap { $0.trackId.map(String.init) }
+        }
+        return []
     }
 
     /// 打开播放列表的「下载其他品质」面板：聚合整个列表的档位。
@@ -2995,6 +3028,7 @@ struct AppleMusicDownloadView: View {
                                 index: index + 1,
                                 track: track,
                                 showsBestQuality: model.detectBestQuality,
+                                realQuality: model.bestQualityLabels[track.trackId.map(String.init) ?? ""],
                                 badges: qualityBadges(for: track.audioTraits),
                                 play: { playPlaylistTrack(track) },
                                 openArtist: { openTrackArtist(track) },
@@ -3863,6 +3897,7 @@ struct AppleMusicDownloadView: View {
             track: track,
             albumArtist: album.artist,
             showsBestQuality: model.detectBestQuality,
+            realQuality: model.bestQualityLabels[track.id],
             badges: qualityBadges(for: track.audioTraits),
             isPlaying: bridge.playingTrackID == track.id,
             play: {
@@ -4407,6 +4442,8 @@ private struct PlaylistTrackRow: View {
     let track: MusicSearchResult
     /// 是否隐藏音质 logo、改显示最高质量文本。
     let showsBestQuality: Bool
+    /// m3u8 解析出的真实最高品质；nil 表示尚未探测完成。
+    let realQuality: String?
     let badges: [QualityBadge]
     var play: () -> Void
     var openArtist: () -> Void
@@ -4513,8 +4550,10 @@ private struct PlaylistTrackRow: View {
         .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: hovering)
     }
 
-    /// 最高质量描述：优先无损（含位深/采样率），其次杜比全景声，最后 AAC。
+    /// 最高质量描述：优先用 m3u8 解析出的真实规格，
+    /// 尚未探测完成时按 traits 给一个保守估计，避免留空。
     private var bestQualityText: String {
+        if let real = realQuality { return real }
         let traits = track.audioTraits
         if traits.contains(where: { $0.contains("hi-res") }) {
             return "ALAC 2ch 24bit 96kHz"
@@ -4641,6 +4680,8 @@ private struct AlbumTrackRow: View {
     let albumArtist: String
     /// 是否隐藏音质 logo、改显示最高质量文本。
     let showsBestQuality: Bool
+    /// m3u8 解析出的真实最高品质；nil 表示尚未探测完成。
+    let realQuality: String?
     let badges: [QualityBadge]
     /// 该曲目正在播放：序号位换成跳动的播放指示条。
     var isPlaying = false
@@ -4651,8 +4692,9 @@ private struct AlbumTrackRow: View {
     @State private var hovering = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// 最高质量描述：优先无损（含位深/采样率），其次杜比全景声，最后 AAC。
+    /// 最高质量描述：优先用 m3u8 解析出的真实规格。
     private var bestQualityText: String {
+        if let realQuality { return realQuality }
         let traits = track.audioTraits
         if traits.contains(where: { $0.contains("hi-res") }) {
             return "ALAC 2ch 24bit 96kHz"
