@@ -229,7 +229,9 @@ final class AppleMusicDownloadModel: ObservableObject {
     @Published var urlText = ""
     @Published var quality = "alac"
     /// 搜索类型：all 综合（默认）/ album / song / artist。
-    @Published var searchMode = "all"
+    /// 搜索类型：专辑 / 单曲 / 艺人，默认专辑。
+    /// 「综合」入口已移除；搜索页本身按分区横向展示，不需要再手动选一次。
+    @Published var searchMode = "album"
     @Published var searchText = ""
     /// 综合搜索结果（专辑 / 单曲 / 艺人混排）。
     @Published var searchResults: [MusicSearchHit] = []
@@ -444,17 +446,8 @@ final class AppleMusicDownloadModel: ObservableObject {
     }
 
     private func fetchCombinedSearch(term: String, storefront: String, token: String) async -> [MusicSearchHit]? {
-        // 综合是默认；选了具体类型就只请求那一种。
-        let types: String
-        switch searchMode {
-        case "album": types = "albums"
-        case "song": types = "songs"
-        case "artist": types = "artists"
-        case "playlist": types = "playlists"
-        case "musicVideo": types = "music-videos"
-        // 综合：一次取全所有分区，前端按 Section 分组成横向滑动行。
-        default: types = "artists,albums,songs,playlists,music-videos"
-        }
+        // 一次取全所有分区，前端按 Section 分组成横向滑动行。
+        let types = "artists,albums,songs,playlists,music-videos"
         var components = URLComponents(string: "https://amp-api.music.apple.com/v1/catalog/\(storefront)/search")!
         components.queryItems = [
             URLQueryItem(name: "term", value: term),
@@ -2204,20 +2197,6 @@ struct AppleMusicDownloadView: View {
     private var searchHeader: some View {
         VStack(spacing: 10) {
             HStack(spacing: 10) {
-                Picker("类型", selection: $model.searchMode) {
-                    Text("综合").tag("all")
-                    Text("专辑").tag("album")
-                    Text("单曲").tag("song")
-                    Text("艺人").tag("artist")
-                }
-                .labelsHidden()
-                .frame(width: 92)
-                .onChange(of: model.searchMode) { _, _ in
-                    if !model.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        model.searchCatalog()
-                    }
-                }
-
                 TextField("", text: $model.searchText)
                     .textFieldStyle(.roundedBorder)
                     .overlay(alignment: .center) {
@@ -2495,14 +2474,23 @@ struct AppleMusicDownloadView: View {
                     audioTraits: song.audioTraits)
     }
 
-    /// 详情页统一的返回按钮：文字随层级变化，行为都退回上一级。
+    /// 详情页统一的返回按钮：液态玻璃胶囊，文字随层级说明退回目标。
     private func detailBackButton(title: String) -> some View {
         Button {
             model.goBackFromDetail()
         } label: {
-            Label("返回\(title.isEmpty ? "" : "到\(title)")", systemImage: "chevron.left")
+            HStack(spacing: 5) {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 12, weight: .semibold))
+                Text(title.isEmpty ? "返回" : "返回到\(title)")
+                    .font(.callout.weight(.medium))
+            }
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 13)
+            .frame(height: 30)
+            .contentShape(Capsule())
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(BrowseGlassBackStyle())
         .padding(.bottom, 10)
         .keyboardShortcut(.escape, modifiers: [])
         .help("返回上一级")
@@ -3404,6 +3392,43 @@ private struct ArtistSongRow: View {
 }
 
 /// 分类卡片：16:9 封面 + 左下角白色标题，悬停时轻微放大并浮起阴影。
+/// 返回按钮的液态玻璃胶囊：macOS 26 用系统 glassEffect，
+/// 更早版本回退到 ultraThinMaterial，并在悬停/按下时补上光泽与缩放反馈。
+private struct BrowseGlassBackStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background {
+                if #available(macOS 26.0, *) {
+                    Color.clear
+                        .glassEffect(.regular.interactive(), in: Capsule())
+                } else {
+                    Capsule().fill(.ultraThinMaterial)
+                }
+            }
+            .overlay {
+                // 顶缘一道细高光，模拟玻璃折射的边缘亮度。
+                Capsule()
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [.white.opacity(hovering ? 0.55 : 0.35),
+                                     .white.opacity(0.06)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.8
+                    )
+            }
+            .opacity(configuration.isPressed ? 0.75 : 1)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
+            .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: configuration.isPressed)
+            .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: hovering)
+            .onHover { hovering = $0 }
+    }
+}
+
 private struct BrowseCategoryCard: View {
     let category: BrowseCategory
     var action: () -> Void
