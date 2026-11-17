@@ -2846,7 +2846,7 @@ struct AppleMusicDownloadView: View {
                 ScrollView {
                     LazyVStack(spacing: 0) {
                         ForEach(Array(playlist.tracks.enumerated()), id: \.element.id) { index, track in
-                            if index > 0 { Divider().padding(.leading, 46) }
+                            if index > 0 { Divider().padding(.leading, 54) }
                             PlaylistTrackRow(
                                 index: index + 1,
                                 track: track,
@@ -2877,8 +2877,7 @@ struct AppleMusicDownloadView: View {
 
     private func artistDetailView(_ artist: ArtistProfile) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            detailBackButton(title: "搜索结果")
-
+            // 返回按钮统一放在顶部栏，这里不再重复渲染。
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     artistHeader(artist)
@@ -3027,29 +3026,6 @@ struct AppleMusicDownloadView: View {
                     audioTraits: song.audioTraits)
     }
 
-    /// 详情页统一的返回按钮：液态玻璃胶囊，文字随层级说明退回目标。
-    private func detailBackButton(title: String) -> some View {
-        Button {
-            model.goBackFromDetail()
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 12, weight: .semibold))
-                Text(title.isEmpty ? "返回" : "返回到\(title)")
-                    .font(.callout.weight(.medium))
-            }
-            .foregroundStyle(.primary)
-            .padding(.horizontal, 13)
-            .frame(height: 30)
-            .contentShape(Capsule())
-        }
-        .buttonStyle(BrowseGlassBackStyle())
-        .padding(.bottom, 10)
-        .keyboardShortcut(.escape, modifiers: [])
-        .help("返回上一级")
-    }
-
-
     /// 单曲直接播；专辑进入详情挑选。
     private func playSearchHit(_ hit: MusicSearchHit) {
         switch hit {
@@ -3100,8 +3076,7 @@ struct AppleMusicDownloadView: View {
 
     private func albumDetailView(_ album: MusicAlbumDetail) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            // 返回目标随进入路径变化：从艺人页进就退回艺人页，从分类进就退回分类。
-            detailBackButton(title: albumBackTitle)
+            // 返回按钮统一放在顶部栏，这里不再重复渲染。
 
             // 右侧信息整体与封面纵向居中对齐。
             HStack(alignment: .center, spacing: 20) {
@@ -3210,7 +3185,7 @@ struct AppleMusicDownloadView: View {
                                     .padding(.bottom, 4)
                             }
                             ForEach(Array(group.tracks.enumerated()), id: \.element.id) { index, track in
-                                if index > 0 { Divider().padding(.leading, 34) }
+                                if index > 0 { Divider().padding(.leading, 40) }
                                 albumTrackRow(track, album: album)
                             }
                         }
@@ -4035,12 +4010,21 @@ private struct CuratorItemCard: View {
     @State private var hovering = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// 卡片高度：艺人圆形略窄，其余 140pt。
-    private var side: CGFloat { item.isCircular ? 124 : 140 }
+    /// 音乐视频是 16:9 宽幅，其余按方形处理。
+    private var isVideo: Bool { item.kind == .musicVideo }
 
-    /// 卡片宽度：顶部横幅按 1000:670 取宽，其余与高度相同（方形）。
+    /// 卡片高度：艺人圆形略窄，MV 稍矮，其余 140pt。
+    private var side: CGFloat {
+        if item.isCircular { return 124 }
+        if isVideo && !item.isHero { return 120 }
+        return 140
+    }
+
+    /// 卡片宽度按内容比例：顶部横幅 1000:670，MV 16:9，其余方形。
     private var cardWidth: CGFloat {
-        item.isHero ? (side * 1000 / 670).rounded() : side
+        if item.isHero { return (side * 1000 / 670).rounded() }
+        if isVideo { return (side * 16.0 / 9.0).rounded() }
+        return side
     }
 
     var body: some View {
@@ -4132,9 +4116,13 @@ private struct PlaylistTrackRow: View {
                     Text("\(index)")
                         .font(.callout.monospacedDigit())
                         .foregroundStyle(.secondary)
+                        // 三位数序号不能折行，否则 100 会断成 10 / 0；
+                        // 空间不足时整体缩小，不溢出也不换行。
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
                 }
             }
-            .frame(width: 22, alignment: .trailing)
+            .frame(width: 30, alignment: .trailing)
 
             AsyncImage(url: track.artworkURL) { phase in
                 if let image = phase.image {
@@ -4315,9 +4303,12 @@ private struct AlbumTrackRow: View {
                     Text("\(track.number)")
                         .font(.callout.monospacedDigit())
                         .foregroundStyle(.secondary)
+                        // 三位数曲序不能折行。
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
                 }
             }
-            .frame(width: 24, alignment: .trailing)
+            .frame(width: 30, alignment: .trailing)
             .overlay(alignment: .leading) {
                 // 热门标记：浮在序号左侧，不参与布局、不挤压其他元素。
                 if track.isPopular && !isPlaying && !hovering {
@@ -4484,7 +4475,6 @@ private struct AlbumArtworkView: View {
         }
     }
 }
-
 
 /// 静态封面内存缓存：切回页面时立刻有图，不会先闪占位符。
 private enum AlbumArtworkCache {
