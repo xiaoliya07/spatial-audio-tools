@@ -84,10 +84,10 @@ struct CuratorItem: Identifiable {
 enum CuratorCatalog {
     /// K-Pop 编辑推荐页（对应 music.apple.com/us/curator/apple-music-k-pop/988658197）。
     static let kpop: [CuratorSection] = [
-        CuratorSection(id: "__new_in__", title: "New In", items: [
+        CuratorSection(id: "__new_in__", title: "新品推荐", items: [
             CuratorItem(kind: .playlist, title: "New in K-Pop", subtitle: "Apple Music K-Pop", url: "https://music.apple.com/us/playlist/new-in-k-pop/pl.a784f95d4f504d579647523ff95433be", itemID: "pl.a784f95d4f504d579647523ff95433be", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Features/v4/cd/44/8b/cd448b19-93cf-0252-9fda-75911f6e8b87/31612b70-6adb-419d-a37a-a0820c3c1f6d.png"),
         ]),
-        CuratorSection(id: "NEW MINI ALBUM", title: "NEW MINI ALBUM", items: [
+        CuratorSection(id: "NEW MINI ALBUM", title: "最新迷你专辑", items: [
             CuratorItem(kind: .album, title: "PERFECT STORM - EP", subtitle: "TOMORROW X TOGETHER", url: "https://music.apple.com/us/album/perfect-storm-ep/6815062084", itemID: "6815062084", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Features/v4/1a/59/1b/1a591be9-368b-232f-4d77-697985fa75d2/8a444360-1c3b-462f-b41c-5e52a6a7a695.png", isHero: true),
             CuratorItem(kind: .album, title: "GOLDEN HOUR : Part.6 - EP", subtitle: "ATEEZ", url: "https://music.apple.com/us/album/golden-hour-part-6-ep/6819932396", itemID: "6819932396", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Features/v4/75/57/02/75570286-2aa3-e2c4-e319-dd9b7a4aae46/19cbd19c-f255-469f-b42f-908fdb3a154c.png", isHero: true),
             CuratorItem(kind: .playlist, title: "KPOPWRLD: Best of 2026", subtitle: "Apple Music K-Pop", url: "https://music.apple.com/us/playlist/kpopwrld-best-of-2026/pl.df64d6dd79a842aebabdd2d20ec85b9e", itemID: "pl.df64d6dd79a842aebabdd2d20ec85b9e", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Features/v4/e1/a8/e3/e1a8e305-eb16-7ab4-5df1-299c83d8347d/ae5728b1-8590-4737-88df-ad10df457bc0.png", isHero: true),
@@ -102,7 +102,7 @@ enum CuratorCatalog {
             CuratorItem(kind: .playlist, title: "Sing: K-Pop", subtitle: "Apple Music", url: "https://music.apple.com/us/playlist/sing-k-pop/pl.eedcf6c827634111bc74c594a9611035", itemID: "pl.eedcf6c827634111bc74c594a9611035", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Features/v4/a1/25/64/a1256439-7135-6ef4-5bf2-35bfbc8fb3d9/0432b688-a33a-431c-b1ba-7eb598b887d1.png", isHero: true),
             CuratorItem(kind: .playlist, title: "K-Pop in Spatial Audio", subtitle: "Apple Music", url: "https://music.apple.com/us/playlist/k-pop-in-spatial-audio/pl.4d2dbe3d55064021870291c2eb29bc72", itemID: "pl.4d2dbe3d55064021870291c2eb29bc72", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Features211/v4/b6/9c/f8/b69cf87c-f1a7-ad62-351e-89cc6b0d9f71/80eabe95-1925-46fa-adb2-d6b68472d921.png", isHero: true),
         ]),
-        CuratorSection(id: "Playlists", title: "Playlists", items: [
+        CuratorSection(id: "Playlists", title: "歌单", items: [
             CuratorItem(kind: .playlist, title: "New in K-Pop", subtitle: "Apple Music K-Pop", url: "https://music.apple.com/us/playlist/new-in-k-pop/pl.a784f95d4f504d579647523ff95433be", itemID: "pl.a784f95d4f504d579647523ff95433be", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Features/v4/95/ed/bc/95edbc85-6994-6fc2-851f-5e62b2d720ec/2818a03f-9b9d-4747-8545-862deb5b14eb.png"),
             CuratorItem(kind: .playlist, title: "KPOPWRLD", subtitle: "Apple Music K-Pop", url: "https://music.apple.com/us/playlist/kpopwrld/pl.48229b41bbfc47d7af39dae8e8b5276e", itemID: "pl.48229b41bbfc47d7af39dae8e8b5276e", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Features/v4/c4/4e/5c/c44e5c5e-b974-8b9d-496e-3fc77ec48b85/cabe1ff0-524a-4f8e-861b-a5f4f08c1c9f.png"),
             CuratorItem(kind: .playlist, title: "KPOPWRLD: Best of 2026", subtitle: "Best of 2026", url: "https://music.apple.com/us/playlist/kpopwrld-best-of-2026/pl.df64d6dd79a842aebabdd2d20ec85b9e", itemID: "pl.df64d6dd79a842aebabdd2d20ec85b9e", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Features/v4/a7/e4/7a/a7e47ad7-5703-7144-3149-0dc5c667f6fe/81857f77-b0f6-48f8-a932-422f2384c671.png"),
@@ -124,7 +124,7 @@ enum CuratorCatalog {
             CuratorItem(kind: .playlist, title: "Korean Hip-Hop Now", subtitle: "Apple Music Hip-Hop", url: "https://music.apple.com/us/playlist/korean-hip-hop-now/pl.7bbc04417c3e4876a9a260e81f9a2c6c", itemID: "pl.7bbc04417c3e4876a9a260e81f9a2c6c", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Features115/v4/80/85/15/8085159c-42f6-b048-88f0-02778ce4174f/U0MtTVMtV1ctS29yZWFuX0hpcC1Ib3BfTm93LUFEQU1fSUQ9MTI1ODAzMzY5Ny5wbmc.png"),
             CuratorItem(kind: .playlist, title: "Kool Indie", subtitle: "Apple Music", url: "https://music.apple.com/us/playlist/kool-indie/pl.8df10a3246544d35bf15a6589291b142", itemID: "pl.8df10a3246544d35bf15a6589291b142", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Features126/v4/3b/e1/d0/3be1d0a5-2ddc-2e54-2631-39c8174b355b/79135a61-be78-495c-af72-52f5fe07559a.png"),
         ]),
-        CuratorSection(id: "K-Pop in Spatial Audio", title: "K-Pop in Spatial Audio", items: [
+        CuratorSection(id: "K-Pop in Spatial Audio", title: "空间音频：K-Pop", items: [
             CuratorItem(kind: .album, title: "GOLDEN HOUR : Part.6 - EP", subtitle: "ATEEZ", url: "https://music.apple.com/us/album/golden-hour-part-6-ep/6819932396", itemID: "6819932396", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/1d/4c/8e/1d4c8e84-ac53-90ed-1dbe-615fdef5b8f1/196874852668.jpg"),
             CuratorItem(kind: .album, title: "PERFECT STORM - EP", subtitle: "TOMORROW X TOGETHER", url: "https://music.apple.com/us/album/perfect-storm-ep/6815062084", itemID: "6815062084", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/a7/8b/7c/a78b7c36-7152-5541-6f0f-5f3182eb7bc1/823375408819_Cover.jpg"),
             CuratorItem(kind: .album, title: "PATHFINDER", subtitle: "AMPERS&ONE", url: "https://music.apple.com/us/album/pathfinder/6832808258", itemID: "6832808258", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/cc/62/36/cc62368c-937b-cdeb-9ae3-4e76b0127c03/8800388628115_cover.jpg"),
@@ -141,7 +141,7 @@ enum CuratorCatalog {
             CuratorItem(kind: .album, title: "DREAMSCAPE", subtitle: "JEONGHAN & JOSHUA", url: "https://music.apple.com/us/album/dreamscape/6818441016", itemID: "6818441016", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/17/fa/10/17fa102c-b868-5caa-3647-90356f44485b/823375384984_Cover.jpg"),
             CuratorItem(kind: .album, title: "All Of My Life - The 3rd Mini Album - EP", subtitle: "MAX CHANGMIN", url: "https://music.apple.com/us/album/all-of-my-life-the-3rd-mini-album-ep/6819916816", itemID: "6819916816", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/a3/a9/3f/a3a93f8b-251c-2a4c-9a23-b6421391421f/888735957246.png"),
         ]),
-        CuratorSection(id: "New Releases", title: "New Releases", items: [
+        CuratorSection(id: "New Releases", title: "最新发行", items: [
             CuratorItem(kind: .album, title: "DREAM AFTER DREAM", subtitle: "NCT DREAM", url: "https://music.apple.com/us/album/dream-after-dream/6827483714", itemID: "6827483714", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/9a/12/b9/9a12b999-8abc-b0c2-ba6e-7729562eaab6/888735957383.png"),
             CuratorItem(kind: .album, title: "Lovesick - EP", subtitle: "CHAERYEONG", url: "https://music.apple.com/us/album/lovesick-ep/6823501137", itemID: "6823501137", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/8a/62/74/8a627444-d2e0-7437-9c09-b109cbc06219/8809928956626_Cover.jpg"),
             CuratorItem(kind: .album, title: "BREAK EVEN - EP", subtitle: "ILLIT", url: "https://music.apple.com/us/album/break-even-ep/6818511623", itemID: "6818511623", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/b9/40/bf/b940bf84-9f10-15e6-423f-3cdca2bbdd21/823375411949_Cover.jpg"),
@@ -156,7 +156,7 @@ enum CuratorCatalog {
             CuratorItem(kind: .album, title: "CRASH - EP", subtitle: "ALLDAY PROJECT", url: "https://music.apple.com/us/album/crash-ep/6812155961", itemID: "6812155961", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/d9/2d/00/d92d00ef-252d-2c80-546f-fabe48bc051d/8800388635953.jpg"),
             CuratorItem(kind: .album, title: "Sour Grapes - EP", subtitle: "NiziU", url: "https://music.apple.com/us/album/sour-grapes-ep/6808478776", itemID: "6808478776", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/7a/09/ae/7a09aeb3-53e7-447f-e1bf-151b46d0d8f1/8809928956732_Cover.jpg"),
         ]),
-        CuratorSection(id: "Hot Tracks", title: "Hot Tracks", items: [
+        CuratorSection(id: "Hot Tracks", title: "热门歌曲", items: [
             CuratorItem(kind: .song, title: "UP", subtitle: "ATEEZ", url: "https://music.apple.com/us/album/up/6819932396?i=6819932404", itemID: "6819932396", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/1d/4c/8e/1d4c8e84-ac53-90ed-1dbe-615fdef5b8f1/196874852668.jpg"),
             CuratorItem(kind: .song, title: "Angel Bite", subtitle: "TOMORROW X TOGETHER", url: "https://music.apple.com/us/album/angel-bite/6815062084?i=6815062086", itemID: "6815062084", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/a7/8b/7c/a78b7c36-7152-5541-6f0f-5f3182eb7bc1/823375408819_Cover.jpg"),
             CuratorItem(kind: .song, title: "NEON", subtitle: "A2O & A2O LITE", url: "https://music.apple.com/us/album/neon/6820428726?i=6820428730", itemID: "6820428726", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/47/9c/af/479caf36-9941-3b8e-51f5-98e761463502/888272190403_Cover.jpg"),
@@ -170,7 +170,7 @@ enum CuratorCatalog {
             CuratorItem(kind: .song, title: "CRASH", subtitle: "ALLDAY PROJECT", url: "https://music.apple.com/us/album/crash/6812155961?i=6812155967", itemID: "6812155961", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/d9/2d/00/d92d00ef-252d-2c80-546f-fabe48bc051d/8800388635953.jpg"),
             CuratorItem(kind: .song, title: "FALLEN ANGEL", subtitle: "JENNIE", url: "https://music.apple.com/us/album/fallen-angel/6804046952?i=6804046959", itemID: "6804046952", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/27/b0/ed/27b0edf5-ec5e-fb16-0193-298a679e7a50/196874698273.jpg"),
         ]),
-        CuratorSection(id: "Artist Playlists", title: "Artist Playlists", items: [
+        CuratorSection(id: "Artist Playlists", title: "明星曲目单", items: [
             CuratorItem(kind: .playlist, title: "IVE Essentials", subtitle: "Apple Music K-Pop", url: "https://music.apple.com/us/playlist/ive-essentials/pl.05437658341b49f3b8e3a4711489cdbe", itemID: "pl.05437658341b49f3b8e3a4711489cdbe", artwork: "https://is1-ssl.mzstatic.com/image/thumb/AMCArtistImages221/v4/04/76/85/047685bd-d197-9bd5-42bc-6e95fc6cca35/ami_U003aidentity_U003a69240dba41883ac416d4effab06e1b2c-2026-10-12T01-22-02.107Z_cropped.png"),
             CuratorItem(kind: .playlist, title: "NMIXX Essentials", subtitle: "Apple Music K-Pop", url: "https://music.apple.com/us/playlist/nmixx-essentials/pl.a2e13fc7e2404b6594c2990c59132bf1", itemID: "pl.a2e13fc7e2404b6594c2990c59132bf1", artwork: "https://is1-ssl.mzstatic.com/image/thumb/AMCArtistImages211/v4/5c/90/f6/5c90f641-f908-fe5c-b3b1-71bab3883b34/ami_U003aidentity_U003a84981263043a445cb066935dc2b1cfdc-2026-10-01T14-12-40.156Z_cropped.png"),
             CuratorItem(kind: .playlist, title: "BOYNEXTDOOR Essentials", subtitle: "Apple Music K-Pop", url: "https://music.apple.com/us/playlist/boynextdoor-essentials/pl.a7ad306c880a4798822f690336a828cf", itemID: "pl.a7ad306c880a4798822f690336a828cf", artwork: "https://is1-ssl.mzstatic.com/image/thumb/AMCArtistImages211/v4/fa/69/10/fa6910f6-847b-9bbe-3314-51fb1586e9be/ami_U003aidentity_U003a27af73f4eed421c505e1bad9bb8699b8-2026-09-15T03-01-52.891Z_cropped.png"),
@@ -192,7 +192,7 @@ enum CuratorCatalog {
             CuratorItem(kind: .playlist, title: "ITZY Essentials", subtitle: "Apple Music", url: "https://music.apple.com/us/playlist/itzy-essentials/pl.2d51a3cbb48e4f2a9d6462984eff3da7", itemID: "pl.2d51a3cbb48e4f2a9d6462984eff3da7", artwork: "https://is1-ssl.mzstatic.com/image/thumb/AMCArtistImages211/v4/87/d6/06/87d606ab-aaf4-c300-40fa-087e4cb3ecbf/file_cropped.png"),
             CuratorItem(kind: .playlist, title: "TAEYEON Essentials", subtitle: "Apple Music K-Pop", url: "https://music.apple.com/us/playlist/taeyeon-essentials/pl.dbb8056a500b41f7a213daa806f6124c", itemID: "pl.dbb8056a500b41f7a213daa806f6124c", artwork: "https://is1-ssl.mzstatic.com/image/thumb/AMCArtistImages211/v4/d1/5f/e2/d15fe267-24c7-9c64-0511-31c2331bf496/ami-identity-fd696571638a8434db5153af25490f51-2025-11-20T06-04-42.274Z_cropped.png"),
         ]),
-        CuratorSection(id: "Videos", title: "Videos", items: [
+        CuratorSection(id: "Videos", title: "音乐视频", items: [
             CuratorItem(kind: .musicVideo, title: "WATCH ME", subtitle: "K/DA, League of Legends Music, Mimi Webb & Sophie Powers", url: "https://music.apple.com/us/music-video/watch-me/6826452328", itemID: "6826452328", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Video221/v4/af/24/39/af24395f-66e8-21d0-472b-b6c2a099446e/Joba0f318c5-cc89-47be-856c-ddafdd9c7938-250305849-PreviewImage_preview_image_124066_video_sdr-Time1792809816568.png"),
             CuratorItem(kind: .musicVideo, title: "TRICKY GRLS", subtitle: "UNCHILD", url: "https://music.apple.com/us/music-video/tricky-grls/6830125252", itemID: "6830125252", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Video211/v4/a0/cf/93/a0cf93ac-b7ba-b3ec-5c6a-03c941e1d0b1/8804775413896_KRA382691441.jpg"),
             CuratorItem(kind: .musicVideo, title: "Boogie Woogie", subtitle: "NCT DREAM", url: "https://music.apple.com/us/music-video/boogie-woogie/6832473988", itemID: "6832473988", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Video221/v4/8a/3b/c2/8a3bc21d-217b-4716-f64e-c3a59f35ab06/KRZ262600361.jpg"),
@@ -207,7 +207,7 @@ enum CuratorCatalog {
             CuratorItem(kind: .musicVideo, title: "GRLS", subtitle: "TUIDE", url: "https://music.apple.com/us/music-video/grls/6798833486", itemID: "6798833486", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Video211/v4/e9/da/f2/e9daf25e-cfb5-aa23-f16f-9fcae0e6ed2e/Job0ddfa46c-5cfb-4dd5-8cca-0a3effaa5ae2-238333358-PreviewImage_preview_image_14133_video_sdr-Time1786055343367.png"),
             CuratorItem(kind: .musicVideo, title: "Pop Off Pop Off", subtitle: "KiiiKiii", url: "https://music.apple.com/us/music-video/pop-off-pop-off/6799894411", itemID: "6799894411", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Video211/v4/95/33/1a/95331ab1-97db-2ab9-3c7b-9076e8b45f7e/Job471263df-f316-44ca-818c-7faacf58916e-238767906-PreviewImage_preview_image_9000_video_sdr-Time1786357309674.png"),
         ]),
-        CuratorSection(id: "Hits by Year", title: "Hits by Year", items: [
+        CuratorSection(id: "Hits by Year", title: "年度热门作品", items: [
             CuratorItem(kind: .playlist, title: "K-Pop Hits: 2025", subtitle: "Apple Music K-Pop", url: "https://music.apple.com/us/playlist/k-pop-hits-2025/pl.161503b34ff7441a949c81bd19525b35", itemID: "pl.161503b34ff7441a949c81bd19525b35", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Features/v4/7a/36/54/7a3654dc-df98-25ff-db27-1edb21f7818b/4c0d09cf-4a0a-43fa-bf93-fd55bdb2866f.png"),
             CuratorItem(kind: .playlist, title: "K-Pop Hits: 2024", subtitle: "Apple Music K-Pop", url: "https://music.apple.com/us/playlist/k-pop-hits-2024/pl.b3c079fea5704332baed562d8f90d3a8", itemID: "pl.b3c079fea5704332baed562d8f90d3a8", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Features/v4/00/a0/e1/00a0e1d4-d71b-3773-e2fe-4e7199ec288a/008229ea-53cb-40fa-8f2a-dda012421db2.png"),
             CuratorItem(kind: .playlist, title: "K-Pop Hits: 2023", subtitle: "Apple Music K-Pop", url: "https://music.apple.com/us/playlist/k-pop-hits-2023/pl.27ef9ad4441e411685fb4a1780554242", itemID: "pl.27ef9ad4441e411685fb4a1780554242", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Features/v4/c1/54/d4/c154d41f-d98f-a9a5-860a-2664240106ca/21f8c7b4-db07-4f8e-b85b-5708276b1fd2.png"),
@@ -229,7 +229,7 @@ enum CuratorCatalog {
             CuratorItem(kind: .playlist, title: "K-Pop Hits: 2007", subtitle: "Apple Music K-Pop", url: "https://music.apple.com/us/playlist/k-pop-hits-2007/pl.142ca3873af84d06ba5bd6701ecc8b04", itemID: "pl.142ca3873af84d06ba5bd6701ecc8b04", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Features122/v4/bb/59/97/bb5997e6-ad07-64c4-8c86-19577b293aaa/fb024701-5866-4617-88da-2bdc1cfd6ebc.png"),
             CuratorItem(kind: .playlist, title: "K-Pop Hits: 2006", subtitle: "Apple Music K-Pop", url: "https://music.apple.com/us/playlist/k-pop-hits-2006/pl.8d73531cf25b4bb68e673d54e0c28c27", itemID: "pl.8d73531cf25b4bb68e673d54e0c28c27", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Features122/v4/7f/7a/b6/7f7ab6ef-1cdc-4cae-dd25-bcbbe859764d/29c79588-b6d4-43bf-a238-0ec334ef00cf.png"),
         ]),
-        CuratorSection(id: "Essential Albums", title: "Essential Albums", items: [
+        CuratorSection(id: "Essential Albums", title: "经典专辑", items: [
             CuratorItem(kind: .album, title: "Love Yourself 結 'Answer'", subtitle: "BTS", url: "https://music.apple.com/us/album/love-yourself-%E7%B5%90-answer/1598730614", itemID: "1598730614", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music126/v4/ff/00/2c/ff002c29-6da9-1a26-16b3-282a73180366/192562871591_Cover.jpg"),
             CuratorItem(kind: .album, title: "THE ALBUM", subtitle: "BLACKPINK", url: "https://music.apple.com/us/album/the-album/1533894050", itemID: "1533894050", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music125/v4/c3/64/46/c364465f-6271-8aae-93a8-b9979d2befe5/20UMGIM82075.rgb.jpg"),
             CuratorItem(kind: .album, title: "Palette", subtitle: "IU", url: "https://music.apple.com/us/album/palette/1229073300", itemID: "1229073300", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music123/v4/94/ec/24/94ec2442-5add-d1ca-5eba-37f1298abfbc/cover_KM0005225_1.jpg"),
@@ -246,7 +246,7 @@ enum CuratorCatalog {
             CuratorItem(kind: .album, title: "MIROTIC - The 4th Album Special Edition", subtitle: "TVXQ!", url: "https://music.apple.com/us/album/mirotic-the-4th-album-special-edition/1062468818", itemID: "1062468818", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music5/v4/94/4e/10/944e107b-e37d-9fa3-bec1-d5c430f0c70a/170161.jpg"),
             CuratorItem(kind: .album, title: "Sea & Eugene & Shoo - The 2nd Album", subtitle: "S.E.S.", url: "https://music.apple.com/us/album/sea-eugene-shoo-the-2nd-album/1060484503", itemID: "1060484503", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music124/v4/08/02/57/08025725-a6bb-2692-a6bc-6d12f6f20698/mzm.zdiivoem.jpg"),
         ]),
-        CuratorSection(id: "Artists We Love", title: "Artists We Love", items: [
+        CuratorSection(id: "Artists We Love", title: "我们喜欢的艺人", items: [
             CuratorItem(kind: .artist, title: "CORTIS", subtitle: "", url: "https://music.apple.com/us/artist/cortis/1831651635", itemID: "1831651635", artwork: "https://is1-ssl.mzstatic.com/image/thumb/AMCArtistImages221/v4/eb/71/df/eb71df98-7c62-9826-a69c-36023c55258d/ami_U003aidentity_U003a0d84d3c3e9806017af59a5b75a59ce0e-2026-09-21T08-08-05.873Z_cropped.png"),
             CuratorItem(kind: .artist, title: "A2O LITE", subtitle: "", url: "https://music.apple.com/us/artist/a2o-lite/6820428729", itemID: "6820428729", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Features211/v4/77/eb/4f/77eb4fcc-c6a4-4ca2-f0a2-169f1c9cfb57/mzl.esjrtanz.jpg"),
             CuratorItem(kind: .artist, title: "Hearts2Hearts", subtitle: "", url: "https://music.apple.com/us/artist/hearts2hearts/1793698498", itemID: "1793698498", artwork: "https://is1-ssl.mzstatic.com/image/thumb/AMCArtistImages211/v4/25/9c/8b/259c8b69-2a4d-238e-e6a5-b29a94439bdc/ami-identity-04a903f68576367348771e6afe5a9f5d-2026-06-15T05-36-48.712Z_cropped.png"),
@@ -319,6 +319,42 @@ enum CuratorScraper {
         return sections.isEmpty ? nil : sections
     }
 
+    /// 英文分区名 → 中文名。Apple 的 curator 页面按语言返回不同标题，
+    /// 这里统一映射成简体中文，避免中英混排。
+    private static let sectionNameMap: [String: String] = [
+        "Playlists": "歌单",
+        "Artist Playlists": "明星曲目单",
+        "New Releases": "最新发行",
+        "Latest Releases": "最新发行",
+        "Hot Tracks": "热门歌曲",
+        "Top Songs": "热门歌曲",
+        "Essential Albums": "经典专辑",
+        "Artists We Love": "我们喜欢的艺人",
+        "Hits by Year": "年度热门作品",
+        "Hits by Decade": "年代热门",
+        "Videos": "音乐视频",
+        "Music Videos": "音乐视频",
+        "New Music Videos": "最新音乐视频",
+        "Best New Songs": "最佳新歌",
+        "Pop Radio": "Pop 电台",
+        "Coming Soon": "即将发行",
+        "Fitness": "健身",
+        "Interviews": "访谈",
+        "Pop Around the World": "世界各地流行",
+        "Music Video Playlists": "音乐视频歌单",
+        "简介": "简介",
+    ]
+
+    /// 把分区名转成中文；未收录的保留原名，并把「X in Spatial Audio」统一改写。
+    private static func localized(_ title: String) -> String {
+        if let mapped = sectionNameMap[title] { return mapped }
+        if title.hasSuffix(" in Spatial Audio") {
+            let prefix = String(title.dropLast(" in Spatial Audio".count))
+            return "空间音频：\(prefix)"
+        }
+        return title
+    }
+
     /// 取分区标题：优先 header.item.titleLink.title。
     /// flowcaseLockup（顶部新品栏）没有 header，它的条目自带 heading，
     /// 这里用「新品推荐」作为分区名，保留该栏不被丢弃。
@@ -327,10 +363,10 @@ enum CuratorScraper {
            let item = header["item"] as? [String: Any] {
             if let link = item["titleLink"] as? [String: Any],
                let title = link["title"] as? String, !title.isEmpty {
-                return title
+                return localized(title)
             }
             if let title = item["title"] as? String, !title.isEmpty {
-                return title
+                return localized(title)
             }
         }
         if (section["itemKind"] as? String) == "flowcaseLockup" {
