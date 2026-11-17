@@ -611,7 +611,8 @@ final class AppleMusicDownloadModel: ObservableObject {
                     trackName: name,
                     collectionName: attributes["albumName"] as? String,
                     artistName: attributes["artistName"] as? String,
-                    artworkUrl100: artworkTemplate(attributes["artwork"], size: 300),
+                    // MV 封面是 16:9，按比例取图避免拉伸。
+                    artworkUrl100: artworkTemplate(attributes["artwork"], size: 400, aspect: 16.0 / 9.0),
                     trackViewUrl: attributes["url"] as? String,
                     collectionViewUrl: nil,
                     kind: "musicVideo",
@@ -647,11 +648,15 @@ final class AppleMusicDownloadModel: ObservableObject {
     }
 
     /// Apple Music 的封面模板是 `{w}x{h}bb.jpg`，替换成具体尺寸。
-    private func artworkTemplate(_ artwork: Any?, size: Int) -> String? {
+    /// 生成封面地址。
+    /// `aspect` 为宽高比（默认 1 表示方图）。视频是 16:9，横幅类内容按各自比例传值，
+    /// 否则把宽高都填同一尺寸会把画面拉伸变形。
+    private func artworkTemplate(_ artwork: Any?, size: Int, aspect: CGFloat = 1) -> String? {
         guard let dict = artwork as? [String: Any], let template = dict["url"] as? String else { return nil }
+        let height = aspect > 0 ? Int((CGFloat(size) / aspect).rounded()) : size
         return template
             .replacingOccurrences(of: "{w}", with: "\(size)")
-            .replacingOccurrences(of: "{h}", with: "\(size)")
+            .replacingOccurrences(of: "{h}", with: "\(height)")
             .replacingOccurrences(of: "{f}", with: "jpg")
     }
 
@@ -3763,7 +3768,14 @@ private struct SearchSectionCard: View {
         return false
     }
 
+    /// 音乐视频是 16:9，卡片按宽高比调整；其余方形。
+    private var isVideo: Bool {
+        if case .musicVideo = hit { return true }
+        return false
+    }
+
     private var cardWidth: CGFloat { isArtist ? 124 : 140 }
+    private var cardHeight: CGFloat { isVideo ? (cardWidth * 9 / 16).rounded() : cardWidth }
 
     private var result: MusicSearchResult { hit.result }
 
@@ -3776,12 +3788,14 @@ private struct SearchSectionCard: View {
                     } else {
                         ZStack {
                             Rectangle().fill(.quaternary)
-                            Image(systemName: isArtist ? "person.fill" : "music.note")
+                            Image(systemName: isArtist ? "person.fill"
+                                  : (isVideo ? "play.rectangle.fill" : "music.note"))
                                 .foregroundStyle(.secondary)
                         }
                     }
                 }
-                .frame(width: cardWidth, height: cardWidth)
+                .frame(width: cardWidth, height: cardHeight)
+                .clipped()
                 .clipShape(RoundedRectangle(cornerRadius: isArtist ? cardWidth / 2 : 7,
                                             style: .continuous))
 
