@@ -34,16 +34,9 @@ struct MusicSearchResult: Identifiable, Decodable {
     /// 曲目所属专辑的 id，用于在列表里点击专辑名跳转。
     var albumID: String? = nil
 
-    /// 合作艺人拆分后的展示列表。
-    ///
-    /// Apple 对「合作曲」只给一个拼接字符串（如 "IVE & Saweetie"），
-    /// 而真正以组合身份存在的艺人（如 "Wu Bai & China Blue"）是独立实体。
-    /// 因此只有非 artist 类型的条目才拆分，艺人结果本身保持完整。
-    var displayArtists: [String] {
-        guard let name = artistName, !name.isEmpty else { return [] }
-        // 艺人条目是独立实体，不拆。
-        if kind == "artist" { return [name] }
-        // 按 " & " / " / " / " feat. " 拆成多个艺人。
+    /// 把 "IVE & Saweetie" 这类合作串拆成多个艺人名。
+    /// 艺人实体本身（如 "Wu Bai & China Blue"）由调用方决定不拆。
+    static func splitArtistNames(_ name: String) -> [String] {
         let separators = [" & ", " / ", " feat. ", " featuring ", " with "]
         var parts = [name]
         for sep in separators {
@@ -53,6 +46,18 @@ struct MusicSearchResult: Identifiable, Decodable {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         return cleaned.isEmpty ? [name] : cleaned
+    }
+
+    /// 合作艺人拆分后的展示列表。
+    ///
+    /// Apple 对「合作曲」只给一个拼接字符串（如 "IVE & Saweetie"），
+    /// 而真正以组合身份存在的艺人（如 "Wu Bai & China Blue"）是独立实体。
+    /// 因此只有非 artist 类型的条目才拆分，艺人结果本身保持完整。
+    var displayArtists: [String] {
+        guard let name = artistName, !name.isEmpty else { return [] }
+        // 艺人条目是独立实体，不拆。
+        if kind == "artist" { return [name] }
+        return Self.splitArtistNames(name)
     }
     private enum CodingKeys: String, CodingKey {
         case trackId, collectionId, trackName, collectionName, artistName, artworkUrl100, trackViewUrl, collectionViewUrl, kind, primaryGenreName
@@ -4954,7 +4959,8 @@ private struct AlbumTrackRow: View {
                 // 曲目艺人与专辑艺人一致时整行不渲染；用固定高度的容器兜住，
                 // 保证有无艺人行的行高完全一致，且不留占位文字。
                 if showsTrackArtist {
-                    Text(track.artist)
+                    // 合作曲拆开显示，组合名保持完整。
+                    Text(MusicSearchResult.splitArtistNames(track.artist).joined(separator: "、"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
