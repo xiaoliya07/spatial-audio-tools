@@ -273,8 +273,25 @@ final class PlaybackModel: ObservableObject {
 
     // Each page owns its meter layout. The active decoder's channel list must
     // never replace the other page's layout or feed signal into its meters.
+    /// 实际用于输出的通道布局。
+    /// 设备支持的声道数够就按所选布局多声道输出；否则退成立体声。
+    var outputChannelLayout: RenderLayout {
+        let wanted = meterLayout
+        let deviceChannels = Self.defaultOutputChannelCount()
+        if deviceChannels >= wanted.channels, wanted.channels > 2 {
+            return wanted
+        }
+        return RenderLayout(name: "2.0", channels: 2,
+                            channelOrder: "L, R", hasStandardWaveMask: false)
+    }
+
     func meterNames(for360RA: Bool) -> [String] {
         if for360RA { return mpegHLayout.channelLabels }
+        // 直通：电平表按所选扬声器布局的通道显示（如 9.1.6 的 16 路），
+        // 与 ADM 里逐个对象的通道无关。
+        if audioOutput == .atmosPassthrough, !isChannelAudio {
+            return meterLayout.exportChannelNames
+        }
         if isADMObjectInput { return admBedChannels.map(\.name) }
         if let channelAudioInfo { return channelAudioInfo.names }
         if isAudioVivid { return meterNames }
@@ -1715,7 +1732,12 @@ final class PlaybackModel: ObservableObject {
 
     /// 读当前默认输出设备的声道数。
     /// 系统只在这类设备支持多声道时才会启用 Atmos 对象渲染。
-    nonisolated static func defaultOutputChannelCount() -> Int {
+    /// 缓存设备声道数：这个查询走 CoreAudio，不能放在每帧渲染路径上。
+    nonisolated private static let cachedDeviceChannels: Int = PlaybackModel.queryOutputChannelCount()
+
+    nonisolated static func defaultOutputChannelCount() -> Int { cachedDeviceChannels }
+
+    private nonisolated static func queryOutputChannelCount() -> Int {
         var deviceID = AudioDeviceID(0)
         var size = UInt32(MemoryLayout<AudioDeviceID>.size)
         var addr = AudioObjectPropertyAddress(
@@ -1872,21 +1894,81 @@ final class PlaybackModel: ObservableObject {
     /// 直通模式下刷新电平表与对象监视器。
     /// 数据来自只用于可视化的 ADM 会话：按播放位置取峰值与对象位置，
     /// 既不参与出声，也不会因为 PCM 环为空而卡住。
+    /// 把 ADM 对象/声床按空间位置归到所选扬声器布局的各通道。
+    /// 直通的电平表要显示布局通道（如 9.1.6 的 16 路），而不是 ADM 里
+    /// 逐个对象的通道；这里用最近邻把对象电平落到对应扬声器上。
+    private func layoutChannelLevels(at seconds: Double) -> [Float] {
+        let layoutNames = meterLayout.exportChannelNames
+        guard !layoutNames.isEmpty else { return [] }
+        guard let session = objectSession else { return Array(repeating: 0, count: layoutNames.count) }
+        let snapshot = session.snapshot(at: max(0, seconds))
+
+        // 9.1.6 等标准布局的扬声器在 ADM 归一化坐标下的位置。
+        let bedCoordinates: [String: SIMD3<Double>] = [
+            "L": .init(-1, 1, 0), "R": .init(1, 1, 0), "C": .init(0, 1, 0),
+            "Ls": .init(-1, 0, 0), "Rs": .init(1, 0, 0),
+            "Lrs": .init(-1, -1, 0), "Rrs": .init(1, -1, 0),
+            "Lw": .init(-1, 61.0 / 90.0, 0), "Rw": .init(1, 61.0 / 90.0, 0),
+            "Ltf": .init(-1, 1, 1), "Rtf": .init(1, 1, 1),
+            "Ltm": .init(-1, 0, 1), "Rtm": .init(1, 0, 1),
+            "Ltr": .init(-1, -1, 1), "Rtr": .init(1, -1, 1)
+        ]
+
+        var result = Array(repeating: Float(0), count: layoutNames.count)
+
+        // 声床通道本身就是扬声器，按名字直接对上，电平取它自己的峰值。
+        for bed in snapshot.beds {
+            if let index = layoutNames.firstIndex(of: bed.name) {
+                result[index] = max(result[index], min(max(bed.level, 0), 1))
+            }
+        }
+        if let lfe = snapshot.lfe, let index = layoutNames.firstIndex(of: "LFE") {
+            result[index] = max(result[index], min(max(lfe.level, 0), 1))
+        }
+
+        // 对象按位置落到最近的扬声器；找不到坐标定义时按左右声像兜底。
+        for object in snapshot.positions {
+            let level = min(max(object.level, 0), 1)
+            guard level > 0.0001 else { continue }
+            let point = SIMD3(object.x, object.y, object.z)
+            var best: (index: Int, distance: Double)?
+            for (index, name) in layoutNames.enumerated() {
+                guard let target = bedCoordinates[name] else { continue }
+                let d = target - point
+                let distance = d.x * d.x + d.y * d.y + d.z * d.z
+                if best == nil || distance < best!.distance { best = (index, distance) }
+            }
+            if let best {
+                result[best.index] = max(result[best.index], level)
+            } else if let left = layoutNames.firstIndex(of: "L"), let right = layoutNames.firstIndex(of: "R") {
+                // 没有坐标表时退化成左右声像，至少不丢信号。
+                let pan = Float(min(max((object.x + 1) / 2, 0), 1))
+                result[left] = max(result[left], level * (1 - pan))
+                result[right] = max(result[right], level * pan)
+            }
+        }
+        return result
+    }
+
     private func refreshPassthroughVisuals(at seconds: Double) {
         // 对象位置：与普通播放共用同一条路径。
         refreshObjects(at: seconds)
 
-        // 电平：按时间从可视化会话取窗口峰值。
-        // 解码还没覆盖到这个时刻时 peaks 为空——此时让电平自然衰减，
-        // 而不是把上一帧的值冻在那里（那正是「电平表卡死」的观感）。
-        let peaks = objectSession?.audio.peaks(at: seconds) ?? []
+        // 电平按所选扬声器布局的通道输出（如 9.1.6 的 16 路），
+        // 而不是 ADM 里逐个对象的通道。
+        let mapped = layoutChannelLevels(at: seconds)
         let count = max(levels.count, 1)
-        if peaks.isEmpty {
+        if mapped.isEmpty {
+            // 解码暂时落后时让电平自然回落，不要把上一帧的值冻在那里。
             let decayed = levels.map { $0 * 0.85 }
             if levels != decayed { levels = decayed }
-        } else {
-            let mapped = peaks.prefix(count).map { min(max($0, 0), 1) }
-            if levels != mapped { levels = mapped }
+        } else if mapped.count != count {
+            // 布局刚变化时对齐长度，避免读数错位。
+            levels = mapped.count > count
+                ? Array(mapped.prefix(count))
+                : mapped + Array(repeating: Float(0), count: count - mapped.count)
+        } else if levels != mapped {
+            levels = mapped
         }
         // 直通由系统解码，拿不到设备输出电平；清零一次即可。
         let silent = Array(repeating: Float(0), count: meterNames.count)
@@ -2079,7 +2161,10 @@ final class PlaybackModel: ObservableObject {
         }
         startupTimings["engineSetup"] = Date.timeIntervalSinceReferenceDate
         let audio = AVAudioEngine()
-        let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2)!
+        // 按所选布局的真实通道数创建输出格式：设备够声道就多声道输出
+        // （如 9.1.6 的 16 路），不够就退成立体声下混。
+        let outLayout = outputChannelLayout
+        let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: AVAudioChannelCount(outLayout.channels))!
         objectPCM = objects
         objects?.lock.withLock {
             objects?.paused = paused; objects?.volume = Float(volume)
@@ -2087,8 +2172,16 @@ final class PlaybackModel: ObservableObject {
         }
         sampleRate = rate
         if isAudioVivid || !isSpeakerOnly { refreshObjects(at: start) }
-        let node = Self.makeSourceNode(state: state, objects: objects, format: format)
-        audio.attach(node); audio.connect(node, to: audio.mainMixerNode, format: format)
+        let channelMap = Self.outputChannelMap(from: state.names, to: outLayout.exportChannelNames)
+        let node = Self.makeSourceNode(state: state, objects: objects, format: format, channelMap: channelMap)
+        audio.attach(node)
+        if outLayout.channels > 2 {
+            // 多声道必须直连输出节点：mainMixerNode 只接受立体声，
+            // 把 16 声道接上去会抛异常并让整个渲染停摆。
+            audio.connect(node, to: audio.outputNode, format: format)
+        } else {
+            audio.connect(node, to: audio.mainMixerNode, format: format)
+        }
         do { try audio.start() } catch { stop(); status = error.localizedDescription; return }
         startupTimings["engineReady"] = Date.timeIntervalSinceReferenceDate
         engine = audio; source = node; sampleRate = rate
@@ -2150,15 +2243,34 @@ final class PlaybackModel: ObservableObject {
 
     // Core Audio invokes this block on its render thread. Construct it outside
     // MainActor so Swift 6 does not insert a main-executor assertion there.
-    private nonisolated static func makeSourceNode(state: PlaybackPCM, objects: PlaybackPCM?, format: AVAudioFormat) -> AVAudioSourceNode {
+    /// 源通道到输出通道的映射：按通道名对上布局位置。
+    /// 多声道输出时用它把每个源通道写到对应扬声器缓冲；
+    /// 对不上的源通道在立体声下混时由 render 的权重处理。
+    private nonisolated static func outputChannelMap(from sourceNames: [String],
+                                                     to layoutNames: [String]) -> [Int] {
+        layoutNames.map { name in
+            sourceNames.firstIndex(of: name) ?? -1
+        }
+    }
+
+    private nonisolated static func makeSourceNode(state: PlaybackPCM, objects: PlaybackPCM?,
+                                                   format: AVAudioFormat,
+                                                   channelMap: [Int]) -> AVAudioSourceNode {
         AVAudioSourceNode(format: format) { _, _, count, list in
+            let buffers = UnsafeMutableAudioBufferListPointer(list)
+            // 多声道输出：源通道数与输出一致时直接对位送出。
+            // 对不上（设备只有 2 声道、或源是多声道对象）时走 render 的
+            // 权重下混，保证有声音而不是部分通道静音。
+            if buffers.count > 2, channelMap.allSatisfy({ $0 >= 0 }) {
+                state.renderMultichannel(Int(count), buffers, map: channelMap)
+                return noErr
+            }
             guard let objects else {
-                state.render(Int(count), UnsafeMutableAudioBufferListPointer(list))
+                state.render(Int(count), buffers)
                 return noErr
             }
             let ready = min(Int(count), state.availableFrames, objects.availableFrames)
             let followsADM = state.lock.withLock { state.followsADM }
-            let buffers = UnsafeMutableAudioBufferListPointer(list)
             // Consume both rings on one sample clock. Only the selected source
             // writes the device buffers; the other is discarded for synchrony.
             if followsADM {

@@ -5,6 +5,8 @@ import AVFoundation
 final class PlaybackPCM: @unchecked Sendable {
     let lock = NSLock()
     let channels: Int
+    /// 源通道名，供多声道输出时按名字匹配到布局扬声器。
+    let names: [String]
     private let capacity: Int
     private var samples: [Float]
     private var readIndex = 0
@@ -35,6 +37,7 @@ final class PlaybackPCM: @unchecked Sendable {
     var availableFrames: Int { lock.withLock { queued / channels } }
 
     init(names: [String]) {
+        self.names = names
         channels = names.count
         lfeIndex = names.firstIndex(of: "LFE")
         capacity = names.count * 96_000
@@ -101,6 +104,42 @@ final class PlaybackPCM: @unchecked Sendable {
             queued += values.count
             return true
         }
+    }
+
+    /// 多声道渲染：把每个源通道按其所属扬声器直接写到对应输出缓冲。
+    /// 用于「按所选布局输出」（如 9.1.6 的 16 路），而不是下混成双声道。
+    func renderMultichannel(_ count: Int, _ buffers: UnsafeMutableAudioBufferListPointer, map: [Int]) {
+        lock.lock(); defer { lock.unlock() }
+        for buffer in buffers { if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) } }
+        guard !paused, !stopped else { return }
+        let available = min(count, queued / channels)
+        guard available > 0 else { return }
+        // 目标通道 -> 源通道。map 由调用方按布局给出。
+        let outChannels = buffers.count
+        for frame in 0..<available {
+            for out in 0..<outChannels {
+                guard let data = buffers[out].mData else { continue }
+                let destination = data.assumingMemoryBound(to: Float.self)
+                var value: Float = 0
+                if map.indices.contains(out) {
+                    let source = map[out]
+                    if (0..<channels).contains(source),
+                       !outputMuted.contains(out),
+                       outputSolo.isEmpty || outputSolo.contains(out) {
+                        let sample = samples[readIndex + source]
+                        value = max(-1, min(1, sample * volume * outputGain))
+                        peaks[source] = max(peaks[source], abs(sample))
+                    }
+                }
+                destination[frame] = value
+                if out < outputPeaks.count, abs(value) >= 1 { outputAlarms.insert(out) }
+                if out < outputPeaks.count, abs(value) > outputPeaks[out] { outputPeaks[out] = abs(value) }
+            }
+            readIndex += channels
+            if readIndex == capacity { readIndex = 0 }
+        }
+        queued -= available * channels
+        frames += Int64(available)
     }
 
     func render(_ count: Int, _ buffers: UnsafeMutableAudioBufferListPointer) {
