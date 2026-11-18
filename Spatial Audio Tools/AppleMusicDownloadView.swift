@@ -486,12 +486,20 @@ final class AppleMusicDownloadModel: ObservableObject {
 
     /// 「综合」分区：跨类型挑出代表性条目，和网页版 Top Results 对应。
     /// 顺序按 Apple 的优先级：艺人、专辑、歌曲、播放列表、MV，各取少数几条混排。
+    /// 「综合」分区：网页版的 Top Results 以内容为主，艺人在下方单独成区。
+    /// 这里同样让艺人最多出现 1 条，其余用专辑 / 单曲 / 播放列表填充，
+    /// 避免同一个艺人既在综合里重复出现、又在艺人区再出现一次。
     var topResults: [MusicSearchHit] {
-        let priority: [MusicSearchHit.Section] = [.artists, .albums, .songs, .playlists, .musicVideos]
+        let artists = searchResults.filter { $0.section == .artists }
+        let others: [MusicSearchHit.Section] = [.albums, .songs, .playlists, .musicVideos]
+
         var picked: [MusicSearchHit] = []
-        // 轮转取样：先每类各取 1 条，再取第 2 条，凑满 8 条为止。
-        for round in 0..<3 {
-            for section in priority {
+        // 艺人只取第一条。
+        if let first = artists.first { picked.append(first) }
+
+        // 其余按专辑 / 单曲 / 播放列表 / MV 轮转取样，凑满 8 条。
+        for round in 0..<4 {
+            for section in others {
                 let items = searchResults.filter { $0.section == section }
                 if items.indices.contains(round) {
                     picked.append(items[round])
@@ -4160,8 +4168,27 @@ private struct SearchSectionCard: View {
         return false
     }
 
-    private var cardWidth: CGFloat { isArtist ? 124 : 140 }
-    private var cardHeight: CGFloat { isVideo ? (cardWidth * 9 / 16).rounded() : cardWidth }
+    /// 卡片宽度：艺人圆形、专辑 4:3 宽幅、视频 16:9、单曲方形。
+    private var cardWidth: CGFloat {
+        if isArtist { return 124 }
+        if isAlbum { return 186 }
+        if isVideo { return 214 }
+        return 140
+    }
+
+    /// 卡片高度：艺人圆形、专辑 4:3、视频 16:9、单曲方形。
+    private var cardHeight: CGFloat {
+        if isArtist { return cardWidth }
+        if isAlbum { return (cardWidth * 3 / 4).rounded() }
+        if isVideo { return (cardWidth * 9 / 16).rounded() }
+        return cardWidth
+    }
+
+    /// 专辑用 4:3 宽幅，和网页版 Top Results 一致。
+    private var isAlbum: Bool {
+        if case .album = hit { return true }
+        return false
+    }
 
     private var result: MusicSearchResult { hit.result }
 
