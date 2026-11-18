@@ -371,6 +371,9 @@ final class AppleMusicDownloadModel: ObservableObject {
     @Published var variantAlbum: MusicAlbumDetail?
     /// 从播放列表进入档位面板时记录来源，用于标题与下载链接。
     @Published var variantPlaylist: PlaylistDetail?
+    /// 搜索请求代次：连续搜索时只认最后一次的结果。
+    private var searchGeneration = 0
+
     /// 详情请求代次：每次清空层级或发起新搜索都自增。
     /// 异步请求返回时若代次已变，说明用户已经离开该页面，丢弃结果，
     /// 否则会把刚清空的详情又写回来，表现为「搜索后仍停在原页面」。
@@ -584,16 +587,24 @@ final class AppleMusicDownloadModel: ObservableObject {
         isSearching = true
         searchResults = []
         let storefront = configValue("storefront") ?? "us"
+        // 连续搜索时只认最后一次，避免先发后到的旧结果覆盖新结果。
+        searchGeneration &+= 1
+        let generation = searchGeneration
 
         Task {
-            defer { isSearching = false }
+            defer {
+                if generation == searchGeneration { isSearching = false }
+            }
             if let hits = await fetchCombinedSearch(term: term, storefront: storefront, token: token) {
+                guard generation == searchGeneration else { return }
                 searchResults = hits
                 return
             }
             // 回退：iTunes search 只给单一类型，按当前选择取一种。
-            if let hits = await fetchLegacySearch(term: term) {
-                searchResults = hits
+            let legacy = await fetchLegacySearch(term: term)
+            guard generation == searchGeneration else { return }
+            if let legacy {
+                searchResults = legacy
             } else {
                 searchError = "搜索失败，请稍后重试"
             }
