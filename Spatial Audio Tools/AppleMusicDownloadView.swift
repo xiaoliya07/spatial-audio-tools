@@ -4275,13 +4275,12 @@ private struct SearchSectionCard: View {
             ZStack {
                 AsyncImage(url: result.artworkURL) { phase in
                     if let image = phase.image {
-                        // 艺人圆形用 fill（裁成圆），其余用 fit 保证整张封面完整可见，
-                        // 避免 1:1 源图在 4:3 / 16:9 框里被截掉两侧。
-                        if isArtist {
-                            image.resizable().interpolation(.high).scaledToFill()
-                        } else {
-                            image.resizable().interpolation(.high).scaledToFit()
-                        }
+                        // 统一用 fill 填满卡片再居中裁切，视觉上最接近网页版；
+                        // 配合下方的 600px 源图，放大后依然清晰。
+                        image.resizable()
+                            .interpolation(.high)
+                            .antialiased(true)
+                            .scaledToFill()
                     } else {
                         ZStack {
                             Rectangle().fill(.quaternary)
@@ -4749,7 +4748,8 @@ private struct PlaylistTrackRow: View {
                     }
                 }
             }
-            .frame(width: 190, alignment: .trailing)
+            // 宽高都固定：检测模式两行文本不会把整行撑高，切换时行高稳定。
+            .frame(width: 190, height: 28, alignment: .trailing)
 
             Button(action: download) {
                 Image(systemName: "arrow.down.circle")
@@ -5010,7 +5010,8 @@ private struct AlbumTrackRow: View {
                     }
                 }
             }
-            .frame(width: 190, alignment: .trailing)
+            // 宽高都固定，切换检测模式时不改变行高。
+            .frame(width: 190, height: 28, alignment: .trailing)
             Text(track.durationText)
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
