@@ -2672,9 +2672,16 @@ struct AppleMusicDownloadView: View {
     /// 居中搜索框：回车或点放大镜发起搜索。
     private var searchField: some View {
         HStack(spacing: 7) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.secondary)
+            // 放大镜做成按钮：回车在某些输入法/焦点状态下不可靠，
+            // 给一个确定的点击入口。
+            Button(action: submitSearch) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("搜索")
 
             TextField("", text: $model.searchText)
                 .textFieldStyle(.plain)
