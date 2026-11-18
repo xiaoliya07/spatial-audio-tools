@@ -371,6 +371,11 @@ final class AppleMusicDownloadModel: ObservableObject {
     @Published var variantAlbum: MusicAlbumDetail?
     /// 从播放列表进入档位面板时记录来源，用于标题与下载链接。
     @Published var variantPlaylist: PlaylistDetail?
+    /// 详情请求代次：每次清空层级或发起新搜索都自增。
+    /// 异步请求返回时若代次已变，说明用户已经离开该页面，丢弃结果，
+    /// 否则会把刚清空的详情又写回来，表现为「搜索后仍停在原页面」。
+    private var detailGeneration = 0
+
     /// 详情页返回栈：保存每一层的完整数据快照。
     /// 只记层级标记不够——从播放列表进入专辑时会清空列表，
     /// 返回时列表数据已丢失，只能跳回根列表。存快照才能真正回到上一页。
@@ -822,6 +827,8 @@ final class AppleMusicDownloadModel: ObservableObject {
         }
         albumError = nil
         let storefront = configValue("storefront") ?? "us"
+        // 记录发起时的代次，await 回来后校验是否已过期。
+        let generation = detailGeneration
 
         Task {
             defer { isLoadingAlbum = false }
@@ -829,26 +836,32 @@ final class AppleMusicDownloadModel: ObservableObject {
             // 主请求：不带 views，最快返回曲目列表并立即渲染。
             if let token = catalogToken(),
                let detail = await fetchAlbumViaAPI(collectionID: collectionID, storefront: storefront, token: token) {
+                guard generation == detailGeneration else { return }
                 openedAlbum = detail
                 refreshTopSnapshot()
             } else if let detail = await fetchAlbumViaLookup(collectionID: collectionID,
                                                              name: fallbackName,
                                                              artist: fallbackArtist,
                                                              artworkURL: artworkURL) {
+                guard generation == detailGeneration else { return }
                 openedAlbum = detail
                 refreshTopSnapshot()
             } else {
+                guard generation == detailGeneration else { return }
                 albumError = "无法加载专辑曲目，请稍后重试"
                 return
             }
 
             // 其他版本是慢接口（实测 4 秒），主数据就绪后异步补充，不阻塞渲染。
+            guard generation == detailGeneration else { return }
             if let token = catalogToken(),
                let versions = await fetchOtherVersions(collectionID: collectionID, storefront: storefront, token: token) {
+                guard generation == detailGeneration else { return }
                 openedAlbum?.otherVersions = versions
             }
 
             // 热门标记来自网页版专辑页 HTML，异步补充到曲目。
+            guard generation == detailGeneration else { return }
             if let popularity = await fetchPopularity(collectionID: collectionID),
                var album = openedAlbum {
                 for index in album.tracks.indices {
@@ -934,16 +947,20 @@ final class AppleMusicDownloadModel: ObservableObject {
         isLoadingArtist = true
 
         let storefront = configValue("storefront") ?? "us"
+        let generation = detailGeneration
         Task {
             defer { isLoadingArtist = false }
             guard let token = catalogToken() else {
-                artistError = "需要先登录 Apple Music 才能查看艺人。"
+                if generation == detailGeneration {
+                    artistError = "需要先登录 Apple Music 才能查看艺人。"
+                }
                 return
             }
             if let profile = await fetchArtistProfile(artistID: artistID, storefront: storefront, token: token) {
+                guard generation == detailGeneration else { return }
                 openedArtist = profile
                 refreshTopSnapshot()
-            } else if openedArtist != nil {
+            } else if generation == detailGeneration, openedArtist != nil {
                 artistError = "艺人资料加载失败，请稍后重试。"
             }
         }
@@ -968,16 +985,20 @@ final class AppleMusicDownloadModel: ObservableObject {
         isLoadingPlaylist = true
 
         let storefront = configValue("storefront") ?? "us"
+        let generation = detailGeneration
         Task {
             defer { isLoadingPlaylist = false }
             guard let token = catalogToken() else {
-                playlistError = "需要先登录 Apple Music 才能查看播放列表。"
+                if generation == detailGeneration {
+                    playlistError = "需要先登录 Apple Music 才能查看播放列表。"
+                }
                 return
             }
             if let detail = await fetchPlaylist(id: id, storefront: storefront, token: token) {
+                guard generation == detailGeneration else { return }
                 openedPlaylist = detail
                 refreshTopSnapshot()
-            } else {
+            } else if generation == detailGeneration {
                 playlistError = "播放列表加载失败，请稍后重试。"
             }
         }
@@ -1061,6 +1082,7 @@ final class AppleMusicDownloadModel: ObservableObject {
     /// 清空全部详情层级，回到列表根。
     /// 切换到下载 / 设置页时调用，避免下次进搜索页直接落在旧详情里。
     func clearDetailStack() {
+        detailGeneration &+= 1
         detailStack.removeAll()
         openedPlaylist = nil
         openedAlbum = nil
