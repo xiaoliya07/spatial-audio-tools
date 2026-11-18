@@ -11,7 +11,32 @@ enum PlaybackAudioOutput: String, CaseIterable, Identifiable {
 
     /// +10 dB compensation belongs only to the speaker-layout device mix.
     static let speakerLayoutGain = Float(pow(10, 10.0 / 20))
+    /// 扬声器布局 / ADM BWF 的响度补偿倍数。
+    /// 这两条路径走自研 PCM 环，输出电平比直通低很多；实测需要约 3 倍
+    /// 才和系统解码的听感接近。
+    static let adlBWFCompensation = Float(3.0)
+
+    /// 按输出模式取增益系数。直通由 AVPlayer + 系统混音器控制，不补偿。
+    static func playbackGain(for mode: PlaybackAudioOutput) -> Float {
+        switch mode {
+        case .speakerLayout: return speakerLayoutGain * adlBWFCompensation
+        case .admBWF: return adlBWFCompensation
+        case .atmosPassthrough: return 1.0
+        }
+    }
     var id: Self { self }
+
+    /// 按钮悬浮提示，说明每条路径的解码方式。
+    var helpText: String {
+        switch self {
+        case .speakerLayout:
+            return "按当前扬声器布局自行渲染下混"
+        case .admBWF:
+            return "跟随 ADM BWF 的对象声道直接输出"
+        case .atmosPassthrough:
+            return "把原始 E-AC-3 JOC 交给系统解码器，与 QuickTime / Apple Music 一致"
+        }
+    }
 }
 
 /// Incremental PCM sidecar paired with the admitted ADM timeline. Peak windows

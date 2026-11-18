@@ -183,8 +183,15 @@ final class PlaybackModel: ObservableObject {
         didSet {
             let canFollowADM = !isMPEGH && !isChannelAudio
             pcm?.lock.withLock { pcm?.followsADM = canFollowADM && (isADMObjectInput || audioVividHasObjects || audioOutput == .admBWF) }
+            // 用户在按钮上直接改值时，按新模式重建或复用引擎。
+            if oldValue != audioOutput, playing || paused, !isSwitchingOutput {
+                switchOutput(to: audioOutput)
+            }
         }
     }
+
+    /// 防止 switchOutput 内部再次赋值 audioOutput 时递归回 didSet。
+    private var isSwitchingOutput = false
     // Publish 3D frames only to the monitor, not the whole playlist and meters.
     let objectMonitor = ADMMonitorState()
     private(set) var objectPositions: [ADMObjectPosition] {
@@ -753,9 +760,10 @@ final class PlaybackModel: ObservableObject {
 
     func setOutput(_ channel: Int, soloMode: Bool, enabled: Bool) {
         guard (0..<2).contains(channel) else { return }
-        // 直通模式没有可静音的 PCM 声道，保持当前选择而不是强行切回。
-        if !isADMObjectInput, audioOutput != .speakerLayout, audioOutput != .atmosPassthrough {
-            audioOutput = .speakerLayout
+        // 电平表的 M/S 属于扬声器布局渲染：点它就切回该模式。
+        // 从直通切回时需要重建引擎，由 switchOutput 统一处理。
+        if !isADMObjectInput, audioOutput != .speakerLayout {
+            switchOutput(to: .speakerLayout)
         }
         if soloMode {
             if enabled { outputSolo.insert(channel); outputMuted.remove(channel) }
@@ -1237,6 +1245,8 @@ final class PlaybackModel: ObservableObject {
         if isADMObjectInput {
             guard admBedChannels.indices.contains(channel) else { return }
             guard !objectMonitor.isAutomaticallyMuted(admBedChannels[channel].id) else { return }
+            // 点对象的 M/S 说明要听 ADM 声道本身，切到跟随 ADM BWF。
+            if audioOutput != .admBWF { switchOutput(to: .admBWF) }
             objectMonitor.setObject(admBedChannels[channel].id, soloMode: soloMode, enabled: enabled)
             let selected = soloMode ? objectMonitor.solo : objectMonitor.muted
             if admBedChannels.allSatisfy({ selected.contains($0.id) }) {
@@ -1249,8 +1259,8 @@ final class PlaybackModel: ObservableObject {
         guard names.indices.contains(channel) else { return }
         // Per-channel controls describe the rendered speaker bed. Selecting
         // either M or S therefore explicitly switches the audible source to it.
-        // 直通模式不维护声道级静音集合。
-        if audioOutput != .speakerLayout, audioOutput != .atmosPassthrough { audioOutput = .speakerLayout }
+        // 电平表的 M/S 属于扬声器布局渲染，点它即切回该模式。
+        if audioOutput != .speakerLayout { switchOutput(to: .speakerLayout) }
         if soloMode {
             if enabled { solo.insert(channel); muted.remove(channel) } else { solo.remove(channel) }
             if solo.count == names.count { solo.removeAll() }
@@ -1398,7 +1408,7 @@ final class PlaybackModel: ObservableObject {
         let state = PlaybackPCM(names: names)
         state.setChannels(muted: muted, solo: solo)
         state.volume = Float(volume)
-        state.outputGain = PlaybackAudioOutput.speakerLayoutGain
+        state.outputGain = PlaybackAudioOutput.playbackGain(for: audioOutput)
         state.outputMuted = outputMuted; state.outputSolo = outputSolo
         state.paused = initiallyPaused
         pcm = state; playing = true
@@ -1626,6 +1636,56 @@ final class PlaybackModel: ObservableObject {
         }
     }
 
+    /// 切换音频输出模式。
+    /// - 直通切换到其它模式：直接切并重建引擎，AVPlayer 持有文件句柄会拖慢起播。
+    /// - 直通与扬声器布局 / ADM BWF 之间：两者共用 AVAudioEngine 的源节点，
+        //  只需要改 PCM 的 followsADM 与增益，不必重建，避免卡顿。
+    /// 音量补偿：扬声器布局走 +10 dB 增益，ADM BWF 没有，
+    /// 切到 ADM BWF 时把用户音量补上去，保证听感接近。
+    private func switchOutput(to mode: PlaybackAudioOutput) {
+        guard audioOutput != mode else { return }
+        let wasPassthrough = audioOutput == .atmosPassthrough
+        let willPassthrough = mode == .atmosPassthrough
+
+        isSwitchingOutput = true
+        audioOutput = mode
+        isSwitchingOutput = false
+        pcm?.lock.withLock { pcm?.followsADM = mode == .admBWF }
+
+        // 存在 AVPlayer 或 AVAudioEngine 任一时，尽量不重建引擎，
+        // 只切换输出路径与增益，避免切模式时的明显卡顿。
+        if willPassthrough {
+            // 切到直通：先静音自研引擎（保留其可视化），再由 AVPlayer 出声。
+            if let pcm { pcm.lock.withLock { pcm.outputGain = 0 } }
+            passthroughPlayer?.pause()
+            guard let file else { return }
+            playPassthrough(file: file, start: elapsed, initiallyPaused: paused)
+            return
+        }
+        if wasPassthrough {
+            // 从直通切回：停掉 AVPlayer，把自研引擎增益恢复回来。
+            passthroughPlayer?.pause()
+            passthroughPlayer = nil
+            applyOutputGain()
+            if engine == nil {
+                // 自研引擎之前已被释放，只能重起一次。
+                play(from: elapsed, initiallyPaused: paused)
+            } else if !paused {
+                engine?.prepare()
+                try? engine?.start()
+                status = "播放中 · \(playbackEngineTitle)"
+            }
+            return
+        }
+        // 布局 <-> ADM：复用现有引擎，只改增益与追随关系，不重建。
+        applyOutputGain()
+    }
+
+    /// 按当前输出模式设置增益：扬声器布局额外 +10 dB，其它模式只补回这部分。
+    private func applyOutputGain() {
+        pcm?.lock.withLock { pcm?.outputGain = PlaybackAudioOutput.playbackGain(for: audioOutput) }
+    }
+
     private func playPassthrough(file: URL, start: Double, initiallyPaused: Bool) {
         // 裸 E-AC-3 流没有容器时长，AVPlayer 无法识别；这里统一按 mp4 容器处理。
         // mp4 / m4a 封装的 E-AC-3 JOC 由系统 AudioToolbox 解码后输出到
@@ -1654,6 +1714,14 @@ final class PlaybackModel: ObservableObject {
         isDecoding = false
         decodeProgress = 1
         seeking = false
+
+        // 直通也要显示 3D 监视器与电平表：并行跑一条只做可视化的 ADM 会话。
+        // 它只提供对象位置与电平快照，不参与出声，系统解码器仍独占音频输出。
+        if isADMObjectInput || audioOutput == .atmosPassthrough,
+           let admSession = objectSession(for: file, at: start) {
+            beginObjectVisualization(using: admSession)
+        }
+
         if !initiallyPaused { player.play() }
 
         // 用系统播放器的实际时长校正，裸 E-AC-3 的分类时长可能不准。

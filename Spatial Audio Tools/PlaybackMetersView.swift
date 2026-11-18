@@ -163,33 +163,12 @@ private struct PlaybackMetersView: View {
             } else if !player.isAC4 {
                 HStack(spacing: 6) {
                     Text("音频输出").fixedSize()
-                    // 三选一：扬声器布局 / ADM BWF / 杜比全景声直通。
-                    // 直通把原始 E-AC-3 JOC 交给系统解码，与 QuickTime、
-                    // Apple Music 的行为一致。
-                    Menu {
-                        ForEach(PlaybackAudioOutput.allCases) { option in
-                            Button {
-                                player.audioOutput = option
-                                // 切换后立即按新路径重新起播，避免停在旧引擎上。
-                                if player.playing || player.paused { player.play() }
-                            } label: {
-                                if player.audioOutput == option {
-                                    Label(option.rawValue, systemImage: "checkmark")
-                                } else {
-                                    Text(option.rawValue)
-                                }
-                            }
-                        }
-                    } label: {
-                        Text(player.isChannelAudio ? "跟随文件声道" : (player.isADMBWF ? PlaybackAudioOutput.admBWF.rawValue : player.audioOutput.rawValue))
-                            .frame(width: 130)
-                    }
-                    .menuStyle(.borderlessButton)
-                    .accessibilityLabel("音频输出")
-                    .accessibilityValue(player.isChannelAudio ? "跟随文件声道" : (player.isADMBWF ? PlaybackAudioOutput.admBWF.rawValue : player.audioOutput.rawValue))
-                    .help("扬声器布局 / ADM BWF / 杜比全景声直通；直通由系统解码 E-AC-3 JOC")
-                    .disabled(player.isADMBWF || player.isAC4AJOC || player.isChannelAudio)
+                    // 三个并排按钮，便于随时切换，不用展开菜单。
+                    outputButton(.speakerLayout, player: player)
+                    outputButton(.admBWF, player: player)
+                    outputButton(.atmosPassthrough, player: player)
                 }
+                .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(player.isADMBWF ? Color.secondary : Color.primary)
                 .fixedSize(horizontal: true, vertical: false)
             }
@@ -312,6 +291,29 @@ private struct PlaybackMetersView: View {
             }.frame(width: 35, height: meterHeight)
         }
     }
+    /// 音频输出的单个切换按钮：选中态用高亮，点击走 switchOutput。
+    @ViewBuilder
+    private func outputButton(_ option: PlaybackAudioOutput, player: PlaybackModel) -> some View {
+        let selected = player.audioOutput == option
+        Button {
+            player.audioOutput = option
+        } label: {
+            Text(option.rawValue)
+                .font(.caption)
+                .foregroundStyle(selected ? Color.primary : Color.secondary)
+                .padding(.horizontal, 10)
+                .frame(height: 26)
+                .background {
+                    if selected { Capsule().fill(.quaternary) }
+                }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(player.isADMBWF || player.isAC4AJOC || player.isChannelAudio)
+        .accessibilityLabel(option.rawValue)
+        .help(option.helpText)
+    }
+
     private func selectionRow(soloMode: Bool) -> some View {
         HStack(spacing: 4) {
             ForEach(meterNames.indices, id: \.self) { index in
