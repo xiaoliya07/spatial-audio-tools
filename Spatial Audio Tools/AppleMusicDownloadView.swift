@@ -4248,7 +4248,9 @@ private struct SearchSectionRow: View {
                 .padding(.horizontal, 2)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 14) {
+                // 顶部对齐：各卡片高度可能不同（艺人无副标题），
+                // 默认居中会让整行被最高的一张撑出多余空白。
+                LazyHStack(alignment: .top, spacing: 14) {
                     ForEach(hits) { hit in
                         SearchSectionCard(
                             hit: hit,
@@ -4680,14 +4682,14 @@ private struct CuratorItemCard: View {
             Text(item.title)
                 .font(.callout.weight(.medium))
                 .lineLimit(1)
-                .frame(width: cardWidth, alignment: .leading)
+                .frame(width: cardWidth, height: 18, alignment: .leading)
 
             if !item.subtitle.isEmpty {
                 Text(item.subtitle)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                    .frame(width: cardWidth, alignment: .leading)
+                    .frame(width: cardWidth, height: 15, alignment: .leading)
             }
         }
         .contentShape(Rectangle())
