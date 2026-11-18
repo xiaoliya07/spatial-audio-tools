@@ -4376,15 +4376,21 @@ private struct SearchSectionCard: View {
         .onTapGesture { open() }
         .onHover { hovering = $0 }
         .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: hovering)
-        .accessibilityLabel("\(result.title) \(result.artistName ?? "")")
+        .accessibilityLabel("\(result.title) \(result.displayArtists.joined(separator: "、"))")
     }
 
     /// 副标题：艺人显示“艺人”，其余优先显示艺人名，再退回专辑名。
     private var subtitleText: String? {
         switch hit {
-        case .artist: return "艺人"
-        case .playlist: return result.artistName ?? "播放列表"
-        default: return result.artistName ?? result.collectionName
+        case .artist:
+            return "艺人"
+        case .playlist:
+            return result.artistName ?? "播放列表"
+        default:
+            // 合作曲拆开显示（IVE、Saweetie），组合实体保持完整。
+            let artists = result.displayArtists
+            if !artists.isEmpty { return artists.joined(separator: "、") }
+            return result.collectionName
         }
     }
 }
