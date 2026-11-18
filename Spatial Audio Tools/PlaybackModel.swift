@@ -1642,14 +1642,27 @@ final class PlaybackModel: ObservableObject {
         //  只需要改 PCM 的 followsADM 与增益，不必重建，避免卡顿。
     /// 音量补偿：扬声器布局走 +10 dB 增益，ADM BWF 没有，
     /// 切到 ADM BWF 时把用户音量补上去，保证听感接近。
-    private func switchOutput(to mode: PlaybackAudioOutput) {
-        guard audioOutput != mode else { return }
-        let wasPassthrough = audioOutput == .atmosPassthrough
-        let willPassthrough = mode == .atmosPassthrough
-
+    /// 用户点按钮或 M/S 时的统一切换入口。
+    /// 与 didSet 的区别：这里先用 force 绕开「值已相同就返回」的保护，
+    /// 否则从按钮赋值（didSet 已把值改掉）再进来时会被 guard 挡掉，
+    /// 表现为「只有第一次点生效，之后再也切不动」。
+    func switchOutput(to mode: PlaybackAudioOutput) {
+        guard audioOutput != mode else {
+            // 值已经相同，但引擎可能停在旧路径上：仍然强制对齐一次。
+            reconcileOutputPath(mode)
+            return
+        }
         isSwitchingOutput = true
         audioOutput = mode
         isSwitchingOutput = false
+        reconcileOutputPath(mode)
+    }
+
+    /// 按目标模式对齐实际引擎状态（AVPlayer / AVAudioEngine 二选一）。
+    private func reconcileOutputPath(_ mode: PlaybackAudioOutput) {
+        let wasPassthrough = passthroughPlayer != nil
+        let willPassthrough = mode == .atmosPassthrough
+
         pcm?.lock.withLock { pcm?.followsADM = mode == .admBWF }
 
         // 存在 AVPlayer 或 AVAudioEngine 任一时，尽量不重建引擎，
@@ -1668,18 +1681,14 @@ final class PlaybackModel: ObservableObject {
             return
         }
         if wasPassthrough {
-            // 从直通切回：停掉 AVPlayer，把自研引擎增益恢复回来。
+            // 从直通切回：停掉 AVPlayer，然后按目标模式重新起播。
+            // 必须重起，因为直通期间自研引擎没有在解码，光恢复增益会没声音。
+            // 用 elapsed 保持播放位置连续。
             passthroughPlayer?.pause()
             passthroughPlayer = nil
-            applyOutputGain()
-            if engine == nil {
-                // 自研引擎之前已被释放，只能重起一次。
-                play(from: elapsed, initiallyPaused: paused)
-            } else if !paused {
-                engine?.prepare()
-                try? engine?.start()
-                status = "播放中 · \(playbackEngineTitle)"
-            }
+            let resumeAt = elapsed
+            let wasPaused = paused
+            play(from: resumeAt, initiallyPaused: wasPaused)
             return
         }
         // 布局 <-> ADM：复用现有引擎，只改增益与追随关系，不重建。
@@ -1745,6 +1754,18 @@ final class PlaybackModel: ObservableObject {
         decodeProgress = 1
         seeking = false
 
+        // 直通没有音频回调，但监视器与电平表都靠 pcm.frames 计时。
+        // 建一个不接扬声器的空 PCM 环，只用来承载「当前播放到第几帧」，
+        // 由 AVPlayer 的进度推进，保证可视化和电平表有画面。
+        let clock = PlaybackPCM(names: names)
+        clock.setChannels(muted: muted, solo: solo)
+        clock.volume = Float(volume)
+        clock.outputGain = 1
+        clock.outputMuted = outputMuted; clock.outputSolo = outputSolo
+        clock.paused = initiallyPaused
+        clock.followsADM = false
+        pcm = clock
+
         // 直通也要显示 3D 监视器与电平表：并行跑一条只做可视化的 ADM 会话。
         // 它只提供对象位置与电平快照，不参与出声，系统解码器仍独占音频输出。
         if isADMObjectInput || audioOutput == .atmosPassthrough,
@@ -1783,9 +1804,11 @@ final class PlaybackModel: ObservableObject {
                 let seconds = CMTimeGetSeconds(current.currentTime())
                 if seconds.isFinite, seconds >= 0 {
                     self.elapsed = self.duration > 0 ? min(seconds, self.duration) : seconds
+                    // 用播放位置驱动 PCM 环的帧计数，监视器与电平表据此推进。
+                    if let clock = self.pcm {
+                        clock.lock.withLock { clock.frames = Int64(seconds * self.sampleRate) }
+                    }
                 }
-                // 直通无电平数据，电平条归零而不是显示旧值。
-                self.outputLevels = [0, 0]
                 if current.rate == 0, !self.paused,
                    let item = current.currentItem,
                    item.status == .readyToPlay,
