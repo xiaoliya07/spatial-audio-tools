@@ -1908,29 +1908,31 @@ final class AppleMusicDownloadModel: ObservableObject {
         detectBestQuality.toggle()
         guard detectBestQuality else { return }
         let ids = currentTrackIDs()
+        guard !ids.isEmpty else { return }
         Task {
             for trackID in ids {
                 guard !bestQualityLabels.keys.contains(trackID),
                       !probingQuality.contains(trackID) else { continue }
                 probingQuality.insert(trackID)
-                defer { probingQuality.remove(trackID) }
+                // defer 必须在独立作用域内，否则会在每次迭代结束时立刻移除，
+                // 起不到防重复探测的作用。
                 if let profile = await fetchAudioProfile(trackID: trackID),
                    let text = profile.bestQualityDescription {
                     bestQualityLabels[trackID] = text
                 }
+                probingQuality.remove(trackID)
             }
         }
     }
 
     /// 当前页面（专辑或播放列表）里所有可探测的曲目 id。
+    /// 当前页面（专辑或播放列表）里所有可探测的曲目 id。
+    /// 优先看正在浏览的详情页，其次看档位面板来源。
     private func currentTrackIDs() -> [String] {
         if let album = openedAlbum {
             return album.tracks.map(\.id).filter { !$0.isEmpty }
         }
-        if let playlist = variantPlaylist {
-            return playlist.tracks.compactMap { $0.trackId.map(String.init) }
-        }
-        if let playlist = openedPlaylist {
+        if let playlist = openedPlaylist ?? variantPlaylist {
             return playlist.tracks.compactMap { $0.trackId.map(String.init) }
         }
         return []
@@ -2578,20 +2580,22 @@ struct AppleMusicDownloadView: View {
 
     /// 顶部栏：返回（仅详情页显示）+ 居中搜索框 + 右侧下载/设置。
     private var headerBar: some View {
-        ZStack {
-            // 中间搜索框：水平居中，宽度受两侧按钮约束。
+        HStack(spacing: 10) {
+            if showsBackButton {
+                circularBackButton
+            } else {
+                // 保持左右平衡，搜索框才会居中。
+                Color.clear.frame(width: 32, height: 32)
+            }
+
+            // 搜索框占据中间弹性空间。
             searchField
                 .frame(maxWidth: 520)
-                .padding(.horizontal, 56)
 
-            HStack(spacing: 8) {
-                if showsBackButton {
-                    circularBackButton
-                }
-                Spacer()
-                sectionToggle
-                statusControl
-            }
+            Spacer(minLength: 0)
+
+            sectionToggle
+            statusControl
         }
         .frame(maxWidth: .infinity)
     }
