@@ -1308,7 +1308,7 @@ final class PlaybackModel: ObservableObject {
         // 直通模式：暂停/恢复由 AVPlayer 执行，没有 PCM 环参与。
         if let player = passthroughPlayer {
             if paused { player.pause() } else { player.play() }
-            status = paused ? "已暂停" : "杜比全景声直通"
+            status = paused ? "已暂停" : passthroughStatusLabel
             return
         }
         let frames = pcm.map { state in state.lock.withLock { state.paused = paused; return state.frames } }
@@ -1694,9 +1694,9 @@ final class PlaybackModel: ObservableObject {
         RunLoop.main.add(passthroughTimer, forMode: .common)
         timer?.invalidate()
         timer = passthroughTimer
-        passthroughStatusLabel = file.pathExtension.lowercased() == "ec3" || file.pathExtension.lowercased() == "eac3"
-            ? "杜比全景声直通 · E-AC-3 JOC"
-            : "杜比全景声直通"
+        // 直通没有 PCM 环，电平条会一直是 0；在状态里写清楚，
+        // 避免用户误以为没有出声。
+        passthroughStatusLabel = "杜比全景声直通 · 系统解码 E-AC-3 JOC"
         status = initiallyPaused ? "已暂停" : passthroughStatusLabel
     }
 
