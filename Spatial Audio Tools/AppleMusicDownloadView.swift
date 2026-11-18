@@ -33,6 +33,27 @@ struct MusicSearchResult: Identifiable, Decodable {
     var artistID: String? = nil
     /// 曲目所属专辑的 id，用于在列表里点击专辑名跳转。
     var albumID: String? = nil
+
+    /// 合作艺人拆分后的展示列表。
+    ///
+    /// Apple 对「合作曲」只给一个拼接字符串（如 "IVE & Saweetie"），
+    /// 而真正以组合身份存在的艺人（如 "Wu Bai & China Blue"）是独立实体。
+    /// 因此只有非 artist 类型的条目才拆分，艺人结果本身保持完整。
+    var displayArtists: [String] {
+        guard let name = artistName, !name.isEmpty else { return [] }
+        // 艺人条目是独立实体，不拆。
+        if kind == "artist" { return [name] }
+        // 按 " & " / " / " / " feat. " 拆成多个艺人。
+        let separators = [" & ", " / ", " feat. ", " featuring ", " with "]
+        var parts = [name]
+        for sep in separators {
+            parts = parts.flatMap { $0.components(separatedBy: sep) }
+        }
+        let cleaned = parts
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return cleaned.isEmpty ? [name] : cleaned
+    }
     private enum CodingKeys: String, CodingKey {
         case trackId, collectionId, trackName, collectionName, artistName, artworkUrl100, trackViewUrl, collectionViewUrl, kind, primaryGenreName
     }
@@ -345,12 +366,19 @@ final class AppleMusicDownloadModel: ObservableObject {
     @Published var variantAlbum: MusicAlbumDetail?
     /// 从播放列表进入档位面板时记录来源，用于标题与下载链接。
     @Published var variantPlaylist: PlaylistDetail?
-    /// 详情页返回栈：记录进入顺序，返回时按栈回退而不是靠固定优先级。
-    /// 例如「播放列表 → 专辑」应退回播放列表，而不是直接回主页。
-    private var detailStack: [DetailLevel] = []
+    /// 详情页返回栈：保存每一层的完整数据快照。
+    /// 只记层级标记不够——从播放列表进入专辑时会清空列表，
+    /// 返回时列表数据已丢失，只能跳回根列表。存快照才能真正回到上一页。
+    private var detailStack: [DetailSnapshot] = []
 
-    enum DetailLevel: Equatable {
-        case category, artist, playlist, album
+    /// 一层详情页的完整状态。
+    struct DetailSnapshot {
+        enum Level { case category, artist, playlist, album }
+        let level: Level
+        var category: BrowseCategory?
+        var artist: ArtistProfile?
+        var playlist: PlaylistDetail?
+        var album: MusicAlbumDetail?
     }
 
     /// 是否隐藏音质 logo、直接显示每首歌的最高质量。
@@ -525,10 +553,11 @@ final class AppleMusicDownloadModel: ObservableObject {
         // 空关键词不是错误：搜索页此时本来就应该停在浏览分类。
         guard !term.isEmpty else { return }
 
-        // 在任何页面发起搜索，都跳回搜索结果页。
+        // 在任何页面发起搜索，都跳回搜索结果列表：
+        // 必须清空全部详情层级，否则会停在原来的专辑/艺人/播放列表页，
+        // 看起来像「回车搜索没反应」。
         section = .search
-        openedAlbum = nil
-        albumError = nil
+        clearDetailStack()
         lastSearchedTerm = term
 
         loadConfig()
@@ -593,7 +622,7 @@ final class AppleMusicDownloadModel: ObservableObject {
                     trackName: nil,
                     collectionName: name,
                     artistName: attributes["artistName"] as? String,
-                    artworkUrl100: artworkTemplate(attributes["artwork"], size: 100),
+                    artworkUrl100: artworkTemplate(attributes["artwork"], size: 600),
                     trackViewUrl: nil,
                     collectionViewUrl: attributes["url"] as? String,
                     kind: "album",
@@ -615,7 +644,7 @@ final class AppleMusicDownloadModel: ObservableObject {
                     trackName: name,
                     collectionName: attributes["albumName"] as? String,
                     artistName: attributes["artistName"] as? String,
-                    artworkUrl100: artworkTemplate(attributes["artwork"], size: 100),
+                    artworkUrl100: artworkTemplate(attributes["artwork"], size: 600),
                     trackViewUrl: attributes["url"] as? String,
                     collectionViewUrl: nil,
                     kind: "song",
@@ -637,7 +666,7 @@ final class AppleMusicDownloadModel: ObservableObject {
                     trackName: nil,
                     collectionName: name,
                     artistName: nil,
-                    artworkUrl100: artworkTemplate(attributes["artwork"], size: 100),
+                    artworkUrl100: artworkTemplate(attributes["artwork"], size: 600),
                     trackViewUrl: nil,
                     collectionViewUrl: attributes["url"] as? String,
                     kind: "artist",
@@ -783,7 +812,7 @@ final class AppleMusicDownloadModel: ObservableObject {
         openedPlaylist = nil
         openedCategory = nil
         if !isSwitching {
-            pushDetail(.album)
+            pushDetail(DetailSnapshot(level: .album, album: nil))
             isLoadingAlbum = true
         }
         albumError = nil
@@ -796,11 +825,13 @@ final class AppleMusicDownloadModel: ObservableObject {
             if let token = catalogToken(),
                let detail = await fetchAlbumViaAPI(collectionID: collectionID, storefront: storefront, token: token) {
                 openedAlbum = detail
+                refreshTopSnapshot()
             } else if let detail = await fetchAlbumViaLookup(collectionID: collectionID,
                                                              name: fallbackName,
                                                              artist: fallbackArtist,
                                                              artworkURL: artworkURL) {
                 openedAlbum = detail
+                refreshTopSnapshot()
             } else {
                 albumError = "无法加载专辑曲目，请稍后重试"
                 return
@@ -836,7 +867,7 @@ final class AppleMusicDownloadModel: ObservableObject {
         openedArtist = nil
         openedAlbum = nil
         openedPlaylist = nil
-        pushDetail(.category)
+        pushDetail(DetailSnapshot(level: .category, category: category))
         categoryError = nil
         categoryAlbums = []
         categorySections = []
@@ -893,7 +924,7 @@ final class AppleMusicDownloadModel: ObservableObject {
         openedCategory = nil
         openedAlbum = nil
         openedPlaylist = nil
-        pushDetail(.artist)
+        pushDetail(DetailSnapshot(level: .artist, artist: nil))
         artistError = nil
         isLoadingArtist = true
 
@@ -906,6 +937,7 @@ final class AppleMusicDownloadModel: ObservableObject {
             }
             if let profile = await fetchArtistProfile(artistID: artistID, storefront: storefront, token: token) {
                 openedArtist = profile
+                refreshTopSnapshot()
             } else if openedArtist != nil {
                 artistError = "艺人资料加载失败，请稍后重试。"
             }
@@ -926,7 +958,7 @@ final class AppleMusicDownloadModel: ObservableObject {
         openedAlbum = nil
         openedCategory = nil
         openedArtist = nil
-        pushDetail(.playlist)
+        pushDetail(DetailSnapshot(level: .playlist, playlist: openedPlaylist))
         playlistError = nil
         isLoadingPlaylist = true
 
@@ -939,6 +971,7 @@ final class AppleMusicDownloadModel: ObservableObject {
             }
             if let detail = await fetchPlaylist(id: id, storefront: storefront, token: token) {
                 openedPlaylist = detail
+                refreshTopSnapshot()
             } else {
                 playlistError = "播放列表加载失败，请稍后重试。"
             }
@@ -1035,29 +1068,43 @@ final class AppleMusicDownloadModel: ObservableObject {
     }
 
     func goBackFromDetail() {
-        // 先弹出当前层级，再按新的栈顶决定显示哪一层。
+        // 先弹出当前层，再用新的栈顶快照恢复上一页的完整内容。
         if !detailStack.isEmpty { detailStack.removeLast() }
-        switch detailStack.last {
-        case .category:
-            openedPlaylist = nil; openedAlbum = nil; openedArtist = nil
-        case .artist:
-            openedPlaylist = nil; openedAlbum = nil; openedCategory = nil
-        case .playlist:
-            openedAlbum = nil; openedArtist = nil; openedCategory = nil
-        case .album:
-            openedPlaylist = nil; openedArtist = nil; openedCategory = nil
-        case nil:
-            // 栈空表示已回到根列表。
+
+        guard let snapshot = detailStack.last else {
+            // 栈空：回到根列表。
             closePlaylist(); closeAlbum(); closeArtist(); closeCategory()
+            return
+        }
+        // 恢复目标层，其余层清空。
+        openedCategory = snapshot.category
+        openedArtist = snapshot.artist
+        openedPlaylist = snapshot.playlist
+        openedAlbum = snapshot.album
+        // 恢复后不再处于加载态。
+        isLoadingAlbum = false
+        isLoadingArtist = false
+        isLoadingPlaylist = false
+        isLoadingCategory = false
+    }
+
+    /// 数据加载完成后回填栈顶快照，保证返回时能恢复完整内容。
+    private func refreshTopSnapshot() {
+        guard !detailStack.isEmpty else { return }
+        switch detailStack[detailStack.count - 1].level {
+        case .category: detailStack[detailStack.count - 1].category = openedCategory
+        case .artist:   detailStack[detailStack.count - 1].artist = openedArtist
+        case .playlist: detailStack[detailStack.count - 1].playlist = openedPlaylist
+        case .album:    detailStack[detailStack.count - 1].album = openedAlbum
         }
     }
 
-    /// 压入一层详情；重复层级不重复压栈。
-    private func pushDetail(_ level: DetailLevel) {
-        if detailStack.last != level { detailStack.append(level) }
-    }
-
-    /// 按 genre 拉排行榜专辑：比关键词搜索精确，是分类页的首选数据源。
+    /// 压入一层详情快照；同一层连续进入不重复压栈。
+    private func pushDetail(_ snapshot: DetailSnapshot) {
+        if detailStack.last?.level != snapshot.level {
+            detailStack.append(snapshot)
+        }
+    } /// 按 genre 拉排行榜专辑：比关键词搜索精确，是分类页的首选数据源。
     private func fetchGenreCharts(genreID: String, storefront: String, token: String) async -> [MusicSearchResult]? {
         var components = URLComponents(string: "https://amp-api.music.apple.com/v1/catalog/\(storefront)/charts")!
         components.queryItems = [
@@ -3098,6 +3145,8 @@ struct AppleMusicDownloadView: View {
                 }
                 .frame(width: 160, height: 160)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                // 封面投影：让封面从背景中浮起，和网页版一致。
+                .shadow(color: .black.opacity(0.28), radius: 14, y: 6)
 
                 VStack(alignment: .leading, spacing: 8) {
                     Text(playlist.name).font(.title.weight(.bold)).lineLimit(2)
@@ -3470,6 +3519,8 @@ struct AppleMusicDownloadView: View {
             // 右侧信息整体与封面纵向居中对齐。
             HStack(alignment: .center, spacing: 20) {
                 AlbumArtworkView(album: album)
+                    // 封面投影：与播放列表页保持一致的浮起效果。
+                    .shadow(color: .black.opacity(0.28), radius: 14, y: 6)
 
                 VStack(alignment: .leading, spacing: 8) {
                     // 专辑名按词自然换行：一个词放不下就折到下一行，不截断单词。
@@ -4197,7 +4248,13 @@ private struct SearchSectionCard: View {
             ZStack {
                 AsyncImage(url: result.artworkURL) { phase in
                     if let image = phase.image {
-                        image.resizable().scaledToFill()
+                        // 艺人圆形用 fill（裁成圆），其余用 fit 保证整张封面完整可见，
+                        // 避免 1:1 源图在 4:3 / 16:9 框里被截掉两侧。
+                        if isArtist {
+                            image.resizable().interpolation(.high).scaledToFill()
+                        } else {
+                            image.resizable().interpolation(.high).scaledToFit()
+                        }
                     } else {
                         ZStack {
                             Rectangle().fill(.quaternary)
@@ -4208,6 +4265,7 @@ private struct SearchSectionCard: View {
                     }
                 }
                 .frame(width: cardWidth, height: cardHeight)
+                .background(.quaternary.opacity(0.35))
                 .clipped()
                 .clipShape(RoundedRectangle(cornerRadius: isArtist ? cardWidth / 2 : 7,
                                             style: .continuous))
@@ -4618,8 +4676,10 @@ private struct PlaylistTrackRow: View {
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                if let artist = track.artistName, !artist.isEmpty {
-                    Text(artist)
+                if !track.displayArtists.isEmpty {
+                    // 合作曲拆开显示（IVE、Saweetie），组合名保持完整
+                    // （Wu Bai & China Blue 本身就是一个艺人实体）。
+                    Text(track.displayArtists.joined(separator: "、"))
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -4646,22 +4706,23 @@ private struct PlaylistTrackRow: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            // 音质：检测模式下显示最高质量文本，否则显示 logo。
-            if showsBestQuality {
-                Text(bestQualityText)
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.trailing)
-                    .lineLimit(2)
-                    .frame(width: 190, alignment: .trailing)
-            } else {
-                HStack(spacing: 4) {
-                    ForEach(badges, id: \.self) { badge in
-                        QualityBadgeIcon(badge: badge, height: 10)
+            // 音质区固定宽度：两种模式宽度一致，切换时不会挤动艺人/专辑列。
+            Group {
+                if showsBestQuality {
+                    Text(bestQualityText)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.trailing)
+                        .lineLimit(2)
+                } else {
+                    HStack(spacing: 4) {
+                        ForEach(badges, id: \.self) { badge in
+                            QualityBadgeIcon(badge: badge, height: 10)
+                        }
                     }
                 }
-                .frame(width: 150, alignment: .trailing)
             }
+            .frame(width: 190, alignment: .trailing)
 
             Button(action: download) {
                 Image(systemName: "arrow.down.circle")
@@ -4905,18 +4966,23 @@ private struct AlbumTrackRow: View {
             .contentShape(Rectangle())
             .onTapGesture(perform: play)
 
-            if showsBestQuality {
-                Text(bestQualityText)
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.trailing)
-                    .lineLimit(2)
-                    .frame(width: 190, alignment: .trailing)
-            } else {
-                ForEach(badges, id: \.self) { badge in
-                    QualityBadgeIcon(badge: badge, height: 10)
+            // 音质区固定宽度：切换检测模式时不挤动前面的曲名/艺人列。
+            Group {
+                if showsBestQuality {
+                    Text(bestQualityText)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.trailing)
+                        .lineLimit(2)
+                } else {
+                    HStack(spacing: 4) {
+                        ForEach(badges, id: \.self) { badge in
+                            QualityBadgeIcon(badge: badge, height: 10)
+                        }
+                    }
                 }
             }
+            .frame(width: 190, alignment: .trailing)
             Text(track.durationText)
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
