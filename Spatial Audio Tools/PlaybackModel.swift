@@ -955,7 +955,14 @@ final class PlaybackModel: ObservableObject {
         objectMonitor.frameProvider = { [weak self] in
             guard let self, !self.isDecoding, let session = self.objectSession, let pcm = self.pcm else { return [] }
             let frames = pcm.lock.withLock { pcm.frames }
-            return self.objectMonitor.applyingControls(session.snapshot(at: self.objectPlaybackStart + Double(frames) / self.sampleRate).positions)
+            let at = self.objectPlaybackStart + Double(frames) / self.sampleRate
+            let snapshot = session.snapshot(at: at)
+            // 直通时解码进度可能落后于系统播放位置，这个时刻还没有数据；
+            // 此时保留上一次的对象位置，否则 3D 视图会整片清空。
+            if snapshot.positions.isEmpty, self.audioOutput == .atmosPassthrough {
+                return self.objectMonitor.applyingControls(self.objectPositions)
+            }
+            return self.objectMonitor.applyingControls(snapshot.positions)
         }
         if !objectMonitor.isPreparingSeek { refreshObjects(at: elapsed) }
     }
@@ -1164,7 +1171,10 @@ final class PlaybackModel: ObservableObject {
         objectMonitor.updateLevels(visible, beds: frame.beds)
         if objectMonitor.beds != frame.beds { objectMonitor.beds = frame.beds }
         if objectMonitor.lfe != nil { objectMonitor.lfe = nil }
-        if objectPositions != visible { objectPositions = visible }
+        // 直通下解码偶尔滞后会给出空位置，不要因此清空画面。
+        if !(visible.isEmpty && audioOutput == .atmosPassthrough), objectPositions != visible {
+            objectPositions = visible
+        }
         let objects = frame.objects.count
         objectStatus = objects > 0
             ? "Audio Vivid · \(objects) 个对象 · AVS3 动态元数据"
@@ -1726,6 +1736,10 @@ final class PlaybackModel: ObservableObject {
     }
 
     private func playPassthrough(file: URL, start: Double, initiallyPaused: Bool) {
+        // 停掉自研引擎：直通由 AVPlayer 出声，旧引擎留着只会让它的
+        // 电平定时器继续跑在一个没有新数据的 PCM 环上，表现为电平卡死。
+        engine?.stop(); engine = nil; source = nil
+        objectPCM = nil
         // 裸 E-AC-3 流没有容器时长，AVPlayer 无法识别；这里统一按 mp4 容器处理。
         // mp4 / m4a 封装的 E-AC-3 JOC 由系统 AudioToolbox 解码后输出到
         // 已配置的 Atmos 设备，无需自研渲染。
@@ -1777,6 +1791,8 @@ final class PlaybackModel: ObservableObject {
         if isADMObjectInput || audioOutput == .atmosPassthrough,
            let admSession = objectSession(for: file, at: start) {
             beginObjectVisualization(using: admSession)
+            // 立刻请求一段缓冲，让监视器与电平从第一帧就有数据。
+            admSession.requestPlayback(until: start + playbackLookahead)
         }
 
         if !initiallyPaused { player.play() }
@@ -1811,12 +1827,24 @@ final class PlaybackModel: ObservableObject {
                 if seconds.isFinite, seconds >= 0 {
                     self.elapsed = self.duration > 0 ? min(seconds, self.duration) : seconds
                     // 用播放位置驱动 PCM 环的帧计数，监视器据此推进。
+                    // 必须写成相对起点的帧数：frameProvider 会再叠加
+                    // objectPlaybackStart，写绝对值会导致位置翻倍、超出已解码
+                    // 范围，3D 视图因此取到空对象。
                     if let clock = self.pcm {
-                        clock.lock.withLock { clock.frames = Int64(seconds * self.sampleRate) }
+                        let relative = max(0, seconds - self.objectPlaybackStart)
+                        clock.lock.withLock { clock.frames = Int64(relative * self.sampleRate) }
                     }
-                    // 直通没有音频回调，电平与对象位置都要自己按播放位置取：
-                    // 只读可视化会话，不参与出声。
-                    self.refreshPassthroughVisuals(at: seconds)
+                    // 可视化会话是流式解码的：必须在播放位置附近持续请求，
+                    // 否则初始 20 秒缓冲用完后解码就停，表现为电平卡死、
+                    // 对象位置不再更新。普通播放路径由电平表的定时器负责，
+                    // 直通没有那个定时器，得在这里补上。
+                    self.objectSession?.requestPlayback(until: seconds + self.playbackLookahead)
+                    // 取数位置不能超过可视化会话已解码到的位置：peaks(at:)
+                    // 以会话起点为原点算帧号，超前会得到负帧而返回空数组，
+                    // 那正是电平卡死、对象消失的直接原因。
+                    let available = self.objectSession?.snapshot(at: seconds).availableUntil ?? 0
+                    let visualAt = available > 0 ? min(seconds, max(0, available - 0.05)) : seconds
+                    self.refreshPassthroughVisuals(at: visualAt)
                 }
                 if current.rate == 0, !self.paused,
                    let item = current.currentItem,
@@ -1848,14 +1876,19 @@ final class PlaybackModel: ObservableObject {
         // 对象位置：与普通播放共用同一条路径。
         refreshObjects(at: seconds)
 
-        // 电平：按时间从可视化会话取窗口峰值，再走统一的电平刷新。
-        guard let audio = objectSession?.audio.snapshot else { return }
-        guard audio.rate > 0, audio.frames > 0 else { return }
+        // 电平：按时间从可视化会话取窗口峰值。
+        // 解码还没覆盖到这个时刻时 peaks 为空——此时让电平自然衰减，
+        // 而不是把上一帧的值冻在那里（那正是「电平表卡死」的观感）。
         let peaks = objectSession?.audio.peaks(at: seconds) ?? []
-        guard !peaks.isEmpty else { return }
-        let mapped = peaks.prefix(max(levels.count, 1)).map { min(max($0, 0), 1) }
-        if levels != mapped { levels = mapped }
-        // 直通由系统解码，拿不到设备输出电平；只清零一次，避免每帧重复赋值。
+        let count = max(levels.count, 1)
+        if peaks.isEmpty {
+            let decayed = levels.map { $0 * 0.85 }
+            if levels != decayed { levels = decayed }
+        } else {
+            let mapped = peaks.prefix(count).map { min(max($0, 0), 1) }
+            if levels != mapped { levels = mapped }
+        }
+        // 直通由系统解码，拿不到设备输出电平；清零一次即可。
         let silent = Array(repeating: Float(0), count: meterNames.count)
         if outputLevels != silent { outputLevels = silent }
     }
