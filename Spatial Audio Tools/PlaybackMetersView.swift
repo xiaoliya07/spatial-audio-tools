@@ -314,7 +314,9 @@ private struct PlaybackMetersView: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .disabled(player.isADMBWF || player.isAC4AJOC || player.isChannelAudio)
+        // 不再按音源类型禁用：直通把文件交给系统解码，任何音源都可用；
+        // 另外两条路径在不适用的音源上由 switchOutput 自己给出提示，
+        // 而不是让按钮变成点不动的灰块。
         .accessibilityLabel(option.rawValue)
         .help(option.helpText)
     }

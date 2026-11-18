@@ -184,7 +184,9 @@ final class PlaybackModel: ObservableObject {
             let canFollowADM = !isMPEGH && !isChannelAudio
             pcm?.lock.withLock { pcm?.followsADM = canFollowADM && (isADMObjectInput || audioVividHasObjects || audioOutput == .admBWF) }
             // 用户在按钮上直接改值时，按新模式重建或复用引擎。
-            if oldValue != audioOutput, playing || paused, !isSwitchingOutput {
+            // 没有音源也要走一次：switchOutput 会记住选择并给出提示，
+            // 否则按钮看起来像点不动（值改了但没有任何反馈）。
+            if oldValue != audioOutput, !isSwitchingOutput {
                 switchOutput(to: audioOutput)
             }
         }
