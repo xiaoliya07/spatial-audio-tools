@@ -85,8 +85,10 @@ struct MusicAlbumDetail: Identifiable {
     var artistID: String? = nil
     /// 高清静态封面（不小于 1200px），专辑页用它，避免放大后发虚。
     let artworkURL: URL?
-    /// 动态封面：HLS m3u8。为空表示该专辑没有动态封面。
+    /// 动态封面（1:1 方形）：HLS m3u8。为空表示该专辑没有动态封面。
     let animatedVideoURL: URL?
+    /// 动态封面（3:4 竖版）：下载时两种尺寸都要。
+    var animatedTallURL: URL? = nil
     let genre: String?
     let releaseDate: String?
     let copyright: String?
@@ -124,16 +126,23 @@ struct PlaylistDetail: Identifiable {
     var tracks: [MusicSearchResult]
 
     /// 列表里是否有支持杜比全景声的曲目。
+    /// 只要有一首支持就返回 true（下载按钮会只处理支持的曲目）。
     var supportsAtmos: Bool {
         tracks.contains { track in
-            track.audioTraits.contains { $0.contains("atmos") || $0.contains("spatial") }
+            track.audioTraits.contains {
+                let t = $0.lowercased()
+                return t.contains("atmos") || t.contains("spatial")
+            }
         }
     }
 
-    /// 列表里是否有支持无损的曲目。
+    /// 列表里是否有支持无损的曲目；有一首即显示按钮。
     var supportsLossless: Bool {
         tracks.contains { track in
-            track.audioTraits.contains { $0.contains("lossless") || $0.contains("hi-res") }
+            track.audioTraits.contains {
+                let t = $0.lowercased()
+                return t.contains("lossless") || t.contains("hi-res")
+            }
         }
     }
 
@@ -336,6 +345,14 @@ final class AppleMusicDownloadModel: ObservableObject {
     @Published var variantAlbum: MusicAlbumDetail?
     /// 从播放列表进入档位面板时记录来源，用于标题与下载链接。
     @Published var variantPlaylist: PlaylistDetail?
+    /// 详情页返回栈：记录进入顺序，返回时按栈回退而不是靠固定优先级。
+    /// 例如「播放列表 → 专辑」应退回播放列表，而不是直接回主页。
+    private var detailStack: [DetailLevel] = []
+
+    enum DetailLevel: Equatable {
+        case category, artist, playlist, album
+    }
+
     /// 是否隐藏音质 logo、直接显示每首歌的最高质量。
     @Published var detectBestQuality = false
     /// 每首歌的真实最高品质描述（trackID → 文本），由 m3u8 解析得到。
@@ -753,8 +770,15 @@ final class AppleMusicDownloadModel: ObservableObject {
         // 只有当前没有打开任何专辑时才显示整页加载态；
         // 从「其他版本」跳转时保留旧内容，等新数据到达后平滑替换，避免闪白。
         let isSwitching = openedAlbum != nil
+        // 详情层级互斥：从播放列表点进专辑时清掉列表，否则两者同时存在，
+        // 路由会优先渲染播放列表，看起来像「专辑点不动」，返回也会退错层。
+        openedPlaylist = nil
+        openedCategory = nil
+        if !isSwitching {
+            pushDetail(.album)
+            isLoadingAlbum = true
+        }
         albumError = nil
-        if !isSwitching { isLoadingAlbum = true }
         let storefront = configValue("storefront") ?? "us"
 
         Task {
@@ -803,6 +827,8 @@ final class AppleMusicDownloadModel: ObservableObject {
         openedCategory = category
         openedArtist = nil
         openedAlbum = nil
+        openedPlaylist = nil
+        pushDetail(.category)
         categoryError = nil
         categoryAlbums = []
         categorySections = []
@@ -859,6 +885,7 @@ final class AppleMusicDownloadModel: ObservableObject {
         openedCategory = nil
         openedAlbum = nil
         openedPlaylist = nil
+        pushDetail(.artist)
         artistError = nil
         isLoadingArtist = true
 
@@ -891,6 +918,7 @@ final class AppleMusicDownloadModel: ObservableObject {
         openedAlbum = nil
         openedCategory = nil
         openedArtist = nil
+        pushDetail(.playlist)
         playlistError = nil
         isLoadingPlaylist = true
 
@@ -987,6 +1015,7 @@ final class AppleMusicDownloadModel: ObservableObject {
     /// 清空全部详情层级，回到列表根。
     /// 切换到下载 / 设置页时调用，避免下次进搜索页直接落在旧详情里。
     func clearDetailStack() {
+        detailStack.removeAll()
         openedPlaylist = nil
         openedAlbum = nil
         openedArtist = nil
@@ -998,15 +1027,26 @@ final class AppleMusicDownloadModel: ObservableObject {
     }
 
     func goBackFromDetail() {
-        if openedPlaylist != nil {
-            closePlaylist()
-        } else if openedAlbum != nil {
-            closeAlbum()
-        } else if openedArtist != nil {
-            closeArtist()
-        } else if openedCategory != nil {
-            closeCategory()
+        // 先弹出当前层级，再按新的栈顶决定显示哪一层。
+        if !detailStack.isEmpty { detailStack.removeLast() }
+        switch detailStack.last {
+        case .category:
+            openedPlaylist = nil; openedAlbum = nil; openedArtist = nil
+        case .artist:
+            openedPlaylist = nil; openedAlbum = nil; openedCategory = nil
+        case .playlist:
+            openedAlbum = nil; openedArtist = nil; openedCategory = nil
+        case .album:
+            openedPlaylist = nil; openedArtist = nil; openedCategory = nil
+        case nil:
+            // 栈空表示已回到根列表。
+            closePlaylist(); closeAlbum(); closeArtist(); closeCategory()
         }
+    }
+
+    /// 压入一层详情；重复层级不重复压栈。
+    private func pushDetail(_ level: DetailLevel) {
+        if detailStack.last != level { detailStack.append(level) }
     }
 
     /// 按 genre 拉排行榜专辑：比关键词搜索精确，是分类页的首选数据源。
@@ -1423,10 +1463,12 @@ final class AppleMusicDownloadModel: ObservableObject {
 
         // 专辑页封面用 1200px，避免放大发虚。
         let artwork = artworkTemplate(attributes["artwork"], size: 1200).flatMap { URL(string: $0) }
-        // 动态封面取方形 motionDetailSquare 的 HLS 流。
+        // 动态封面：1:1 与 3:4 两种尺寸，下载时都要。
         let editorial = attributes["editorialVideo"] as? [String: Any]
         let motion = (editorial?["motionDetailSquare"] as? [String: Any])?["video"] as? String
         let animated = motion.flatMap { URL(string: $0) }
+        let tallMotion = (editorial?["motionDetailTall"] as? [String: Any])?["video"] as? String
+        let animatedTall = tallMotion.flatMap { URL(string: $0) }
 
         // 其他版本由 fetchOtherVersions 单独异步加载，主请求不再等待。
 
@@ -1437,6 +1479,7 @@ final class AppleMusicDownloadModel: ObservableObject {
             artistID: relationshipID(album, "artists"),
             artworkURL: artwork,
             animatedVideoURL: animated,
+            animatedTallURL: animatedTall,
             genre: (attributes["genreNames"] as? [String])?.first,
             releaseDate: attributes["releaseDate"] as? String,
             copyright: attributes["copyright"] as? String,
@@ -2170,7 +2213,7 @@ final class AppleMusicDownloadModel: ObservableObject {
                 }
                 return
             }
-            guard let videoURL = await self.fetchMotionArtworkURL(collectionID: collectionID) else {
+            guard let urls = await self.fetchMotionArtworkURLs(collectionID: collectionID) else {
                 await MainActor.run {
                     self.markJob(jobID, .failed("该专辑没有动态封面"))
                     self.append("动态插图失败：该专辑没有动态封面")
@@ -2180,16 +2223,30 @@ final class AppleMusicDownloadModel: ObservableObject {
             let target = self.downloadRoot.appendingPathComponent("AM-Artwork", isDirectory: true)
             try? FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
             let safe = title.replacingOccurrences(of: "/", with: "_")
-            let output = target.appendingPathComponent("\(safe)-animated.mp4")
 
-            let ok = await self.runFFmpeg(videoURL: videoURL, output: output, jobID: jobID)
+            // 两种尺寸都下载：1:1 方形与 3:4 竖版。
+            var saved: [String] = []
+            var failed = false
+            if let square = urls.square {
+                let output = target.appendingPathComponent("\(safe)-animated-1x1.mp4")
+                if await self.runFFmpeg(videoURL: square, output: output, jobID: jobID) {
+                    saved.append(output.lastPathComponent)
+                } else { failed = true }
+            }
+            if let tall = urls.tall {
+                let output = target.appendingPathComponent("\(safe)-animated-3x4.mp4")
+                if await self.runFFmpeg(videoURL: tall, output: output, jobID: jobID) {
+                    saved.append(output.lastPathComponent)
+                } else { failed = true }
+            }
+
             await MainActor.run {
-                if ok {
-                    self.markJob(jobID, .finished)
-                    self.append("动态插图已保存：\(output.lastPathComponent)")
-                } else {
+                if saved.isEmpty {
                     self.markJob(jobID, .failed("下载失败"))
                     self.append("动态插图失败：\(title)")
+                } else {
+                    self.markJob(jobID, failed ? .failed("部分尺寸失败") : .finished)
+                    self.append("动态插图已保存：\(saved.joined(separator: "、"))")
                 }
             }
         }
@@ -2210,8 +2267,9 @@ final class AppleMusicDownloadModel: ObservableObject {
         return nil
     }
 
-    /// 查专辑的 editorialVideo，取方形动态封面的 HLS 地址。
-    private func fetchMotionArtworkURL(collectionID: String) async -> URL? {
+    /// 查专辑的 editorialVideo，取 1:1 与 3:4 两种动态封面。
+    /// 返回 (square, tall)，任一可能为 nil。
+    private func fetchMotionArtworkURLs(collectionID: String) async -> (square: URL?, tall: URL?)? {
         guard let token = catalogToken() else { return nil }
         let storefront = configValue("storefront") ?? "us"
         var components = URLComponents(string: "https://amp-api.music.apple.com/v1/catalog/\(storefront)/albums/\(collectionID)")!
@@ -2226,10 +2284,13 @@ final class AppleMusicDownloadModel: ObservableObject {
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let entries = root["data"] as? [[String: Any]],
               let attributes = entries.first?["attributes"] as? [String: Any],
-              let editorial = attributes["editorialVideo"] as? [String: Any],
-              let square = editorial["motionDetailSquare"] as? [String: Any],
-              let video = square["video"] as? String else { return nil }
-        return URL(string: video)
+              let editorial = attributes["editorialVideo"] as? [String: Any] else { return nil }
+
+        let squareVideo = (editorial["motionDetailSquare"] as? [String: Any])?["video"] as? String
+        let tallVideo = (editorial["motionDetailTall"] as? [String: Any])?["video"] as? String
+        guard squareVideo != nil || tallVideo != nil else { return nil }
+        return (square: squareVideo.flatMap { URL(string: $0) },
+                tall: tallVideo.flatMap { URL(string: $0) })
     }
 
     /// 用 ffmpeg 把 HLS 拉成本地 mp4，并回报进度。
@@ -4569,8 +4630,9 @@ private struct PlaylistTrackRow: View {
                 Text(bestQualityText)
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .frame(width: 150, alignment: .trailing)
+                    .multilineTextAlignment(.trailing)
+                    .lineLimit(2)
+                    .frame(width: 190, alignment: .trailing)
             } else {
                 HStack(spacing: 4) {
                     ForEach(badges, id: \.self) { badge in
@@ -4826,8 +4888,9 @@ private struct AlbumTrackRow: View {
                 Text(bestQualityText)
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .frame(width: 150, alignment: .trailing)
+                    .multilineTextAlignment(.trailing)
+                    .lineLimit(2)
+                    .frame(width: 190, alignment: .trailing)
             } else {
                 ForEach(badges, id: \.self) { badge in
                     QualityBadgeIcon(badge: badge, height: 10)

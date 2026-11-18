@@ -124,29 +124,31 @@ struct TrackAudioProfile: Identifiable, @unchecked Sendable {
     }
 
     /// 该曲目的最高品质描述，用于「检测最高品质」模式。
-    /// 优先级：无损（含位深/采样率）> 杜比全景声 > AAC。
-    /// 例：ALAC 2ch 24bit 96kHz、EAC3JOC 16ch 768kbps ATMOS、AAC 256kbps。
+    ///
+    /// 规则：同时有无损与杜比全景声时两行都显示；只有其一时显示对应那行；
+    /// 两者都没有则显示 AAC。每行用换行分隔。
+    /// 例：ALAC 2ch 24bit 48kHz / EAC3JOC 16ch 2768kbps ATMOS
     var bestQualityDescription: String? {
-        /// channels 可能是 "2"、"16/JOC"、"2/-/BINAURAL"，只取前面的声道数。
+        /// channels 可能是 "2"、"16/JOC"、"2/-/BINAURAL"，只取开头的声道数。
         func channelCount(_ raw: String) -> String {
             let digits = raw.prefix { $0.isNumber }
             return digits.isEmpty ? raw : String(digits)
         }
-        // 无损：取最高采样率档位，附位深与声道。
+
+        var lines: [String] = []
         if let alac = bestALAC {
             let khz = alac.bitrateOrSampleRate / 1000
             let bit = alac.bitDepth ?? 16
-            return "ALAC \(channelCount(alac.channels))ch \(bit)bit \(khz)kHz"
+            lines.append("ALAC \(channelCount(alac.channels))ch \(bit)bit \(khz)kHz")
         }
-        // 杜比全景声：取最高码率。
         if let atmos = bestAtmos {
-            return "EAC3JOC \(channelCount(atmos.channels))ch \(atmos.bitrateOrSampleRate)kbps ATMOS"
+            lines.append("EAC3JOC \(channelCount(atmos.channels))ch \(atmos.bitrateOrSampleRate)kbps ATMOS")
         }
-        // 兜底：AAC 最高码率。
-        if let aac = aacVariants.max(by: { $0.bitrateOrSampleRate < $1.bitrateOrSampleRate }) {
-            return "AAC \(aac.bitrateOrSampleRate)kbps"
+        if lines.isEmpty,
+           let aac = aacVariants.max(by: { $0.bitrateOrSampleRate < $1.bitrateOrSampleRate }) {
+            lines.append("AAC \(channelCount(aac.channels))ch \(aac.bitrateOrSampleRate)kbps")
         }
-        return nil
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
     }
 
     /// 按类别分组的完整档位：每行一个类别，行内含该类别的全部码率。
