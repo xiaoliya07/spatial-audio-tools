@@ -4840,7 +4840,7 @@ private struct PlaylistTrackRow: View {
             return "ALAC 2ch 16bit 44kHz"
         }
         if traits.contains(where: { $0.contains("atmos") || $0.contains("spatial") }) {
-            return "EAC3JOC 16ch 768kbps ATMOS"
+            return "EAC3JOC 16ch 768kbps"
         }
         return "AAC 256kbps"
     }
@@ -4981,7 +4981,7 @@ private struct AlbumTrackRow: View {
             return "ALAC 2ch 16bit 44kHz"
         }
         if traits.contains(where: { $0.contains("atmos") || $0.contains("spatial") }) {
-            return "EAC3JOC 16ch 768kbps ATMOS"
+            return "EAC3JOC 16ch 768kbps"
         }
         return "AAC 256kbps"
     }
