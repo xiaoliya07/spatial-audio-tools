@@ -892,30 +892,37 @@ final class AppleMusicDownloadModel: ObservableObject {
         isLoadingCategory = true
 
         let storefront = configValue("storefront") ?? "us"
+        // 与其它详情页一致：捕获代次，过期结果直接丢弃。
+        let generation = detailGeneration
         Task {
             defer { isLoadingCategory = false }
 
             // 1) curator 页面：分区内容，不需要 token。
             if !category.curatorURL.isEmpty,
                let sections = await CuratorScraper.fetch(pageURL: category.curatorURL) {
+                guard generation == detailGeneration else { return }
                 categorySections = sections
                 return
             }
 
             // 2) 回退：genre 排行榜 / 关键词搜索，需要 token。
             guard let token = catalogToken() else {
+                guard generation == detailGeneration else { return }
                 categoryError = "需要先登录 Apple Music 才能浏览分类内容。"
                 return
             }
             if let genreID = category.genreID {
                 // 有 genre id 时按分类拉排行榜：结果严格落在该分类内。
                 if let albums = await fetchGenreCharts(genreID: genreID, storefront: storefront, token: token) {
+                    guard generation == detailGeneration else { return }
                     categoryAlbums = albums
                     return
                 }
             }
             // 编辑类入口（年度艺人、Replay 等）没有 genre，回退到关键词搜索。
-            if let albums = await fetchCategoryAlbums(term: category.query, storefront: storefront, token: token) {
+            let albums = await fetchCategoryAlbums(term: category.query, storefront: storefront, token: token)
+            guard generation == detailGeneration else { return }
+            if let albums {
                 categoryAlbums = albums
             } else {
                 categoryError = "该分类暂时没有内容，换一个试试。"
@@ -4249,7 +4256,7 @@ private struct SearchSectionCard: View {
     /// 卡片宽度：艺人圆形、专辑 4:3 宽幅、视频 16:9、单曲方形。
     private var cardWidth: CGFloat {
         if isArtist { return 124 }
-        if isAlbum { return 186 }
+        if isAlbum { return 160 }
         if isVideo { return 214 }
         return 140
     }
@@ -4257,7 +4264,8 @@ private struct SearchSectionCard: View {
     /// 卡片高度：艺人圆形、专辑 4:3、视频 16:9、单曲方形。
     private var cardHeight: CGFloat {
         if isArtist { return cardWidth }
-        if isAlbum { return (cardWidth * 3 / 4).rounded() }
+        // 专辑封面源图是 1:1，卡片也保持方形，避免 scaledToFill 裁掉上下。
+        if isAlbum { return cardWidth }
         if isVideo { return (cardWidth * 9 / 16).rounded() }
         return cardWidth
     }
