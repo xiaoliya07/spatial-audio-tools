@@ -163,14 +163,31 @@ private struct PlaybackMetersView: View {
             } else if !player.isAC4 {
                 HStack(spacing: 6) {
                     Text("音频输出").fixedSize()
-                    Button {
-                        player.audioOutput = player.audioOutput == .speakerLayout ? .admBWF : .speakerLayout
+                    // 三选一：扬声器布局 / ADM BWF / 杜比全景声直通。
+                    // 直通把原始 E-AC-3 JOC 交给系统解码，与 QuickTime、
+                    // Apple Music 的行为一致。
+                    Menu {
+                        ForEach(PlaybackAudioOutput.allCases) { option in
+                            Button {
+                                player.audioOutput = option
+                                // 切换后立即按新路径重新起播，避免停在旧引擎上。
+                                if player.playing || player.paused { player.play() }
+                            } label: {
+                                if player.audioOutput == option {
+                                    Label(option.rawValue, systemImage: "checkmark")
+                                } else {
+                                    Text(option.rawValue)
+                                }
+                            }
+                        }
                     } label: {
-                        Text(player.isChannelAudio ? "跟随文件声道" : (player.isADMBWF ? PlaybackAudioOutput.admBWF.rawValue : player.audioOutput.rawValue)).frame(width: 130)
+                        Text(player.isChannelAudio ? "跟随文件声道" : (player.isADMBWF ? PlaybackAudioOutput.admBWF.rawValue : player.audioOutput.rawValue))
+                            .frame(width: 130)
                     }
+                    .menuStyle(.borderlessButton)
                     .accessibilityLabel("音频输出")
                     .accessibilityValue(player.isChannelAudio ? "跟随文件声道" : (player.isADMBWF ? PlaybackAudioOutput.admBWF.rawValue : player.audioOutput.rawValue))
-                    .help("在扬声器布局与 ADM/对象声道之间切换；设备仍按当前硬件输出格式播放")
+                    .help("扬声器布局 / ADM BWF / 杜比全景声直通；直通由系统解码 E-AC-3 JOC")
                     .disabled(player.isADMBWF || player.isAC4AJOC || player.isChannelAudio)
                 }
                 .foregroundStyle(player.isADMBWF ? Color.secondary : Color.primary)

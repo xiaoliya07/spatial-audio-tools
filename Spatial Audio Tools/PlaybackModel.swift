@@ -227,6 +227,9 @@ final class PlaybackModel: ObservableObject {
     }
     private var engine: AVAudioEngine?
     private var source: AVAudioSourceNode?
+    /// 直通模式使用的 AVPlayer：把原始 E-AC-3 JOC 交给系统解码。
+    private var passthroughPlayer: AVPlayer?
+    private var passthroughStatusLabel = ""
     private var pcm: PlaybackPCM?
     private var objectPCM: PlaybackPCM?
     private var timer: Timer?
@@ -750,7 +753,10 @@ final class PlaybackModel: ObservableObject {
 
     func setOutput(_ channel: Int, soloMode: Bool, enabled: Bool) {
         guard (0..<2).contains(channel) else { return }
-        if !isADMObjectInput, audioOutput != .speakerLayout { audioOutput = .speakerLayout }
+        // 直通模式没有可静音的 PCM 声道，保持当前选择而不是强行切回。
+        if !isADMObjectInput, audioOutput != .speakerLayout, audioOutput != .atmosPassthrough {
+            audioOutput = .speakerLayout
+        }
         if soloMode {
             if enabled { outputSolo.insert(channel); outputMuted.remove(channel) }
             else { outputSolo.remove(channel) }
@@ -1243,7 +1249,8 @@ final class PlaybackModel: ObservableObject {
         guard names.indices.contains(channel) else { return }
         // Per-channel controls describe the rendered speaker bed. Selecting
         // either M or S therefore explicitly switches the audible source to it.
-        if audioOutput != .speakerLayout { audioOutput = .speakerLayout }
+        // 直通模式不维护声道级静音集合。
+        if audioOutput != .speakerLayout, audioOutput != .atmosPassthrough { audioOutput = .speakerLayout }
         if soloMode {
             if enabled { solo.insert(channel); muted.remove(channel) } else { solo.remove(channel) }
             if solo.count == names.count { solo.removeAll() }
@@ -1298,6 +1305,12 @@ final class PlaybackModel: ObservableObject {
 
     func pause() {
         paused.toggle()
+        // 直通模式：暂停/恢复由 AVPlayer 执行，没有 PCM 环参与。
+        if let player = passthroughPlayer {
+            if paused { player.pause() } else { player.play() }
+            status = paused ? "已暂停" : "杜比全景声直通"
+            return
+        }
         let frames = pcm.map { state in state.lock.withLock { state.paused = paused; return state.frames } }
         objectPCM?.lock.withLock { objectPCM?.paused = paused }
         if let frames {
@@ -1317,6 +1330,9 @@ final class PlaybackModel: ObservableObject {
         pcm?.lock.lock(); pcm?.stopped = true; pcm?.lock.unlock()
         objectPCM?.lock.withLock { objectPCM?.stopped = true }; objectPCM = nil
         engine?.stop(); engine = nil; source = nil
+        passthroughPlayer?.pause()
+        passthroughPlayer?.replaceCurrentItem(with: nil)
+        passthroughPlayer = nil
         timer?.invalidate(); timer = nil; pcm = nil
         preparationTimer?.invalidate(); preparationTimer = nil
         objectSession = nil
@@ -1357,6 +1373,11 @@ final class PlaybackModel: ObservableObject {
         let start = position ?? (duration > 0 && elapsed >= duration - 0.05 ? 0 : elapsed)
         stop(preservingObjects: preservingObjects); elapsed = start; clearPeaks(); clearAlarms()
         startupTimings = ["requested": Date.timeIntervalSinceReferenceDate]
+        // 杜比全景声直通：不解析、不渲染，把原文件交给系统解码器。
+        if audioOutput == .atmosPassthrough {
+            playPassthrough(file: file, start: start, initiallyPaused: initiallyPaused)
+            return
+        }
         if isSpeakerOnly && (!isAC4 || isAC4IMS) {
             playSpeakerStream(file: file, start: start, initiallyPaused: initiallyPaused)
             return
@@ -1588,6 +1609,95 @@ final class PlaybackModel: ObservableObject {
                 }
             }
         }
+    }
+
+    /// 杜比全景声直通：把原始文件交给 AVPlayer，由系统解码器（AudioToolbox）
+    /// 直接输出 E-AC-3 JOC 音轨。不自研渲染、不产生 PCM 环，行为与
+    /// 文件预览 / QuickTime / Apple Music 一致。
+    ///
+    /// 系统只在已配置的 Atmos 输出设备上真正走对象渲染；否则会按普通
+    /// 多声道下混，这与系统播放器的行为相同。
+    /// 判断文件是否是可直通的容器格式。
+    /// 系统解码器只能从 mp4 / m4a 容器里取 E-AC-3 JOC 音轨。
+    private func passthroughSourceURL(_ file: URL) -> Bool {
+        switch file.pathExtension.lowercased() {
+        case "mp4", "m4a", "m4v", "mov": return true
+        default: return false
+        }
+    }
+
+    private func playPassthrough(file: URL, start: Double, initiallyPaused: Bool) {
+        // 裸 E-AC-3 流没有容器时长，AVPlayer 无法识别；这里统一按 mp4 容器处理。
+        // mp4 / m4a 封装的 E-AC-3 JOC 由系统 AudioToolbox 解码后输出到
+        // 已配置的 Atmos 设备，无需自研渲染。
+        // 非 mp4 容器（裸 .ec3/.eac3）AVPlayer 无法解析时长与音轨，
+        // 直接告知用户并停在当前状态，避免递归回到本方法。
+        guard passthroughSourceURL(file) else {
+            audioOutput = .speakerLayout
+            status = "此文件不是 mp4 / m4a 容器，无法直通；已切回扬声器布局"
+            isDecoding = false
+            return
+        }
+        let item = AVPlayerItem(url: file)
+        let player = AVPlayer(playerItem: item)
+        player.actionAtItemEnd = .pause
+        // 直通模式下音量交给系统混音器，这里只做统一音量同步。
+        player.volume = Float(volume)
+        if start > 0 {
+            player.seek(to: CMTime(seconds: start, preferredTimescale: 600),
+                        toleranceBefore: .zero, toleranceAfter: .zero)
+        }
+
+        passthroughPlayer = player
+        playing = true
+        paused = initiallyPaused
+        isDecoding = false
+        decodeProgress = 1
+        seeking = false
+        if !initiallyPaused { player.play() }
+
+        // 用系统播放器的实际时长校正，裸 E-AC-3 的分类时长可能不准。
+        Task { @MainActor in
+            let asset = AVURLAsset(url: file)
+            if let d = try? await asset.load(.duration) {
+                let seconds = CMTimeGetSeconds(d)
+                if seconds.isFinite, seconds > 0, self.passthroughPlayer === player {
+                    self.duration = seconds
+                }
+            }
+        }
+
+        // 进度与结束检测：直通没有 PCM 回调，只能轮询播放器状态。
+        let passthroughTimer = Timer(timeInterval: SpatialAudioRefresh.interval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let current = self.passthroughPlayer, current === player else { return }
+                let seconds = CMTimeGetSeconds(current.currentTime())
+                if seconds.isFinite, seconds >= 0 {
+                    self.elapsed = self.duration > 0 ? min(seconds, self.duration) : seconds
+                }
+                // 直通无电平数据，电平条归零而不是显示旧值。
+                self.outputLevels = [0, 0]
+                if current.rate == 0, !self.paused,
+                   let item = current.currentItem,
+                   item.status == .readyToPlay,
+                   self.duration > 0,
+                   seconds >= self.duration - 0.1 {
+                    self.timer?.invalidate(); self.timer = nil
+                    if self.canPlayNext { self.nextTrack() }
+                    else {
+                        self.stop()
+                        self.status = "播放结束"
+                    }
+                }
+            }
+        }
+        RunLoop.main.add(passthroughTimer, forMode: .common)
+        timer?.invalidate()
+        timer = passthroughTimer
+        passthroughStatusLabel = file.pathExtension.lowercased() == "ec3" || file.pathExtension.lowercased() == "eac3"
+            ? "杜比全景声直通 · E-AC-3 JOC"
+            : "杜比全景声直通"
+        status = initiallyPaused ? "已暂停" : passthroughStatusLabel
     }
 
     private func playSpeakerStream(file: URL, start: Double, initiallyPaused: Bool) {

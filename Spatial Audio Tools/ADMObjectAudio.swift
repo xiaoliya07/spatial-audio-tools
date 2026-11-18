@@ -4,6 +4,10 @@ import Accelerate
 enum PlaybackAudioOutput: String, CaseIterable, Identifiable {
     case speakerLayout = "跟随扬声器布局"
     case admBWF = "跟随ADM BWF"
+    /// 直通：把原始 E-AC-3 JOC 音轨交给系统解码器（AVPlayer），
+    /// 不做自研渲染。与文件预览 / QuickTime / Apple Music 的行为一致，
+    /// 由 macOS 输出到已配置的 Atmos 设备。
+    case atmosPassthrough = "杜比全景声直通"
 
     /// +10 dB compensation belongs only to the speaker-layout device mix.
     static let speakerLayoutGain = Float(pow(10, 10.0 / 20))
