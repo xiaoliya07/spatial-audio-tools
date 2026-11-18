@@ -276,13 +276,18 @@ final class PlaybackModel: ObservableObject {
     /// 实际用于输出的通道布局。
     /// 设备支持的声道数够就按所选布局多声道输出；否则退成立体声。
     var outputChannelLayout: RenderLayout {
+        let stereo = RenderLayout(name: "2.0", channels: 2,
+                                  channelOrder: "L, R", hasStandardWaveMask: false)
+        // 直通由系统解码，输出格式不由这里决定。
+        if audioOutput == .atmosPassthrough { return stereo }
+        // ADM BWF 走后装对象的声道环，只做立体声合并。
+        if audioOutput == .admBWF { return stereo }
+        // 扬声器布局：设备声道够就按所选布局输出（9.1.6 → 16 路）。
         let wanted = meterLayout
-        let deviceChannels = Self.defaultOutputChannelCount()
-        if deviceChannels >= wanted.channels, wanted.channels > 2 {
-            return wanted
+        guard Self.defaultOutputChannelCount() >= wanted.channels, wanted.channels > 2 else {
+            return stereo
         }
-        return RenderLayout(name: "2.0", channels: 2,
-                            channelOrder: "L, R", hasStandardWaveMask: false)
+        return wanted
     }
 
     func meterNames(for360RA: Bool) -> [String] {
@@ -1926,11 +1931,24 @@ final class PlaybackModel: ObservableObject {
             result[index] = max(result[index], min(max(lfe.level, 0), 1))
         }
 
+        // 在舞台中轴线上的对象（x 接近 0）不应被判给左或右：
+        // 最近邻在中点会左右等距，按「先遇到」会一律归到左侧。
+        // 这类对象优先归到中置/中上方的 C，没有 C 才按最近邻。
+        let centerNames: Set<String> = ["C"]
+
         // 对象按位置落到最近的扬声器；找不到坐标定义时按左右声像兜底。
         for object in snapshot.positions {
             let level = min(max(object.level, 0), 1)
             guard level > 0.0001 else { continue }
             let point = SIMD3(object.x, object.y, object.z)
+
+            // 中轴对象直接给 C，避免左右等距时偏到一侧。
+            if abs(object.x) < 0.08,
+               let centerIndex = layoutNames.firstIndex(where: centerNames.contains) {
+                result[centerIndex] = max(result[centerIndex], level)
+                continue
+            }
+
             var best: (index: Int, distance: Double)?
             for (index, name) in layoutNames.enumerated() {
                 guard let target = bedCoordinates[name] else { continue }
