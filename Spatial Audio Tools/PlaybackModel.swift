@@ -1659,11 +1659,9 @@ final class PlaybackModel: ObservableObject {
             if let pcm { pcm.lock.withLock { pcm.outputGain = 0 } }
             passthroughPlayer?.pause()
             guard let file else {
-                // 没有音源时无法直通，明确回退而不是停在无效状态。
-                isSwitchingOutput = true
-                audioOutput = .speakerLayout
-                isSwitchingOutput = false
-                status = "请先加载音频，再选择杜比全景声直通"
+                // 没有音源时允许先选模式：记住选择，等加载音频后按它播放。
+                // 不要回退，否则按钮会弹回去，看起来像功能消失。
+                status = "已选择杜比全景声直通，加载音频后生效"
                 return
             }
             playPassthrough(file: file, start: elapsed, initiallyPaused: paused)
@@ -1693,6 +1691,28 @@ final class PlaybackModel: ObservableObject {
         pcm?.lock.withLock { pcm?.outputGain = PlaybackAudioOutput.playbackGain(for: audioOutput) }
     }
 
+    /// 读当前默认输出设备的声道数。
+    /// 系统只在这类设备支持多声道时才会启用 Atmos 对象渲染。
+    nonisolated static func defaultOutputChannelCount() -> Int {
+        var deviceID = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject),
+                                         &addr, 0, nil, &size, &deviceID) == noErr else { return 0 }
+
+        var fmt = AudioStreamBasicDescription()
+        var fSize = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        var fAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyStreamFormat,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain)
+        guard AudioObjectGetPropertyData(deviceID, &fAddr, 0, nil, &fSize, &fmt) == noErr else { return 0 }
+        return Int(fmt.mChannelsPerFrame)
+    }
+
     private func playPassthrough(file: URL, start: Double, initiallyPaused: Bool) {
         // 裸 E-AC-3 流没有容器时长，AVPlayer 无法识别；这里统一按 mp4 容器处理。
         // mp4 / m4a 封装的 E-AC-3 JOC 由系统 AudioToolbox 解码后输出到
@@ -1706,6 +1726,9 @@ final class PlaybackModel: ObservableObject {
             return
         }
         let item = AVPlayerItem(url: file)
+        // 显式允许空间化：默认是 true，但可能被全局配置改掉；
+        // 直通的核心就是走系统的空间音频渲染，这里必须保证开启。
+        item.isAudioSpatializationAllowed = true
         let player = AVPlayer(playerItem: item)
         player.actionAtItemEnd = .pause
         // 直通模式下音量交给系统混音器，这里只做统一音量同步。
@@ -1730,6 +1753,17 @@ final class PlaybackModel: ObservableObject {
         }
 
         if !initiallyPaused { player.play() }
+
+        // 直通是否真的走 Atmos 渲染取决于输出设备：系统只在多声道设备
+        // （支持 Atmos 的扬声器 / 耳机）上启用对象渲染，2 声道设备会下混。
+        // 把这一点写进状态，避免用户以为直通没生效。
+        let channels = Self.defaultOutputChannelCount()
+        if channels >= 6 {
+            status = "杜比全景声直通 · 系统解码，输出 \(channels) 声道"
+        } else {
+            status = "杜比全景声直通 · 当前输出仅 \(channels) 声道，系统会下混；"
+                + "换成支持 Atmos 的设备才会显示全景声"
+        }
 
         // 用系统播放器的实际时长校正，裸 E-AC-3 的分类时长可能不准。
         Task { @MainActor in
