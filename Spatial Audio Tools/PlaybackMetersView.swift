@@ -299,12 +299,17 @@ private struct PlaybackMetersView: View {
             player.audioOutput = option
         } label: {
             Text(option.rawValue)
-                .font(.caption)
-                .foregroundStyle(selected ? Color.primary : Color.secondary)
+                .font(.caption.weight(selected ? .semibold : .regular))
+                .foregroundStyle(selected ? Color.white : Color.secondary)
                 .padding(.horizontal, 10)
                 .frame(height: 26)
                 .background {
-                    if selected { Capsule().fill(.quaternary) }
+                    // 选中态用实心强调色胶囊，小窗口下也能一眼看出当前模式。
+                    if selected {
+                        Capsule().fill(Color.accentColor)
+                    } else {
+                        Capsule().fill(.quaternary.opacity(0.35))
+                    }
                 }
                 .contentShape(Capsule())
         }

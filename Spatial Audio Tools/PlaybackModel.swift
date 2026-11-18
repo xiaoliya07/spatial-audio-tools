@@ -1658,7 +1658,14 @@ final class PlaybackModel: ObservableObject {
             // 切到直通：先静音自研引擎（保留其可视化），再由 AVPlayer 出声。
             if let pcm { pcm.lock.withLock { pcm.outputGain = 0 } }
             passthroughPlayer?.pause()
-            guard let file else { return }
+            guard let file else {
+                // 没有音源时无法直通，明确回退而不是停在无效状态。
+                isSwitchingOutput = true
+                audioOutput = .speakerLayout
+                isSwitchingOutput = false
+                status = "请先加载音频，再选择杜比全景声直通"
+                return
+            }
             playPassthrough(file: file, start: elapsed, initiallyPaused: paused)
             return
         }
