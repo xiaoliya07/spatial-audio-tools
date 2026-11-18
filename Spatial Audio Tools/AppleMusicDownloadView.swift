@@ -3097,19 +3097,13 @@ struct AppleMusicDownloadView: View {
                         Text(curator).font(.title3.weight(.semibold))
                             .foregroundStyle(.secondary).lineLimit(1)
                     }
-                    HStack(spacing: 6) {
-                        if !playlist.tracks.isEmpty {
-                            Text("\(playlist.tracks.count) 首歌曲")
-                        }
-                        if playlist.supportsAtmos {
-                            Text("·"); Text("杜比全景声")
-                        }
-                        if playlist.supportsLossless {
-                            Text("·"); Text("无损")
-                        }
+                    // 标题区只显示曲目数，不显示音质标签（音质由行内标记表达）。
+                    if !playlist.tracks.isEmpty {
+                        Text("\(playlist.tracks.count) 首歌曲")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                            .padding(.bottom, 6)
                     }
-                    .font(.caption).foregroundStyle(.tertiary)
-                    .padding(.bottom, 6)
 
                     playlistActionButtons(playlist)
                 }

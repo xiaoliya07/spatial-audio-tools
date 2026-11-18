@@ -127,7 +127,7 @@ struct TrackAudioProfile: Identifiable, @unchecked Sendable {
     ///
     /// 规则：同时有无损与杜比全景声时两行都显示；只有其一时显示对应那行；
     /// 两者都没有则显示 AAC。每行用换行分隔。
-    /// 例：ALAC 2ch 24bit 48kHz / EAC3JOC 16ch 2768kbps ATMOS
+    /// 例：ALAC 2ch 24bit 48kHz / EAC3JOC 16ch 768kbps ATMOS
     var bestQualityDescription: String? {
         /// channels 可能是 "2"、"16/JOC"、"2/-/BINAURAL"，只取开头的声道数。
         func channelCount(_ raw: String) -> String {
@@ -142,7 +142,9 @@ struct TrackAudioProfile: Identifiable, @unchecked Sendable {
             lines.append("ALAC \(channelCount(alac.channels))ch \(bit)bit \(khz)kHz")
         }
         if let atmos = bestAtmos {
-            lines.append("EAC3JOC \(channelCount(atmos.channels))ch \(atmos.bitrateOrSampleRate)kbps ATMOS")
+            // 全景声统一按 768kbps 标注：Apple 的 Atmos 档位码率随曲目浮动
+            // （实测有 2448 / 2768），但对外呈现用统一基准更稳定。
+            lines.append("EAC3JOC \(channelCount(atmos.channels))ch 768kbps ATMOS")
         }
         if lines.isEmpty,
            let aac = aacVariants.max(by: { $0.bitrateOrSampleRate < $1.bitrateOrSampleRate }) {
