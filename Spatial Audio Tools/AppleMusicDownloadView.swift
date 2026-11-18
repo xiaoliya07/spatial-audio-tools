@@ -4317,12 +4317,21 @@ private struct SearchSectionCard: View {
             ZStack {
                 AsyncImage(url: result.artworkURL) { phase in
                     if let image = phase.image {
-                        // 统一用 fill 填满卡片再居中裁切，视觉上最接近网页版；
-                        // 配合下方的 600px 源图，放大后依然清晰。
-                        image.resizable()
-                            .interpolation(.high)
-                            .antialiased(true)
-                            .scaledToFill()
+                        // 用 fit 完整显示封面：专辑源图比例并不统一
+                        // （实测有 1400×1400、也有 2228×3000），
+                        // 用 fill 会裁掉画面，正是「图片有截断」的来源。
+                        // 艺人仍用 fill，才能裁成圆形。
+                        if isArtist {
+                            image.resizable()
+                                .interpolation(.high)
+                                .antialiased(true)
+                                .scaledToFill()
+                        } else {
+                            image.resizable()
+                                .interpolation(.high)
+                                .antialiased(true)
+                                .scaledToFit()
+                        }
                     } else {
                         ZStack {
                             Rectangle().fill(.quaternary)
@@ -4333,7 +4342,11 @@ private struct SearchSectionCard: View {
                     }
                 }
                 .frame(width: cardWidth, height: cardHeight)
-                .background(.quaternary.opacity(0.35))
+                // 底色填满卡片：不同比例封面用 fit 显示时，留白处是统一的浅底，
+                // 不会露出背景色造成「缺一块」的观感。
+                .background {
+                    Rectangle().fill(.quaternary.opacity(0.5))
+                }
                 .clipped()
                 .clipShape(RoundedRectangle(cornerRadius: isArtist ? cardWidth / 2 : 7,
                                             style: .continuous))
