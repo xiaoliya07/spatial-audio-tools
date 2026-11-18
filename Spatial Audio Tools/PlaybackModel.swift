@@ -1683,12 +1683,13 @@ final class PlaybackModel: ObservableObject {
         if wasPassthrough {
             // 从直通切回：停掉 AVPlayer，然后按目标模式重新起播。
             // 必须重起，因为直通期间自研引擎没有在解码，光恢复增益会没声音。
-            // 用 elapsed 保持播放位置连续。
+            // preservingObjects 为 true：保留现有对象画面，避免新会话解码
+            // 期间监视器闪成空白，用户会以为它消失了。
             passthroughPlayer?.pause()
             passthroughPlayer = nil
             let resumeAt = elapsed
             let wasPaused = paused
-            play(from: resumeAt, initiallyPaused: wasPaused)
+            play(from: resumeAt, initiallyPaused: wasPaused, preservingObjects: true)
             return
         }
         // 布局 <-> ADM：复用现有引擎，只改增益与追随关系，不重建。
@@ -1765,6 +1766,9 @@ final class PlaybackModel: ObservableObject {
         clock.paused = initiallyPaused
         clock.followsADM = false
         pcm = clock
+        // 监视器按 objectPlaybackStart + frames/rate 求位置，直通同样要设，
+        // 否则会沿用上一次播放的旧基准，对象位置整体偏移。
+        objectPlaybackStart = start
 
         // 直通也要显示 3D 监视器与电平表：并行跑一条只做可视化的 ADM 会话。
         // 它只提供对象位置与电平快照，不参与出声，系统解码器仍独占音频输出。
@@ -1804,10 +1808,13 @@ final class PlaybackModel: ObservableObject {
                 let seconds = CMTimeGetSeconds(current.currentTime())
                 if seconds.isFinite, seconds >= 0 {
                     self.elapsed = self.duration > 0 ? min(seconds, self.duration) : seconds
-                    // 用播放位置驱动 PCM 环的帧计数，监视器与电平表据此推进。
+                    // 用播放位置驱动 PCM 环的帧计数，监视器据此推进。
                     if let clock = self.pcm {
                         clock.lock.withLock { clock.frames = Int64(seconds * self.sampleRate) }
                     }
+                    // 直通没有音频回调，电平与对象位置都要自己按播放位置取：
+                    // 只读可视化会话，不参与出声。
+                    self.refreshPassthroughVisuals(at: seconds)
                 }
                 if current.rate == 0, !self.paused,
                    let item = current.currentItem,
@@ -1830,6 +1837,25 @@ final class PlaybackModel: ObservableObject {
         // 避免用户误以为没有出声。
         passthroughStatusLabel = "杜比全景声直通 · 系统解码 E-AC-3 JOC"
         status = initiallyPaused ? "已暂停" : passthroughStatusLabel
+    }
+
+    /// 直通模式下刷新电平表与对象监视器。
+    /// 数据来自只用于可视化的 ADM 会话：按播放位置取峰值与对象位置，
+    /// 既不参与出声，也不会因为 PCM 环为空而卡住。
+    private func refreshPassthroughVisuals(at seconds: Double) {
+        // 对象位置：与普通播放共用同一条路径。
+        refreshObjects(at: seconds)
+
+        // 电平：按时间从可视化会话取窗口峰值，再走统一的电平刷新。
+        guard let audio = objectSession?.audio.snapshot else { return }
+        guard audio.rate > 0, audio.frames > 0 else { return }
+        let peaks = objectSession?.audio.peaks(at: seconds) ?? []
+        guard !peaks.isEmpty else { return }
+        let mapped = peaks.prefix(max(levels.count, 1)).map { min(max($0, 0), 1) }
+        if levels != mapped { levels = mapped }
+        // 直通由系统解码，拿不到设备输出电平；只清零一次，避免每帧重复赋值。
+        let silent = Array(repeating: Float(0), count: meterNames.count)
+        if outputLevels != silent { outputLevels = silent }
     }
 
     private func playSpeakerStream(file: URL, start: Double, initiallyPaused: Bool) {
