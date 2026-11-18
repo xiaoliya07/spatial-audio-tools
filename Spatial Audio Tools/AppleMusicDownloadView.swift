@@ -3542,9 +3542,8 @@ struct AppleMusicDownloadView: View {
                              fallbackName: result.title,
                              artworkURL: result.artworkURL)
         case let .playlist(result):
-            // 播放列表暂以它的链接发起一次按名搜索，保持点击有反馈。
-            model.searchText = result.title
-            model.searchCatalog()
+            // 打开播放列表页，而不是用列表名再搜一次。
+            openPlaylistIfAvailable(result)
         }
     }
 
@@ -3553,9 +3552,22 @@ struct AppleMusicDownloadView: View {
         switch hit {
         case let .album(result):
             openAlbumIfAvailable(result)
+        case let .playlist(result):
+            openPlaylistIfAvailable(result)
         default:
             playSearchHit(hit)
         }
+    }
+
+    /// 从搜索结果或推荐卡片打开播放列表页。
+    private func openPlaylistIfAvailable(_ result: MusicSearchResult) {
+        // 播放列表 id 形如 pl.xxxx，在 url 末段。
+        guard let id = result.url.split(separator: "/").last.map(String.init),
+              id.hasPrefix("pl.") else { return }
+        model.openPlaylist(id: id,
+                           fallbackName: result.title,
+                           curator: result.artistName,
+                           artworkURL: result.artworkURL)
     }
 
     private func openAlbumIfAvailable(_ result: MusicSearchResult) {
