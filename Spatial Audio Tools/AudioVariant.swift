@@ -452,11 +452,11 @@ enum AudioVariantParser {
                                 channels: channels, render: .standard, aacType: nil)
         }
         if groupID.contains("alac") {
-            // ALAC groupID 形如 audio-alac-stereo-48000-24：倒数第二段是采样率，最后是位深度。
-            // 优先用 m3u8 显式的 SAMPLE-RATE；否则取倒数第二个数字。
-            let fallback = secondLastNumber(in: groupID) ?? 0
-            let rate = sampleRate > 0 ? sampleRate : fallback
-            let depth = bitDepth > 0 ? bitDepth : 0
+            // ALAC groupID 形如 audio-alac-stereo-48000-24：倒数第二段是采样率，最后是位深。
+            // 实测 m3u8 的 SAMPLE-RATE / BIT-DEPTH 属性通常为空，必须回退到 groupID 解析，
+            // 否则位深会丢失、显示成错误的默认值。
+            let rate = sampleRate > 0 ? sampleRate : (secondLastNumber(in: groupID) ?? 0)
+            let depth = bitDepth > 0 ? bitDepth : (lastNumber(in: groupID) ?? 0)
             return AudioVariant(id: groupID, groupID: groupID, codec: "ALAC",
                                 bitrateOrSampleRate: rate, bitDepth: depth,
                                 channels: channels, render: .standard, aacType: nil)
