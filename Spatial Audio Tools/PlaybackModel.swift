@@ -262,6 +262,10 @@ final class PlaybackModel: ObservableObject {
         if let channelAudioInfo { return channelAudioInfo.layout }
         if isMPEGH { return mpegHLayout.playbackLayout }
         if isAudioVivid, let info = vividInputInfo { return info.bedLayout }
+        // 直通：用户选的扬声器布局就是要显示的通道集合。
+        // 不能走下面的「从声床反推」分支，否则 5.1 的声床会盖掉用户选的
+        // 9.1.6，电平表就只剩 6 路而不是 16 路。
+        if audioOutput == .atmosPassthrough { return layout }
         guard isADMObjectInput else { return layout }
         let lfe = admBedChannels.filter { $0.id == ADMObjectPosition.lfeID }.count
         let height = admBedChannels.filter { $0.id != ADMObjectPosition.lfeID && $0.z > 0.01 }.count
