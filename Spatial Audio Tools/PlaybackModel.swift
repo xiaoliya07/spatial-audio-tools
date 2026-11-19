@@ -1222,13 +1222,13 @@ final class PlaybackModel: ObservableObject {
             if solo.contains(index) { sourceSolo.insert(channel.id) }
         }
         objectPCM?.lock.withLock {
+            // ADM BWF 就是按对象位置实时出声：必须让 spatialPan 生效，
+            // 否则每个通道都退回相同的 baseLeft/baseRight（admPCM 的通道名
+            // 全是 "Object"，匹配不到 L/R 前缀），声音会全部挤在中间。
             objectPCM?.setObjects(frame.mixPositions,
                                   muted: sourceMuted,
                                   solo: sourceSolo, rate: sampleRate,
-                                  // ADM BWF 的声道本身已按布局排列，不能再按对象
-                                  // x 坐标做左右声像：那样中置/环绕信号会被压到
-                                  // 一侧，表现为「只听到左边一路」。
-                                  spatialPan: !audioVividHasObjects && !isADMObjectInput)
+                                  spatialPan: !audioVividHasObjects)
         }
     }
 

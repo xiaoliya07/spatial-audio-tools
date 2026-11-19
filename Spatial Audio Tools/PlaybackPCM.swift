@@ -59,6 +59,13 @@ final class PlaybackPCM: @unchecked Sendable {
         smoothWeights = spatialPan
         weightStep = Float(1 - exp(-1 / (rate * 0.08)))
         let gain = Float(1 / sqrt(Double(max(1, objects.count / 2))))
+        // 先把所有通道清零：本帧没有位置信息的通道必须静音。
+        // 否则它们会停在构造时的 baseLeft/baseRight（ADM 对象通道名是
+        // "Object"，匹配不到 L/R，两者都是 0.707），表现为声音全在中间。
+        for index in 0..<channels {
+            leftWeights[index] = 0
+            rightWeights[index] = 0
+        }
         for object in objects {
             let index = object.ordinal - 1
             guard (0..<channels).contains(index) else { continue }
