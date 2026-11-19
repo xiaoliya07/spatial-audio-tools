@@ -182,6 +182,12 @@ struct ContentView: View {
             }
             configurePage(navigation.page)
             MusicPlaybackBridge.shared.attach(player: player, navigation: navigation, downloader: musicDownload)
+            // 回捞启动早期到达、通知丢失的打开请求。
+            let pending = PendingOpenFiles.shared.drain()
+            if !pending.isEmpty {
+                player.addFiles(pending)
+                navigation.page = .speakerLayout
+            }
         }
         // 访达 / open 命令传来的文件：加入播放列表并切到播放器页。
         .onReceive(NotificationCenter.default.publisher(for: .playbackOpenFiles)) { note in

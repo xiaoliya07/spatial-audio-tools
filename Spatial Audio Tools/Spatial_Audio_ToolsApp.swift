@@ -14,6 +14,26 @@ private enum MainWindowLayout {
 }
 
 @MainActor
+/// 待处理的外部打开文件。主线程独占，用锁保护避免视图与代理竞争。
+final class PendingOpenFiles: @unchecked Sendable {
+    static let shared = PendingOpenFiles()
+    private let lock = NSLock()
+    private var urls: [URL] = []
+
+    func enqueue(_ new: [URL]) {
+        lock.withLock { urls.append(contentsOf: new) }
+    }
+
+    /// 取出并清空，避免重复加载同一个文件。
+    func drain() -> [URL] {
+        lock.withLock {
+            let all = urls
+            urls.removeAll()
+            return all
+        }
+    }
+}
+
 extension Notification.Name {
     /// 外部通过访达 / open 命令传来的音频文件。
     static let playbackOpenFiles = Notification.Name("SpatialAudioTools.playbackOpenFiles")
@@ -68,6 +88,9 @@ final class DecoderAppDelegate: NSObject, NSApplicationDelegate {
         if let window = NSApp.windows.first(where: { $0.canBecomeMain }) {
             window.makeKeyAndOrderFront(nil)
         }
+        // 先入队再发通知：通知可能在 ContentView 订阅前就发出而丢失，
+        // 队列保证文件不会丢，ContentView 出现时会回捞。
+        PendingOpenFiles.shared.enqueue(urls)
         NotificationCenter.default.post(name: .playbackOpenFiles, object: nil, userInfo: ["urls": urls])
     }
 }
