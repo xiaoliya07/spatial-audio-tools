@@ -12,11 +12,11 @@ enum PlaybackAudioOutput: String, CaseIterable, Identifiable {
     /// +10 dB compensation belongs only to the speaker-layout device mix.
     static let speakerLayoutGain = Float(pow(10, 10.0 / 20))
     /// 扬声器布局的总增益。
-    /// 该模式另有一层 +10 dB（speakerLayoutGain ≈ 1.7785）会叠加上去，
-    /// 这里按「总值 8」反推：8 / 1.7785 ≈ 4.4982。
-    static let speakerLayoutCompensation = Float(8.0 / Double(speakerLayoutGain))
-    /// ADM BWF 的响度补偿。
-    static let adlBWFCompensation = Float(6.0)
+    /// 该模式另有一层 +10 dB（speakerLayoutGain = pow(10, 10/20) ≈ 3.1623）
+    /// 会叠加上去，这里按「总值 9」反推系数。
+    static let speakerLayoutCompensation = Float(9.0 / Double(speakerLayoutGain))
+    /// ADM BWF 的总增益。
+    static let adlBWFCompensation = Float(4.0)
 
     /// 按输出模式取增益系数。直通由 AVPlayer + 系统混音器控制，不补偿。
     static func playbackGain(for mode: PlaybackAudioOutput) -> Float {

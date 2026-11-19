@@ -1820,6 +1820,10 @@ final class PlaybackModel: ObservableObject {
 
         passthroughPlayer = player
         paused = initiallyPaused
+        // 时钟起点与播放位置对齐：定时器第一拍之前 UI 就会读这个值，
+        // 若停在 0，界面会显示成从头开始（相对其它模式看起来「提前」）。
+        passthroughClock = start
+        elapsed = start
         if !initiallyPaused { player.play() }
 
         // 直通的结束检测：引擎那条路径由渲染进度判断，直通看播放器位置。
