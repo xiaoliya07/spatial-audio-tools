@@ -137,7 +137,7 @@ final class PlaybackPCM: @unchecked Sendable {
                 continue
             }
             // 从环形缓冲取出一段连续数据（可能跨尾到头）。
-            let first = min(available, capacity - readIndex)
+            let first = min(available, (capacity - readIndex) / channels)
             let base = samples.withUnsafeBufferPointer { $0.baseAddress! + readIndex }
             let tailStart = samples.withUnsafeBufferPointer { $0.baseAddress! }
             // 跨环时先拼到 scratch，再整段处理。
@@ -164,7 +164,7 @@ final class PlaybackPCM: @unchecked Sendable {
 
         // 更新源峰值（电平表用），按通道取最大绝对值。
         for ch in 0..<channels {
-            let first = min(available, capacity - readIndex)
+            let first = min(available, (capacity - readIndex) / channels)
             var peak: Float = 0
             samples.withUnsafeBufferPointer { p in
                 vDSP_maxmgv(p.baseAddress!.advanced(by: readIndex + ch), channels,
@@ -187,37 +187,86 @@ final class PlaybackPCM: @unchecked Sendable {
 
     func render(_ count: Int, _ buffers: UnsafeMutableAudioBufferListPointer) {
         lock.lock(); defer { lock.unlock() }
-        for buffer in buffers { if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) } }
-        guard !paused, !stopped, buffers.count >= 2 else { return }
+        guard !paused, !stopped, buffers.count >= 2 else {
+            for buffer in buffers { if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) } }
+            return
+        }
         let available = min(count, queued / channels)
-        guard available > 0 else { return }
+        guard available > 0 else {
+            for buffer in buffers { if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) } }
+            return
+        }
         let left = buffers[0].mData!.assumingMemoryBound(to: Float.self)
         let right = buffers[1].mData!.assumingMemoryBound(to: Float.self)
+        vDSP_vclr(left, 1, vDSP_Length(available))
+        vDSP_vclr(right, 1, vDSP_Length(available))
+
         let leftEnabled = !outputMuted.contains(0) && (outputSolo.isEmpty || outputSolo.contains(0))
         let rightEnabled = !outputMuted.contains(1) && (outputSolo.isEmpty || outputSolo.contains(1))
-        for frame in 0..<available {
-            var l: Float = 0, r: Float = 0
-            for channel in 0..<channels {
-                let value = samples[readIndex + channel]
-                peaks[channel] = max(peaks[channel], abs(value))
-                if smoothWeights {
-                    currentLeft[channel] += (leftWeights[channel] - currentLeft[channel]) * weightStep
-                    currentRight[channel] += (rightWeights[channel] - currentRight[channel]) * weightStep
+        let gain = volume * outputGain
+
+        // 逐通道整段混音：先把该通道连续取出（可能跨环），再加权累加到左右。
+        // 相比 16×512 的逐样本双层循环，这是数量级的提速。
+        // capacity 与 readIndex 都是「样本」单位，转成帧必须除以 channels，
+        // 否则跨环判断错误、vDSP 会读到缓冲之外（EXC_BAD_ACCESS）。
+        let first = min(available, (capacity - readIndex) / channels)
+        for channel in 0..<channels {
+            let lw = smoothWeights ? currentLeft[channel] : leftWeights[channel]
+            let rw = smoothWeights ? currentRight[channel] : rightWeights[channel]
+
+            samples.withUnsafeBufferPointer { buffer in
+                let base = buffer.baseAddress!.advanced(by: readIndex + channel)
+                // 峰值
+                var peak: Float = 0
+                vDSP_maxmgv(base, channels, &peak, vDSP_Length(first))
+                if first < available {
+                    var tail: Float = 0
+                    vDSP_maxmgv(buffer.baseAddress!.advanced(by: channel), channels,
+                                &tail, vDSP_Length(available - first))
+                    peak = max(peak, tail)
                 }
-                l += value * (smoothWeights ? currentLeft[channel] : leftWeights[channel])
-                r += value * (smoothWeights ? currentRight[channel] : rightWeights[channel])
+                if peak > peaks[channel] { peaks[channel] = peak }
+
+                var lwf = lw, rwf = rw
+                if leftEnabled, lw != 0 {
+                    // D = A*B + C：把该通道以步长 channels 加到 left 上。
+                    vDSP_vsma(base, vDSP_Stride(channels), &lwf, left, 1,
+                              left, 1, vDSP_Length(first))
+                    if first < available {
+                        vDSP_vsma(buffer.baseAddress!.advanced(by: channel), vDSP_Stride(channels),
+                                  &lwf, left.advanced(by: first), 1,
+                                  left.advanced(by: first), 1, vDSP_Length(available - first))
+                    }
+                }
+                if rightEnabled, rw != 0 {
+                    vDSP_vsma(base, vDSP_Stride(channels), &rwf, right, 1,
+                              right, 1, vDSP_Length(first))
+                    if first < available {
+                        vDSP_vsma(buffer.baseAddress!.advanced(by: channel), vDSP_Stride(channels),
+                                  &rwf, right.advanced(by: first), 1,
+                                  right.advanced(by: first), 1, vDSP_Length(available - first))
+                    }
+                }
             }
-            readIndex += channels
-            if readIndex == capacity { readIndex = 0 }
-            l = leftEnabled ? l * volume * outputGain : 0
-            r = rightEnabled ? r * volume * outputGain : 0
-            if abs(l) >= 1 { outputAlarms.insert(0) }
-            if abs(r) >= 1 { outputAlarms.insert(1) }
-            left[frame] = max(-1, min(1, l))
-            right[frame] = max(-1, min(1, r))
-            outputPeaks[0] = max(outputPeaks[0], abs(left[frame]))
-            outputPeaks[1] = max(outputPeaks[1], abs(right[frame]))
         }
+
+        // 整体增益与限幅
+        var g = gain
+        vDSP_vsmul(left, 1, &g, left, 1, vDSP_Length(available))
+        vDSP_vsmul(right, 1, &g, right, 1, vDSP_Length(available))
+        var lo: Float = -1, hi: Float = 1
+        vDSP_vclip(left, 1, &lo, &hi, left, 1, vDSP_Length(available))
+        vDSP_vclip(right, 1, &lo, &hi, right, 1, vDSP_Length(available))
+
+        var lp: Float = 0, rp: Float = 0
+        vDSP_maxmgv(left, 1, &lp, vDSP_Length(available))
+        vDSP_maxmgv(right, 1, &rp, vDSP_Length(available))
+        if lp >= 1 { outputAlarms.insert(0) }
+        if rp >= 1 { outputAlarms.insert(1) }
+        if lp > outputPeaks[0] { outputPeaks[0] = lp }
+        if rp > outputPeaks[1] { outputPeaks[1] = rp }
+
+        readIndex = (readIndex + available * channels) % capacity
         queued -= available * channels
         frames += Int64(available)
     }
