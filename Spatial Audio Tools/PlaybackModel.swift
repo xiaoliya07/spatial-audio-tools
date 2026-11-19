@@ -1753,7 +1753,10 @@ final class PlaybackModel: ObservableObject {
 
     /// 按当前输出模式设置增益：扬声器布局额外 +10 dB，其它模式只补回这部分。
     private func applyOutputGain() {
-        pcm?.lock.withLock { pcm?.outputGain = PlaybackAudioOutput.playbackGain(for: audioOutput) }
+        let gain = PlaybackAudioOutput.playbackGain(for: audioOutput)
+        pcm?.lock.withLock { pcm?.outputGain = gain }
+        // ADM BWF 从 objects 环出声，切换模式时同样要跟上。
+        objectPCM?.lock.withLock { objectPCM?.outputGain = gain }
     }
 
     /// 读当前默认输出设备的声道数。
@@ -2174,6 +2177,10 @@ final class PlaybackModel: ObservableObject {
         objects?.lock.withLock {
             objects?.paused = paused; objects?.volume = Float(volume)
             objects?.outputMuted = outputMuted; objects?.outputSolo = outputSolo
+            // ADM BWF 实际是从这个环出声的，必须一并设置增益。
+            // 之前只给 state 设了 outputGain，这里保持默认 1.0，
+            // 所以调整增益对 ADM BWF 完全无效。
+            objects?.outputGain = PlaybackAudioOutput.playbackGain(for: audioOutput)
         }
         sampleRate = rate
         if isAudioVivid || !isSpeakerOnly { refreshObjects(at: start) }

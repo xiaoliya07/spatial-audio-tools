@@ -268,13 +268,14 @@ final class PlaybackPCM: @unchecked Sendable {
             }
         }
 
-        // 整体增益与限幅
+        // 整体增益与软限幅。
+        // 增益可达 7.5 倍，硬裁剪会把大量样本切平产生刺耳失真；
+        // 这里用 tanh 形状的软饱和，超过 0.7 后逐渐压缩，峰值仍限制在 1。
         var g = gain
         vDSP_vsmul(left, 1, &g, left, 1, vDSP_Length(available))
         vDSP_vsmul(right, 1, &g, right, 1, vDSP_Length(available))
-        var lo: Float = -1, hi: Float = 1
-        vDSP_vclip(left, 1, &lo, &hi, left, 1, vDSP_Length(available))
-        vDSP_vclip(right, 1, &lo, &hi, right, 1, vDSP_Length(available))
+        Self.softClip(left, count: available)
+        Self.softClip(right, count: available)
 
         var lp: Float = 0, rp: Float = 0
         vDSP_maxmgv(left, 1, &lp, vDSP_Length(available))
@@ -287,6 +288,19 @@ final class PlaybackPCM: @unchecked Sendable {
         readIndex = (readIndex + available * channels) % capacity
         queued -= available * channels
         frames += Int64(available)
+    }
+
+    /// 软饱和限幅：|x| <= 0.7 时近似线性，超过后平滑压缩到 1。
+    /// 避免高增益下的硬裁剪失真，同时保证不越界。
+    static func softClip(_ buffer: UnsafeMutablePointer<Float>, count: Int) {
+        for index in 0..<count {
+            let x = buffer[index]
+            if x > 0.7 {
+                buffer[index] = 0.7 + 0.3 * tanh((x - 0.7) / 0.3)
+            } else if x < -0.7 {
+                buffer[index] = -0.7 - 0.3 * tanh((-x - 0.7) / 0.3)
+            }
+        }
     }
 
     /// Advance the non-selected source ring by the same number of frames so

@@ -11,15 +11,16 @@ enum PlaybackAudioOutput: String, CaseIterable, Identifiable {
 
     /// +10 dB compensation belongs only to the speaker-layout device mix.
     static let speakerLayoutGain = Float(pow(10, 10.0 / 20))
-    /// 扬声器布局 / ADM BWF 的响度补偿倍数。
-    /// 这两条路径走自研 PCM 环，输出电平比直通低很多；实测需要约 3 倍
-    /// 才和系统解码的听感接近。
-    static let adlBWFCompensation = Float(3.0)
+    /// 扬声器布局的响度补偿。基线 3.0 倍是相对直通对齐的听感，
+    /// 再按需求提高 50% → 4.5。
+    static let speakerLayoutCompensation = Float(3.0 * 1.5)
+    /// ADM BWF 的响度补偿。基线 3.0 倍，再按需求提高 250% → 7.5。
+    static let adlBWFCompensation = Float(3.0 * 2.5)
 
     /// 按输出模式取增益系数。直通由 AVPlayer + 系统混音器控制，不补偿。
     static func playbackGain(for mode: PlaybackAudioOutput) -> Float {
         switch mode {
-        case .speakerLayout: return speakerLayoutGain * adlBWFCompensation
+        case .speakerLayout: return speakerLayoutGain * speakerLayoutCompensation
         case .admBWF: return adlBWFCompensation
         case .atmosPassthrough: return 1.0
         }
