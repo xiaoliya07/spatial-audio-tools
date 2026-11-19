@@ -2290,12 +2290,11 @@ final class PlaybackModel: ObservableObject {
                                                    channelMap: [Int]) -> AVAudioSourceNode {
         AVAudioSourceNode(format: format) { _, _, count, list in
             let buffers = UnsafeMutableAudioBufferListPointer(list)
-            // 只有输出确实是多声道、且每个布局通道都能在源里找到时才直接对位。
-            // 立体声输出一律走 render 的权重下混：否则 16 声道源只有 L/R 两路
-            // 出声，其余 14 路的信号会被丢掉。
-            if buffers.count > 2,
-               channelMap.count == buffers.count,
-               channelMap.allSatisfy({ $0 >= 0 }) {
+            // 输出是多声道时按布局对位送出。源里没有的布局通道（比如 5.1 源
+            // 喂 9.1.6 布局）对应输出静音，不影响其余通道正常发声。
+            // 立体声输出一律走 render 的权重下混：否则 16 声道源只有 L/R
+            // 两路出声，其余 14 路的信号会被丢掉。
+            if buffers.count > 2, channelMap.count == buffers.count {
                 state.renderMultichannel(Int(count), buffers, map: channelMap)
                 return noErr
             }
