@@ -218,6 +218,17 @@ final class PlaybackPCM: @unchecked Sendable {
         // 否则跨环判断错误、vDSP 会读到缓冲之外（EXC_BAD_ACCESS）。
         let first = min(available, (capacity - readIndex) / channels)
         for channel in 0..<channels {
+            // 平滑权重必须在这里推进，且步长要按块长补偿。
+            // 原实现是逐样本更新（每帧推进一次 weightStep），改成分块渲染后
+            // 一个块内只推进一次；若不补偿，权重会几乎不动——currentLeft /
+            // currentRight 长期停在构造值 0.707，表现为声音全挤在中间。
+            // 这里用「块内等效步长」一次推到块末，结果与逐样本一致。
+            if smoothWeights {
+                let steps = Float(available)
+                let blockStep = 1 - pow(1 - weightStep, steps)
+                currentLeft[channel] += (leftWeights[channel] - currentLeft[channel]) * blockStep
+                currentRight[channel] += (rightWeights[channel] - currentRight[channel]) * blockStep
+            }
             let lw = smoothWeights ? currentLeft[channel] : leftWeights[channel]
             let rw = smoothWeights ? currentRight[channel] : rightWeights[channel]
 
