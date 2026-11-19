@@ -2347,12 +2347,19 @@ final class PlaybackModel: ObservableObject {
                                                    channelMap: [Int]) -> AVAudioSourceNode {
         AVAudioSourceNode(format: format) { _, _, count, list in
             let buffers = UnsafeMutableAudioBufferListPointer(list)
-            // 输出是多声道时按布局对位送出。源里没有的布局通道（比如 5.1 源
-            // 喂 9.1.6 布局）对应输出静音，不影响其余通道正常发声。
-            // 立体声输出一律走 render 的权重下混：否则 16 声道源只有 L/R
-            // 两路出声，其余 14 路的信号会被丢掉。
+            // 先判断该由哪个环出声：ADM BWF / 对象输入时音频在 objects 环，
+            // 其余情况在 state 环。多声道输出同样要遵守这个选择，
+            // 否则会去读一个空的环（表现为引擎在跑但 avail=0、几秒就停）。
+            let followsADM = objects != nil
+                && state.lock.withLock { state.followsADM }
+            let source = followsADM ? objects! : state
+            let other = followsADM ? state : objects
+
+            // 多声道输出：按布局把源通道对位送到各扬声器缓冲。
             if buffers.count > 2, channelMap.count == buffers.count {
-                state.renderMultichannel(Int(count), buffers, map: channelMap)
+                let produced = source.renderMultichannel(Int(count), buffers, map: channelMap)
+                // 未选中的环同步丢弃同样帧数，保证切换输出模式时不出时间跳变。
+                if produced > 0 { other?.discard(produced) }
                 return noErr
             }
             guard let objects else {
@@ -2360,7 +2367,6 @@ final class PlaybackModel: ObservableObject {
                 return noErr
             }
             let ready = min(Int(count), state.availableFrames, objects.availableFrames)
-            let followsADM = state.lock.withLock { state.followsADM }
             // Consume both rings on one sample clock. Only the selected source
             // writes the device buffers; the other is discarded for synchrony.
             if followsADM {

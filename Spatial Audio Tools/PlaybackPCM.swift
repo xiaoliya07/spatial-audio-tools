@@ -108,12 +108,13 @@ final class PlaybackPCM: @unchecked Sendable {
 
     /// 多声道渲染：把每个源通道按其所属扬声器直接写到对应输出缓冲。
     /// 用于「按所选布局输出」（如 9.1.6 的 16 路），而不是下混成双声道。
-    func renderMultichannel(_ count: Int, _ buffers: UnsafeMutableAudioBufferListPointer, map: [Int]) {
+    @discardableResult
+    func renderMultichannel(_ count: Int, _ buffers: UnsafeMutableAudioBufferListPointer, map: [Int]) -> Int {
         lock.lock(); defer { lock.unlock() }
         for buffer in buffers { if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) } }
-        guard !paused, !stopped else { return }
+        guard !paused, !stopped else { return 0 }
         let available = min(count, queued / channels)
-        guard available > 0 else { return }
+        guard available > 0 else { return 0 }
         // 目标通道 -> 源通道。map 由调用方按布局给出。
         let outChannels = buffers.count
         for frame in 0..<available {
@@ -140,6 +141,7 @@ final class PlaybackPCM: @unchecked Sendable {
         }
         queued -= available * channels
         frames += Int64(available)
+        return available
     }
 
     func render(_ count: Int, _ buffers: UnsafeMutableAudioBufferListPointer) {
