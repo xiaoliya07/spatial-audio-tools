@@ -1742,9 +1742,20 @@ final class PlaybackModel: ObservableObject {
     /// 读当前默认输出设备的声道数。
     /// 系统只在这类设备支持多声道时才会启用 Atmos 对象渲染。
     /// 缓存设备声道数：这个查询走 CoreAudio，不能放在每帧渲染路径上。
-    nonisolated private static let cachedDeviceChannels: Int = PlaybackModel.queryOutputChannelCount()
+    /// 设备声道数缓存：这个查询走 CoreAudio，不能放进每帧渲染路径。
+    /// 但必须能失效——用户中途接上多声道设备后，缓存若一直不更新，
+    /// 多声道输出就永远走不到。TTL 取 2 秒，兼顾性能与热插拔。
+    nonisolated(unsafe) private static var cachedDeviceChannels: (value: Int, at: Date)?
 
-    nonisolated static func defaultOutputChannelCount() -> Int { cachedDeviceChannels }
+    nonisolated static func defaultOutputChannelCount() -> Int {
+        let now = Date()
+        if let cached = cachedDeviceChannels, now.timeIntervalSince(cached.at) < 2 {
+            return cached.value
+        }
+        let value = queryOutputChannelCount()
+        cachedDeviceChannels = (value, now)
+        return value
+    }
 
     private nonisolated static func queryOutputChannelCount() -> Int {
         var deviceID = AudioDeviceID(0)
