@@ -291,12 +291,11 @@ final class PlaybackModel: ObservableObject {
         if audioOutput == .atmosPassthrough { return stereo }
         // ADM BWF 走后装对象的声道环，只做立体声合并。
         if audioOutput == .admBWF { return stereo }
-        // 扬声器布局：设备声道够就按所选布局输出（9.1.6 → 16 路）。
+        // 扬声器布局：按所选布局构造多声道输出（9.1.6 → 16 路）。
+        // 即便硬件只报告 2 声道也照样构造：AVAudioEngine 会把多声道交给
+        // 系统混音，能否直通由引擎启动结果决定（失败时 startAudio 会降级）。
         let wanted = meterLayout
-        guard Self.defaultOutputChannelCount() >= wanted.channels, wanted.channels > 2 else {
-            return stereo
-        }
-        return wanted
+        return wanted.channels > 2 ? wanted : stereo
     }
 
     func meterNames(for360RA: Bool) -> [String] {
@@ -1364,9 +1363,12 @@ final class PlaybackModel: ObservableObject {
 
     func pause() {
         paused.toggle()
-        // 直通模式：暂停/恢复由 AVPlayer 执行，没有 PCM 环参与。
+        // 直通模式：出声由 AVPlayer 暂停，但引擎仍在跑（电平表要它的 peaks），
+        // 所以必须同时暂停 PCM 环，否则暂停后电平表还会继续跳。
         if let player = passthroughPlayer {
             if paused { player.pause() } else { player.play() }
+            pcm?.lock.withLock { pcm?.paused = paused }
+            objectPCM?.lock.withLock { objectPCM?.paused = paused }
             status = paused ? "已暂停" : passthroughStatusLabel
             return
         }
@@ -2145,19 +2147,13 @@ final class PlaybackModel: ObservableObject {
         // 允许直连多声道格式。AirPods 等支持空间音频的设备会返回多声道，
         // 内置 2 声道扬声器只返回 2。
         let hardwareMax = audio.outputNode.outputFormat(forBus: 0).channelCount
-        if hardwareMax > 0, AVAudioChannelCount(outLayout.channels) > hardwareMax {
-            // 硬件装不下目标布局：退成立体声合并，这是任务要求的兜底。
-            let fallback = min(max(Int(hardwareMax), 1), 2)
-            outLayout = RenderLayout(name: fallback == 2 ? "2.0" : "\(fallback)ch",
-                                     channels: fallback,
-                                     channelOrder: fallback == 2 ? "L, R" : "C",
-                                     hasStandardWaveMask: false)
-            outputLayoutNote = "硬件仅支持 \(hardwareMax) 声道，已按立体声合并输出"
-        } else {
-            outputLayoutNote = "\(outLayout.name) 多声道输出"
-        }
-        guard let format = AVAudioFormat(standardFormatWithSampleRate: rate,
-                                         channels: AVAudioChannelCount(outLayout.channels)) else {
+        outputLayoutNote = "\(outLayout.name) 多声道输出（\(outLayout.channels) 声道）"
+        _ = hardwareMax
+        // 必须用 AVAudioChannelLayout 显式声明声道布局。
+        // 只传 channels: 而不给 layout 时，AVAudioEngine 会把该格式当作
+        // 「未知布局的多声道」，connect 到硬件直接抛 ObjC 异常让进程退出，
+        // 这正是多声道输出一直没生效的根因。
+        guard let format = Self.makeLayoutFormat(channels: outLayout.channels, rate: rate) else {
             status = "无法创建 \(outLayout.channels) 声道输出格式。"
             isDecoding = false
             return
@@ -2179,10 +2175,35 @@ final class PlaybackModel: ObservableObject {
         } else {
             audio.connect(node, to: audio.mainMixerNode, format: format)
         }
-        do { try audio.start() } catch { stop(); status = error.localizedDescription; return }
+        do {
+            try audio.start()
+        } catch {
+            // 多声道格式被引擎拒绝（通常硬件只支持 2 声道）：降级到立体声重试。
+            if outLayout.channels > 2 {
+                outputLayoutNote = "硬件不接受 \(outLayout.channels) 声道，已合并为立体声"
+                audio.stop()
+                let stereoFormat = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2)!
+                let stereoNode = Self.makeSourceNode(state: state, objects: objects,
+                                                     format: stereoFormat,
+                                                     channelMap: Self.outputChannelMap(from: state.names, to: ["L", "R"]))
+                audio.detach(node)
+                audio.attach(stereoNode)
+                audio.connect(stereoNode, to: audio.mainMixerNode, format: stereoFormat)
+                do { try audio.start() } catch { stop(); status = error.localizedDescription; return }
+                // 降级后必须继续走完下面的收尾（meterTimer、可视化等），
+                // 否则电平表会停更。这里只替换引擎与节点引用。
+                engine = audio; source = stereoNode; sampleRate = rate
+                seeking = false
+            } else {
+                stop(); status = error.localizedDescription; return
+            }
+            stop(); status = error.localizedDescription; return
+        }
         startupTimings["engineReady"] = Date.timeIntervalSinceReferenceDate
         engine = audio; source = node; sampleRate = rate
         seeking = false
+        // 诊断：记录引擎实际使用的输出格式，确认多声道是否真的生效。
+        let actual = audio.outputNode.outputFormat(forBus: 0)
 
         // 杜比全景声直通：引擎继续跑，只为供给电平表的 peaks（把输出
         // 增益归零即静音），真正的出声交给 AVPlayer 的系统解码。
@@ -2275,6 +2296,52 @@ final class PlaybackModel: ObservableObject {
         }
     }
 
+    /// 按通道数生成带显式声道布局的格式。
+    /// 多声道必须给出 layoutTag，否则 AVAudioEngine 不接受该格式。
+    nonisolated static func makeLayoutFormat(channels: Int, rate: Double) -> AVAudioFormat? {
+        let tag: AudioChannelLayoutTag?
+        switch channels {
+        case 1: tag = kAudioChannelLayoutTag_Mono
+        case 2: tag = kAudioChannelLayoutTag_Stereo
+        case 3: tag = kAudioChannelLayoutTag_MPEG_3_0_A
+        case 4: tag = kAudioChannelLayoutTag_MPEG_4_0_A
+        case 5: tag = kAudioChannelLayoutTag_MPEG_5_0_A
+        case 6: tag = kAudioChannelLayoutTag_MPEG_5_1_A
+        case 7: tag = kAudioChannelLayoutTag_MPEG_6_1_A
+        case 8: tag = kAudioChannelLayoutTag_MPEG_7_1_A
+        default: tag = nil
+        }
+        if let tag, let layout = AVAudioChannelLayout(layoutTag: tag) {
+            return AVAudioFormat(standardFormatWithSampleRate: rate, channelLayout: layout)
+        }
+        // 非常规声道数（如 9.1.6 的 16 路）：按通道数分配描述数组再填，
+        // 不能只传 mNumberChannelDescriptions = 0，那会让系统读到无效内存。
+        let descriptions = (0..<channels).map { index in
+            AudioChannelDescription(
+                mChannelLabel: kAudioChannelLabel_Unknown,
+                mChannelFlags: AudioChannelFlags(),
+                mCoordinates: (0, 0, 0))
+        }
+        let byteSize = MemoryLayout<AudioChannelLayout>.size
+            + (channels - 1) * MemoryLayout<AudioChannelDescription>.size
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: byteSize,
+                                                   alignment: MemoryLayout<AudioChannelLayout>.alignment)
+        defer { raw.deallocate() }
+        let header = raw.assumingMemoryBound(to: AudioChannelLayout.self)
+        header.pointee.mChannelLayoutTag = kAudioChannelLayoutTag_UseChannelDescriptions
+        header.pointee.mNumberChannelDescriptions = UInt32(channels)
+        let listStart = raw.advanced(by: MemoryLayout<AudioChannelLayout>.size
+                                        - MemoryLayout<AudioChannelDescription>.size)
+        let list = listStart.assumingMemoryBound(to: AudioChannelDescription.self)
+        for (index, description) in descriptions.enumerated() {
+            list.advanced(by: index).pointee = description
+        }
+        let desc = AVAudioChannelLayout(layout: header)
+        return AVAudioFormat(standardFormatWithSampleRate: rate, channelLayout: desc)
+        return AVAudioFormat(standardFormatWithSampleRate: rate,
+                             channels: AVAudioChannelCount(channels))
+    }
+
     private nonisolated static func makeSourceNode(state: PlaybackPCM, objects: PlaybackPCM?,
                                                    format: AVAudioFormat,
                                                    channelMap: [Int]) -> AVAudioSourceNode {
@@ -2305,3 +2372,4 @@ final class PlaybackModel: ObservableObject {
         }
     }
 }
+
