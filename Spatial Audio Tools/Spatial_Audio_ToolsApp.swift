@@ -62,6 +62,12 @@ final class DecoderAppDelegate: NSObject, NSApplicationDelegate {
     /// 之前没有实现，所以 open -a 传进来的文件会被丢弃。
     func application(_ application: NSApplication, open urls: [URL]) {
         guard !urls.isEmpty else { return }
+        // 单窗口场景下不会自动新建窗口，需要把已有主窗口带到前台，
+        // 否则用户点了文件却看不到界面变化。
+        application.activate(ignoringOtherApps: true)
+        if let window = NSApp.windows.first(where: { $0.canBecomeMain }) {
+            window.makeKeyAndOrderFront(nil)
+        }
         NotificationCenter.default.post(name: .playbackOpenFiles, object: nil, userInfo: ["urls": urls])
     }
 }
@@ -72,7 +78,11 @@ struct Spatial_Audio_ToolsApp: App {
     @StateObject private var model = ConversionModel()
     @StateObject private var windowState = WindowState()
     var body: some Scene {
-        WindowGroup {
+        // 单窗口：Window 而不是 WindowGroup。
+        // WindowGroup 在 application(_:open:) 被调用时会自动再开一个窗口，
+        // 于是两个窗口各持一个 PlaybackModel，表现为「两个窗口一起播放」，
+        // 且多出来的那个窗口关不掉。播放器天生只应有一个输出。
+        Window("空间音频工具", id: "main") {
             ContentView(model: model, windowState: windowState, registerShutdown: appDelegate.registerShutdown)
                 .environmentObject(model)
                 .environmentObject(windowState)
