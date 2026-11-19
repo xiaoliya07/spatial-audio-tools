@@ -2181,8 +2181,22 @@ final class PlaybackModel: ObservableObject {
         let audio = AVAudioEngine()
         // 按所选布局的真实通道数创建输出格式：设备够声道就多声道输出
         // （如 9.1.6 的 16 路），不够就退成立体声下混。
-        let outLayout = outputChannelLayout
-        let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: AVAudioChannelCount(outLayout.channels))!
+        // 输出声道数不能超过硬件实际能力，否则 audio.connect 会抛异常。
+        // outputChannelLayout 已经做过降级判断，这里再按引擎自身的最大
+        // 输出声道数兜一层，避免设备热切换后缓存值过期导致崩溃。
+        var outLayout = outputChannelLayout
+        let hardwareMax = audio.outputNode.outputFormat(forBus: 0).channelCount
+        if hardwareMax > 0, AVAudioChannelCount(outLayout.channels) > hardwareMax {
+            outLayout = RenderLayout(name: "2.0", channels: Int(hardwareMax),
+                                     channelOrder: hardwareMax >= 2 ? "L, R" : "C",
+                                     hasStandardWaveMask: false)
+        }
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: rate,
+                                         channels: AVAudioChannelCount(outLayout.channels)) else {
+            status = "无法创建 \(outLayout.channels) 声道输出格式。"
+            isDecoding = false
+            return
+        }
         objectPCM = objects
         objects?.lock.withLock {
             objects?.paused = paused; objects?.volume = Float(volume)
@@ -2276,10 +2290,12 @@ final class PlaybackModel: ObservableObject {
                                                    channelMap: [Int]) -> AVAudioSourceNode {
         AVAudioSourceNode(format: format) { _, _, count, list in
             let buffers = UnsafeMutableAudioBufferListPointer(list)
-            // 多声道输出：源通道数与输出一致时直接对位送出。
-            // 对不上（设备只有 2 声道、或源是多声道对象）时走 render 的
-            // 权重下混，保证有声音而不是部分通道静音。
-            if buffers.count > 2, channelMap.allSatisfy({ $0 >= 0 }) {
+            // 只有输出确实是多声道、且每个布局通道都能在源里找到时才直接对位。
+            // 立体声输出一律走 render 的权重下混：否则 16 声道源只有 L/R 两路
+            // 出声，其余 14 路的信号会被丢掉。
+            if buffers.count > 2,
+               channelMap.count == buffers.count,
+               channelMap.allSatisfy({ $0 >= 0 }) {
                 state.renderMultichannel(Int(count), buffers, map: channelMap)
                 return noErr
             }

@@ -183,6 +183,12 @@ struct ContentView: View {
             configurePage(navigation.page)
             MusicPlaybackBridge.shared.attach(player: player, navigation: navigation, downloader: musicDownload)
         }
+        // 访达 / open 命令传来的文件：加入播放列表并切到播放器页。
+        .onReceive(NotificationCenter.default.publisher(for: .playbackOpenFiles)) { note in
+            guard let urls = note.userInfo?["urls"] as? [URL], !urls.isEmpty else { return }
+            player.addFiles(urls)
+            navigation.page = .speakerLayout
+        }
         .onChange(of: navigation.page) { _, page in configurePage(page) }
         .onChange(of: model.outputMode) { _, _ in model.updateOutputNames() }
         .onChange(of: model.outputMultichannel) { _, _ in model.updateOutputNames() }

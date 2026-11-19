@@ -14,6 +14,11 @@ private enum MainWindowLayout {
 }
 
 @MainActor
+extension Notification.Name {
+    /// 外部通过访达 / open 命令传来的音频文件。
+    static let playbackOpenFiles = Notification.Name("SpatialAudioTools.playbackOpenFiles")
+}
+
 final class DecoderAppDelegate: NSObject, NSApplicationDelegate {
     private var shutdownHandlers: [UUID: () -> Void] = [:]
 
@@ -51,6 +56,13 @@ final class DecoderAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
+    }
+
+    /// 支持「用本应用打开」与拖到 Dock 图标：访达、命令行 open 都会走这里。
+    /// 之前没有实现，所以 open -a 传进来的文件会被丢弃。
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        NotificationCenter.default.post(name: .playbackOpenFiles, object: nil, userInfo: ["urls": urls])
     }
 }
 
