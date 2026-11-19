@@ -1799,6 +1799,12 @@ final class PlaybackModel: ObservableObject {
 
     /// 只负责「出声」：把原文件交给系统解码器（AVPlayer）。
     /// 电平与对象可视化由渲染引擎继续供给，两者互不干涉。
+    /// 直通模式的全部驱动：AVPlayer 出声，ADM 可视化会话供电平与对象位置。
+    /// 不启动 AVAudioEngine，避免引擎的 frames 比实际出声跑得快。
+    private func attachPassthroughTimers(file: URL, start: Double) {
+        startPassthroughAudio(file: file, start: start, initiallyPaused: paused)
+    }
+
     private func startPassthroughAudio(file: URL, start: Double, initiallyPaused: Bool) {
         // 非 mp4 容器（裸 .ec3/.eac3）AVPlayer 无法解析时长与音轨。
         guard passthroughSourceURL(file) else {
@@ -1840,6 +1846,9 @@ final class PlaybackModel: ObservableObject {
                 if let file = self.file, let session = self.decodedSession(for: file, at: seconds) {
                     session.requestPlayback(until: seconds + self.playbackLookahead)
                 }
+                // 没有引擎就不再有 render 回调更新 peaks，电平在这里直接按
+                // 播放位置从可视化会话取，并推动对象位置。
+                self.refreshPassthroughVisuals(at: seconds)
                 if current.rate == 0, !self.paused,
                    let item = current.currentItem,
                    item.status == .readyToPlay,
@@ -2198,6 +2207,22 @@ final class PlaybackModel: ObservableObject {
         } else {
             audio.connect(node, to: audio.mainMixerNode, format: format)
         }
+        // 直通不走 AVAudioEngine：出声由 AVPlayer 负责，电平与对象位置
+        // 由 ADM 可视化会话按播放位置直接取。两套播放器同时跑会让引擎的
+        // frames 抢先前进（引擎启动比 AVPlayer 快上百毫秒），表现为主时钟
+        // 持续比实际听到的声音提前。
+        if audioOutput == .atmosPassthrough, let file {
+            audio.stop()
+            engine = nil; source = nil
+            attachPassthroughTimers(file: file, start: start)
+            isDecoding = false
+            decodeProgress = 1
+            seeking = false
+            objectMonitor.isPreparingSeek = false
+            preparationTimer?.invalidate(); preparationTimer = nil
+            return
+        }
+
         do {
             try audio.start()
         } catch {
@@ -2228,14 +2253,6 @@ final class PlaybackModel: ObservableObject {
         // 诊断：记录引擎实际使用的输出格式，确认多声道是否真的生效。
         let actual = audio.outputNode.outputFormat(forBus: 0)
 
-        // 杜比全景声直通：引擎继续跑，只为供给电平表的 peaks（把输出
-        // 增益归零即静音），真正的出声交给 AVPlayer 的系统解码。
-        if audioOutput == .atmosPassthrough {
-            state.lock.withLock { state.outputGain = 0 }
-            if let file {
-                startPassthroughAudio(file: file, start: start, initiallyPaused: paused)
-            }
-        }
         // 解码阶段在首个可播放 PCM 到达后结束；后续状态属于播放/缓冲。
         isDecoding = false
         objectMonitor.isPreparingSeek = false
