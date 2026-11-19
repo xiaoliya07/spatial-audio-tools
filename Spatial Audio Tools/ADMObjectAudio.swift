@@ -13,8 +13,8 @@ enum PlaybackAudioOutput: String, CaseIterable, Identifiable {
     static let speakerLayoutGain = Float(pow(10, 10.0 / 20))
     /// 扬声器布局的总增益。
     /// 该模式另有一层 +10 dB（speakerLayoutGain = pow(10, 10/20) ≈ 3.1623）
-    /// 会叠加上去，这里按「总值 7」反推系数。
-    static let speakerLayoutCompensation = Float(7.0 / Double(speakerLayoutGain))
+    /// 会叠加上去，这里按「总值 10」反推系数。
+    static let speakerLayoutCompensation = Float(10.0 / Double(speakerLayoutGain))
     /// ADM BWF 的总增益。
     static let adlBWFCompensation = Float(4.0)
 
