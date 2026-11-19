@@ -164,9 +164,9 @@ private struct PlaybackMetersView: View {
                 HStack(spacing: 6) {
                     Text("音频输出").fixedSize()
                     // 三个并排按钮，便于随时切换，不用展开菜单。
+                    outputButton(.atmosPassthrough, player: player)
                     outputButton(.speakerLayout, player: player)
                     outputButton(.admBWF, player: player)
-                    outputButton(.atmosPassthrough, player: player)
                 }
                 .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(player.isADMBWF ? Color.secondary : Color.primary)
@@ -227,7 +227,7 @@ private struct PlaybackMetersView: View {
                     .frame(height: 28)
                     ScrollView(.horizontal, showsIndicators: false) {
                         meterSurface(width: max(surfaceWidth, viewport.size.width))
-                            .opacity(!mode360RA && !player.isADMBWF && !player.isSpeakerOnly && player.audioOutput == .admBWF ? 0.5 : 1)
+                            .opacity(!mode360RA && !player.isADMBWF && !player.isSpeakerOnly && (player.audioOutput == .admBWF || player.audioOutput == .atmosPassthrough) ? 0.5 : 1)
                             .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: player.audioOutput)
                     }
                 }

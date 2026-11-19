@@ -179,7 +179,7 @@ final class PlaybackModel: ObservableObject {
             if resume { play(from: position, initiallyPaused: wasPaused) }
         }
     }
-    @Published var audioOutput: PlaybackAudioOutput = .speakerLayout {
+    @Published var audioOutput: PlaybackAudioOutput = .atmosPassthrough {
         didSet {
             let canFollowADM = !isMPEGH && !isChannelAudio
             pcm?.lock.withLock { pcm?.followsADM = canFollowADM && (isADMObjectInput || audioVividHasObjects || audioOutput == .admBWF) }
@@ -742,7 +742,21 @@ final class PlaybackModel: ObservableObject {
             return result
         }
         var outputs = speakerOutputs, deviceAlarms = speakerAlarms
-        if isAudioVivid { peaks = Array(peaks.prefix(meterNames.count)) }
+        // 电平表只有一个来源：解码出的多声道布局电平，与输出模式无关。
+        // 扬声器布局模式过去用引擎渲染的 peaks，直通用布局电平，两条路径
+        // 的取值口径不同，读数与上限条才会不一致。这里统一成同一条。
+        if let session = objectSession {
+            let at = objectPlaybackStart + Double(frames) / max(sampleRate, 1)
+            let mapped = layoutChannelLevels(at: at, session: session)
+            let count = max(meterNames.count, 1)
+            if mapped.count == count {
+                peaks = mapped
+            } else if !mapped.isEmpty {
+                peaks = mapped.count > count
+                    ? Array(mapped.prefix(count))
+                    : mapped + Array(repeating: Float(0), count: count - mapped.count)
+            }
+        } else if isAudioVivid { peaks = Array(peaks.prefix(meterNames.count)) }
         if let objectPCM {
             objectPCM.lock.withLock {
                 if isADMObjectInput || audioOutput == .admBWF { outputs = objectPCM.outputPeaks; deviceAlarms = objectPCM.outputAlarms }
@@ -756,6 +770,14 @@ final class PlaybackModel: ObservableObject {
                 objectPCM.peaks = objectPCM.peaks.map { $0 * 0.7 }
             }
         }
+        applyMeterLevels(peaks: peaks, outputs: outputs, deviceAlarms: deviceAlarms)
+        return (frames, finished)
+    }
+
+    /// 把一组峰值写进电平表，并推进峰值保持（白色上限条）。
+    /// 引擎路径与直通路径共用：直通不跑引擎，若不显式调用这里，
+    /// levels 会更新但 heldPeaks 永远不动，白色条就不会出现。
+    private func applyMeterLevels(peaks: [Float], outputs: [Float], deviceAlarms: Set<Int>) {
         if levels != peaks { levels = peaks }
         if outputLevels != outputs { outputLevels = outputs }
         if outputAlarms != deviceAlarms { outputAlarms = deviceAlarms }
@@ -764,7 +786,7 @@ final class PlaybackModel: ObservableObject {
             nextPeaks[index] = decayedPeak(nextPeaks[index], signal: peak)
             if peak >= 1 { nextAlarms.insert(index) }
         }
-        for (index, peak) in outputs.enumerated() {
+        for (index, peak) in outputs.enumerated() where nextOutputPeaks.indices.contains(index) {
             nextOutputPeaks[index] = decayedPeak(nextOutputPeaks[index], signal: peak)
         }
         if !playing || file == nil ||
@@ -775,7 +797,6 @@ final class PlaybackModel: ObservableObject {
         if heldPeaks != nextPeaks { heldPeaks = nextPeaks }
         if outputHeldPeaks != nextOutputPeaks { outputHeldPeaks = nextOutputPeaks }
         if alarms != nextAlarms { alarms = nextAlarms }
-        return (frames, finished)
     }
 
     private func decayedPeak(_ held: Float, signal: Float) -> Float {
@@ -983,12 +1004,13 @@ final class PlaybackModel: ObservableObject {
         objectStatus = "正在解析 ADM 对象…"
         objectSession = session
         objectMonitor.frameProvider = { [weak self] in
-            guard let self, !self.isDecoding, let session = self.objectSession, let pcm = self.pcm else { return [] }
-            // 直通：位置取系统播放器的当前时间，不数 PCM 帧。
+            guard let self, let session = self.objectSession else { return [] }
+            // 直通：位置取系统播放器的当前时间，且没有 pcm 环可数。
             let at: Double
             if self.audioOutput == .atmosPassthrough {
                 at = self.passthroughClock
             } else {
+                guard !self.isDecoding, let pcm = self.pcm else { return [] }
                 let frames = pcm.lock.withLock { pcm.frames }
                 at = self.objectPlaybackStart + Double(frames) / self.sampleRate
             }
@@ -1802,6 +1824,13 @@ final class PlaybackModel: ObservableObject {
     /// 直通模式的全部驱动：AVPlayer 出声，ADM 可视化会话供电平与对象位置。
     /// 不启动 AVAudioEngine，避免引擎的 frames 比实际出声跑得快。
     private func attachPassthroughTimers(file: URL, start: Double) {
+        // 直通不跑引擎，但电平与对象位置仍然依赖可视化会话。
+        // 会话原本在 startAudio 里建立，而直通已提前返回，必须在这里补建，
+        // 否则 objectSession 为 nil，电平表拿到空数组、读数不跳动。
+        if let admSession = objectSession(for: file, at: start) {
+            beginObjectVisualization(using: admSession)
+            admSession.requestPlayback(until: start + playbackLookahead)
+        }
         startPassthroughAudio(file: file, start: start, initiallyPaused: paused)
     }
 
@@ -1876,10 +1905,12 @@ final class PlaybackModel: ObservableObject {
     /// 把 ADM 对象/声床按空间位置归到所选扬声器布局的各通道。
     /// 直通的电平表要显示布局通道（如 9.1.6 的 16 路），而不是 ADM 里
     /// 逐个对象的通道；这里用最近邻把对象电平落到对应扬声器上。
-    private func layoutChannelLevels(at seconds: Double) -> [Float] {
+    private func layoutChannelLevels(at seconds: Double, session: ADMVisualizationSession? = nil) -> [Float] {
         let layoutNames = meterLayout.exportChannelNames
         guard !layoutNames.isEmpty else { return [] }
-        guard let session = objectSession else { return Array(repeating: 0, count: layoutNames.count) }
+        guard let session = session ?? objectSession else {
+            return Array(repeating: 0, count: layoutNames.count)
+        }
         let snapshot = session.snapshot(at: max(0, seconds))
 
         // 9.1.6 等标准布局的扬声器在 ADM 归一化坐标下的位置。
@@ -1948,23 +1979,22 @@ final class PlaybackModel: ObservableObject {
 
         // 电平按所选扬声器布局的通道输出（如 9.1.6 的 16 路），
         // 而不是 ADM 里逐个对象的通道。
-        let mapped = layoutChannelLevels(at: seconds)
-        let count = max(levels.count, 1)
-        if mapped.isEmpty {
-            // 解码暂时落后时让电平自然回落，不要把上一帧的值冻在那里。
-            let decayed = levels.map { $0 * 0.85 }
-            if levels != decayed { levels = decayed }
-        } else if mapped.count != count {
-            // 布局刚变化时对齐长度，避免读数错位。
-            levels = mapped.count > count
+        // 电平表只有一个来源：Dolby Reference Player 解码出的多声道布局电平。
+        // 它和音频输出模式无关，因此这里直接取布局通道峰值，喂给与引擎路径
+        // 完全相同的 applyMeterLevels（含衰减与峰值保持），
+        // 这样白色上限条、回落速度都与扬声器布局一致。
+        var mapped = layoutChannelLevels(at: seconds)
+        let count = max(meterNames(for360RA: false).count, 1)
+        if mapped.count != count {
+            mapped = mapped.count > count
                 ? Array(mapped.prefix(count))
                 : mapped + Array(repeating: Float(0), count: count - mapped.count)
-        } else if levels != mapped {
-            levels = mapped
         }
-        // 直通由系统解码，拿不到设备输出电平；清零一次即可。
-        let silent = Array(repeating: Float(0), count: meterNames.count)
-        if outputLevels != silent { outputLevels = silent }
+        // 回落与峰值保持交给 applyMeterLevels 统一处理，这里不再手写衰减，
+        // 否则会和 decayedPeak 叠加，读数偏低。
+        applyMeterLevels(peaks: mapped,
+                         outputs: Array(repeating: Float(0), count: 2),
+                         deviceAlarms: [])
     }
 
     private func playSpeakerStream(file: URL, start: Double, initiallyPaused: Bool) {
