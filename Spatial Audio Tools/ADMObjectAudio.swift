@@ -11,8 +11,10 @@ enum PlaybackAudioOutput: String, CaseIterable, Identifiable {
 
     /// +10 dB compensation belongs only to the speaker-layout device mix.
     static let speakerLayoutGain = Float(pow(10, 10.0 / 20))
-    /// 扬声器布局的响度补偿（相对直通对齐的听感额外放大）。
-    static let speakerLayoutCompensation = Float(4.5)
+    /// 扬声器布局的总增益。
+    /// 该模式另有一层 +10 dB（speakerLayoutGain ≈ 1.7785）会叠加上去，
+    /// 这里按「总值 8」反推：8 / 1.7785 ≈ 4.4982。
+    static let speakerLayoutCompensation = Float(8.0 / Double(speakerLayoutGain))
     /// ADM BWF 的响度补偿。
     static let adlBWFCompensation = Float(6.0)
 
