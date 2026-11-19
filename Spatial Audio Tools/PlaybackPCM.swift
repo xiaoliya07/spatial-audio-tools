@@ -1,4 +1,5 @@
 import AVFoundation
+import Accelerate
 
 /// Fixed-capacity ring buffer. The audio callback never grows or compacts arrays,
 /// and speaker weights are computed when controls change, not per sample.
@@ -108,37 +109,77 @@ final class PlaybackPCM: @unchecked Sendable {
 
     /// 多声道渲染：把每个源通道按其所属扬声器直接写到对应输出缓冲。
     /// 用于「按所选布局输出」（如 9.1.6 的 16 路），而不是下混成双声道。
+    /// 多声道渲染：按 map 把源通道送到对应输出缓冲。
+    /// 用 vDSP 逐通道整段拷贝，避免 16×512 的双层逐样本循环
+    /// （那是解码变慢、实时回调超时的直接原因）。
     @discardableResult
     func renderMultichannel(_ count: Int, _ buffers: UnsafeMutableAudioBufferListPointer, map: [Int]) -> Int {
         lock.lock(); defer { lock.unlock() }
-        for buffer in buffers { if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) } }
         guard !paused, !stopped else { return 0 }
         let available = min(count, queued / channels)
         guard available > 0 else { return 0 }
-        // 目标通道 -> 源通道。map 由调用方按布局给出。
-        let outChannels = buffers.count
-        for frame in 0..<available {
-            for out in 0..<outChannels {
-                guard let data = buffers[out].mData else { continue }
-                let destination = data.assumingMemoryBound(to: Float.self)
-                var value: Float = 0
-                if map.indices.contains(out) {
-                    let source = map[out]
-                    if (0..<channels).contains(source),
-                       !outputMuted.contains(out),
-                       outputSolo.isEmpty || outputSolo.contains(out) {
-                        let sample = samples[readIndex + source]
-                        value = max(-1, min(1, sample * volume * outputGain))
-                        peaks[source] = max(peaks[source], abs(sample))
-                    }
-                }
-                destination[frame] = value
-                if out < outputPeaks.count, abs(value) >= 1 { outputAlarms.insert(out) }
-                if out < outputPeaks.count, abs(value) > outputPeaks[out] { outputPeaks[out] = abs(value) }
-            }
-            readIndex += channels
-            if readIndex == capacity { readIndex = 0 }
+
+        // 预先把静音/独奏判断提到循环外，避免每样本查 Set。
+        var outEnabled = [Bool](repeating: true, count: buffers.count)
+        for out in 0..<buffers.count {
+            outEnabled[out] = !outputMuted.contains(out)
+                && (outputSolo.isEmpty || outputSolo.contains(out))
         }
+        let gain = volume * outputGain
+        var scratch = [Float](repeating: 0, count: available)
+
+        for out in 0..<buffers.count {
+            guard let data = buffers[out].mData else { continue }
+            let destination = data.assumingMemoryBound(to: Float.self)
+            let source = map.indices.contains(out) ? map[out] : -1
+            guard (0..<channels).contains(source), outEnabled[out] else {
+                vDSP_vclr(destination, 1, vDSP_Length(available))
+                continue
+            }
+            // 从环形缓冲取出一段连续数据（可能跨尾到头）。
+            let first = min(available, capacity - readIndex)
+            let base = samples.withUnsafeBufferPointer { $0.baseAddress! + readIndex }
+            let tailStart = samples.withUnsafeBufferPointer { $0.baseAddress! }
+            // 跨环时先拼到 scratch，再整段处理。
+            if first < available {
+                scratch.withUnsafeMutableBufferPointer { dst in
+                    dst.baseAddress!.update(from: base, count: first)
+                    dst.baseAddress!.advanced(by: first).update(from: tailStart, count: available - first)
+                }
+                scratch.withUnsafeBufferPointer { src in
+                    vDSP_vsmul(src.baseAddress!.advanced(by: source),
+                               1, [gain], destination, 1, vDSP_Length(available))
+                }
+            } else {
+                // 通道在交错数据里步长为 channels。
+                vDSP_vsmul(base.advanced(by: source), channels, [gain],
+                           destination, 1, vDSP_Length(available))
+            }
+            // 峰值
+            var peak: Float = 0
+            vDSP_maxmgv(destination, 1, &peak, vDSP_Length(available))
+            if abs(peak) >= 1 { outputAlarms.insert(out) }
+            if out < outputPeaks.count, peak > outputPeaks[out] { outputPeaks[out] = peak }
+        }
+
+        // 更新源峰值（电平表用），按通道取最大绝对值。
+        for ch in 0..<channels {
+            let first = min(available, capacity - readIndex)
+            var peak: Float = 0
+            samples.withUnsafeBufferPointer { p in
+                vDSP_maxmgv(p.baseAddress!.advanced(by: readIndex + ch), channels,
+                            &peak, vDSP_Length(first))
+                if first < available {
+                    var tailPeak: Float = 0
+                    vDSP_maxmgv(p.baseAddress!.advanced(by: ch), channels,
+                                &tailPeak, vDSP_Length(available - first))
+                    peak = max(peak, tailPeak)
+                }
+            }
+            if peak > peaks[ch] { peaks[ch] = peak }
+        }
+
+        readIndex = (readIndex + available * channels) % capacity
         queued -= available * channels
         frames += Int64(available)
         return available

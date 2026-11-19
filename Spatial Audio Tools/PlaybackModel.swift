@@ -1225,7 +1225,10 @@ final class PlaybackModel: ObservableObject {
             objectPCM?.setObjects(frame.mixPositions,
                                   muted: sourceMuted,
                                   solo: sourceSolo, rate: sampleRate,
-                                  spatialPan: !audioVividHasObjects)
+                                  // ADM BWF 的声道本身已按布局排列，不能再按对象
+                                  // x 坐标做左右声像：那样中置/环绕信号会被压到
+                                  // 一侧，表现为「只听到左边一路」。
+                                  spatialPan: !audioVividHasObjects && !isADMObjectInput)
         }
     }
 
@@ -2142,6 +2145,15 @@ final class PlaybackModel: ObservableObject {
         // 目标布局：扬声器布局模式下按用户所选（5.1 / 9.1.6 …），
         // 其余模式一律立体声。
         var outLayout = outputChannelLayout
+        // 硬件只有 2 声道时不要强行用 16 声道输出格式：引擎只保留前两个
+        // 通道，其余全部丢弃，听起来就是「只有 L R」。改为立体声输出格式，
+        // 由 render 的权重把 16 声道完整下混到左右。
+        let deviceCh = Self.defaultOutputChannelCount()
+        if deviceCh >= 2, deviceCh < outLayout.channels {
+            outLayout = RenderLayout(name: "2.0", channels: 2,
+                                     channelOrder: "L, R", hasStandardWaveMask: false)
+            outputLayoutNote = "硬件 \(deviceCh) 声道，已下混为立体声"
+        }
 
         // 判定系统能否承载这个声道数：AVAudioEngine 只有在硬件支持时才
         // 允许直连多声道格式。AirPods 等支持空间音频的设备会返回多声道，
