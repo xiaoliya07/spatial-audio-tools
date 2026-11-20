@@ -132,7 +132,11 @@ final class PlaybackPCM: @unchecked Sendable {
             outEnabled[out] = !outputMuted.contains(out)
                 && (outputSolo.isEmpty || outputSolo.contains(out))
         }
-        let gain = volume * outputGain
+        // 显示口径与出声口径分开：
+        // - 设备电平表只反映用户音量，读到的是补偿前的原始电平；
+        // - 输出补偿（模式增益）单独施加，只用于出声与过载判定。
+        // 这样补偿把 −20 抬到 −7 时，表上仍然显示 −20。
+        let gain = volume
         var scratch = [Float](repeating: 0, count: available)
 
         for out in 0..<buffers.count {
@@ -162,11 +166,19 @@ final class PlaybackPCM: @unchecked Sendable {
                 vDSP_vsmul(base.advanced(by: source), channels, [gain],
                            destination, 1, vDSP_Length(available))
             }
-            // 峰值
+            // 峰值：补偿前。
             var peak: Float = 0
             vDSP_maxmgv(destination, 1, &peak, vDSP_Length(available))
-            if abs(peak) >= 1 { outputAlarms.insert(out) }
             if out < outputPeaks.count, peak > outputPeaks[out] { outputPeaks[out] = peak }
+
+            // 再过输出补偿，过载按真实输出判定。
+            var outPeak = peak
+            if outputGain != 1 {
+                var compensation = outputGain
+                vDSP_vsmul(destination, 1, &compensation, destination, 1, vDSP_Length(available))
+                vDSP_maxmgv(destination, 1, &outPeak, vDSP_Length(available))
+            }
+            if outPeak >= 1 { outputAlarms.insert(out) }
         }
 
         // 更新源峰值（电平表用），按通道取最大绝对值。
@@ -210,7 +222,9 @@ final class PlaybackPCM: @unchecked Sendable {
 
         let leftEnabled = !outputMuted.contains(0) && (outputSolo.isEmpty || outputSolo.contains(0))
         let rightEnabled = !outputMuted.contains(1) && (outputSolo.isEmpty || outputSolo.contains(1))
-        let gain = volume * outputGain
+        // 混音阶段只乘用户音量：这一层的电平才是电平表要显示的原始值。
+        // 输出补偿在测完峰值之后再施加。
+        let gain = volume
 
         // 逐通道整段混音：先把该通道连续取出（可能跨环），再加权累加到左右。
         // 相比 16×512 的逐样本双层循环，这是数量级的提速。
@@ -268,22 +282,36 @@ final class PlaybackPCM: @unchecked Sendable {
             }
         }
 
-        // 整体增益与软限幅。
-        // 增益可达 7.5 倍，硬裁剪会把大量样本切平产生刺耳失真；
-        // 这里用 tanh 形状的软饱和，超过 0.7 后逐渐压缩，峰值仍限制在 1。
+        // 整体增益、电平测量与软限幅。
+        //
+        // 顺序很关键：先按用户音量乘，再读峰值写进电平表，最后才施加输出
+        // 补偿。表显示的是补偿前的原始电平（−20 补偿到 −7 时仍显示 −20），
+        // 补偿只影响实际出声与过载判定。
         var g = gain
         vDSP_vsmul(left, 1, &g, left, 1, vDSP_Length(available))
         vDSP_vsmul(right, 1, &g, right, 1, vDSP_Length(available))
-        Self.softClip(left, count: available)
-        Self.softClip(right, count: available)
 
         var lp: Float = 0, rp: Float = 0
         vDSP_maxmgv(left, 1, &lp, vDSP_Length(available))
         vDSP_maxmgv(right, 1, &rp, vDSP_Length(available))
-        if lp >= 1 { outputAlarms.insert(0) }
-        if rp >= 1 { outputAlarms.insert(1) }
         if lp > outputPeaks[0] { outputPeaks[0] = lp }
         if rp > outputPeaks[1] { outputPeaks[1] = rp }
+
+        // 硬裁剪会把大量样本切平产生刺耳失真；这里用 tanh 形状的软饱和，
+        // 超过 0.7 后逐渐压缩，峰值仍限制在 1。
+        var compensation = outputGain
+        if compensation != 1 {
+            vDSP_vsmul(left, 1, &compensation, left, 1, vDSP_Length(available))
+            vDSP_vsmul(right, 1, &compensation, right, 1, vDSP_Length(available))
+        }
+        Self.softClip(left, count: available)
+        Self.softClip(right, count: available)
+
+        var outL: Float = 0, outR: Float = 0
+        vDSP_maxmgv(left, 1, &outL, vDSP_Length(available))
+        vDSP_maxmgv(right, 1, &outR, vDSP_Length(available))
+        if outL >= 1 { outputAlarms.insert(0) }
+        if outR >= 1 { outputAlarms.insert(1) }
 
         readIndex = (readIndex + available * channels) % capacity
         queued -= available * channels

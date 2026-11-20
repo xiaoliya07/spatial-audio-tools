@@ -17,6 +17,7 @@ cat > "$TEST_BUNDLE/Contents/Info.plist" <<'PLIST'
 <plist version="1.0"><dict><key>CFBundleExecutable</key><string>PlaylistSmoke</string><key>CFBundleIdentifier</key><string>com.xiaoliya.spatools.playlistsmoke</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>
 PLIST
 xcrun swiftc "$PROJECT_ROOT/Spatial Audio Tools/AudioVividDecoder.swift" -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
+  "$PROJECT_ROOT/Spatial Audio Tools/AC4DecoderOptions.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/ConversionModel.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/OutputLog.swift" \
   "$PROJECT_ROOT/Spatial Audio Tools/ChannelAudioInfo.swift" \

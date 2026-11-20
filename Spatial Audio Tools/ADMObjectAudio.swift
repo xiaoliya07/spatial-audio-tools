@@ -9,20 +9,31 @@ enum PlaybackAudioOutput: String, CaseIterable, Identifiable {
     case speakerLayout = "跟随扬声器布局"
     case admBWF = "跟随ADM BWF"
 
-    /// +10 dB compensation belongs only to the speaker-layout device mix.
-    static let speakerLayoutGain = Float(pow(10, 10.0 / 20))
-    /// 扬声器布局的总增益。
-    /// 该模式另有一层 +10 dB（speakerLayoutGain = pow(10, 10/20) ≈ 3.1623）
-    /// 会叠加上去，这里按「总值 10」反推系数。
-    static let speakerLayoutCompensation = Float(10.0 / Double(speakerLayoutGain))
-    /// ADM BWF 的总增益。
-    static let adlBWFCompensation = Float(4.0)
+    // 输出补偿：每种模式只有「一个」变量，单位 dB，直接换算成线性增益。
+    //
+    // 过去扬声器布局是 speakerLayoutGain × speakerLayoutCompensation 两个
+    // 系数相乘（≈3.1623 × 3.1623 = 10），注释还写着「另有一层 +10 dB」，
+    // 但代码里只有一处应用点，两个变量互相解释不清，调一个就得反推另一个，
+    // 极易算错。现在每模式只保留一个 dB 常量，改音量就改这一个数。
+    //
+    // 历史值：扬声器布局总增益 10.0（= +20 dB），ADM BWF 4.0（≈ +12.04 dB）。
+    // 本次按听感各下调：扬声器布局 −3 dB，ADM BWF −6 dB。
+
+    /// 扬声器布局的输出补偿（dB）：原 +20 dB，下调 3 dB。
+    static let speakerLayoutCompensationDB: Float = 17
+    /// ADM BWF 的输出补偿（dB）：原 ≈ +12.04 dB，下调 6 dB。
+    static let admBWFCompensationDB: Float = 6
+
+    /// dB → 线性增益。
+    static func linearGain(decibel: Float) -> Float {
+        Float(pow(10, Double(decibel) / 20))
+    }
 
     /// 按输出模式取增益系数。直通由 AVPlayer + 系统混音器控制，不补偿。
     static func playbackGain(for mode: PlaybackAudioOutput) -> Float {
         switch mode {
-        case .speakerLayout: return speakerLayoutGain * speakerLayoutCompensation
-        case .admBWF: return adlBWFCompensation
+        case .speakerLayout: return linearGain(decibel: speakerLayoutCompensationDB)
+        case .admBWF: return linearGain(decibel: admBWFCompensationDB)
         case .atmosPassthrough: return 1.0
         }
     }

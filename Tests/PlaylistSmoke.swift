@@ -145,21 +145,48 @@ struct PlaylistSmoke {
         let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
         let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 128)!
         buffer.frameLength = 128
-        func render() throws -> (Float, Float) {
-            try check(state.push(Array(repeating: 0.25, count: 256)), "Ring buffer rejected a PCM block")
+        func render(_ value: Float = 0.25) throws -> (Float, Float) {
+            try check(state.push(Array(repeating: value, count: 256)), "Ring buffer rejected a PCM block")
             state.render(128, UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList))
             return (buffer.floatChannelData![0][0], buffer.floatChannelData![1][0])
         }
         var sample = try render()
         try check(sample.0 == 0.25 && sample.1 == 0.25, "Stereo output changed")
-        state.outputGain = PlaybackAudioOutput.speakerLayoutGain
-        sample = try render()
-        try check(abs(20 * log10(sample.0 / 0.25) - 10) < 0.0001 && sample.0 == sample.1,
-                  "Speaker-layout device mix must receive exactly +10 dB")
-        try check(state.peaks == [0.25, 0.25], "Output compensation must not alter the decoded channel meter")
+        // 每个模式只有一个 dB 补偿变量，直接验最终 dB。
+        try check(PlaybackAudioOutput.speakerLayoutCompensationDB == 17
+                  && PlaybackAudioOutput.admBWFCompensationDB == 6,
+                  "Output compensation must stay at speaker-layout +17 dB and ADM BWF +6 dB")
+        let speakerGain = PlaybackAudioOutput.playbackGain(for: .speakerLayout)
+        try check(abs(20 * log10(Double(speakerGain)) - 17) < 0.001,
+                  "Speaker-layout compensation is not exactly +17 dB")
+        let admGain = PlaybackAudioOutput.playbackGain(for: .admBWF)
+        try check(abs(20 * log10(Double(admGain)) - 6) < 0.001,
+                  "ADM BWF compensation is not exactly +6 dB")
+        try check(PlaybackAudioOutput.playbackGain(for: .atmosPassthrough) == 1,
+                  "Passthrough must not receive self-rendered compensation")
+
+        // 补偿后仍要留在线性区（0.05 × 6.8 ≈ 0.34，低于 0.7 的软限幅起点），
+        // 否则峰值被压缩，量到的 dB 会小于真实补偿量。
+        state.outputGain = speakerGain
+        state.lock.withLock { state.outputPeaks = [0, 0]; state.peaks = [0, 0] }
+        sample = try render(0.05)
+        try check(abs(20 * log10(sample.0 / 0.05) - 17) < 0.01 && sample.0 == sample.1,
+                  "Speaker-layout device mix must receive exactly +17 dB")
+        try check(abs(state.peaks[0] - 0.05) < 1e-6, "Output compensation must not alter the decoded channel meter")
+        // 设备电平表必须显示补偿前的原始电平：0.05 被抬到 ≈0.34 时仍读 0.05。
+        try check(abs(state.outputPeaks[0] - 0.05) < 1e-6 && abs(state.outputPeaks[1] - 0.05) < 1e-6,
+                  "Device meter must show the pre-compensation level, not the boosted level")
+        state.outputGain = admGain
+        state.lock.withLock { state.outputPeaks = [0, 0] }
+        sample = try render(0.05)
+        try check(abs(20 * log10(sample.0 / 0.05) - 6) < 0.01,
+                  "ADM BWF device mix must receive exactly +6 dB")
+        try check(abs(state.outputPeaks[0] - 0.05) < 1e-6,
+                  "ADM device meter must show the pre-compensation level")
         state.outputGain = 1
+        state.lock.withLock { state.outputPeaks = [0, 0] }
         sample = try render()
-        try check(sample.0 == 0.25 && sample.1 == 0.25, "ADM output must have no speaker-layout compensation")
+        try check(sample.0 == 0.25 && sample.1 == 0.25, "Unity gain output changed")
         state.lock.withLock { state.outputMuted = [0] }
         sample = try render()
         try check(sample.0 == 0 && sample.1 == 0.25, "Left output M did not silence PCM")

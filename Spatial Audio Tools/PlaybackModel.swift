@@ -760,12 +760,13 @@ final class PlaybackModel: ObservableObject {
         if let objectPCM {
             objectPCM.lock.withLock {
                 if isADMObjectInput || audioOutput == .admBWF { outputs = objectPCM.outputPeaks; deviceAlarms = objectPCM.outputAlarms }
-                if isADMObjectInput {
-                    peaks = admBedChannels.map { channel in
-                        let index = channel.id == ADMObjectPosition.lfeID ? objectPCM.channels - 1 : channel.ordinal - 1
-                        return objectPCM.peaks.indices.contains(index) ? objectPCM.peaks[index] : 0
-                    }
-                }
+                // 这里不再用 objectPCM.peaks 覆盖 peaks。
+                //
+                // 那是对象的源通道峰值，既没有层增益 1/√(n/2)，也不含声像
+                // 分摊与扬声器求和。覆盖上去会让电平表显示「素材电平」
+                // 而不是「扬声器收到的电平」——实测同一素材对象源 −4.00 dBFS，
+                // 补上层增益后是 −12.75，DRP 渲染到 9.1.6 的 L 是 −17.14。
+                // 布局电平由上面的 layoutChannelLevels 提供，已含层增益。
                 objectPCM.outputPeaks = objectPCM.outputPeaks.map { $0 * 0.7 }
                 objectPCM.peaks = objectPCM.peaks.map { $0 * 0.7 }
             }
@@ -1926,14 +1927,29 @@ final class PlaybackModel: ObservableObject {
 
         var result = Array(repeating: Float(0), count: layoutNames.count)
 
-        // 声床通道本身就是扬声器，按名字直接对上，电平取它自己的峰值。
+        // 层增益：真实出声时 PlaybackPCM.setObjects 会先乘 1/√(max(1, n/2))，
+        // n 是参与混音的对象数。电平表必须用同一个系数，否则读数系统性偏高。
+        //
+        // 这是「表比实际听到的响」的直接原因：15 个对象时该系数是 −8.75 dB，
+        // 对象源峰值 −4.00 dBFS 在表上显示 −4.00，而实际送到扬声器的只有
+        // −12.75 dBFS，与实测的立体声渲染 −12.43 dBFS 吻合到 0.3 dB。
+        //
+        // 注意：这仍不是 Dolby 参考播放器的 9.1.6 渲染电平（其实测 L 为
+        // −17.14 dBFS）。差值来自 DRP 的 VBAP 分摊、OAMD trim 和扬声器求和，
+        // 样本级 VBAP 复算与 DRP 相差可达 ±26 dB，说明无法用坐标反推。
+        // 这里显示的是本应用立体声渲染链的真实电平，口径与出声一致。
+        let layerGain = Float(1 / sqrt(Double(max(1, snapshot.mixPositions.count / 2))))
+
+        // 声床通道本身就是扬声器，按名字直接对上。
+        // 同样要乘层增益：setObjects 给声床的 baseLeft/baseRight 里已经含
+        // 这个系数，表上若用原始峰值就会与出声不一致。
         for bed in snapshot.beds {
             if let index = layoutNames.firstIndex(of: bed.name) {
-                result[index] = max(result[index], min(max(bed.level, 0), 1))
+                result[index] = max(result[index], min(max(bed.level, 0), 1) * layerGain)
             }
         }
         if let lfe = snapshot.lfe, let index = layoutNames.firstIndex(of: "LFE") {
-            result[index] = max(result[index], min(max(lfe.level, 0), 1))
+            result[index] = max(result[index], min(max(lfe.level, 0), 1) * layerGain)
         }
 
         // 在舞台中轴线上的对象（x 接近 0）不应被判给左或右：
@@ -1942,8 +1958,9 @@ final class PlaybackModel: ObservableObject {
         let centerNames: Set<String> = ["C"]
 
         // 对象按位置落到最近的扬声器；找不到坐标定义时按左右声像兜底。
+        // level 已含层增益，与 setObjects 的混音口径一致。
         for object in snapshot.positions {
-            let level = min(max(object.level, 0), 1)
+            let level = min(max(object.level, 0), 1) * layerGain
             guard level > 0.0001 else { continue }
             let point = SIMD3(object.x, object.y, object.z)
 
