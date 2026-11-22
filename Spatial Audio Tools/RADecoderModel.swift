@@ -310,7 +310,7 @@ final class RADecoderModel: ObservableObject {
         guard exportLayouts.contains(.objects), speakerLayout.objectCount > 0 else { return [] }
         return Array((speakerLayout.channelLabels.count - speakerLayout.objectCount)..<speakerLayout.channelLabels.count)
     }
-    var validOutputSelection: Bool { exportLayouts.contains(.multichannel) || !selectedMonoIndices.isEmpty || !selectedObjectIndices.isEmpty }
+    var validOutputSelection: Bool { exportLayouts.contains(.multichannel) || !selectedMonoIndices.isEmpty || !selectedObjectIndices.isEmpty || (format == .mpegH && exportLayouts.contains(.objects)) }
     func monoChannelSelected(_ name: String) -> Bool {
         exportLayouts.contains(.splitChannels) && (selectedMonoChannels?.contains(name) ?? true)
     }
@@ -655,7 +655,13 @@ final class RADecoderModel: ObservableObject {
         let intermediate = reserveURL(in: destination, name: "\(stem)_\(jobLayout.fileTag)_working", extension: "wav")
         let multichannelOutput = keepMultichannel ? reserveURL(in: destination, name: "\(stem)_\(jobLayout.fileTag)", extension: "wav") : nil
         let channelFolder = splitChannels ? reserveURL(in: destination, name: "\(stem)_\(jobLayout.fileTag)_channels", extension: nil) : nil
-        let objectFolder = !jobObjectIndices.isEmpty ? reserveURL(in: destination, name: "\(stem)_objects", extension: nil) : nil
+        let captureObjects = format == .mpegH && layouts.contains(.objects)
+        let objectTimeline = captureObjects ? reserveURL(in: destination, name: "\(stem)_object_working", extension: "csv") : nil
+        let objectPCM = captureObjects ? reserveURL(in: destination, name: "\(stem)_object_working", extension: "pcm") : nil
+        defer {
+            for url in [objectTimeline, objectPCM].compactMap({ $0 }) { try? FileManager.default.removeItem(at: url) }
+        }
+        let objectFolder = captureObjects || !jobObjectIndices.isEmpty ? reserveURL(in: destination, name: "\(stem)_objects", extension: nil) : nil
         jobs[index].state = .decoding
         jobs[index].detail = nil
 
@@ -663,7 +669,9 @@ final class RADecoderModel: ObservableObject {
         let rawSource = format == .audioVivid && (jobSourceInfo?.objectCount ?? 0) > 0
         outputLog.append("输入：\(job.inputURL.path)\n\(rawSource ? "保留源声道" : "目标布局：\(jobLayout.title)")；声道顺序：\(jobLayout.channelLabels.joined(separator: ", "))", module: module)
 
-        let result = await Self.runDecoder(input: job.inputURL, output: intermediate, decoder: decoder, cicp: jobLayout.cicp, channelOrder: jobLayout.channelLabels.joined(separator: ","), rawSource: rawSource, cancellation: cancellation, log: { [weak self] text, level in
+        let objectsOnly = captureObjects && !keepMultichannel && !splitChannels
+        let decoderOutput = objectsOnly ? URL(fileURLWithPath: "/dev/null") : intermediate
+        let result = await Self.runDecoder(input: job.inputURL, output: decoderOutput, decoder: decoder, cicp: jobLayout.cicp, channelOrder: jobLayout.channelLabels.joined(separator: ","), rawSource: rawSource, objectTimeline: objectTimeline, objectPCM: objectPCM, cancellation: cancellation, log: { [weak self] text, level in
             await self?.outputLog.append(text, module: module, level: level)
         }) { [weak self] frames, total in
             await self?.update(id: id, frames: frames, total: total)
@@ -678,7 +686,7 @@ final class RADecoderModel: ObservableObject {
             return
         }
         guard let freshIndex = jobs.firstIndex(where: { $0.id == id }) else { return }
-        guard result.status == 0, result.outputBytes > 44 else {
+        guard result.status == 0, objectsOnly || result.outputBytes > 44 else {
             try? FileManager.default.removeItem(at: intermediate)
             let detail = result.error ?? Self.failureMessage(from: result.log)
             jobs[freshIndex].state = .failed(detail)
@@ -690,21 +698,29 @@ final class RADecoderModel: ObservableObject {
         jobs[freshIndex].state = .arranging
         do {
             guard let ffmpeg else { throw RAWAVError.write("找不到 FFmpeg") }
-            let outputs = try await Self.exportWAVs(
-                from: intermediate,
-                sourceName: stem,
-                multichannelOutput: multichannelOutput,
-                channelFolder: channelFolder,
-                objectFolder: objectFolder,
-                ffmpeg: ffmpeg,
-                layout: jobLayout,
-                monoIndices: jobMonoIndices,
-                objectIndices: jobObjectIndices,
-                cancellation: cancellation,
-                log: { [weak self] text, level in
-                    await self?.outputLog.append(text, module: "FFmpeg · \(job.inputURL.lastPathComponent)", level: level)
-                }
-            )
+            var outputs: [URL] = []
+            if keepMultichannel || splitChannels || !jobObjectIndices.isEmpty {
+                outputs = try await Self.exportWAVs(
+                    from: intermediate,
+                    sourceName: stem,
+                    multichannelOutput: multichannelOutput,
+                    channelFolder: channelFolder,
+                    objectFolder: captureObjects ? nil : objectFolder,
+                    ffmpeg: ffmpeg,
+                    layout: jobLayout,
+                    monoIndices: jobMonoIndices,
+                    objectIndices: jobObjectIndices,
+                    cancellation: cancellation,
+                    log: { [weak self] text, level in
+                        await self?.outputLog.append(text, module: "FFmpeg · \(job.inputURL.lastPathComponent)", level: level)
+                    }
+                )
+            }
+            if let objectTimeline, let objectPCM, let objectFolder {
+                try await Self.exportMPEGHObjects(timeline: objectTimeline, pcm: objectPCM, folder: objectFolder,
+                                                 ffmpeg: ffmpeg, cancellation: cancellation)
+                outputs.append(objectFolder)
+            }
             if cancellation.isCancelled {
                 try? FileManager.default.removeItem(at: intermediate)
                 if let multichannelOutput { try? FileManager.default.removeItem(at: multichannelOutput) }
@@ -991,13 +1007,58 @@ final class RADecoderModel: ObservableObject {
         return [multichannelOutput, channelFolder, objectFolder].compactMap { $0 }
     }
 
-    nonisolated private static func runDecoder(input: URL, output: URL, decoder: URL, cicp: Int, channelOrder: String, rawSource: Bool, cancellation: RAProcessCancellationController, log: @escaping @Sendable (String, OutputLogLevel) async -> Void, progress: @escaping @Sendable (Int, Int) async -> Void) async -> RADecodeResult {
+    nonisolated private static func exportMPEGHObjects(timeline: URL, pcm: URL, folder: URL, ffmpeg: URL,
+                                                      cancellation: RAProcessCancellationController) async throws {
+        try await Task.detached(priority: .utility) {
+            let file = try FileHandle(forReadingFrom: timeline)
+            defer { try? file.close() }
+            let header = String(decoding: try file.read(upToCount: 128) ?? Data(), as: UTF8.self)
+                .split(separator: "\n").first?.split(separator: ",") ?? []
+            let size = (try FileManager.default.attributesOfItem(atPath: pcm.path)[.size] as? NSNumber)?.int64Value ?? 0
+            guard header.count == 4, header[0] == "MPEGH-OAM", header[1] == "1",
+                  let rate = Int(header[2]), (8_000...192_000).contains(rate),
+                  let count = Int(header[3]), (1...128).contains(count),
+                  size > 0, size % Int64(count * 4) == 0
+            else { throw RAWAVError.unsupported("音源没有可导出的 MPEG-H 对象 PCM。") }
+
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            var arguments = ["-hide_banner", "-loglevel", "error", "-nostdin", "-f", "f32le",
+                             "-ar", String(rate), "-ac", String(count), "-channel_layout", "\(count)C", "-i", pcm.path]
+            for object in 0..<count {
+                let output = folder.appendingPathComponent(String(format: "Object_%02d.wav", object + 1))
+                arguments += ["-map", "0:a:0", "-af", "pan=mono|c0=c\(object)", "-c:a", "pcm_f32le", "-rf64", "auto", output.path]
+            }
+            let process = Process()
+            let errors = Pipe()
+            process.executableURL = ffmpeg
+            process.arguments = arguments
+            process.standardError = errors
+            try process.run()
+            guard cancellation.register(process) else {
+                process.terminate()
+                process.waitUntilExit()
+                throw CancellationError()
+            }
+            defer { cancellation.unregister(process) }
+            let diagnostic = errors.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0 else {
+                throw RAWAVError.write(String(decoding: diagnostic.suffix(1000), as: UTF8.self))
+            }
+            try FileManager.default.copyItem(at: timeline, to: folder.appendingPathComponent("Object_Trajectories.csv"))
+        }.value
+    }
+
+    nonisolated private static func runDecoder(input: URL, output: URL, decoder: URL, cicp: Int, channelOrder: String, rawSource: Bool, objectTimeline: URL? = nil, objectPCM: URL? = nil, cancellation: RAProcessCancellationController, log: @escaping @Sendable (String, OutputLogLevel) async -> Void, progress: @escaping @Sendable (Int, Int) async -> Void) async -> RADecodeResult {
         await Task.detached(priority: .userInitiated) {
             let scoped = input.startAccessingSecurityScopedResource()
             defer { if scoped { input.stopAccessingSecurityScopedResource() } }
             let process = Process()
             process.executableURL = decoder
             process.arguments = cicp < 0 ? ["decode", input.path, rawSource ? "source" : channelOrder, output.path] : ["-ifile:\(input.path)", "-ofile:\(output.path)", "-pcmsz:24", "-cicp:\(cicp)"]
+            if let objectTimeline, let objectPCM {
+                process.arguments?.append(contentsOf: ["-object-timeline:\(objectTimeline.path)", "-object-pcm:\(objectPCM.path)"])
+            }
             let pipe = Pipe()
             process.standardOutput = pipe
             process.standardError = pipe

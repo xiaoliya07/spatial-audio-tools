@@ -164,9 +164,13 @@ private struct PlaybackMetersView: View {
                 HStack(spacing: 6) {
                     Text("音频输出").fixedSize()
                     // 三个并排按钮，便于随时切换，不用展开菜单。
-                    outputButton(.atmosPassthrough, player: player)
-                    outputButton(.speakerLayout, player: player)
-                    outputButton(.admBWF, player: player)
+                    if player.isADMBWF {
+                        Text(PlaybackAudioOutput.admBWF.rawValue).foregroundStyle(.secondary)
+                    } else {
+                        outputButton(.atmosPassthrough, player: player)
+                        outputButton(.speakerLayout, player: player)
+                        outputButton(.admBWF, player: player)
+                    }
                 }
                 .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(player.isADMBWF ? Color.secondary : Color.primary)
@@ -209,7 +213,9 @@ private struct PlaybackMetersView: View {
     }
     private var deviceMeterWidth: CGFloat { channelWidth * 2 + 4 + 28 }
     private let meterGap: CGFloat = 10
-    private var surfaceWidth: CGFloat { speakerMeterWidth + meterGap + deviceMeterWidth }
+    private var surfaceWidth: CGFloat {
+        speakerMeterWidth + (player.isADMBWF ? 0 : meterGap + deviceMeterWidth)
+    }
 
     private var monitor: some View {
         PlaybackSection(title: "电平表", expanded: $expanded) {
@@ -240,7 +246,7 @@ private struct PlaybackMetersView: View {
 
     private func meterSurface(width: CGFloat) -> some View {
         HStack(alignment: .top, spacing: meterGap) {
-            meterCard("输出电平表", width: speakerMeterWidth) {
+            meterCard(player.isADMBWF ? "声床电平表" : "输出电平表", width: speakerMeterWidth) {
                 HStack(alignment: .top, spacing: 6) {
                     meterScale
                     VStack(spacing: 4) {
@@ -252,13 +258,15 @@ private struct PlaybackMetersView: View {
                     }
                 }
             }
-            meterCard("设备输出电平表", width: deviceMeterWidth) {
-                VStack(spacing: 4) {
-                    PlaybackMeterBarsView(state: player.meters, names: ["左", "右"],
-                        enabled: (0..<2).map { !sourceMatches || (!player.outputMuted.contains($0) && (player.outputSolo.isEmpty || player.outputSolo.contains($0))) },
-                        matches: sourceMatches, device: true, meterHeight: meterHeight, animates: !reduceMotion)
-                    outputSelectionRow(soloMode: true)
-                    outputSelectionRow(soloMode: false)
+            if !player.isADMBWF {
+                meterCard("设备输出电平表", width: deviceMeterWidth) {
+                    VStack(spacing: 4) {
+                        PlaybackMeterBarsView(state: player.meters, names: ["左", "右"],
+                            enabled: (0..<2).map { !sourceMatches || (!player.outputMuted.contains($0) && (player.outputSolo.isEmpty || player.outputSolo.contains($0))) },
+                            matches: sourceMatches, device: true, meterHeight: meterHeight, animates: !reduceMotion)
+                        outputSelectionRow(soloMode: true)
+                        outputSelectionRow(soloMode: false)
+                    }
                 }
             }
         }

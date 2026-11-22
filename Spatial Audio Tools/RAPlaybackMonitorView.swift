@@ -30,8 +30,7 @@ final class RAMonitorOrbitState {
     var appliedStyle: RASpatialMonitorStyle? = nil
 }
 
-/// WalkMix-style display of real CICP output positions and PCM levels.
-/// MPEG-H object trajectories are not provided by the bundled decoder.
+/// MPEG-H OAM with CICP output positions for channel-based sources.
 struct RAPlaybackMonitorView: View {
     @ObservedObject var player: PlaybackModel
     var fullscreen = false
@@ -44,7 +43,13 @@ struct RAPlaybackMonitorView: View {
     @AppStorage("raSpatialMonitorStyle") private var monitorStyle = RASpatialMonitorStyle.walkMix
     @State private var localMonitorCanvas = MonitorCanvasReference()
     var canvasReference: MonitorCanvasReference? = nil
-    private var style: RASpatialMonitorStyle { player.isMPEGH ? monitorStyle : .dolbyRoom }
+    private var showsMPEGHObjects: Bool {
+        player.isMPEGH && !player.mpegHObjectPositions(history: false).isEmpty
+    }
+    private var style: RASpatialMonitorStyle {
+        guard player.isMPEGH else { return .dolbyRoom }
+        return showsMPEGHObjects ? monitorStyle : .walkMix
+    }
     private var orbit: RAMonitorOrbitState { sharedOrbit ?? localOrbit }
     private var yaw: Double { get { orbit.yaw } nonmutating set { orbit.yaw = newValue } }
     private var pitch: Double { get { orbit.pitch } nonmutating set { orbit.pitch = newValue } }
@@ -94,7 +99,7 @@ struct RAPlaybackMonitorView: View {
           VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text("监视器样式")
-                if player.isMPEGH {
+                if showsMPEGHObjects {
                     Picker("监视器样式", selection: $monitorStyle) {
                         ForEach(RASpatialMonitorStyle.allCases) { Text($0.displayName).tag($0) }
                     }.labelsHidden().fixedSize()
@@ -151,7 +156,7 @@ struct RAPlaybackMonitorView: View {
                 zoom: fixedViewpoint?.zoom ?? (fullscreen ? 1 : zoom),
                 speakers: SpeakerMonitorLayout(),
                 highlightedSpeaker: nil, showsSpeakers: false, transparentBackground: transparentSurface,
-                objectFrameProvider: { positions.map(RASpeakerMatrix.position) },
+                objectFrameProvider: { positions.map { $0.id.hasPrefix("mpegH.") ? $0 : RASpeakerMatrix.position($0) } },
                 objectsAnimating: active && player.isSpeakerOnly && player.playing && !player.paused,
                 smoothsObjectMotion: false, monitorStyle: roomStyle, showsObjectNumbers: true,
                 orbitTransition: viewTransition,
@@ -251,7 +256,13 @@ struct RAPlaybackMonitorView: View {
     }
 
     private var positions: [ADMObjectPosition] {
-        (player.isMPEGH ? player.mpegHLayout.speakerPositions :
+        let objects = player.mpegHObjectPositions(history: style == .walkMix && !reduceMotion)
+        if !objects.isEmpty {
+            return objects.filter { item in
+                item.z > 0.0001 ? orbit.showUpper : item.z < -0.0001 ? orbit.showLower : orbit.showMiddle
+            }
+        }
+        return (player.isMPEGH ? player.mpegHLayout.speakerPositions :
             (player.isAudioVivid ? player.layout.vividSpeakerPositions : player.meterLayout.sourceSpeakerPositions)).map { speaker in
             var item = speaker
             let index = item.ordinal - 1
@@ -264,7 +275,7 @@ struct RAPlaybackMonitorView: View {
             let height = RASphericalGeometry.position(speaker).y
             let visible = height > 0.0001 ? orbit.showUpper
                 : (height < -0.0001 ? orbit.showLower : orbit.showMiddle)
-            item.visibility = visible && signal > 0 ? 1 : 0
+            item.visibility = visible && (player.isMPEGH || signal > 0) ? 1 : 0
             item.bedMuted = player.isSpeakerOnly && !player.channelEnabled(index)
             return item
         }

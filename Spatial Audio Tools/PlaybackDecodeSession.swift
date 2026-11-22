@@ -183,6 +183,7 @@ final class PlaybackDecodeSession: @unchecked Sendable {
     let isAC4IMS: Bool
     let channelAudioInfo: ChannelAudioInfo?
     let vividTimeline: AudioVividPlaybackTimeline?
+    let mpegHObjectTimeline: MPEGHObjectTimeline?
     private let work: URL
     private let vividTimelineURL: URL?
     let vividSourcePCMURL: URL?
@@ -218,8 +219,10 @@ final class PlaybackDecodeSession: @unchecked Sendable {
         self.resources = resources
         expectedDuration = duration
         isIntegerPCM = channelAudioInfo == nil && !isAudioVivid && !isAC4IMS && mpegHLayout == nil && decoder == .dolbyReferencePlayer
-        work = FileManager.default.temporaryDirectory.appendingPathComponent("Playback-\(UUID().uuidString)")
+        let work = FileManager.default.temporaryDirectory.appendingPathComponent("Playback-\(UUID().uuidString)")
+        self.work = work
         pcmURL = work.appendingPathComponent("audio.pcm")
+        mpegHObjectTimeline = mpegHLayout.map { _ in MPEGHObjectTimeline(url: work.appendingPathComponent("objects.csv")) }
         vividTimelineURL = isAudioVivid ? work.appendingPathComponent("vivid.timeline") : nil
         vividSourcePCMURL = isAudioVivid ? work.appendingPathComponent("vivid-source.pcm") : nil
         vividTimeline = vividTimelineURL.map(AudioVividPlaybackTimeline.init(url:))
@@ -292,6 +295,7 @@ final class PlaybackDecodeSession: @unchecked Sendable {
             } else if let mpegHLayout {
                 task.executableURL = resources.appendingPathComponent("MPEGH/ia_mpeghd_testbench")
                 task.arguments = ["-ifile:\(file.path)", "-ofile:-", "-pcmsz:24", "-cicp:\(mpegHLayout.cicp)", "-stream:1"]
+                if let mpegHObjectTimeline { task.arguments?.append("-object-timeline:\(mpegHObjectTimeline.url.path)") }
             } else if isIntegerPCM {
                 let input = work.appendingPathComponent("input.\(file.pathExtension)")
                 // A symlink avoids copying a large source, including across volumes.
@@ -448,5 +452,107 @@ final class PlaybackDecodeSession: @unchecked Sendable {
                 onLog?(lock.withLock { failure } ?? error.localizedDescription, .error)
             }
         }
+    }
+}
+
+/// Incrementally indexes native OAM updates in core sample time.
+final class MPEGHObjectTimeline: @unchecked Sendable {
+    private struct Keyframe {
+        let sample: Int64
+        let position: SIMD3<Double>
+    }
+
+    let url: URL
+    private let lock = NSLock()
+    private var offset: UInt64 = 0
+    private var rate = 0.0
+    private var tracks: [[Keyframe]] = []
+
+    init(url: URL) { self.url = url }
+
+    func positions(at seconds: Double, history: Bool = false) -> [ADMObjectPosition] {
+        lock.withLock {
+            guard seconds.isFinite, seconds >= 0 else { return [] }
+            readUpdates()
+            guard rate > 0, seconds * rate < Double(Int64.max) else { return [] }
+            let sample = Int64(seconds * rate)
+            return tracks.enumerated().flatMap { index, track -> [ADMObjectPosition] in
+                guard let first = track.first, first.sample <= sample else { return [] }
+                var low = 0
+                var high = track.count
+                while low < high {
+                    let middle = (low + high) / 2
+                    if track[middle].sample <= sample { low = middle + 1 } else { high = middle }
+                }
+                let current = track[low - 1]
+                var position = current.position
+                if low < track.count {
+                    let next = track[low]
+                    let fraction = Double(sample - current.sample) / Double(next.sample - current.sample)
+                    position += (next.position - position) * fraction
+                }
+                let number = index + 1
+                var result = [ADMObjectPosition(id: "mpegH.\(number)", name: "Object \(number)",
+                    x: position.x, y: position.y, z: position.z, ordinal: number, roomHeightIsAbsolute: true)]
+                if history {
+                    for marker in 1...6 {
+                        let target = sample - Int64(Double(marker) * rate / 10)
+                        guard target >= first.sample else { break }
+                        var lower = 0
+                        var upper = low
+                        while lower < upper {
+                            let middle = (lower + upper) / 2
+                            if track[middle].sample <= target { lower = middle + 1 } else { upper = middle }
+                        }
+                        let point = track[lower - 1].position
+                        guard point != position else { continue }
+                        let trail = ADMObjectPosition(id: "mpegH.\(number).trail.\(marker)", name: "",
+                            x: point.x, y: point.y, z: point.z, level: Float(7 - marker) / 14,
+                            ordinal: number, roomHeightIsAbsolute: true)
+                        result.append(trail)
+                    }
+                }
+                return result
+            }
+        }
+    }
+
+    private func readUpdates() {
+        guard let file = try? FileHandle(forReadingFrom: url) else { return }
+        defer { try? file.close() }
+        do {
+            try file.seek(toOffset: offset)
+            while let bytes = try file.read(upToCount: 65_536), !bytes.isEmpty,
+                  let lastNewline = bytes.lastIndex(of: 10) {
+                let length = bytes.distance(from: bytes.startIndex, to: lastNewline) + 1
+                offset += UInt64(length)
+                for line in String(decoding: bytes.prefix(length), as: UTF8.self).split(separator: "\n") {
+                    let fields = line.split(separator: ",")
+                    if rate == 0 {
+                        guard fields.count == 4, fields[0] == "MPEGH-OAM", fields[1] == "1",
+                              let rate = Double(fields[2]), rate.isFinite, rate > 0,
+                              let count = Int(fields[3]), (1...128).contains(count) else { return }
+                        self.rate = rate
+                        tracks = Array(repeating: [], count: count)
+                        continue
+                    }
+                    guard fields.count == 6, let sample = Int64(fields[0]), sample >= 0,
+                          let object = Int(fields[1]), (1...tracks.count).contains(object),
+                          let azimuth = Double(fields[2]), let elevation = Double(fields[3]),
+                          let radius = Double(fields[4]), azimuth.isFinite, elevation.isFinite,
+                          radius.isFinite, radius > 0 else { continue }
+                    let az = azimuth * .pi / 180
+                    let el = elevation * .pi / 180
+                    let distance = radius / 16
+                    let position = SIMD3(-sin(az) * cos(el), cos(az) * cos(el), sin(el)) * distance
+                    let index = object - 1
+                    if tracks[index].last.map({ $0.sample < sample }) ?? true {
+                        tracks[index].append(Keyframe(sample: sample, position: position))
+                    }
+                }
+                if bytes.count < 65_536 { break }
+                try file.seek(toOffset: offset)
+            }
+        } catch {}
     }
 }

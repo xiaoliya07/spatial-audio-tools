@@ -157,19 +157,18 @@ struct RAExportSettingsView: View {
     private var exportSettings: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .top, spacing: 28) {
+                HStack(alignment: .top, spacing: 8) {
                     VStack(alignment: .leading, spacing: 6) {
                         Toggle("多声道 WAV", isOn: Binding(
                             get: { model.exportLayouts.contains(.multichannel) },
                             set: model.setMultichannelOutput))
                         .frame(height: 24, alignment: .leading)
-                        if model.format == .audioVivid {
-                            Toggle("音频对象", isOn: Binding(
-                                get: { model.exportLayouts.contains(.objects) },
-                                set: { model.setObjectOutput($0) }))
-                                .disabled(model.speakerLayout.objectCount == 0)
-                                .frame(height: 24, alignment: .leading)
-                        }
+                        Toggle("音频对象", isOn: Binding(
+                            get: { model.exportLayouts.contains(.objects) },
+                            set: model.setObjectOutput))
+                            .disabled(model.format == .audioVivid && model.speakerLayout.objectCount == 0)
+                            .help("将每个对象保存为单声道 WAV，360RA 同时导出空间轨迹。")
+                            .frame(height: 24, alignment: .leading)
                         Toggle("全选", isOn: Binding(
                             get: { allMonoSelected },
                             set: { model.selectAllMonoChannels($0) }))
@@ -186,7 +185,7 @@ struct RAExportSettingsView: View {
                     }
                     .toggleStyle(ExportSelectionToggleStyle())
                     .controlSize(.small).font(.system(size: 11))
-                    .frame(width: 104, alignment: .leading)
+                    .fixedSize(horizontal: true, vertical: false)
                     .protectsWorkspaceLogoPattern()
                     if model.format == .audioVivid, model.availableLayouts.isEmpty {
                         Text("导入音频后显示声床声道").foregroundStyle(.secondary)

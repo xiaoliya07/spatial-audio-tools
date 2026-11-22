@@ -7,6 +7,9 @@ import simd
 /// offset before projecting onto a listener-centred sphere.
 enum RASphericalGeometry {
     static func position(_ speaker: ADMObjectPosition) -> SIMD3<Float> {
+        if speaker.id.hasPrefix("mpegH.") {
+            return SIMD3(Float(speaker.x), Float(speaker.z), Float(-speaker.y)) * 1.96
+        }
         let direction = SIMD3<Float>(Float(speaker.x / 0.92),
                                      Float((speaker.z - 0.2) / 0.72),
                                      Float(-speaker.y / 0.92))
@@ -450,7 +453,7 @@ final class RASphericalMonitorCanvas: SCNView {
         let visibleCount = positions.filter { ($0.visibility ?? 1) > 0 }.count
         if visibleCount != lastVisibleCount {
             lastVisibleCount = visibleCount
-            setAccessibilityValue("显示 \(visibleCount) / \(positions.count) 个输出扬声器")
+            setAccessibilityValue("显示 \(visibleCount) / \(positions.count) 个位置标记")
         }
         if rig.action(forKey: "orbit") == nil { isPlaying = streaming || dragging }
         SCNTransaction.commit()
@@ -587,7 +590,7 @@ final class RASphericalMonitorCanvas: SCNView {
         halo.position.z = -0.015
         halo.renderingOrder = 1
         facing.addChildNode(halo)
-        let label = SCNText(string: "\(speaker.ordinal) \(speaker.name)", extrusionDepth: 0)
+        let label = SCNText(string: speaker.name.isEmpty ? "" : "\(speaker.ordinal) \(speaker.name)", extrusionDepth: 0)
         label.font = .systemFont(ofSize: 10)
         label.flatness = 0.2
         let labelMaterial = SCNMaterial()

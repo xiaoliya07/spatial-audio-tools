@@ -91,7 +91,7 @@ struct AtmosExportSettingsView: View {
     .toggleStyle(ExportSelectionToggleStyle())
     .controlSize(.small)
     .font(.system(size: 11))
-    .frame(width: 122, alignment: .leading)
+    .fixedSize(horizontal: true, vertical: false)
   }
 
   private func channelLayerToggle(_ title: String, elevated: Bool) -> some View {
@@ -188,7 +188,7 @@ struct AtmosExportSettingsView: View {
             .font(.footnote).foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
         } else if speakerMode {
-          HStack(alignment: .top, spacing: 28) {
+          HStack(alignment: .top, spacing: 8) {
             exportToolbar
             AtmosExportChannelGrid(model: model)
               .protectsWorkspaceLogoPattern()

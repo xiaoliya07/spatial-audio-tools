@@ -67,6 +67,55 @@ extern ia_error_info_struct impeghd_error_info;
 #define DISPLAY_MESSAGE
 /* Streaming protocol: LE int32 sample rate/channel count, then interleaved F32. */
 static WORD32 g_stream_pcm = 0;
+static FILE *g_object_timeline;
+static FILE *g_object_pcm;
+static long long g_object_sample;
+static WORD32 g_object_count;
+static WORD32 g_object_rate;
+static WORD32 g_object_error;
+
+static VOID write_object_frame(WORD32 rate, WORD32 samples, WORD32 count, WORD32 step,
+                               const FLOAT32 *azimuth, const FLOAT32 *elevation,
+                               const FLOAT32 *radius, const FLOAT32 *gain,
+                               const WORD32 *present, const FLOAT32 *pcm, WORD32 stride)
+{
+  if (g_object_sample == 0)
+  {
+    g_object_count = count;
+    g_object_rate = rate;
+    fprintf(g_object_timeline, "MPEGH-OAM,1,%d,%d\n", rate, count);
+  }
+  if (count != g_object_count || rate != g_object_rate)
+  {
+    g_object_error = 1;
+    return;
+  }
+  WORD32 metadata_frame = 0;
+  for (WORD32 sample = 0; sample < samples; sample += step)
+  {
+    if (step < samples && !present[sample / step]) continue;
+    for (WORD32 object = 0; object < count; object++)
+    {
+      WORD32 index = metadata_frame * count + object;
+      fprintf(g_object_timeline, "%lld,%d,%.6g,%.6g,%.6g,%.6g\n", g_object_sample + sample,
+              object + 1, azimuth[index], elevation[index], radius[index], gain[index]);
+    }
+    metadata_frame++;
+  }
+  if (g_object_pcm)
+  {
+    for (WORD32 sample = 0; sample < samples; sample++)
+    {
+      for (WORD32 object = 0; object < count; object++)
+      {
+        FLOAT32 value = pcm[object * stride + sample] / 32768.0f;
+        if (fwrite(&value, sizeof(value), 1, g_object_pcm) != 1) g_object_error = 1;
+      }
+    }
+  }
+  g_object_sample += samples;
+  if (fflush(g_object_timeline) != 0) g_object_error = 1;
+}
 #define printf(...) fprintf(stderr, __VA_ARGS__)
 //#define PRINT_SPEAKER_INFO
 
@@ -403,6 +452,17 @@ IA_ERRORCODE impeghd_parse_config_param(WORD32 argc, pWORD8 argv[], pVOID ptr_de
       fclose(g_pf_sd_bs);
       g_pf_sd_bs = NULL;
       pstr_dec_api->input_config.sd_info_flag = 1;
+    }
+    if (!strncmp((const char *)argv[i], "-object-timeline:", 17))
+    {
+      g_object_timeline = fopen((const char *)argv[i] + 17, "w");
+      if (g_object_timeline) pstr_dec_api->input_config.object_frame = write_object_frame;
+      else g_object_error = 1;
+    }
+    if (!strncmp((const char *)argv[i], "-object-pcm:", 12))
+    {
+      g_object_pcm = fopen((const char *)argv[i] + 12, "wb");
+      if (!g_object_pcm) g_object_error = 1;
     }
     if (!strncmp((const char *)argv[i], "-ext_ren:", 9))
     {
@@ -853,6 +913,11 @@ IA_ERRORCODE impeghd_main_process(WORD32 argc, pWORD8 argv[])
     _IA_HANDLE_ERROR(p_proc_err_info, (pWORD8) "", err_code);
   }
 exit_path:
+  if (g_object_timeline && fclose(g_object_timeline) != 0) g_object_error = 1;
+  if (g_object_pcm && fclose(g_object_pcm) != 0) g_object_error = 1;
+  g_object_timeline = NULL;
+  g_object_pcm = NULL;
+  if (g_object_error) fprintf(stderr, "fatal error: MPEG-H object capture failed\n");
   err_code = ia_mpegh_dec_delete((pVOID)pstr_out_cfg);
   _IA_HANDLE_ERROR(p_proc_err_info, (pWORD8) "", err_code);
 

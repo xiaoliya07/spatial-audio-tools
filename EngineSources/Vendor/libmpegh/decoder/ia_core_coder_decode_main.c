@@ -1946,7 +1946,7 @@ IA_ERRORCODE ia_core_coder_dec_process_frame_zero(VOID *temp_handle, WORD32 *num
  *  \return IA_ERRORCODE Processing error if any else 0.
  *
  */
-IA_ERRORCODE ia_core_coder_dec_ext_ele_proc(VOID *temp_handle, WORD32 *num_channel_out)
+IA_ERRORCODE ia_core_coder_dec_ext_ele_proc(VOID *temp_handle, WORD32 *num_channel_out, WORD32 emit_objects)
 {
   IA_ERRORCODE err_code = IA_MPEGH_DEC_NO_ERROR;
   WORD32 channel, ele, s, num_elements, ch_offset, num_samples_out;
@@ -2061,6 +2061,23 @@ IA_ERRORCODE ia_core_coder_dec_ext_ele_proc(VOID *temp_handle, WORD32 *num_chann
     }
   }
 
+  /* Capture the core-coded object signals before DRC, conversion and VBAP. */
+  if (emit_objects && mpegh_dec_handle->p_config->object_frame && ia_signals_3da->num_audio_obj > 0)
+  {
+    ia_oam_dec_state_struct *oam = &pstr_dec_data->str_obj_ren_dec_state.str_obj_md_dec_state;
+    WORD32 count = ia_signals_3da->num_audio_obj;
+    WORD32 step = pstr_usac_config->obj_md_cfg.frame_length;
+    if (count <= MAX_NUM_CHANNELS - ch_offset && oam->num_objects == count &&
+        (step == 256 || step == 512 || step == 1024))
+    {
+      mpegh_dec_handle->p_config->object_frame(
+          mpegh_dec_handle->p_config->ui_samp_freq, pstr_dec_data->str_usac_data.ccfl, count, step,
+          oam->azimuth_descaled, oam->elevation_descaled, oam->radius_descaled, oam->gain_descaled,
+          oam->sub_frame_obj_md_present, &pstr_dec_data->str_usac_data.time_sample_vector[ch_offset][0],
+          sizeof(pstr_dec_data->str_usac_data.time_sample_vector[0]) / sizeof(FLOAT32));
+    }
+  }
+
   if (mpegh_dec_handle->p_config->extrn_rend_flag && ia_signals_3da->num_ch > 0)
   {
     ia_write_bit_buf_struct str_bit_buf;
@@ -2097,9 +2114,12 @@ IA_ERRORCODE ia_core_coder_dec_ext_ele_proc(VOID *temp_handle, WORD32 *num_chann
 
   if (pstr_dec_data->str_frame_data.str_audio_specific_config.str_mae_asi.asi_present)
   {
+    WORD32 source_signals = ia_signals_3da->num_ch + ia_signals_3da->num_audio_obj +
+                            ia_signals_3da->num_hoa_transport_ch;
+    if (source_signals > MAX_NUM_CHANNELS)
+      return IA_MPEGH_DEC_EXE_FATAL_UNSUPPORTED_NUM_CHANNELS;
     err_code = impeghd_mdp_dec_process(
-        &pstr_dec_data->str_frame_data.str_audio_specific_config, pstr_dec_data,
-        pstr_dec_data->str_frame_data.str_audio_specific_config.channel_configuration,
+        &pstr_dec_data->str_frame_data.str_audio_specific_config, pstr_dec_data, source_signals,
         (FLOAT32 *)(mpegh_dec_handle->mpeghd_scratch_mem_v), handle->mpeghd_config.i_preset_id);
     if (err_code != IA_MPEGH_DEC_NO_ERROR)
     {
@@ -2742,7 +2762,7 @@ IA_ERRORCODE ia_core_coder_dec_main(VOID *temp_handle, WORD8 *inbuffer, WORD8 *o
 
       num_samples_out = pstr_dec_data->str_usac_data.output_samples;
 
-      err_code = ia_core_coder_dec_ext_ele_proc(temp_handle, num_channel_out);
+      err_code = ia_core_coder_dec_ext_ele_proc(temp_handle, num_channel_out, preroll_units <= 0);
       if (err_code != IA_MPEGH_DEC_NO_ERROR)
       {
         return err_code;

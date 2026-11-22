@@ -179,21 +179,13 @@ final class PlaybackModel: ObservableObject {
             if resume { play(from: position, initiallyPaused: wasPaused) }
         }
     }
-    @Published var audioOutput: PlaybackAudioOutput = .atmosPassthrough {
-        didSet {
-            let canFollowADM = !isMPEGH && !isChannelAudio
-            pcm?.lock.withLock { pcm?.followsADM = canFollowADM && (isADMObjectInput || audioVividHasObjects || audioOutput == .admBWF) }
-            // 用户在按钮上直接改值时，按新模式重建或复用引擎。
-            // 没有音源也要走一次：switchOutput 会记住选择并给出提示，
-            // 否则按钮看起来像点不动（值改了但没有任何反馈）。
-            if oldValue != audioOutput, !isSwitchingOutput {
-                switchOutput(to: audioOutput)
-            }
+    @Published private var preferredAudioOutput: PlaybackAudioOutput = .atmosPassthrough
+    var audioOutput: PlaybackAudioOutput {
+        get { isADMBWF ? .admBWF : preferredAudioOutput }
+        set {
+            if audioOutput != newValue { switchOutput(to: newValue) }
         }
     }
-
-    /// 防止 switchOutput 内部再次赋值 audioOutput 时递归回 didSet。
-    private var isSwitchingOutput = false
     // Publish 3D frames only to the monitor, not the whole playlist and meters.
     let objectMonitor = ADMMonitorState()
     private(set) var objectPositions: [ADMObjectPosition] {
@@ -1218,6 +1210,16 @@ final class PlaybackModel: ObservableObject {
         refreshVividObjects(at: elapsed, session: session)
     }
 
+    func mpegHObjectPositions(history: Bool) -> [ADMObjectPosition] {
+        guard isMPEGH, let file,
+              let session = decodedSessions.first(where: { $0.file == file && $0.mpegHLayout == mpegHLayout })
+        else { return [] }
+        let time = pcm.map { state in
+            objectPlaybackStart + Double(state.lock.withLock { state.frames }) / max(1, sampleRate)
+        } ?? elapsed
+        return session.mpegHObjectTimeline?.positions(at: time, history: history) ?? []
+    }
+
     private func currentVividSession() -> PlaybackDecodeSession? {
         guard isAudioVivid, let file else { return nil }
         return decodedSessions.first { $0.file == file && $0.isAudioVivid && $0.snapshot.error == nil }
@@ -1725,14 +1727,8 @@ final class PlaybackModel: ObservableObject {
     /// 否则从按钮赋值（didSet 已把值改掉）再进来时会被 guard 挡掉，
     /// 表现为「只有第一次点生效，之后再也切不动」。
     func switchOutput(to mode: PlaybackAudioOutput) {
-        guard audioOutput != mode else {
-            // 值已经相同，但引擎可能停在旧路径上：仍然强制对齐一次。
-            reconcileOutputPath(mode)
-            return
-        }
-        isSwitchingOutput = true
-        audioOutput = mode
-        isSwitchingOutput = false
+        guard !isADMBWF || mode == .admBWF else { return }
+        if !isADMBWF { preferredAudioOutput = mode }
         reconcileOutputPath(mode)
     }
 
@@ -1741,7 +1737,10 @@ final class PlaybackModel: ObservableObject {
         let wasPassthrough = passthroughPlayer != nil
         let willPassthrough = mode == .atmosPassthrough
 
-        pcm?.lock.withLock { pcm?.followsADM = mode == .admBWF }
+        pcm?.lock.withLock {
+            pcm?.followsADM = !isMPEGH && !isChannelAudio &&
+                (isADMObjectInput || audioVividHasObjects || mode == .admBWF)
+        }
 
         // 存在 AVPlayer 或 AVAudioEngine 任一时，尽量不重建引擎，
         // 只切换输出路径与增益，避免切模式时的明显卡顿。
@@ -1913,6 +1912,13 @@ final class PlaybackModel: ObservableObject {
             return Array(repeating: 0, count: layoutNames.count)
         }
         let snapshot = session.snapshot(at: max(0, seconds))
+
+        if isADMBWF {
+            let bedLevels = snapshot.beds + [snapshot.lfe].compactMap { $0 }
+            return admBedChannels.map { channel in
+                bedLevels.first(where: { $0.id == channel.id })?.level ?? 0
+            }
+        }
 
         // 9.1.6 等标准布局的扬声器在 ADM 归一化坐标下的位置。
         let bedCoordinates: [String: SIMD3<Double>] = [

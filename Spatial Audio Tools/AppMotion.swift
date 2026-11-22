@@ -3,11 +3,11 @@ import SwiftUI
 /// Animate deliberate UI changes, never the playback clock or audio meters.
 enum AppMotion {
     static func feedback(reduceMotion: Bool) -> Animation? {
-        reduceMotion ? nil : .easeOut(duration: 0.14)
+        reduceMotion ? nil : .easeOut(duration: 0.12)
     }
 
     static func transition(reduceMotion: Bool) -> Animation? {
-        reduceMotion ? nil : .easeInOut(duration: 0.22)
+        reduceMotion ? nil : .easeInOut(duration: 0.18)
     }
 }
 

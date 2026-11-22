@@ -105,6 +105,10 @@ typedef struct
   WORD32 obj_offset;
   WORD32 hoa_offset;
   WORD8 *ptr_ext_ren_pcm_buf;
+  VOID (*object_frame)(WORD32 rate, WORD32 samples, WORD32 count, WORD32 step,
+                      const FLOAT32 *azimuth, const FLOAT32 *elevation,
+                      const FLOAT32 *radius, const FLOAT32 *gain,
+                      const WORD32 *present, const FLOAT32 *pcm, WORD32 stride);
 } ia_mpegh_dec_config_struct;
 
 typedef struct ia_format_conv_state_struct

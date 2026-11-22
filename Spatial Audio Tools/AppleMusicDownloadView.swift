@@ -512,8 +512,8 @@ final class AppleMusicDownloadModel: ObservableObject {
             .components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         guard !values.isEmpty else { append(search ? "请输入搜索关键词" : "请先粘贴 Apple Music 链接"); return }
         guard let binary = coreURL else { append("没有找到 amdl 核心，请将下载器放入 ~/Downloads/amdl"); return }
-        let kind: MusicDownloadJob.Kind = quality == "atmos" ? .atmos : .alac
-        pendingCommands = values.map { value in
+        let kind: MusicDownloadJob.Kind = quality == "atmos" ? .atmos : quality == "aac" ? .aac : .alac
+        let commands: [(URL, [String], Bool, UUID)] = values.map { value in
             var args = ["--config", configURL.path]
             if search { args += ["--search", searchMode, value] }
             else { if quality == "atmos" { args.append("--atmos") }; if quality == "aac" { args.append("--aac") }; args.append(value) }
@@ -521,7 +521,8 @@ final class AppleMusicDownloadModel: ObservableObject {
             jobs.insert(job, at: 0)
             return (binary, args, search, job.id)
         }
-        queuedCount = pendingCommands.count
+        pendingCommands.append(contentsOf: commands)
+        updateQueuedCount()
         runNext()
     }
 
@@ -552,11 +553,12 @@ final class AppleMusicDownloadModel: ObservableObject {
     }
 
     /// 清空搜索框时复位搜索状态，让页面回到浏览分类。
-    /// 只清与「上一次搜索」相关的状态，不动正在进行的请求。
     func resetSearchState() {
+        searchGeneration &+= 1
         lastSearchedTerm = ""
         searchError = nil
-        if !isSearching { searchResults = [] }
+        isSearching = false
+        searchResults = []
     }
 
     /// 综合搜索：等同 Apple Music 的直接搜索，一次返回专辑、单曲与艺人。
@@ -571,7 +573,9 @@ final class AppleMusicDownloadModel: ObservableObject {
         // 看起来像「回车搜索没反应」。
         section = .search
         clearDetailStack()
+        resetSearchState()
         lastSearchedTerm = term
+        let generation = searchGeneration
 
         loadConfig()
         searchError = nil
@@ -585,12 +589,8 @@ final class AppleMusicDownloadModel: ObservableObject {
         }
 
         isSearching = true
-        searchResults = []
         let storefront = configValue("storefront") ?? "us"
         // 连续搜索时只认最后一次，避免先发后到的旧结果覆盖新结果。
-        searchGeneration &+= 1
-        let generation = searchGeneration
-
         Task {
             defer {
                 if generation == searchGeneration { isSearching = false }
@@ -2036,7 +2036,7 @@ final class AppleMusicDownloadModel: ObservableObject {
         // 动态插图不经过 amdl：直接拉 Apple 的 HLS 动态封面。
         if kind == .animated {
             pendingAnimated.append((job.id, title, url))
-            queuedCount = pendingAnimated.count + pendingCommands.count
+            updateQueuedCount()
             append("已加入动态插图队列：\(title)")
             runNextAnimated()
             return
@@ -2046,7 +2046,7 @@ final class AppleMusicDownloadModel: ObservableObject {
         if kind == .lyricsPlain || kind == .lyricsLine || kind == .lyricsWord {
             let adamID = Self.trackAdamID(from: url) ?? title
             pendingLyrics.append((job.id, adamID, url, title, kind))
-            queuedCount = pendingAnimated.count + pendingCommands.count + pendingLyrics.count
+            updateQueuedCount()
             append("已加入歌词队列：\(title)")
             runNextLyrics()
             return
@@ -2085,7 +2085,7 @@ final class AppleMusicDownloadModel: ObservableObject {
             pendingCommands.append((binary, lyricArgs, false, job.id))
         }
 
-        queuedCount = pendingAnimated.count + pendingCommands.count + pendingLyrics.count
+        updateQueuedCount()
         if isRunning {
             append("已加入队列（第 \(queuedCount) 位）：\(title)")
         } else {
@@ -2099,10 +2099,14 @@ final class AppleMusicDownloadModel: ObservableObject {
         jobs[index].state = state
     }
 
+    private func updateQueuedCount() {
+        queuedCount = pendingCommands.count + pendingLyrics.count + pendingAnimated.count
+    }
+
     private func runNext() {
-        guard !isRunning, !pendingCommands.isEmpty else { queuedCount = pendingCommands.count; return }
+        guard !isRunning, !pendingCommands.isEmpty else { return }
         let (binary, arguments, interactive, jobID) = pendingCommands.removeFirst()
-        queuedCount = pendingCommands.count
+        updateQueuedCount()
         markJob(jobID, .running(percent: nil))
         let task = Process()
         task.executableURL = binary
@@ -2122,14 +2126,25 @@ final class AppleMusicDownloadModel: ObservableObject {
             guard !data.isEmpty, let line = String(data: data, encoding: .utf8) else { return }
             let percent = Self.parsePercent(line)
             Task { @MainActor in
-                if let percent { self?.markJob(jobID, .running(percent: percent)) }
+                if let percent, self?.jobs.first(where: { $0.id == jobID })?.isActive == true {
+                    self?.markJob(jobID, .running(percent: percent))
+                }
                 self?.append(line.trimmingCharacters(in: .whitespacesAndNewlines))
             }
         }
         task.terminationHandler = { [weak self] finished in
             pipe.fileHandleForReading.readabilityHandler = nil
             Task { @MainActor in
-                self?.markJob(jobID, finished.terminationStatus == 0 ? .finished : .failed("失败"))
+                if let self, self.jobs.first(where: { $0.id == jobID })?.isActive == true {
+                    if finished.terminationStatus != 0 {
+                        self.pendingCommands.removeAll { $0.3 == jobID }
+                        self.updateQueuedCount()
+                        self.markJob(jobID, .failed("失败"))
+                    } else if !self.pendingCommands.contains(where: { $0.3 == jobID }) {
+                        self.markJob(jobID, .finished)
+                    }
+                }
+                self?.process = nil
                 self?.isRunning = false
                 self?.awaitingSelection = false
                 self?.inputPipe = nil
@@ -2144,7 +2159,14 @@ final class AppleMusicDownloadModel: ObservableObject {
             isRunning = true
             awaitingSelection = interactive
             append("$ amdl \(arguments.dropFirst(2).joined(separator: " "))")
-        } catch { append("启动失败：\(error.localizedDescription)") }
+        } catch {
+            pipe.fileHandleForReading.readabilityHandler = nil
+            pendingCommands.removeAll { $0.3 == jobID }
+            updateQueuedCount()
+            markJob(jobID, .failed(error.localizedDescription))
+            append("启动失败：\(error.localizedDescription)")
+            Task { @MainActor in runNext() }
+        }
     }
 
     private var pendingAnimated: [(id: UUID, title: String, url: String)] = []
@@ -2164,7 +2186,7 @@ final class AppleMusicDownloadModel: ObservableObject {
     private func runNextLyrics() {
         guard !lyricsRunning, !pendingLyrics.isEmpty else { return }
         let (jobID, adamID, url, title, kind) = pendingLyrics.removeFirst()
-        queuedCount = pendingAnimated.count + pendingCommands.count + pendingLyrics.count
+        updateQueuedCount()
         lyricsRunning = true
         markJob(jobID, .running(percent: nil))
 
@@ -2297,7 +2319,7 @@ final class AppleMusicDownloadModel: ObservableObject {
     private func runNextAnimated() {
         guard !animatedRunning, !pendingAnimated.isEmpty else { return }
         let (jobID, title, albumURL) = pendingAnimated.removeFirst()
-        queuedCount = pendingAnimated.count + pendingCommands.count
+        updateQueuedCount()
         animatedRunning = true
         markJob(jobID, .running(percent: nil))
 
@@ -2440,8 +2462,13 @@ final class AppleMusicDownloadModel: ObservableObject {
 
     func stop() {
         pendingCommands.removeAll()
-        queuedCount = 0
-        for index in jobs.indices where jobs[index].isActive { jobs[index].state = .failed("已停止") }
+        updateQueuedCount()
+        for index in jobs.indices where jobs[index].isActive {
+            switch jobs[index].kind {
+            case .atmos, .alac, .aac: jobs[index].state = .failed("已停止")
+            case .animated, .lyricsPlain, .lyricsLine, .lyricsWord: break
+            }
+        }
         process?.terminate()
     }
     func sendSelection() {
@@ -2682,6 +2709,7 @@ struct AppleMusicDownloadView: View {
             }
             .buttonStyle(.plain)
             .help("搜索")
+            .accessibilityLabel("搜索 Apple Music")
 
             TextField("", text: $model.searchText)
                 .textFieldStyle(.plain)
@@ -2703,7 +2731,6 @@ struct AppleMusicDownloadView: View {
             if !model.searchText.isEmpty {
                 Button {
                     model.searchText = ""
-                    model.resetSearchState()
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 12))
@@ -2786,15 +2813,15 @@ struct AppleMusicDownloadView: View {
                     }
                 HStack(spacing: 8) {
                     Button { model.startDownload() } label: {
-                        Label("开始下载", systemImage: "arrow.down")
+                        Label(model.isRunning ? "加入队列" : "开始下载", systemImage: "arrow.down")
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
-                    .disabled(model.isRunning)
+                    .disabled(model.urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                     if model.isRunning {
                         Button(role: .destructive) { model.stop() } label: {
-                            Label("停止", systemImage: "stop.fill")
+                            Label("停止音频下载", systemImage: "stop.fill")
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
@@ -2815,7 +2842,7 @@ struct AppleMusicDownloadView: View {
                     Button("清理已完成", systemImage: "trash") { model.clearFinishedJobs() }
                         .buttonStyle(.borderless)
                         .controlSize(.small)
-                        .disabled(model.jobs.isEmpty)
+                        .disabled(!model.jobs.contains { !$0.isActive })
                 }
                 if model.jobs.isEmpty {
                     Text("暂无下载任务").font(.callout).foregroundStyle(.secondary)
@@ -4204,7 +4231,7 @@ struct AppleMusicDownloadView: View {
     }
 
     private var modelConfigPath: String { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/amdl/config.yaml").path }
-    private var logView: some View { ScrollViewReader { proxy in ScrollView { Text(model.output.isEmpty ? "等待任务…" : model.output).font(.system(size: 12, design: .monospaced)).foregroundStyle(model.output.isEmpty ? .tertiary : .primary).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled).padding(12).id("tail") }.background(.black.opacity(0.035), in: RoundedRectangle(cornerRadius: 8)).onChange(of: model.output) { _, _ in withAnimation(.easeOut(duration: 0.16)) { proxy.scrollTo("tail", anchor: .bottom) } } }.frame(minHeight: 140, maxHeight: .infinity) }
+    private var logView: some View { ScrollViewReader { proxy in ScrollView { Text(model.output.isEmpty ? "等待任务…" : model.output).font(.system(size: 12, design: .monospaced)).foregroundStyle(model.output.isEmpty ? .tertiary : .primary).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled).padding(12).id("tail") }.background(.black.opacity(0.035), in: RoundedRectangle(cornerRadius: 8)).onChange(of: model.output) { _, _ in proxy.scrollTo("tail", anchor: .bottom) } }.frame(minHeight: 140, maxHeight: .infinity) }
 
     private var loginSheet: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -5256,11 +5283,15 @@ private struct NowPlayingBars: View {
             }
         }
         .frame(width: 24, height: 16)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.5), value: tall)
-        .onAppear {
-            guard !reduceMotion else { return }
-            withAnimation(.easeInOut(duration: 0.5).repeatForever(autoreverses: true)) {
-                tall = true
+        .task(id: reduceMotion) {
+            guard !reduceMotion else {
+                tall = false
+                return
+            }
+            while !Task.isCancelled {
+                withAnimation(.easeInOut(duration: 0.5)) { tall.toggle() }
+                do { try await Task.sleep(for: .milliseconds(500)) }
+                catch { break }
             }
         }
         .accessibilityLabel("正在播放")
