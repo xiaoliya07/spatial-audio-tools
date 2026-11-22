@@ -25,73 +25,103 @@ struct ContentView: View {
     @State private var speakerLayoutState = SpeakerLayoutWorkspaceState()
     @State private var monitorCanvas = MonitorCanvasReference()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage(WorkspacePlaybackBackground.storageKey) private var followsPlaybackBackground = false
 
     var body: some View {
-        HSplitView {
-            SplitColumnHost(content: sidebarContent.modifier(AppThemeModifier()), idealSize: CGSize(width: 220, height: 680))
-                .frame(minWidth: 150, idealWidth: 220, maxWidth: 220, minHeight: 540)
-                .modifier(WorkspaceColumnShade(sidebar: true))
-            SplitColumnHost(content: detailContent.modifier(AppThemeModifier()), idealSize: CGSize(width: 760, height: 680))
-                .frame(minWidth: 480, maxWidth: .infinity, minHeight: 540)
-            if navigation.inspectorPresented {
-                SplitColumnHost(content: playbackInspector.modifier(AppThemeModifier()), idealSize: CGSize(width: 260, height: 680))
-                    .padding(.top, navigation.inspector == .lyrics ? 0 : 12)
-                    .ignoresSafeArea(.container, edges: navigation.inspector == .lyrics ? .top : [])
-                    .frame(minWidth: 230, idealWidth: 260, maxWidth: 260, minHeight: 540)
-                    .modifier(WorkspaceColumnShade(sidebar: false))
-            }
-        }
+        SplitColumnHost(content: workspace.modifier(AppThemeModifier()),
+                        idealSize: CGSize(width: 980, height: 680),
+                        extendsUnderTitlebar: true)
+            .frame(minWidth: sidebarWidth + 480 + visibleInspectorWidth, minHeight: 540)
+            .ignoresSafeArea(.container, edges: .top)
             .modifier(FileImportDropTarget(title: "播放列表",
                 showsFeedback: false,
                 itemCounts: player.$files.map(\.count).eraseToAnyPublisher(), accept: acceptPlaylistDrop))
-            // An empty toolbar is discarded after removing the sidebar toggle.
-            // Keep its native titlebar spacing with a noninteractive layout item.
-            .toolbar {
-                titlebarSpacing
-            }
             .toolbar(.visible, for: .windowToolbar)
-            .toolbarBackground(followsPlaybackBackground ? .hidden : .automatic, for: .windowToolbar)
+            .toolbarBackground(.hidden, for: .windowToolbar)
             .modifier(WorkspacePlaybackBackground(player: player))
             .background(PlaybackKeyboardBridge(player: player).frame(width: 0, height: 0))
             .background(MainWindowControls().frame(width: 0, height: 0))
-            .animation(AppMotion.transition(reduceMotion: reduceMotion), value: navigation.inspectorPresented)
             .accessibilityHidden(navigation.objectMonitorFullscreen)
             .modifier(AppThemeModifier())
     }
 
-    @ToolbarContentBuilder private var titlebarSpacing: some ToolbarContent {
-        if #available(macOS 26.0, *) {
-            ToolbarItem(placement: .principal) { titlebarSpacer }
-                .sharedBackgroundVisibility(.hidden)
-        } else {
-            ToolbarItem(placement: .principal) { titlebarSpacer }
-        }
-    }
-
-    private var titlebarSpacer: some View {
-        Color.clear.frame(width: 1, height: 1)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-    }
-
-    @ViewBuilder private var playbackInspector: some View {
+    private func playbackInspector(selected: WorkspaceNavigation.Inspector) -> some View {
         ZStack {
             PlaybackPlaylistView(player: player, isPresented: $navigation.playlistPresented)
-                .opacity(navigation.inspector == .playlist ? 1 : 0)
+                .padding(.top, titlebarClearance + 12)
+                .offset(x: reduceMotion || selected == .playlist ? 0 : 18)
+                .opacity(selected == .playlist ? 1 : 0)
                 .allowsHitTesting(navigation.inspector == .playlist)
                 .accessibilityHidden(navigation.inspector != .playlist)
             PlaybackLyricsView(player: player, isPresented: navigation.inspector == .lyrics && !navigation.objectMonitorFullscreen)
                 // Let departing lyrics use the titlebar area instead of being
                 // cut off at the hosting view's inherited safe-area boundary.
                 .ignoresSafeArea(.container, edges: .top)
-                .opacity(navigation.inspector == .lyrics ? 1 : 0)
+                .offset(x: reduceMotion || selected == .lyrics ? 0 : 18)
+                .opacity(selected == .lyrics ? 1 : 0)
                 .allowsHitTesting(navigation.inspector == .lyrics)
                 .accessibilityHidden(navigation.inspector != .lyrics)
         }
-        .animation(AppMotion.transition(reduceMotion: reduceMotion), value: navigation.inspector)
+        .animation(AppMotion.transition(reduceMotion: reduceMotion), value: selected)
         .modifier(FileImportDropTarget(title: "播放列表",
             itemCounts: player.$files.map(\.count).eraseToAnyPublisher(), accept: acceptPlaylistDrop))
+    }
+
+    private let titlebarClearance: CGFloat = 36
+    private let sidebarWidth: CGFloat = 220
+    private let inspectorWidth: CGFloat = 260
+
+    private var isMusicWorkspace: Bool { navigation.page == .appleMusicDownload }
+    private var visibleInspectorWidth: CGFloat { navigation.inspectorPresented ? inspectorWidth : 0 }
+
+    private var workspace: some View {
+        WorkspaceInspectorAnimation(
+            width: visibleInspectorWidth,
+            inspector: navigation.inspector,
+            animation: reduceMotion ? nil : .easeInOut(duration: 0.3)
+        ) { width, selected in
+            workspaceContent(inspectorWidth: width, selected: selected)
+        }
+    }
+
+    private func workspaceContent(inspectorWidth visibleWidth: CGFloat, selected: WorkspaceNavigation.Inspector) -> some View {
+        detailContent
+            .padding(.top, isMusicWorkspace ? 0 : titlebarClearance)
+            .padding(.leading, sidebarWidth)
+            .padding(.trailing, visibleWidth)
+            .overlay(alignment: .leading) {
+                sidebarContent
+                    .padding(.top, titlebarClearance)
+                    .frame(width: sidebarWidth)
+                    .frame(maxHeight: .infinity, alignment: .topLeading)
+                    .background { workspacePanelBackground() }
+                    .overlay(alignment: .trailing) { panelSeparator }
+            }
+            .overlay(alignment: .trailing) {
+                playbackInspector(selected: selected)
+                    .frame(width: inspectorWidth)
+                    .frame(maxHeight: .infinity, alignment: .topLeading)
+                    .background { workspacePanelBackground() }
+                    .overlay(alignment: .leading) { panelSeparator }
+                    .offset(x: inspectorWidth - visibleWidth)
+                    .allowsHitTesting(navigation.inspectorPresented)
+                    .accessibilityHidden(!navigation.inspectorPresented)
+            }
+    }
+
+    private var panelSeparator: some View {
+        Rectangle()
+            .fill(.separator)
+            .frame(width: 1)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    private func workspacePanelBackground() -> some View {
+        Rectangle().fill(.thickMaterial)
+            .overlay {
+                Rectangle().fill(Color(nsColor: .windowBackgroundColor).opacity(0.28))
+            }
+            .ignoresSafeArea(.container, edges: .vertical)
     }
 
     private var detailContent: some View {
@@ -137,7 +167,10 @@ struct ContentView: View {
                                            queue: monitorExportQueue)
                         .transition(.opacity)
                 } else if navigation.page == .appleMusicDownload {
-                    AppleMusicDownloadView(model: musicDownload, transportBottomInset: PlaybackTransportView.height + 32)
+                    AppleMusicDownloadView(model: musicDownload, transportBottomInset: PlaybackTransportView.contentClearance,
+                                           titlebarClearance: titlebarClearance,
+                                           shelfInsets: EdgeInsets(top: 0, leading: sidebarWidth + 24,
+                                                                   bottom: 0, trailing: visibleInspectorWidth + 24))
                         .transition(.opacity)
                 } else if navigation.page != .spatialPlayback {
                     exportContent
@@ -149,10 +182,8 @@ struct ContentView: View {
             // Crossfade pages while retaining the player's native 3D host.
             .animation(AppMotion.transition(reduceMotion: reduceMotion), value: navigation.page)
         }
-        .padding(.top, -12)
-        // Search content scrolls behind the floating transport. Other workspaces
-        // retain their existing usable height for forms and native 3D surfaces.
-        .padding(.bottom, floatsTransportOverContent ? 0 : PlaybackTransportView.height + 32)
+        .padding(.top, isMusicWorkspace ? 0 : -12)
+        .modifier(WorkspaceScrollEdgeVisibility(edges: .bottom))
         .padding(.horizontal, 24)
         .overlay(alignment: .bottom) {
             GeometryReader { geometry in
@@ -209,10 +240,6 @@ struct ContentView: View {
         } message: {
             Text("一个或多个目标文件已存在。替换会覆盖它们的内容。")
         }
-    }
-
-    private var floatsTransportOverContent: Bool {
-        navigation.page == .appleMusicDownload && musicDownload.section == .search
     }
 
     private var transport: some View {
@@ -382,213 +409,214 @@ struct ContentView: View {
     }
 
     private var exportContent: some View {
-        VStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    AtmosExportSettingsView(model: model, chooseOutputFolder: chooseOutputFolder)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                AtmosExportSettingsView(model: model, chooseOutputFolder: chooseOutputFolder)
 
-                    GroupBox {
-                        VStack(alignment: .leading, spacing: 8) {
-                            if model.queueItems.isEmpty {
-                                Button(action: chooseInputFiles) {
-                                Text("点击选择音频，或拖入音频、文件夹及右侧列表中的歌曲")
-                                    .font(.callout).foregroundStyle(.secondary)
-                                    .multilineTextAlignment(.center)
-                                    .protectsWorkspaceLogoPattern()
-                                    .frame(maxWidth: .infinity, alignment: .center)
-                                    .padding(.vertical, 10)
-                                    .frame(minHeight: 160)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain).disabled(model.isBusy)
-                            }
-                            ForEach(model.queueItems) { item in
-                                let itemProgress = model.queueItemProgress(item)
-                                HStack(spacing: 8) {
-                                    Button { model.selectQueueItem(item.id) } label: {
-                                        HStack(spacing: 12) {
-                                            queueArtwork(item)
-                                                .frame(width: 40, height: 40)
-                                                .clipShape(RoundedRectangle(cornerRadius: 7))
-                                            VStack(alignment: .leading, spacing: 4) {
-                                                Text(item.url.lastPathComponent)
-                                                    .font(.body.weight(.medium))
-                                                    .lineLimit(1)
-                                                    .truncationMode(.middle)
-                                                Label(item.status, systemImage: item.status == "已完成" ? "checkmark.circle.fill" : "circle")
-                                                    .font(.footnote)
-                                                    .foregroundStyle(item.status == "已完成" ? Color.green : Color.secondary)
-                                            }
-                                            Spacer(minLength: 8)
-                                            if itemProgress > 0 {
-                                                Text("\(Int(itemProgress * 100))%")
-                                                    .font(.footnote.monospacedDigit())
-                                                    .foregroundStyle(.secondary)
-                                            }
-                                        }
-                                        .padding(.leading, 8)
-                                        .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel("\(item.url.lastPathComponent)，\(item.status)，进度 \(Int(itemProgress * 100))%")
-                                    .disabled(model.isBusy || !item.isRenderable)
-                                    VStack(alignment: .trailing, spacing: 4) {
-                                        Text(item.skipReason ?? item.codec)
-                                            .foregroundStyle(item.isRenderable ? Color.secondary : .red)
-                                            .help(item.skipReason ?? item.codec)
-                                        Text(item.durationText).foregroundStyle(.secondary)
-                                    }
-                                    .font(.system(size: 11))
-                                    .lineLimit(1)
-                                    .fixedSize(horizontal: true, vertical: false)
-                                    HStack(spacing: 2) {
-                                        Button {
-                                            NSWorkspace.shared.open(model.outputFolder(for: item))
-                                        } label: {
-                                            Image(systemName: "folder")
-                                                .frame(width: 26, height: 26)
-                                        }
-                                        .buttonStyle(.plain)
-                                        .help("打开输出文件夹")
-                                        Button(role: .destructive) {
-                                            model.removeQueueItem(item.id)
-                                        } label: {
-                                            Image(systemName: "trash")
-                                                .frame(width: 26, height: 26)
-                                        }
-                                        .buttonStyle(.plain)
-                                        .help("从处理队列删除")
-                                        .disabled(model.isBusy)
-                                    }
-                                    .padding(.trailing, 5)
-                                    .modifier(ListReorderControls())
-                                }
-                                .padding(.vertical, 2)
-                                .background {
-                                    GeometryReader { geometry in
-                                        ZStack(alignment: .leading) {
-                                            WorkspacePanelSurface(fallback: Color(nsColor: .controlBackgroundColor), cornerRadius: 10)
-                                            Rectangle()
-                                                .fill(Color(red: 0.70, green: 1.0, blue: 0.68).opacity(0.24))
-                                                .frame(width: geometry.size.width * itemProgress, height: geometry.size.height)
-                                                .animation(reduceMotion ? nil : .linear(duration: 0.3), value: itemProgress)
-                                        }
-                                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                                    }
-                                }
-                                .overlay {
-                                    RoundedRectangle(cornerRadius: 10)
-                                        .strokeBorder(item.id == model.selectedQueueItemID ? Color.accentColor.opacity(0.5) : Color.secondary.opacity(0.15), lineWidth: 1)
-                                }
-                                .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: item.id == model.selectedQueueItemID)
-                                .transition(.opacity)
-                                .opacity(item.isRenderable ? 1 : 0.6)
-                                .contextMenu {
-                                    QueueReorderMenu(itemID: item.id, orderedIDs: model.queueItems.map(\.id),
-                                        enabled: !model.isBusy && !model.canCancelRender,
-                                        move: { model.moveQueueItem($0, to: $1, afterTarget: $2) })
-                                    Divider()
-                                    Button("添加到播放列表") { player.addFiles([item.url]) }
-                                }
-                                .modifier(AtmosQueueReordering(model: model, itemID: item.id, url: item.url,
-                                    enabled: !model.isBusy && !model.canCancelRender,
-                                    select: { model.selectQueueItem(item.id) }))
+                GroupBox {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if model.queueItems.isEmpty {
+                            Button(action: chooseInputFiles) {
+                            Text("点击选择音频，或拖入音频、文件夹及右侧列表中的歌曲")
+                                .font(.callout).foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
                                 .protectsWorkspaceLogoPattern()
+                                .frame(maxWidth: .infinity, alignment: .center)
+                                .padding(.vertical, 10)
+                                .frame(minHeight: 160)
+                                .contentShape(Rectangle())
                             }
-                            if !model.queueItems.isEmpty {
-                                Button(action: chooseInputFiles) {
-                                    Color.clear
-                                        .frame(maxWidth: .infinity, minHeight: 52)
-                                        .contentShape(Rectangle())
+                            .buttonStyle(.plain).disabled(model.isBusy)
+                        }
+                        ForEach(model.queueItems) { item in
+                            let itemProgress = model.queueItemProgress(item)
+                            HStack(spacing: 8) {
+                                Button { model.selectQueueItem(item.id) } label: {
+                                    HStack(spacing: 12) {
+                                        queueArtwork(item)
+                                            .frame(width: 40, height: 40)
+                                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text(item.url.lastPathComponent)
+                                                .font(.body.weight(.medium))
+                                                .lineLimit(1)
+                                                .truncationMode(.middle)
+                                            Label(item.status, systemImage: item.status == "已完成" ? "checkmark.circle.fill" : "circle")
+                                                .font(.footnote)
+                                                .foregroundStyle(item.status == "已完成" ? Color.green : Color.secondary)
+                                        }
+                                        Spacer(minLength: 8)
+                                        if itemProgress > 0 {
+                                            Text("\(Int(itemProgress * 100))%")
+                                                .font(.footnote.monospacedDigit())
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    .padding(.leading, 8)
+                                    .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
                                 }
                                 .buttonStyle(.plain)
-                                .disabled(model.isBusy)
-                                .help("点击或拖入以添加音频或文件夹")
-                                .accessibilityLabel("添加音频或文件夹")
-                                .protectsWorkspaceLogoPattern()
-                            }
-                            if model.tracks.count > 1 {
-                                Picker("音轨", selection: $model.selectedTrack) {
-                                    ForEach(model.tracks) { track in Text(track.title).tag(track.index) }
+                                .accessibilityLabel("\(item.url.lastPathComponent)，\(item.status)，进度 \(Int(itemProgress * 100))%")
+                                .disabled(model.isBusy || !item.isRenderable)
+                                VStack(alignment: .trailing, spacing: 4) {
+                                    Text(item.skipReason ?? item.codec)
+                                        .foregroundStyle(item.isRenderable ? Color.secondary : .red)
+                                        .help(item.skipReason ?? item.codec)
+                                    Text(item.durationText).foregroundStyle(.secondary)
                                 }
-                                .protectsWorkspaceLogoPattern()
-                            }
-                            if !model.status.isEmpty {
-                                Divider().padding(.vertical, 2)
-                                HStack(alignment: .top, spacing: 9) {
-                                    if model.isBusy { ProgressView().controlSize(.small) }
-                                    else if case .finished = model.phase { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
-                                    else if case .failed = model.phase { Image(systemName: "xmark.circle.fill").foregroundStyle(.red) }
-                                    else { Image(systemName: "info.circle").foregroundStyle(.secondary) }
-                                    Text(model.status).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
-                                }
-                            }
-                            if model.isBusy && model.phase != .inspecting {
-                                ProgressView(value: model.progress)
-                                Text("总进度 \(Int(model.progress * 100))%")
-                                    .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
-                            }
-                            if !model.renderableQueueItems.isEmpty, let reason = model.blockReason {
-                                Label(reason, systemImage: "arrow.turn.down.right").font(.footnote).foregroundStyle(.secondary)
-                            }
-                            if case .failed(let details) = model.phase {
-                                DisclosureGroup("显示引擎错误详情") {
-                                    Text(details).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
-                                        .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 5)
-                                }
-                                .protectsWorkspaceLogoPattern()
-                            }
-                            if case .finished = model.phase {
-                                HStack {
-                                    Spacer()
-                                    Button("在访达中显示") {
-                                        if let input = model.inputURL {
-                                            let outputs = model.plannedExportURLs(for: input)
-                                                .filter { FileManager.default.fileExists(atPath: $0.path) }
-                                            NSWorkspace.shared.activateFileViewerSelecting(outputs)
-                                        }
+                                .font(.system(size: 11))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                HStack(spacing: 2) {
+                                    Button {
+                                        NSWorkspace.shared.open(model.outputFolder(for: item))
+                                    } label: {
+                                        Image(systemName: "folder")
+                                            .frame(width: 26, height: 26)
                                     }
-                                    .protectsWorkspaceLogoPattern()
+                                    .buttonStyle(.plain)
+                                    .help("打开输出文件夹")
+                                    Button(role: .destructive) {
+                                        model.removeQueueItem(item.id)
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .frame(width: 26, height: 26)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("从处理队列删除")
+                                    .disabled(model.isBusy)
+                                }
+                                .padding(.trailing, 5)
+                                .modifier(ListReorderControls())
+                            }
+                            .padding(.vertical, 2)
+                            .background {
+                                GeometryReader { geometry in
+                                    ZStack(alignment: .leading) {
+                                        WorkspacePanelSurface(fallback: Color(nsColor: .controlBackgroundColor), cornerRadius: 10)
+                                        Rectangle()
+                                            .fill(Color(red: 0.70, green: 1.0, blue: 0.68).opacity(0.24))
+                                            .frame(width: geometry.size.width * itemProgress, height: geometry.size.height)
+                                            .animation(reduceMotion ? nil : .linear(duration: 0.3), value: itemProgress)
+                                    }
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
                                 }
                             }
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 10)
+                                    .strokeBorder(item.id == model.selectedQueueItemID ? Color.accentColor.opacity(0.5) : Color.secondary.opacity(0.15), lineWidth: 1)
+                            }
+                            .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: item.id == model.selectedQueueItemID)
+                            .transition(.opacity)
+                            .opacity(item.isRenderable ? 1 : 0.6)
+                            .contextMenu {
+                                QueueReorderMenu(itemID: item.id, orderedIDs: model.queueItems.map(\.id),
+                                    enabled: !model.isBusy && !model.canCancelRender,
+                                    move: { model.moveQueueItem($0, to: $1, afterTarget: $2) })
+                                Divider()
+                                Button("添加到播放列表") { player.addFiles([item.url]) }
+                            }
+                            .modifier(AtmosQueueReordering(model: model, itemID: item.id, url: item.url,
+                                enabled: !model.isBusy && !model.canCancelRender,
+                                select: { model.selectQueueItem(item.id) }))
+                            .protectsWorkspaceLogoPattern()
                         }
-                        .frame(minHeight: 180, alignment: .topLeading)
-                        .modifier(ReorderableList())
-                        .workspaceLogoPatternBackground(page: .atmosRendering)
-                    } label: {
-                        HStack {
-                            Text("处理队列")
-                            if model.queueItems.count > 1 {
-                                Text("拖动排序").font(.caption).foregroundStyle(.secondary)
+                        if !model.queueItems.isEmpty {
+                            Button(action: chooseInputFiles) {
+                                Color.clear
+                                    .frame(maxWidth: .infinity, minHeight: 52)
+                                    .contentShape(Rectangle())
                             }
-                            Spacer()
-                            Text("完成 \(model.completedTaskCount) · 进行中 \(model.runningTaskCount) · 等待 \(model.waitingTaskCount)")
-                                .foregroundStyle(.secondary)
-                            if model.skippedTaskCount > 0 {
-                                Text("跳过 \(model.skippedTaskCount)").foregroundStyle(.secondary)
-                            }
-                            if model.failedTaskCount > 0 {
-                                Text("失败 \(model.failedTaskCount)")
-                                    .foregroundStyle(.red)
-                            }
-                            Button("清除列表", action: model.clearQueue)
-                                .disabled(!model.canClearQueue)
-                            Button("清除已完成", action: model.clearCompletedTasks)
-                                .disabled(!model.canClearCompletedTasks)
+                            .buttonStyle(.plain)
+                            .disabled(model.isBusy)
+                            .help("点击或拖入以添加音频或文件夹")
+                            .accessibilityLabel("添加音频或文件夹")
+                            .protectsWorkspaceLogoPattern()
                         }
-                        .protectsWorkspaceLogoPattern()
+                        if model.tracks.count > 1 {
+                            Picker("音轨", selection: $model.selectedTrack) {
+                                ForEach(model.tracks) { track in Text(track.title).tag(track.index) }
+                            }
+                            .protectsWorkspaceLogoPattern()
+                        }
+                        if !model.status.isEmpty {
+                            Divider().padding(.vertical, 2)
+                            HStack(alignment: .top, spacing: 9) {
+                                if model.isBusy { ProgressView().controlSize(.small) }
+                                else if case .finished = model.phase { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
+                                else if case .failed = model.phase { Image(systemName: "xmark.circle.fill").foregroundStyle(.red) }
+                                else { Image(systemName: "info.circle").foregroundStyle(.secondary) }
+                                Text(model.status).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                            }
+                        }
+                        if model.isBusy && model.phase != .inspecting {
+                            ProgressView(value: model.progress)
+                            Text("总进度 \(Int(model.progress * 100))%")
+                                .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                        if !model.renderableQueueItems.isEmpty, let reason = model.blockReason {
+                            Label(reason, systemImage: "arrow.turn.down.right").font(.footnote).foregroundStyle(.secondary)
+                        }
+                        if case .failed(let details) = model.phase {
+                            DisclosureGroup("显示引擎错误详情") {
+                                Text(details).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 5)
+                            }
+                            .protectsWorkspaceLogoPattern()
+                        }
+                        if case .finished = model.phase {
+                            HStack {
+                                Spacer()
+                                Button("在访达中显示") {
+                                    if let input = model.inputURL {
+                                        let outputs = model.plannedExportURLs(for: input)
+                                            .filter { FileManager.default.fileExists(atPath: $0.path) }
+                                        NSWorkspace.shared.activateFileViewerSelecting(outputs)
+                                    }
+                                }
+                                .protectsWorkspaceLogoPattern()
+                            }
+                        }
                     }
-                    .modifier(FileImportDropTarget(title: "处理队列", enabled: !model.isBusy && !model.canCancelRender,
-                        itemCounts: model.$queueItems.map(\.count).eraseToAnyPublisher(), accept: acceptInputDrop))
-                    outputLogPanel
+                    .frame(minHeight: 180, alignment: .topLeading)
+                    .modifier(ReorderableList())
+                    .workspaceLogoPatternBackground(page: .atmosRendering)
+                } label: {
+                    HStack {
+                        Text("处理队列")
+                        if model.queueItems.count > 1 {
+                            Text("拖动排序").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text("完成 \(model.completedTaskCount) · 进行中 \(model.runningTaskCount) · 等待 \(model.waitingTaskCount)")
+                            .foregroundStyle(.secondary)
+                        if model.skippedTaskCount > 0 {
+                            Text("跳过 \(model.skippedTaskCount)").foregroundStyle(.secondary)
+                        }
+                        if model.failedTaskCount > 0 {
+                            Text("失败 \(model.failedTaskCount)")
+                                .foregroundStyle(.red)
+                        }
+                        Button("清除列表", action: model.clearQueue)
+                            .disabled(!model.canClearQueue)
+                        Button("清除已完成", action: model.clearCompletedTasks)
+                            .disabled(!model.canClearCompletedTasks)
+                    }
+                    .protectsWorkspaceLogoPattern()
                 }
-                .padding(.horizontal, 4)
-                .padding(.vertical, 8)
+                .modifier(FileImportDropTarget(title: "处理队列", enabled: !model.isBusy && !model.canCancelRender,
+                    itemCounts: model.$queueItems.map(\.count).eraseToAnyPublisher(), accept: acceptInputDrop))
+                outputLogPanel
             }
-            .frame(maxWidth: .infinity)
-            .animation(AppMotion.transition(reduceMotion: reduceMotion), value: model.outputMode)
-            .animation(AppMotion.transition(reduceMotion: reduceMotion), value: model.engine)
-            .animation(AppMotion.transition(reduceMotion: reduceMotion), value: model.queueItems.map(\.id))
+            .padding(.horizontal, 4)
+            .padding(.vertical, 8)
+            .padding(.bottom, PlaybackTransportView.contentClearance)
+        }
+        .frame(maxWidth: .infinity)
+        .animation(AppMotion.transition(reduceMotion: reduceMotion), value: model.outputMode)
+        .animation(AppMotion.transition(reduceMotion: reduceMotion), value: model.engine)
+        .animation(AppMotion.transition(reduceMotion: reduceMotion), value: model.queueItems.map(\.id))
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             HStack(alignment: .center, spacing: 16) {
                 Spacer()
                 if model.failedTaskCount > 0 {
@@ -611,6 +639,7 @@ struct ContentView: View {
             .protectsWorkspaceLogoPattern()
             .padding(.horizontal, 18)
             .padding(.vertical, 8)
+            .padding(.bottom, PlaybackTransportView.contentClearance)
         }
     }
 
@@ -694,5 +723,28 @@ private final class QueueArtworkImageCache {
         guard let image = NSImage(data: data) else { return nil }
         images.setObject(image, forKey: key)
         return image
+    }
+}
+
+/// Keep the animated state inside the hosting view's SwiftUI transaction.
+private struct WorkspaceInspectorAnimation<Content: View>: View {
+    let width: CGFloat
+    let inspector: WorkspaceNavigation.Inspector?
+    let animation: Animation?
+    @ViewBuilder let content: (CGFloat, WorkspaceNavigation.Inspector) -> Content
+
+    @State private var displayedWidth: CGFloat?
+    @State private var lastInspector: WorkspaceNavigation.Inspector = .playlist
+
+    var body: some View {
+        content(displayedWidth ?? width, inspector ?? lastInspector)
+            .onChange(of: inspector, initial: true) { _, selection in
+                if let selection { lastInspector = selection }
+            }
+            .onChange(of: width, initial: true) { _, target in
+                withAnimation(displayedWidth == nil ? nil : animation) {
+                    displayedWidth = target
+                }
+            }
     }
 }

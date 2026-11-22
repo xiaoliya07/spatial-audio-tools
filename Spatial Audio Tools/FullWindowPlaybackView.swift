@@ -10,6 +10,7 @@ struct FullWindowPlaybackView: View {
     var raOrbit: RAMonitorOrbitState
     enum Pane { case lyrics, playlist }
     @State private var pane: Pane? = .lyrics
+    @State private var lyricsAnnotations: (file: URL, value: PlaybackLyricsAnnotations)?
     @State private var showsMonitor = true
     @State private var flipDirection = 1.0
     @State private var flipVertical = false
@@ -20,6 +21,8 @@ struct FullWindowPlaybackView: View {
     var body: some View {
         GeometryReader { viewport in
             let margin = max(32, viewport.size.width * 0.105)
+            // The lyrics surface adds its own 24-point inset.
+            let lyricsTrailingMargin = max(16, viewport.size.width * 0.055 - 24)
             let gap = max(32, viewport.size.width * 0.085)
             let cover = min(480, (viewport.size.width - margin * 2 - gap) * 0.44,
                             max(160, (viewport.size.height - 150) * 0.64))
@@ -27,6 +30,8 @@ struct FullWindowPlaybackView: View {
             ZStack {
                 PlaybackArtworkBackground(artwork: player.file.flatMap { player.artwork[$0] }, trackID: player.file, isEmpty: player.file == nil,
                     playing: player.playing && !player.paused, active: active)
+                    .saturation(1.32)
+                    .brightness(-0.045)
                 HStack(spacing: gap) {
                     VStack(spacing: 18) {
                         ZStack {
@@ -58,7 +63,8 @@ struct FullWindowPlaybackView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.horizontal, margin)
+                .padding(.leading, margin)
+                .padding(.trailing, pane == .lyrics ? lyricsTrailingMargin : margin)
                 .padding(.top, 80)
                 .padding(.bottom, 80)
             }
@@ -78,7 +84,9 @@ struct FullWindowPlaybackView: View {
     @ViewBuilder private func paneContent(_ pane: Pane) -> some View {
         switch pane {
         case .lyrics:
-            PlaybackLyricsView(player: player, isPresented: active, immersive: true)
+            PlaybackLyricsView(player: player, isPresented: active, immersive: true) { file, annotations in
+                lyricsAnnotations = (file, annotations)
+            }
         case .playlist:
             PlaybackPlaylistView(player: player, isPresented: Binding(
                 get: { self.pane == .playlist }, set: { if !$0 { self.pane = nil } }))
@@ -122,6 +130,14 @@ struct FullWindowPlaybackView: View {
             }
             .padding(3)
             .modifier(PlaybackListeningGlass(interactive: true))
+            if pane == .lyrics {
+                PlaybackLyricsLanguageButton(
+                    annotations: lyricsAnnotations?.file == player.file ? lyricsAnnotations?.value ?? .init() : .init(),
+                    immersive: true
+                )
+                .padding(3)
+                .modifier(PlaybackListeningGlass(interactive: true))
+            }
             HStack(spacing: 0) {
                 paneButton("显示歌词", symbol: pane == .lyrics ? "quote.bubble.fill" : "quote.bubble", selected: pane == .lyrics) { toggle(.lyrics) }
                 paneButton("显示播放列表", symbol: "list.bullet", selected: pane == .playlist) { toggle(.playlist) }
@@ -132,7 +148,10 @@ struct FullWindowPlaybackView: View {
         }
     }
 
-    private func toggle(_ requested: Pane) { pane = pane == requested ? nil : requested }
+    private func toggle(_ requested: Pane) {
+        lyricsAnnotations = nil
+        pane = pane == requested ? nil : requested
+    }
 
     private func paneButton(_ title: String, symbol: String, selected: Bool,
                             action: @escaping () -> Void) -> some View {

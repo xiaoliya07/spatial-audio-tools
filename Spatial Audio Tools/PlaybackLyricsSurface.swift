@@ -7,7 +7,7 @@ import SwiftUI
 private enum LyricsMotion {
     static let rise: CGFloat = 1.3
     static let subtitleGap: CGFloat = 4
-    static let rowGap: CGFloat = 26
+    static let rowGap: CGFloat = 29
     static let subtitleReturn: Double = transitionDuration
     static let subtitleEntrance: Double = 0.34
     static let rowTravelDuration: Double = 0.55
@@ -62,6 +62,7 @@ struct LyricsTextLayout {
         let range: NSRange
         let baseline: CGFloat
         let caretOffsets: [CGFloat]
+        let horizontalOffset: CGFloat
     }
     let lines: [Line]
     let height: CGFloat
@@ -75,7 +76,8 @@ struct LyricsTextLayout {
         }
     }
 
-    init(text: NSAttributedString, width: CGFloat) {
+    init(text: NSAttributedString, width: CGFloat, alignsRight: Bool = false,
+         alignedPronunciation: [NSRange] = []) {
         let typesetter = CTTypesetterCreateWithAttributedString(text)
         var lines: [Line] = []
         var location = 0
@@ -85,7 +87,12 @@ struct LyricsTextLayout {
             let range = NSRange(location: location, length: min(count, text.length - location))
             let line = CTTypesetterCreateLine(typesetter, CFRange(location: range.location, length: range.length))
             var ascent: CGFloat = 0, descent: CGFloat = 0, leading: CGFloat = 0
-            CTLineGetTypographicBounds(line, &ascent, &descent, &leading)
+            let lineWidth = CTLineGetTypographicBounds(line, &ascent, &descent, &leading)
+                - CTLineGetTrailingWhitespaceWidth(line)
+            let followsOriginalColumns = alignedPronunciation.contains { NSIntersectionRange($0, range).length > 0 }
+            let trailingOffset = alignsRight
+                ? (followsOriginalColumns ? lines.last?.horizontalOffset ?? 0 : max(0, width - lineWidth))
+                : 0
             let baseline = bottom + ascent
             let paragraph = text.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle
             let isParagraphStart = range.location == 0
@@ -94,7 +101,7 @@ struct LyricsTextLayout {
             lines.append(Line(range: range, baseline: baseline + extraGap,
                 caretOffsets: (range.location...NSMaxRange(range)).map {
                     CTLineGetOffsetForStringIndex(line, $0, nil)
-                }))
+                }, horizontalOffset: trailingOffset))
             bottom = baseline + extraGap + descent + max(3, leading)
             location = NSMaxRange(range)
         }
@@ -200,8 +207,12 @@ final class LyricsTextLayer: CATextLayer {
         let sweepGradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceGray(),
             colors: [CGColor(gray: 1, alpha: 1), CGColor(gray: 1, alpha: 0)] as CFArray,
             locations: [0, 1])!
-        for fragment in lyricLayout.lines where NSMaxRange(fragment.range) <= text.length {
-            let value = NSMutableAttributedString(attributedString: text.attributedSubstring(from: fragment.range))
+        for fragment in lyricLayout.lines where fragment.range.location < text.length {
+            let visible = NSIntersectionRange(fragment.range, NSRange(location: 0, length: text.length))
+            context.saveGState()
+            context.translateBy(x: fragment.horizontalOffset, y: 0)
+            defer { context.restoreGState() }
+            let value = NSMutableAttributedString(attributedString: text.attributedSubstring(from: visible))
             let full = NSRange(location: 0, length: value.length)
             value.enumerateAttribute(.baselineOffset, in: full) { offset, range, _ in
                 if let offset { value.addAttribute(Self.riseKey, value: offset, range: range) }
@@ -524,7 +535,11 @@ final class PlaybackLyricsCanvas: NSView {
     private var immersiveBlurBlend: CGFloat = 1
 
     override var isFlipped: Bool { true }
-    private var readingAnchor: CGFloat { topInset + (bounds.height - topInset) * (immersive ? 0.43 : 0.025) }
+    private var readingAnchor: CGFloat {
+        if immersive { return topInset + (bounds.height - topInset) * 0.43 }
+        let headerInset = min(max(topInset, 42), bounds.height * 0.20)
+        return headerInset + (bounds.height - headerInset) * 0.025
+    }
     private var firstVocalIndex: Int? {
         document.cues.firstIndex { !$0.text.isEmpty || !$0.subtitle.isEmpty }
     }
@@ -542,6 +557,7 @@ final class PlaybackLyricsCanvas: NSView {
     private var hasIntroSpacer: Bool { introEnd != nil && firstVocalIndex == 0 }
     private var lyricFontScale: CGFloat { immersive ? 1.2 : 1 }
     private var lyricFontSize: CGFloat { PlaybackLyricsTypography.fontSize(for: bounds.width) * lyricFontScale }
+    private var lyricLayoutWidth: CGFloat { immersive ? min(bounds.width, 478) : bounds.width }
     private var introHeight: CGFloat { lyricFontSize * 1.3 + 26 }
 
     override init(frame: NSRect) {
@@ -598,6 +614,11 @@ final class PlaybackLyricsCanvas: NSView {
                    playbackTime: @escaping () -> TimeInterval = { 0 },
                    isPlaying: Bool = false, immersive: Bool = false) {
         let changedDocument = self.document != document
+        let animatesAnnotations = changedDocument && self.isPresented && isPresented && !reduceMotion
+            && !rows.isEmpty
+            && self.document.showingAnnotations(translation: false, pronunciation: false)
+                == document.showingAnnotations(translation: false, pronunciation: false)
+        let previousRows = animatesAnnotations ? rows : []
         let changedScroll = self.scrollCue != scrollCue
         let changedCue = self.activeCue != activeCue || changedScroll
         let changedContrast = self.increasedContrast != increasedContrast
@@ -626,15 +647,18 @@ final class PlaybackLyricsCanvas: NSView {
             suspend()
             self.document = document
             interludes = document.interludes
-            rows.forEach { $0.layer.removeFromSuperlayer() }
+            rows.filter { !animatesAnnotations || $0.layer.isHidden }
+                .forEach { $0.layer.removeFromSuperlayer() }
             rows = document.cues.map { _ in Row() }
             rows.forEach { layer?.addSublayer($0.layer) }
             introIndicator.isHidden = true
-            accessibleRows = document.cues.map { LyricsAccessibleCue(canvas: self, index: $0.id, text: [$0.text, $0.subtitle].filter { !$0.isEmpty }.joined(separator: "，")) }
+            accessibleRows = document.cues.map { LyricsAccessibleCue(canvas: self, index: $0.id, text: [$0.text, $0.pronunciation, $0.translation, $0.subtitle, $0.backgroundPronunciation, $0.backgroundTranslation].filter { !$0.isEmpty }.joined(separator: "，")) }
             setAccessibilityChildren(accessibleRows)
-            manualOffset = 0
-            displayedManualOffset = 0
-            browsing = false
+            if !animatesAnnotations {
+                manualOffset = 0
+                displayedManualOffset = 0
+                browsing = false
+            }
             layoutSize = .zero
             needsLayout = true
         }
@@ -659,8 +683,71 @@ final class PlaybackLyricsCanvas: NSView {
             // A display-link tick can arrive after the inspector crossfade starts.
             layoutSubtreeIfNeeded()
             displayFrame(at: CACurrentMediaTime())
+            if animatesAnnotations { animateAnnotationRows(from: previousRows) }
             startDisplayLink()
         }
+    }
+
+    private func animateAnnotationRows(from previousRows: [Row]) {
+        let duration: CFTimeInterval = 0.26
+        let timing = CAMediaTimingFunction(name: .easeInEaseOut)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (previous, current) in zip(previousRows, rows) {
+            let outgoing = previous.layer
+            let incoming = current.layer
+            let wasVisible = outgoing.superlayer != nil
+            let isVisible = !incoming.isHidden
+            let initialY = outgoing.position.y
+            let finalY = incoming.position.y
+
+            func animate(_ target: CALayer, key: String, from: CGFloat, to: CGFloat) {
+                let motion = CABasicAnimation(keyPath: key)
+                motion.fromValue = from
+                motion.toValue = to
+                motion.duration = duration
+                motion.timingFunction = timing
+                target.add(motion, forKey: "lyricsAnnotations." + key)
+            }
+
+            func clip(_ target: CALayer, from: CGFloat, to: CGFloat) {
+                let mask = CALayer()
+                mask.anchorPoint = .zero
+                mask.backgroundColor = NSColor.black.cgColor
+                mask.bounds.size = CGSize(width: target.bounds.width + 48, height: to)
+                mask.position.x = -24
+                target.mask = mask
+                animate(mask, key: "bounds.size.height", from: from, to: to)
+            }
+
+            if isVisible {
+                animate(incoming, key: "position.y", from: wasVisible ? initialY : finalY, to: finalY)
+                if current.height > previous.height {
+                    clip(incoming, from: previous.height, to: current.height + 8)
+                }
+            }
+            if wasVisible {
+                outgoing.position.y = finalY
+                animate(outgoing, key: "position.y", from: initialY, to: finalY)
+                if previous.height > current.height {
+                    clip(outgoing, from: previous.height + 8, to: current.height)
+                }
+                let opacity = outgoing.presentation()?.opacity ?? outgoing.opacity
+                outgoing.opacity = 0
+                animate(outgoing, key: "opacity", from: CGFloat(opacity), to: 0)
+            }
+        }
+        let outgoingLayers = previousRows.map(\.layer)
+        let incomingLayers = rows.map { ($0.layer, $0.layer.mask) }
+        CATransaction.setCompletionBlock {
+            MainActor.assumeIsolated {
+                outgoingLayers.forEach { $0.removeFromSuperlayer() }
+                for (layer, mask) in incomingLayers where layer.mask === mask {
+                    layer.mask = nil
+                }
+            }
+        }
+        CATransaction.commit()
     }
 
     override func layout() {
@@ -676,9 +763,8 @@ final class PlaybackLyricsCanvas: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         edgeMask.frame = bounds
-        // Only soften the physical window edge; keep the rest of the previous
-        // lyric fully uncovered, including the former titlebar boundary.
-        edgeMask.locations = [0, NSNumber(value: Double(min(12 / bounds.height, 0.025))), 0.87, 1]
+        let topFade = immersive ? min(12 / bounds.height, 0.025) : min(max(topInset, 42) / bounds.height, 0.20)
+        edgeMask.locations = [0, NSNumber(value: Double(topFade)), 0.87, 1]
         if needsTextLayout {
             effectiveAppearance.performAsCurrentDrawingAppearance {
                 let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
@@ -703,27 +789,24 @@ final class PlaybackLyricsCanvas: NSView {
                     let text = cueText(document.cues[index], at: playbackTime(),
                                        revealSubtitle: subtitleShouldShow(for: document.cues[index]),
                                        reserveSubtitle: subtitleShouldReserveSpace(for: document.cues[index]))
-                    let textLayout = LyricsTextLayout(text: text, width: bounds.width - 48)
+                    let textLayout = LyricsTextLayout(text: text, width: lyricLayoutWidth - 48,
+                                                      alignsRight: document.cues[index].alignsRight,
+                                                      alignedPronunciation: row.textPreparation?.pronunciationRanges ?? [])
                     let rendered = cueText(document.cues[index], at: document.cues[index].words.isEmpty ? nil : playbackTime(),
                                            revealSubtitle: subtitleShouldShow(for: document.cues[index]),
                                            reserveSubtitle: subtitleShouldReserveSpace(for: document.cues[index]),
                                            layout: textLayout, displayOpacity: increasedContrast ? 0.65 : 0.48)
-                    if interludes.contains(where: { $0.nextIndex == index }) { top += introHeight }
                     row.top = top
                     row.height = textLayout.height
-                    // Keep the subtitle's full drawing canvas for its fade,
-                    // while closing its layout space during the same handoff.
-                    let subtitleOnly = document.cues[index].text.isEmpty && !document.cues[index].subtitle.isEmpty
+                    // Keep the full lyric group in the layout until its backing vocal fades.
+                    let subtitleOnly = row.textPreparation?.annotationRange.upperBound == 0
+                        && !document.cues[index].subtitle.isEmpty
                     if subtitleOnly && !row.subtitleSpaceVisible {
                         row.spacingHeight = 0
-                    } else if !row.subtitleSpaceVisible && subtitleShouldShow(for: document.cues[index]) {
-                        let main = text.attributedSubstring(from: NSRange(location: 0,
-                            length: row.textPreparation?.mainLength ?? text.length))
-                        row.spacingHeight = LyricsTextLayout(text: main, width: bounds.width - 48).height
                     } else {
                         row.spacingHeight = row.height
                     }
-                    row.layer.bounds = CGRect(x: 0, y: 0, width: bounds.width - 48, height: row.height)
+                    row.layer.bounds = CGRect(x: 0, y: 0, width: lyricLayoutWidth - 48, height: row.height)
                     row.layer.anchorPoint = .zero
                     let glowPadding = ceil(lyricFontSize * 0.9)
                     for textLayer in [row.text, row.softText] {
@@ -739,7 +822,7 @@ final class PlaybackLyricsCanvas: NSView {
                     // should leave an empty lyric slot between two verses.
                     let interludeBlank = interludes.contains { index > $0.previousIndex && index < $0.nextIndex }
                     if (!subtitleOnly || row.subtitleSpaceVisible) && !interludeBlank {
-                        top += row.spacingHeight + (immersive ? 44 : LyricsMotion.rowGap)
+                        top += row.spacingHeight + (immersive ? 38 : LyricsMotion.rowGap)
                     }
                 }
             }
@@ -800,8 +883,7 @@ final class PlaybackLyricsCanvas: NSView {
     }
 
     private func subtitleShouldReserveSpace(for cue: PlaybackLyricsDocument.Cue) -> Bool {
-        guard !cue.subtitle.isEmpty, playbackTime() >= subtitleEntranceStart(for: cue) else { return false }
-        return subtitleRetractionStart(for: cue).map { playbackTime() < $0 } ?? true
+        subtitleShouldShow(for: cue)
     }
 
     private func subtitleShouldShow(for cue: PlaybackLyricsDocument.Cue) -> Bool {
@@ -834,6 +916,9 @@ final class PlaybackLyricsCanvas: NSView {
 
     private func automaticAnchor(at time: TimeInterval) -> Int {
         if let gap = interlude(at: time) { return gap.anchor }
+        if let gap = interludes.first(where: {
+            time >= document.cues[$0.previousIndex].time && time < $0.start
+        }) { return gap.previousIndex }
         if hasIntroSpacer, let handoff = introHandoff, time < handoff { return -1 }
         var anchor = min(max(0, scrollCue ?? 0), lastVocalIndex ?? max(0, rows.count - 1))
         // Early scroll publications must respect the selected handoff lead,
@@ -847,11 +932,17 @@ final class PlaybackLyricsCanvas: NSView {
     private func anchorTop(for index: Int) -> CGFloat {
         if index == -1 { return -introHeight }
         if let gap = interludes.first(where: { $0.anchor == index }) {
-            return rows[gap.nextIndex].top - introHeight
+            return rows[gap.previousIndex].top
         }
         if rows.indices.contains(index) { return rows[index].top }
         // Invalid anchors retain the final row's reading position.
         return lastVocalIndex.map { rows[$0].top } ?? 0
+    }
+
+    private func rowTargetY(index: Int, anchorTop: CGFloat) -> CGFloat {
+        let gap = interludes.first { $0.anchor == positionedAnchor }
+        let retreat = gap.map { index < $0.nextIndex ? introHeight : 0 } ?? 0
+        return readingAnchor + rows[index].top - anchorTop - retreat
     }
 
     private func positionRows(animated: Bool, at now: TimeInterval = CACurrentMediaTime()) {
@@ -888,7 +979,7 @@ final class PlaybackLyricsCanvas: NSView {
             row.fromY = row.y
             // Preserve the reading position below the titlebar while allowing
             // earlier rows to draw all the way to the window's actual edge.
-            row.targetY = readingAnchor + row.top - anchorTop
+            row.targetY = rowTargetY(index: index, anchorTop: anchorTop)
             let departing = index < positionedAnchor
             row.departing = departing
             // Advance following rows by 10 ms; keep the leading row at zero.
@@ -971,7 +1062,7 @@ final class PlaybackLyricsCanvas: NSView {
             // When browsing, retarget only the geometry that actually changed.
             let anchor = anchorTop(for: positionedAnchor)
             for (index, row) in rows.enumerated() where wasLaidOut && index < oldPositions.count {
-                let target = readingAnchor + row.top - anchor
+                let target = rowTargetY(index: index, anchorTop: anchor)
                 guard row.targetY != target else { continue }
                 row.fromY = oldPositions[index]
                 row.y = oldPositions[index]
@@ -1105,7 +1196,8 @@ final class PlaybackLyricsCanvas: NSView {
                 row.needsTextRefresh = true
             }
             row.hoverActive = hovered
-            let position = CGPoint(x: 24, y: y)
+            let rightOffset = document.cues[index].alignsRight ? bounds.width - lyricLayoutWidth : 0
+            let position = CGPoint(x: 24 + rightOffset, y: y)
             if row.layer.position != position { row.layer.position = position }
             if row.layer.opacity != Float(row.opacity) { row.layer.opacity = Float(row.opacity) }
             if row.layer.isHidden != hidden { row.layer.isHidden = hidden }
@@ -1178,33 +1270,42 @@ final class PlaybackLyricsCanvas: NSView {
                          layout: LyricsTextLayout? = nil, displayOpacity: CGFloat = 1) -> NSAttributedString {
         let fontSize = lyricFontSize
         let preparation: PlaybackLyricsTextPreparation
-        if let cached = rows[cue.id].textPreparation, cached.width == bounds.width,
+        if let cached = rows[cue.id].textPreparation, cached.width == lyricLayoutWidth,
            cached.fontScale == lyricFontScale {
             preparation = cached
         } else {
-            preparation = PlaybackLyricsTextPreparation(cue: cue, width: bounds.width,
-                                                        subtitleGap: LyricsMotion.subtitleGap, fontScale: lyricFontScale)
+            preparation = PlaybackLyricsTextPreparation(cue: cue, width: lyricLayoutWidth,
+                                                        subtitleGap: LyricsMotion.subtitleGap, fontScale: lyricFontScale,
+                                                        immersive: immersive)
             rows[cue.id].textPreparation = preparation
         }
         let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        let gray: CGFloat = dark ? 0.95 : 0.16
+        let gray: CGFloat = immersive ? 1 : dark ? 0.95 : 0.16
         let bright = NSColor(srgbRed: gray, green: gray, blue: gray, alpha: 1)
         // Compensate the row fade so unsung glyphs keep their resting brightness.
-        let dim = bright.withAlphaComponent(min(1, (increasedContrast ? 0.65 : 0.48) / max(0.01, displayOpacity)))
+        let dimOpacity: CGFloat = increasedContrast ? (immersive ? 0.80 : 0.65) : (immersive ? 0.70 : 0.48)
+        let dim = bright.withAlphaComponent(min(1, dimOpacity / max(0.01, displayOpacity)))
         let mainText = preparation.mainText
         let showSubtitle = !cue.subtitle.isEmpty
             && (revealSubtitle ?? (time.map { $0 >= cue.time } == true))
         let subtitleRange = preparation.subtitleRange
         let includesSubtitle = !cue.subtitle.isEmpty && (showSubtitle || reserveSubtitle)
-        let length = includesSubtitle ? preparation.template.length : preparation.mainLength
+        let annotatedLength = NSMaxRange(preparation.annotationRange)
+        let length = includesSubtitle ? preparation.template.length : annotatedLength
         let result = NSMutableAttributedString(attributedString:
             preparation.template.attributedSubstring(from: NSRange(location: 0, length: length)))
         result.addAttribute(.foregroundColor, value: cue.words.isEmpty ? bright : dim,
                             range: NSRange(location: 0, length: preparation.mainLength))
+        result.addAttribute(.foregroundColor, value: bright.withAlphaComponent(immersive ? 0.77 : 0.62),
+                            range: preparation.annotationRange)
+        for range in preparation.pronunciationRanges {
+            result.addAttribute(.foregroundColor, value: bright.withAlphaComponent(immersive ? 0.77 : 0.62),
+                                range: range)
+        }
         if includesSubtitle {
             result.addAttribute(.foregroundColor,
                 value: showSubtitle ? bright.withAlphaComponent(0.38) : NSColor.clear,
-                range: NSRange(location: preparation.mainLength, length: length - preparation.mainLength))
+                range: NSRange(location: annotatedLength, length: length - annotatedLength))
         }
         guard let time else { return result }
         func eased(_ value: Double) -> CGFloat {
@@ -1331,6 +1432,9 @@ final class PlaybackLyricsCanvas: NSView {
         }
         animate(preparation.mainPhrases,
                 dim: dim, bright: bright, returnAmount: 1)
+        animate(preparation.pronunciationPhrases,
+                dim: bright.withAlphaComponent(immersive ? 0.77 : 0.62),
+                bright: bright, returnAmount: 1)
         // Untimed LRC has no character motion; begin its halo at the voice.
         // Timed words own their bloom, with no advance whole-line glow.
         let preparationStart = lineGlowStart(for: cue)
@@ -1374,9 +1478,13 @@ final class PlaybackLyricsCanvas: NSView {
             let visibility = entrance * (1 - retract)
             let subtitleDim = bright.withAlphaComponent(0.38 * visibility)
             let subtitleBright = bright.withAlphaComponent(0.72 * visibility)
-            result.addAttribute(.foregroundColor, value: subtitleDim, range: subtitleRange)
+            let backgroundRange = NSRange(location: subtitleRange.location, length: result.length - subtitleRange.location)
+            result.addAttribute(.foregroundColor, value: subtitleDim, range: backgroundRange)
             result.addAttribute(.baselineOffset,
-                value: reduceMotion ? 0 : offset, range: subtitleRange)
+                value: reduceMotion ? 0 : offset, range: backgroundRange)
+            animate(preparation.backgroundPronunciationPhrases,
+                    dim: subtitleDim, bright: subtitleBright, returnAmount: 1 - retract,
+                    retract: offset)
             animate(preparation.subtitlePhrases,
                     dim: subtitleDim, bright: subtitleBright, returnAmount: 1 - retract,
                     retract: offset)

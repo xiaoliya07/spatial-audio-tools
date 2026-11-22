@@ -20,17 +20,24 @@ struct PlaybackLyricsDocument: Sendable, Equatable {
             var isSublyric = false
         }
 
-        let id: Int
-        let time: TimeInterval
+        var id: Int
+        var time: TimeInterval
         let text: String
         var subtitle = ""
         var subtitleFollowsMain = false
         var words: [Word] = []
         var end: TimeInterval? = nil
+        var translation = ""
+        var pronunciation = ""
+        var pronunciationWords: [Word] = []
+        var alignsRight = false
+        var backgroundTranslation = ""
+        var backgroundPronunciation = ""
+        var backgroundPronunciationWords: [Word] = []
         var vocalEnd: TimeInterval? { (words.map(\.end) + [end].compactMap { $0 }).max() }
     }
 
-    let cues: [Cue]
+    private(set) var cues: [Cue]
     let plainLines: [String]
     var productionCredits: [String] = []
 
@@ -91,6 +98,24 @@ struct PlaybackLyricsDocument: Sendable, Equatable {
         }
         cues = grouped.enumerated().map { Cue(id: $0.offset, time: $0.element.time, text: $0.element.text) }
         plainLines = plain
+    }
+
+    func showingAnnotations(translation: Bool, pronunciation: Bool) -> Self {
+        guard !translation || !pronunciation else { return self }
+        var document = self
+        for index in document.cues.indices {
+            if !translation {
+                document.cues[index].translation = ""
+                document.cues[index].backgroundTranslation = ""
+            }
+            if !pronunciation {
+                document.cues[index].pronunciation = ""
+                document.cues[index].pronunciationWords = []
+                document.cues[index].backgroundPronunciation = ""
+                document.cues[index].backgroundPronunciationWords = []
+            }
+        }
+        return document
     }
 
     struct Interlude: Equatable {
@@ -164,12 +189,14 @@ struct PlaybackLyricsDocument: Sendable, Equatable {
 }
 
 private final class TTMLLyricsParser: NSObject, XMLParserDelegate {
+    private enum Annotation { case translation, pronunciation }
+
     private struct Context: Equatable {
         var start: TimeInterval?
         var end: TimeInterval?
         var timingID: Int?
         var background = false
-        var ignored = false
+        var annotation: Annotation?
     }
 
     private struct Fragment {
@@ -180,13 +207,32 @@ private final class TTMLLyricsParser: NSObject, XMLParserDelegate {
     private struct Line {
         let start: TimeInterval
         let end: TimeInterval?
+        var key: String?
+        var agent: String?
         var fragments: [Fragment] = []
+        var translation = ""
+        var pronunciation = ""
+        var pronunciationWords: [PlaybackLyricsDocument.Cue.Word] = []
+        var backgroundTranslation = ""
+        var backgroundPronunciation = ""
+        var backgroundPronunciationWords: [PlaybackLyricsDocument.Cue.Word] = []
     }
 
     private var lines: [Line] = []
+    private var groupAgents = Set<String>()
     private var line: Line?
     private var contexts: [Context] = []
     private var nextTimingID = 0
+    private var annotationGroup: Annotation?
+    private var annotationText: (key: String, value: String, background: String)?
+    private var backgroundTranslations: [String: String] = [:]
+    private var backgroundPronunciations: [String: String] = [:]
+    private var backgroundPronunciationWords: [String: [PlaybackLyricsDocument.Cue.Word]] = [:]
+    private var translations: [String: String] = [:]
+    private var pronunciations: [String: String] = [:]
+    private var timedPronunciations: [String: [PlaybackLyricsDocument.Cue.Word]] = [:]
+    private var annotationContexts: [Context] = []
+    private var annotationFragments: [Fragment] = []
 
     static func parse(_ source: String) -> [PlaybackLyricsDocument.Cue]? {
         guard let data = source.data(using: .utf8) else { return nil }
@@ -196,11 +242,75 @@ private final class TTMLLyricsParser: NSObject, XMLParserDelegate {
         parser.shouldProcessNamespaces = false
         parser.shouldResolveExternalEntities = false
         guard parser.parse(), !delegate.lines.isEmpty else { return nil }
+        var previousSoloAgent: String?
+        var soloAlignsRight = false
         // Binary-search consumers require chronological cues and dense IDs.
         return delegate.lines.enumerated().sorted {
             $0.element.start == $1.element.start ? $0.offset < $1.offset : $0.element.start < $1.element.start
+        }.flatMap { entry -> [PlaybackLyricsDocument.Cue] in
+            var line = entry.element
+            if let key = line.key {
+                if normalized(line.translation).isEmpty {
+                    line.translation = delegate.translations[key] ?? ""
+                }
+                if normalized(line.pronunciation).isEmpty {
+                    line.pronunciation = delegate.pronunciations[key] ?? ""
+                    line.pronunciationWords = delegate.timedPronunciations[key] ?? []
+                }
+            }
+            var cue = makeCue(line, id: 0)
+            if let agent = line.agent, !delegate.groupAgents.contains(agent),
+               !cue.text.isEmpty {
+                if let previousSoloAgent, previousSoloAgent != agent {
+                    soloAlignsRight.toggle()
+                }
+                previousSoloAgent = agent
+                cue.alignsRight = soloAlignsRight
+            }
+            guard !cue.subtitle.isEmpty else { return [cue] }
+            let key = line.key ?? ""
+            cue.backgroundTranslation = distinctAnnotation(
+                [line.backgroundTranslation, delegate.backgroundTranslations[key], cue.text.isEmpty ? cue.translation : nil]
+                    .compactMap { $0 }.first(where: { !normalized($0).isEmpty }) ?? "", original: cue.subtitle)
+            cue.backgroundPronunciation = romanizeHangul(distinctAnnotation(
+                [line.backgroundPronunciation, delegate.backgroundPronunciations[key], cue.text.isEmpty ? cue.pronunciation : nil]
+                    .compactMap { $0 }.first(where: { !normalized($0).isEmpty }) ?? "", original: cue.subtitle))
+            if !cue.backgroundPronunciation.isEmpty {
+                cue.backgroundPronunciationWords = !line.backgroundPronunciationWords.isEmpty
+                    ? line.backgroundPronunciationWords : delegate.backgroundPronunciationWords[key]
+                    ?? (cue.text.isEmpty ? cue.pronunciationWords : [])
+            }
+            if cue.text.isEmpty {
+                cue.translation = ""
+                cue.pronunciation = ""
+                cue.pronunciationWords = []
+                return [cue]
+            }
+            let backing = cue.words.filter(\.isSublyric)
+            let lead = cue.words.filter { !$0.isSublyric }
+            if let backingStart = backing.map(\.start).min(),
+               let leadStart = lead.map(\.start).min(), backingStart < leadStart,
+               !cue.subtitleFollowsMain, cue.words.first?.isSublyric == true {
+                let prelude = PlaybackLyricsDocument.Cue(id: 0, time: backingStart, text: "",
+                    subtitle: cue.subtitle, words: backing, end: backing.map(\.end).max(),
+                    alignsRight: cue.alignsRight, backgroundTranslation: cue.backgroundTranslation,
+                    backgroundPronunciation: cue.backgroundPronunciation,
+                    backgroundPronunciationWords: cue.backgroundPronunciationWords)
+                cue.time = leadStart
+                cue.words = lead
+                cue.subtitle = ""
+                cue.backgroundTranslation = ""
+                cue.backgroundPronunciation = ""
+                cue.backgroundPronunciationWords = []
+                return [prelude, cue]
+            }
+            return [cue]
+        }.enumerated().sorted {
+            $0.element.time == $1.element.time ? $0.offset < $1.offset : $0.element.time < $1.element.time
         }.enumerated().map { index, entry in
-            makeCue(entry.element, id: index)
+            var cue = entry.element
+            cue.id = index
+            return cue
         }
     }
 
@@ -260,34 +370,69 @@ private final class TTMLLyricsParser: NSObject, XMLParserDelegate {
                   let start = run.context.start, let end = run.context.end, end >= start else { return nil }
             return .init(text: text, start: start, end: end, isSublyric: run.context.background)
         }
-        return .init(id: id, time: line.start, text: normalized(main), subtitle: normalized(subtitle),
-                     subtitleFollowsMain: !normalized(main).isEmpty && lastBackground == true, words: words, end: line.end)
+        let original = normalized(main)
+        let translation = distinctAnnotation(line.translation, original: original)
+        let pronunciation = romanizeHangul(distinctAnnotation(line.pronunciation, original: original))
+        return .init(id: id, time: line.start, text: original, subtitle: normalized(subtitle),
+                     subtitleFollowsMain: !original.isEmpty && lastBackground == true, words: words, end: line.end,
+                     translation: translation, pronunciation: pronunciation,
+                     pronunciationWords: pronunciation.isEmpty ? [] : line.pronunciationWords)
+    }
+
+    private static func distinctAnnotation(_ text: String, original: String) -> String {
+        let annotation = normalized(text)
+        func comparisonText(_ value: String) -> String {
+            value.replacingOccurrences(of: "’", with: "'").folding(
+                options: [.caseInsensitive, .widthInsensitive], locale: nil)
+        }
+        return comparisonText(annotation) == comparisonText(original) ? "" : annotation
     }
 
     func parser(_ parser: XMLParser, didStartElement elementName: String,
                 namespaceURI: String?, qualifiedName qName: String?, attributes: [String: String]) {
         let name = Self.localName(elementName)
+        if line == nil {
+            if name == "translations" { annotationGroup = .translation }
+            if name == "transliterations" { annotationGroup = .pronunciation }
+            if annotationGroup != nil, name == "text", let key = attributes["for"] {
+                annotationText = (key, "", "")
+                annotationContexts = [Context()]
+                annotationFragments = []
+            }
+            if annotationGroup != nil {
+                if name != "text", let context = annotationContexts.last {
+                    var nested = timedContext(context, name: name, attributes: attributes)
+                    nested.background = nested.background || attributes.contains {
+                        Self.localName($0.key) == "role" && $0.value == "x-bg"
+                    }
+                    annotationContexts.append(nested)
+                }
+                return
+            }
+        }
+        if name == "agent", attributes["type"] == "group",
+           let id = attributes.first(where: { Self.localName($0.key) == "id" })?.value {
+            groupAgents.insert(id)
+        }
         if name == "p" {
             contexts = []
             guard let start = Self.timestamp(attributes["begin"]) else { line = nil; return }
             let end = Self.timestamp(attributes["end"])
                 ?? Self.timestamp(attributes["dur"]).map { start + $0 }
-            line = Line(start: start, end: end)
+            let key = attributes.first { Self.localName($0.key) == "key" }?.value
+            let agent = attributes.first { Self.localName($0.key) == "agent" }?.value
+            line = Line(start: start, end: end, key: key, agent: agent)
             contexts = [Context(start: start, end: end)]
             return
         }
         guard line != nil, var context = contexts.last else { return }
         let role = attributes.first { Self.localName($0.key) == "role" }?.value
-        context.ignored = context.ignored || role == "x-translation" || role == "x-roman"
-        context.background = context.background || role == "x-bg"
-        if name == "span", attributes["begin"] != nil || attributes["end"] != nil || attributes["dur"] != nil {
-            context.start = Self.timestamp(attributes["begin"]) ?? context.start
-            context.end = Self.timestamp(attributes["end"])
-                ?? Self.timestamp(attributes["dur"]).flatMap { duration in context.start.map { $0 + duration } }
-                ?? context.end
-            context.timingID = nextTimingID
-            nextTimingID += 1
+        if context.annotation == nil {
+            if role == "x-translation" { context.annotation = .translation }
+            if role == "x-roman" { context.annotation = .pronunciation }
         }
+        context.background = context.background || role == "x-bg"
+        context = timedContext(context, name: name, attributes: attributes)
         if context.background && context.timingID == nil && context.end != nil {
             context.timingID = nextTimingID
             nextTimingID += 1
@@ -296,8 +441,77 @@ private final class TTMLLyricsParser: NSObject, XMLParserDelegate {
         if name == "br" { self.parser(parser, foundCharacters: " ") }
     }
 
+    private func timedContext(_ inherited: Context, name: String, attributes: [String: String]) -> Context {
+        var context = inherited
+        if name == "span", attributes["begin"] != nil || attributes["end"] != nil || attributes["dur"] != nil {
+            context.start = Self.timestamp(attributes["begin"]) ?? context.start
+            context.end = Self.timestamp(attributes["end"])
+                ?? Self.timestamp(attributes["dur"]).flatMap { duration in context.start.map { $0 + duration } }
+                ?? context.end
+            context.timingID = nextTimingID
+            nextTimingID += 1
+        }
+        return context
+    }
+
+    private static let hangulRuns = try! NSRegularExpression(pattern: #"\p{Script=Hangul}+"#)
+
+    private static func romanizeHangul(_ text: String) -> String {
+        let result = NSMutableString(string: text)
+        let matches = hangulRuns.matches(in: text, range: NSRange(location: 0, length: result.length))
+        for match in matches.reversed() {
+            let original = result.substring(with: match.range)
+            if let romanized = original.applyingTransform(.toLatin, reverse: false) {
+                result.replaceCharacters(in: match.range, with: romanized)
+            }
+        }
+        return result as String
+    }
+
+    private static func pronunciationWords(_ fragments: [Fragment]) -> [PlaybackLyricsDocument.Cue.Word] {
+        fragments.compactMap { fragment in
+            let value = normalized(fragment.text).trimmingCharacters(in: fragment.context.background
+                ? CharacterSet(charactersIn: "()（）") : CharacterSet())
+            guard !value.isEmpty, fragment.context.timingID != nil,
+                  let start = fragment.context.start, let end = fragment.context.end, end >= start else { return nil }
+            return .init(text: romanizeHangul(value), start: start, end: end)
+        }
+    }
+
+    private func appendPronunciation(_ string: String, context: Context) {
+        if annotationFragments.last?.context == context {
+            annotationFragments[annotationFragments.count - 1].text += string
+        } else {
+            annotationFragments.append(Fragment(text: string, context: context))
+        }
+    }
+
     func parser(_ parser: XMLParser, foundCharacters string: String) {
-        guard line != nil, let context = contexts.last, !context.ignored else { return }
+        if annotationText != nil {
+            if annotationContexts.last?.background == true {
+                annotationText?.background += string
+            } else {
+                annotationText?.value += string
+            }
+            if annotationGroup == .pronunciation, let context = annotationContexts.last {
+                appendPronunciation(string, context: context)
+            }
+            return
+        }
+        guard line != nil, let context = contexts.last else { return }
+        switch context.annotation {
+        case .translation:
+            if context.background { line?.backgroundTranslation += string }
+            else { line?.translation += string }
+            return
+        case .pronunciation:
+            if context.background { line?.backgroundPronunciation += string }
+            else { line?.pronunciation += string }
+            appendPronunciation(string, context: context)
+            return
+        case nil:
+            break
+        }
         if line?.fragments.last?.context == context {
             let index = line!.fragments.count - 1
             line!.fragments[index].text += string
@@ -308,8 +522,45 @@ private final class TTMLLyricsParser: NSObject, XMLParserDelegate {
 
     func parser(_ parser: XMLParser, didEndElement elementName: String,
                 namespaceURI: String?, qualifiedName qName: String?) {
-        guard let line else { return }
-        if Self.localName(elementName) == "p" {
+        let name = Self.localName(elementName)
+        if let annotationGroup {
+            if name == "text", let annotationText {
+                let value = Self.normalized(annotationText.value)
+                let background = Self.normalized(annotationText.background)
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "()（）"))
+                if !value.isEmpty || !background.isEmpty {
+                    switch annotationGroup {
+                    case .translation:
+                        if translations[annotationText.key] == nil {
+                            translations[annotationText.key] = value
+                            backgroundTranslations[annotationText.key] = background
+                        }
+                    case .pronunciation:
+                        if pronunciations[annotationText.key] == nil {
+                            pronunciations[annotationText.key] = value
+                            timedPronunciations[annotationText.key] = Self.pronunciationWords(annotationFragments.filter { !$0.context.background })
+                            backgroundPronunciations[annotationText.key] = background
+                            backgroundPronunciationWords[annotationText.key] = Self.pronunciationWords(
+                                annotationFragments.filter(\.context.background))
+                        }
+                    }
+                }
+                self.annotationText = nil
+                annotationContexts = []
+                annotationFragments = []
+            } else if annotationContexts.count > 1 {
+                annotationContexts.removeLast()
+            }
+            if name == "translations" || name == "transliterations" {
+                self.annotationGroup = nil
+            }
+            return
+        }
+        guard var line else { return }
+        if name == "p" {
+            line.pronunciationWords = Self.pronunciationWords(annotationFragments.filter { !$0.context.background })
+            line.backgroundPronunciationWords = Self.pronunciationWords(annotationFragments.filter(\.context.background))
+            annotationFragments = []
             lines.append(line)
             self.line = nil
             contexts = []

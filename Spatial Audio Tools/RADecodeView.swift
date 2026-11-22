@@ -11,17 +11,17 @@ struct RADecodeView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    RAExportSettingsView(model: model)
-                    RADecodeQueueView(model: model, addToPlaylist: addToPlaylist)
-                    DecoderOutputLogView(log: model.outputLog, modulePage: moduleLogoPage)
-                }
-                .padding(.horizontal, 4)
-                .padding(.vertical, 8)
-                .frame(maxWidth: .infinity)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                RAExportSettingsView(model: model)
+                RADecodeQueueView(model: model, addToPlaylist: addToPlaylist)
+                DecoderOutputLogView(log: model.outputLog, modulePage: moduleLogoPage)
             }
+            .padding(.horizontal, 4)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             HStack(spacing: 16) {
                 Spacer()
                 Button {
@@ -38,6 +38,7 @@ struct RADecodeView: View {
             }
             .protectsWorkspaceLogoPattern()
             .padding(.horizontal, 18).padding(.vertical, 8)
+            .padding(.bottom, PlaybackTransportView.contentClearance)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .animation(AppMotion.transition(reduceMotion: reduceMotion), value: model.jobs.map(\.id))

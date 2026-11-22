@@ -42,6 +42,7 @@ struct SpeakerLayoutGuideView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .contentMargins(.bottom, PlaybackTransportView.contentClearance, for: .scrollContent)
         .scrollIndicators(.automatic)
         .padding(.vertical, 4)
         .onChange(of: viewMode) { _, mode in

@@ -1,13 +1,25 @@
 import SwiftUI
 
-private struct PlaybackTransportGlass: ViewModifier {
+struct WorkspaceScrollEdgeVisibility: ViewModifier {
+    let edges: Edge.Set
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content.scrollEdgeEffectHidden(true, for: edges)
+        } else {
+            content
+        }
+    }
+}
+
+struct WorkspaceGlassCapsule: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
         if #available(macOS 26.0, *) {
             content.glassEffect(.regular.interactive(), in: Capsule())
         } else {
             content.background(.regularMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12)))
         }
     }
 }
@@ -15,6 +27,7 @@ private struct PlaybackTransportGlass: ViewModifier {
 /// Shared transport for the real decoder; dragging seeks once on release.
 struct PlaybackTransportView: View {
     static let height: CGFloat = 54
+    static let contentClearance: CGFloat = height + 32
     @ObservedObject var player: PlaybackModel
     @ObservedObject private var clock: PlaybackClockState
     @Binding var playlistPresented: Bool
@@ -155,7 +168,7 @@ struct PlaybackTransportView: View {
         .padding(.horizontal, 18)
         .frame(height: Self.height - 4)
         .padding(.vertical, 2)
-        .modifier(PlaybackTransportGlass())
+        .modifier(WorkspaceGlassCapsule())
         .onChange(of: player.file) { _, _ in
             hoveredPosition = nil
             // 换曲时重开滚动周期，新标题从原位开始。

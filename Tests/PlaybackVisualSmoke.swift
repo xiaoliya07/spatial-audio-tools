@@ -4,6 +4,96 @@ import SwiftUI
 
 @main struct PlaybackVisualSmoke {
     @MainActor static func verifyLyrics() {
+        let wrappedLead = NSAttributedString(string: "Tonight,\nyeah", attributes: [
+            .font: NSFont.systemFont(ofSize: 30), .foregroundColor: NSColor.white
+        ])
+        let withBacking = NSMutableAttributedString(attributedString: wrappedLead)
+        withBacking.append(NSAttributedString(string: "\nBacking vocal", attributes: [
+            .font: NSFont.systemFont(ofSize: 20)
+        ]))
+        func renderedLead(using layout: NSAttributedString) -> Data? {
+            let layer = LyricsTextLayer()
+            layer.bounds = CGRect(x: 0, y: 0, width: 320, height: 200)
+            layer.string = wrappedLead
+            layer.lyricLayout = LyricsTextLayout(text: layout, width: 320)
+            return layer.rasterImage(scale: 2)?.dataProvider?.data as Data?
+        }
+        let leadPixels = renderedLead(using: wrappedLead)
+        precondition(leadPixels != nil && leadPixels == renderedLead(using: withBacking),
+                     "The wrapped lead must survive removal of the backing paragraph")
+        let duet = PlaybackLyricsDocument("""
+        <tt xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><head><metadata>
+        <ttm:agent xml:id="both" type="group"/>
+        </metadata></head><body><div>
+        <p begin="1" ttm:agent="both">Together</p>
+        <p begin="2" ttm:agent="v1">First singer</p>
+        <p begin="3" ttm:agent="v2">Second singer</p>
+        <p begin="4" ttm:agent="v3">Third singer</p>
+        <p begin="5" ttm:agent="v1">First singer returns</p>
+        <p begin="6" ttm:agent="v1">First singer continues</p>
+        </div></body></tt>
+        """)
+        precondition(duet.cues.map(\.alignsRight) == [false, false, true, false, true, true])
+        let duetText = NSAttributedString(string: duet.cues[2].text, attributes: [.font: NSFont.systemFont(ofSize: 30)])
+        let rightLine = LyricsTextLayout(text: duetText, width: 430, alignsRight: true).lines[0]
+        precondition(abs(rightLine.horizontalOffset + rightLine.caretOffsets.last! - 430) < 1)
+        let wrappedDuet = NSAttributedString(string: "Pull up and I rip it up like ballet",
+                                              attributes: [.font: NSFont.systemFont(ofSize: 30)])
+        let wrappedRight = LyricsTextLayout(text: wrappedDuet, width: 325, alignsRight: true)
+        precondition(wrappedRight.lines.count == 2 && wrappedRight.lines[1].horizontalOffset > wrappedRight.lines[0].horizontalOffset)
+        let timedRomanization = PlaybackLyricsDocument("""
+        <tt xmlns:itunes="urn:itunes"><head><metadata><itunes:transliterations>
+        <itunes:transliteration><itunes:text for="L1"><span begin="1.1" end="1.8">mok so ril</span> <span begin="2.1" end="2.9">nat chu go</span></itunes:text></itunes:transliteration>
+        </itunes:transliterations></metadata></head><body><div>
+        <p begin="1" end="3" itunes:key="L1"><span begin="1" end="2">목소릴</span> <span begin="2" end="3">낮추고</span></p>
+        </div></body></tt>
+        """)
+        let romanizedCue = timedRomanization.cues[0]
+        let leadingBackingVocal = PlaybackLyricsDocument("""
+        <tt xmlns:ttm="urn:ttm"><body><div>
+        <p begin="1" end="4"><span ttm:role="x-bg" begin="1" end="2">Ah<span ttm:role="x-translation">啊</span></span><span begin="2" end="4">걱정 마</span></p>
+        <p begin="5" end="6">(Oh)<span ttm:role="x-translation">哦</span></p>
+        </div></body></tt>
+        """)
+        precondition(leadingBackingVocal.cues.map(\.time) == [1, 2, 5])
+        precondition(leadingBackingVocal.cues[0].subtitle == "Ah"
+            && leadingBackingVocal.cues[1].text == "걱정 마")
+        for (index, expected) in [(0, "Ah\n啊"), (2, "Oh\n哦")] {
+            let cue = leadingBackingVocal.cues[index]
+            let prepared = PlaybackLyricsTextPreparation(cue: cue, width: 260, subtitleGap: 4)
+            precondition(prepared.template.string == expected && cue.translation.isEmpty)
+        }
+        var splitSyllables = romanizedCue
+        splitSyllables.words = [
+            .init(text: "목", start: 1, end: 1.3),
+            .init(text: "소", start: 1.3, end: 1.6),
+            .init(text: "릴", start: 1.6, end: 2),
+            .init(text: "낮추고", start: 2, end: 3)
+        ]
+        let grouped = PlaybackLyricsTextPreparation(cue: splitSyllables, width: 480, subtitleGap: 6)
+        precondition(grouped.mainPhrases.map { $0.parts.count } == [3, 1])
+        let prepared = PlaybackLyricsTextPreparation(cue: romanizedCue, width: 480, subtitleGap: 6, immersive: true)
+        let aligned = LyricsTextLayout(text: prepared.template, width: 432)
+        precondition(aligned.lines.count == 2 && prepared.pronunciationPhrases.map(\.start) == [1.1, 2.1])
+        let rightRoman = LyricsTextLayout(text: prepared.template, width: 432, alignsRight: true,
+                                          alignedPronunciation: prepared.pronunciationRanges)
+        precondition(rightRoman.lines[0].horizontalOffset == rightRoman.lines[1].horizontalOffset)
+        let originalColumn = prepared.mainPhrases[1].range.location - aligned.lines[0].range.location
+        let romanizedColumn = prepared.pronunciationPhrases[1].range.location - aligned.lines[1].range.location
+        precondition(abs(aligned.lines[0].caretOffsets[originalColumn] - aligned.lines[1].caretOffsets[romanizedColumn]) < 1)
+        precondition(timedRomanization.showingAnnotations(translation: true, pronunciation: false)
+            .cues[0].pronunciationWords.isEmpty)
+        let duplicateAnnotations = PlaybackLyricsDocument("""
+        <tt xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><body>
+        <p begin="1"><span begin="1" end="3">I'll be far away</span><span ttm:role="x-roman"><span begin="1" end="3">I’ll be far away</span></span><span ttm:role="x-translation">I'll be far away</span></p>
+        <p begin="4">Life is 아름다운 갤럭시<span ttm:role="x-roman">Life is a reum da un gaelleoksi</span><span ttm:role="x-translation">Life is 美丽的银河</span></p>
+        </body></tt>
+        """)
+        let english = duplicateAnnotations.cues[0]
+        precondition(english.text == "I'll be far away" && english.words.count == 1)
+        precondition(english.translation.isEmpty && english.pronunciation.isEmpty && english.pronunciationWords.isEmpty)
+        let mixed = duplicateAnnotations.cues[1]
+        precondition(!mixed.translation.isEmpty && !mixed.pronunciation.isEmpty)
         // A separate TTML paragraph containing only a backing vocal is the
         // real-world trigger: hiding it used to leave an entire empty row.
         let document = PlaybackLyricsDocument("""
@@ -113,14 +203,16 @@ import SwiftUI
         </div></body></tt>
         """)
         precondition(nested.cues[0].text == "easy!" && nested.cues[0].subtitle == "Echo"
+            && nested.cues[0].translation == "翻译不应泄露尾巴"
+            && nested.cues[0].pronunciation == "romanized tail"
             && nested.cues[0].words == [.init(text: "easy!", start: 1, end: 4),
                 .init(text: "Echo", start: 1, end: 4, isSublyric: true)],
-                     "Untimed nested styling inherits one word clock; ignored roles cover the entire subtree; x-bg needs no brackets")
+                     "Untimed nested styling inherits one word clock; annotation roles preserve their entire subtree outside the sung text; x-bg needs no brackets")
         precondition(nested.cues[1].text == "主 尾" && nested.cues[1].subtitle == "伴"
             && nested.cues[1].words.map(\.isSublyric) == [false, true, false]
             && nested.cues[2].text == "Unmatched (",
                      "A single span may mix lead and backing voices; unmatched literal punctuation is retained")
-        print("PASS nested TTML timings, overlapping parenthetical/background vocals, duration spans, ignored translations, legacy brackets and chronological cue order")
+        print("PASS nested TTML timings, overlapping parenthetical/background vocals, duration spans, translations and pronunciations, legacy brackets and chronological cue order")
     }
 
     @MainActor static func verifyOverlapAndPausedAnchor() {
@@ -413,6 +505,10 @@ import SwiftUI
                 }
                 let intro = sample(0.5)
                 precondition(!intro.isHidden && intro.sublayers?.count == 3)
+                _ = sample(doc.interludes[0].start - 0.1)
+                let beforeGap = canvas.layer!.sublayers!.filter { $0.sublayers?.first is LyricsTextLayer }
+                let previousY = beforeGap[doc.interludes[0].previousIndex].position.y
+                let nextY = beforeGap[doc.interludes[0].nextIndex].position.y
                 for moment in [14.0, 21, 14, 3, 14] {
                     let dots = sample(moment)
                     precondition(dots.isHidden == (moment != 14), "Seek must recompute the instrumental indicator")
@@ -421,8 +517,10 @@ import SwiftUI
                         let next = rows[doc.interludes[0].nextIndex]
                         precondition(next.position.y >= dots.frame.maxY + 20,
                                      "Three dots need their own row above the returning vocal")
-                        precondition(abs(dots.position.y - 720 * (immersive ? 0.43 : 0.025)) < 1,
-                                     "Interlude must share the reading anchor with the intro")
+                        precondition(abs(next.position.y - nextY) < 1,
+                                     "Upcoming vocals must stay in place through the instrumental gap")
+                        precondition(rows[doc.interludes[0].previousIndex].position.y < previousY,
+                                     "Completed vocals must retreat above the instrumental indicator")
                     }
                 }
                 precondition(sample(doc.interludes[0].start - 0.1).isHidden)

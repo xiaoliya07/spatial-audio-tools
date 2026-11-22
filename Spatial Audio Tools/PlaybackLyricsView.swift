@@ -4,12 +4,27 @@ struct PlaybackLyricsView: View {
     @ObservedObject var player: PlaybackModel
     var isPresented = true
     var immersive = false
+    var onAnnotationsLoaded: ((URL, PlaybackLyricsAnnotations) -> Void)?
+    @AppStorage("playbackLyricsShowsTranslation") private var showsTranslation = true
+    @AppStorage("playbackLyricsShowsPronunciation") private var showsPronunciation = true
     @State private var loadedFile: URL?
     @State private var lyrics: PlaybackLyricsDocument?
     @State private var loading = false
+    @State private var annotations = PlaybackLyricsAnnotations()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private struct LyricsSource: Equatable {
+        let file: URL?
+        let downloadedText: String?
+        let hasMetadata: Bool
+    }
+
     var body: some View {
+        let file = player.file
+        let metadata = file.flatMap { player.metadata[$0] }
+        let source = LyricsSource(file: file, downloadedText: file.flatMap {
+            player.downloadedLyrics[$0.standardizedFileURL]
+        }, hasMetadata: metadata != nil)
         VStack(spacing: 0) {
             if let file = player.file {
                 if loading || loadedFile != file {
@@ -21,7 +36,7 @@ struct PlaybackLyricsView: View {
                                             isPresented: isPresented, immersive: immersive, seek: player.seek)
                         .id(file)
                 } else {
-                    placeholder("此音频文件未内嵌歌词")
+                    placeholder("未找到可用歌词")
                 }
             } else {
                 if immersive {
@@ -34,24 +49,56 @@ struct PlaybackLyricsView: View {
                 }
             }
         }
+        .padding(.bottom, immersive ? 0 : 48)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .bottomTrailing) {
+            if !immersive {
+                PlaybackLyricsLanguageButton(
+                    annotations: loadedFile == player.file ? annotations : .init(),
+                    immersive: false
+                )
+                .padding(.trailing, 20)
+                .padding(.bottom, 12)
+            }
+        }
         .animation(AppMotion.transition(reduceMotion: reduceMotion), value: loading)
-        .task(id: player.file) {
-            let file = player.file
+        .task(id: source) {
+            let file = source.file
             lyrics = nil
             loadedFile = nil
             loading = file != nil
             guard let file else { return }
-            let text = try? await PlaybackLyricsReader.read(file)
+            var text: String?
+            if let downloadedText = source.downloadedText {
+                text = downloadedText
+            } else {
+                text = try? await PlaybackLyricsReader.read(file)
+                if let metadata, !Task.isCancelled {
+                    let localAnnotations = PlaybackLyricsAnnotations(document: text.map(PlaybackLyricsDocument.init))
+                    if !localAnnotations.translation || !localAnnotations.pronunciation,
+                       let online = await MusicPlaybackBridge.shared.lyricsForDownloadedFile(file, metadata: metadata),
+                       !Task.isCancelled {
+                        let onlineAnnotations = PlaybackLyricsAnnotations(document: PlaybackLyricsDocument(online))
+                        if text == nil
+                            || (onlineAnnotations.translation && !localAnnotations.translation)
+                            || (onlineAnnotations.pronunciation && !localAnnotations.pronunciation) {
+                            player.setLyrics(online, for: file)
+                            text = online
+                        }
+                    }
+                }
+            }
             guard !Task.isCancelled, player.file == file else { return }
             lyrics = text.map(PlaybackLyricsDocument.init)
+            annotations = PlaybackLyricsAnnotations(document: lyrics)
+            onAnnotationsLoaded?(file, annotations)
             loadedFile = file
             loading = false
         }
     }
 
     private func documentWithCredits(_ lyrics: PlaybackLyricsDocument, file: URL) -> PlaybackLyricsDocument {
-        var document = lyrics
+        var document = lyrics.showingAnnotations(translation: showsTranslation, pronunciation: showsPronunciation)
         document.productionCredits = player.metadata[file]?.lyricCredits ?? []
         return document
     }
@@ -64,5 +111,69 @@ struct PlaybackLyricsView: View {
         .foregroundStyle(.secondary)
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+struct PlaybackLyricsAnnotations {
+    let translation: Bool
+    let pronunciation: Bool
+
+    init(document: PlaybackLyricsDocument? = nil) {
+        translation = document?.cues.contains { !$0.translation.isEmpty || !$0.backgroundTranslation.isEmpty } ?? false
+        pronunciation = document?.cues.contains { !$0.pronunciation.isEmpty || !$0.backgroundPronunciation.isEmpty } ?? false
+    }
+}
+
+struct PlaybackLyricsLanguageButton: View {
+    let annotations: PlaybackLyricsAnnotations
+    let immersive: Bool
+
+    @AppStorage("playbackLyricsShowsTranslation") private var showsTranslation = true
+    @AppStorage("playbackLyricsShowsPronunciation") private var showsPronunciation = true
+    @State private var showsMenu = false
+
+    private var hasVisibleAnnotations: Bool {
+        (annotations.translation && showsTranslation) || (annotations.pronunciation && showsPronunciation)
+    }
+
+    var body: some View {
+        Button {
+            showsMenu.toggle()
+        } label: {
+            Image(systemName: "character.bubble")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(immersive ? (hasVisibleAnnotations ? Color(white: 0.18) : .white.opacity(0.9)) : Color.primary)
+                .frame(width: 32, height: 32)
+                .background {
+                    if immersive && hasVisibleAnnotations { Circle().fill(.white.opacity(0.85)) }
+                }
+                .contentShape(Circle())
+        }
+        .buttonStyle(AppPressButtonStyle())
+        .accessibilityLabel("歌词语言")
+        .help("歌词翻译和发音")
+        .popover(isPresented: $showsMenu, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 8) {
+                Button {
+                    showsTranslation.toggle()
+                    showsMenu = false
+                } label: {
+                    Label(annotations.translation ? (showsTranslation ? "隐藏翻译" : "显示翻译") : "未加载到翻译",
+                          systemImage: showsTranslation && annotations.translation ? "character.bubble.fill" : "character.bubble")
+                }
+                .disabled(!annotations.translation)
+                Button {
+                    showsPronunciation.toggle()
+                    showsMenu = false
+                } label: {
+                    Label(annotations.pronunciation ? (showsPronunciation ? "隐藏发音" : "显示发音") : "未加载到发音标注",
+                          systemImage: showsPronunciation && annotations.pronunciation ? "text.bubble.fill" : "text.bubble")
+                }
+                .disabled(!annotations.pronunciation)
+            }
+            .buttonStyle(.borderless)
+            .frame(minWidth: 110, alignment: .leading)
+            .padding(12)
+        }
     }
 }

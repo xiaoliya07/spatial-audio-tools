@@ -174,43 +174,56 @@ struct PlaybackListeningGlass: ViewModifier {
 private struct FullWindowTrackActions: View {
     @ObservedObject var player: PlaybackModel
     @ObservedObject private var bridge = MusicPlaybackBridge.shared
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var traits: [String] {
+        (bridge.origin?.audioTraits ?? []).map { $0.lowercased() }
+    }
 
-    private var hasTrack: Bool { player.file != nil && bridge.origin != nil }
+    private var supportsAtmos: Bool {
+        traits.contains { $0.contains("atmos") || $0.contains("spatial") }
+    }
 
-    private var losslessLabel: String {
-        let traits = (bridge.origin?.audioTraits ?? []).map { $0.lowercased() }
-        let hiRes = traits.contains { $0.contains("hi-res") || $0.contains("hires") }
-        return hiRes ? "下载高解析度无损" : "下载无损"
+    private var supportsHiRes: Bool {
+        traits.contains { $0.contains("hi-res") || $0.contains("hires") }
+    }
+
+    private var supportsLossless: Bool {
+        supportsHiRes || traits.contains { $0.contains("lossless") }
     }
 
     var body: some View {
-        Menu {
-            Button("前往专辑", systemImage: "square.stack") { bridge.goToAlbum() }
-                .disabled(bridge.origin?.albumID == nil)
-            Divider()
-            Button("下载杜比全景声", systemImage: "hifispeaker.2") {
-                bridge.downloadCurrent(kind: .atmos)
+        if let file = player.file, file.standardizedFileURL == bridge.originFile,
+           let origin = bridge.origin {
+            Menu {
+                if origin.albumID != nil {
+                    Button("前往专辑", systemImage: "square.stack") { bridge.goToAlbum() }
+                    Divider()
+                }
+                if supportsAtmos {
+                    Button("下载杜比全景声", systemImage: "hifispeaker.2") {
+                        bridge.downloadCurrent(kind: .atmos)
+                    }
+                }
+                if supportsLossless {
+                    Button(supportsHiRes ? "下载高解析度无损" : "下载无损", systemImage: "waveform") {
+                        bridge.downloadCurrent(kind: .alac)
+                    }
+                }
+                Button("下载歌词", systemImage: "text.quote") {
+                    bridge.downloadCurrent(kind: .lyricsWord)
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .frame(width: 32, height: 32)
+                    .contentShape(Circle())
             }
-            Button(losslessLabel, systemImage: "waveform") {
-                bridge.downloadCurrent(kind: .alac)
-            }
-            Button("下载歌词", systemImage: "text.quote") {
-                bridge.downloadCurrent(kind: .lyricsWord)
-            }
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white.opacity(hasTrack ? 0.85 : 0.35))
-                .frame(width: 32, height: 32)
-                .contentShape(Circle())
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .frame(width: 32, height: 32)
+            .modifier(PlaybackListeningGlass(interactive: true))
+            .help("更多操作")
+            .accessibilityLabel("更多操作")
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .frame(width: 32, height: 32)
-        .modifier(PlaybackListeningGlass(interactive: true))
-        .disabled(!hasTrack)
-        .help("更多操作")
-        .accessibilityLabel("更多操作")
     }
 }

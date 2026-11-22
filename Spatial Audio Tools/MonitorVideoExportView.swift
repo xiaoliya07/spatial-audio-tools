@@ -27,10 +27,71 @@ private enum MonitorVideoBackground: String, CaseIterable, Identifiable {
     }
 }
 
-private enum ExportViewpoint: String, Identifiable {
+enum ExportViewpoint: String, CaseIterable, Identifiable {
     case custom
+    case angle
+    case rear
+    case left
+    case right
+    case overhead
+
     var id: String { rawValue }
-    var title: String { "当前视角" }
+
+    var title: String {
+        switch self {
+        case .custom: return "当前视角"
+        case .angle: return "角度"
+        case .rear: return "后侧"
+        case .left: return "左侧"
+        case .right: return "右侧"
+        case .overhead: return "俯视"
+        }
+    }
+
+    /// `.custom` keeps the playback camera pose and must stay nil so the
+    /// renderer does not refit the lens for a requested orbit.
+    var usesPlaybackOrbit: Bool { self == .custom }
+
+    func orbit(preservingCurrent current: SpeakerMonitorViewpoint.Orbit,
+               style: ObjectMonitorStyle) -> SpeakerMonitorViewpoint.Orbit? {
+        guard !usesPlaybackOrbit else { return nil }
+        switch self {
+        case .custom: return nil
+        case .angle: return SpeakerMonitorViewpoint.anglePreset(for: style)
+        case .rear: return .init(yaw: SpeakerMonitorViewpoint.rearYaw, pitch: 0, zoom: 1)
+        case .left: return .init(yaw: SpeakerMonitorViewpoint.leftYaw, pitch: 0, zoom: 1)
+        case .right: return .init(yaw: SpeakerMonitorViewpoint.rightYaw, pitch: 0, zoom: 1)
+        case .overhead:
+            return .init(yaw: SpeakerMonitorViewpoint.overheadYaw,
+                         pitch: SpeakerMonitorViewpoint.maximumPitch, zoom: 1)
+        }
+    }
+}
+
+/// The export page renders its own canvas copy, so it must be able to choose a
+/// monitor style without mutating the monitor the user is watching.
+enum MonitorVideoExportStyleOptions: String, CaseIterable, Identifiable {
+    case followPlayback
+    case logicPro
+    case dolbyRoom
+    case dolbyPerson
+
+    var id: String { rawValue }
+
+    var title: String {
+        // Follow mode is a real choice here: the page has its own canvas copy,
+        // so "跟随播放器" is only resolved at export time.
+        style?.displayName ?? "跟随播放器"
+    }
+
+    var style: ObjectMonitorStyle? {
+        switch self {
+        case .followPlayback: nil
+        case .logicPro: .logicPro
+        case .dolbyRoom: .dolbyAtmosRenderer
+        case .dolbyPerson: .dolbyReferencePlayerPerson
+        }
+    }
 }
 
 enum MonitorVideoAppearance: String, CaseIterable, Identifiable {
@@ -39,6 +100,10 @@ enum MonitorVideoAppearance: String, CaseIterable, Identifiable {
     var title: String { self == .dark ? "深色" : "浅色" }
     var symbol: String { self == .dark ? "moon.fill" : "sun.max.fill" }
     var colorScheme: ColorScheme { self == .dark ? .dark : .light }
+    /// The appearance the playback monitor is showing right now.
+    static func current(_ scheme: ColorScheme) -> MonitorVideoAppearance {
+        scheme == .light ? .light : .dark
+    }
 }
 
 /// Export the monitor as a video from the same workspace layout used by the decoder pages.
@@ -55,6 +120,14 @@ struct MonitorVideoExportView: View {
     @AppStorage("playbackObjectMonitorShowsNumbers") private var showsObjectNumbers = true
     @AppStorage("playbackObjectMonitorSmoothsMotion") private var smoothsObjectMotion = true
     @State private var muteBedObjects = false
+    @State private var exportStyle: MonitorVideoExportStyleOptions = .followPlayback
+    /// Multi-select: every checked viewpoint produces its own video.
+    @State private var exportViewpoints: Set<ExportViewpoint> = [.custom]
+    /// Multi-select: every checked appearance produces its own video. Seeded
+    /// from the monitor's current scheme so an untouched export still yields
+    /// the single video it used to; the light/dark buttons let it produce both.
+    @State private var exportAppearances: Set<MonitorVideoAppearance> = []
+    @State private var seededAppearances = false
     @ObservedObject private var exportLog: DecoderOutputLog
     private var isExporting: Bool { queue.activeSource != nil }
 
@@ -76,19 +149,19 @@ struct MonitorVideoExportView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    settings
-                    monitorDisplaySettings
-                    queueView
-                    DecoderOutputLogView(log: exportLog)
-                }
-                .padding(.horizontal, 4)
-                .padding(.vertical, 8)
-                .frame(maxWidth: .infinity)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                settings
+                monitorDisplaySettings
+                queueView
+                DecoderOutputLogView(log: exportLog)
             }
+            .padding(.horizontal, 4)
+            .padding(.vertical, 8)
             .frame(maxWidth: .infinity)
+        }
+        .frame(maxWidth: .infinity)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             HStack(spacing: 16) {
                 if !queue.exportStatus.isEmpty {
                     Text(queue.exportStatus).font(.callout).foregroundStyle(.secondary).lineLimit(2)
@@ -113,8 +186,21 @@ struct MonitorVideoExportView: View {
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 8)
+            .padding(.bottom, PlaybackTransportView.contentClearance)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear(perform: seedAppearances)
+    }
+
+    /// Pre-check the appearance buttons with the monitor's current theme so the
+    /// default run stays single-video; the user can tick both for a dark/light
+    /// pair. The canvas may not exist yet, so fall back to the system scheme.
+    private func seedAppearances() {
+        guard !seededAppearances else { return }
+        seededAppearances = true
+        guard exportAppearances.isEmpty else { return }
+        let scheme = (try? canvasReference.resolve().currentColorScheme) ?? colorScheme
+        exportAppearances = [MonitorVideoAppearance.current(scheme)]
     }
 
     private var settings: some View {
@@ -233,7 +319,22 @@ struct MonitorVideoExportView: View {
 
     private var monitorDisplaySettings: some View {
         GroupBox {
-            displayToggles
+            VStack(alignment: .leading, spacing: MonitorExportPanelMetrics.rowSpacing) {
+                HStack(spacing: 10) {
+                    Text("监视器样式")
+                    Spacer(minLength: 0)
+                    Picker("监视器样式", selection: $exportStyle) {
+                        ForEach(MonitorVideoExportStyleOptions.allCases) { style in
+                            Text(style.title).tag(style)
+                        }
+                    }
+                    .labelsHidden().pickerStyle(.menu).fixedSize()
+                }
+                .frame(height: MonitorExportPanelMetrics.settingRowHeight)
+                viewpointSelection
+                appearanceSelection
+                displayToggles
+            }
             .padding(MonitorExportPanelMetrics.contentPadding)
             .frame(maxWidth: .infinity, alignment: .leading)
         } label: {
@@ -241,6 +342,73 @@ struct MonitorVideoExportView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .disabled(isExporting)
+    }
+
+    /// One video per checked viewpoint. "当前视角" keeps the playback camera;
+    /// the presets refit the lens for the video aspect, so they can be combined.
+    private var viewpointSelection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Text("导出视角")
+                Spacer(minLength: 0)
+                if exportViewpoints.isEmpty {
+                    Text("至少选择一个").font(.footnote).foregroundStyle(.secondary)
+                } else if exportViewpoints.count > 1 {
+                    Text("\(exportViewpoints.count) 个视频").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) { viewpointButtons(ExportViewpoint.allCases) }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) { viewpointButtons(Array(ExportViewpoint.allCases.prefix(3))) }
+                    HStack(spacing: 6) { viewpointButtons(Array(ExportViewpoint.allCases.dropFirst(3))) }
+                }
+            }
+        }
+    }
+
+    private var appearanceSelection: some View {
+        HStack(spacing: 10) {
+            Text("监视器外观")
+            Spacer(minLength: 0)
+            HStack(spacing: 6) {
+                ForEach(MonitorVideoAppearance.allCases) { appearance in
+                    let selected = exportAppearances.contains(appearance)
+                    Button {
+                        if selected { exportAppearances.remove(appearance) }
+                        else { exportAppearances.insert(appearance) }
+                    } label: {
+                        Label(appearance.title, systemImage: appearance.symbol)
+                            .labelStyle(.titleAndIcon)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(selected ? Color.accentColor : Color.secondary)
+                    .help("按\(appearance.title)外观导出一条视频")
+                    .accessibilityValue(selected ? "已选择" : "未选择")
+                }
+            }
+            .fixedSize()
+        }
+        .frame(height: MonitorExportPanelMetrics.settingRowHeight)
+    }
+
+    private func viewpointButtons(_ viewpoints: [ExportViewpoint]) -> some View {
+        ForEach(viewpoints) { viewpoint in
+            let binding = Binding(
+                get: { exportViewpoints.contains(viewpoint) },
+                set: { isOn in
+                    if isOn { exportViewpoints.insert(viewpoint) }
+                    else { exportViewpoints.remove(viewpoint) }
+                }
+            )
+            Toggle(viewpoint.title, isOn: binding)
+                .toggleStyle(.button)
+                .buttonStyle(.bordered)
+                .tint(binding.wrappedValue ? Color.accentColor : Color.secondary)
+                .frame(minWidth: 60)
+                .help("导出「\(viewpoint.title)」视角的视频")
+                .accessibilityValue(binding.wrappedValue ? "已选择" : "未选择")
+        }
     }
 
     private var displayToggles: some View {
@@ -454,16 +622,36 @@ struct MonitorVideoExportView: View {
                     canvas.scene = nil
                 }
                 canvas.updateMonitorStyle(originalStyle)
+                // The style picker can override the live monitor for this
+                // export; the private canvas copy keeps playback untouched.
+                let targetStyle = exportStyle.style ?? originalStyle
+                canvas.updateMonitorStyle(targetStyle)
                 canvas.showsObjectColors = showsObjectColors
                 canvas.showsObjectNumbers = showsObjectNumbers
                 canvas.smoothsObjectMotion = smoothsObjectMotion
                 exportPlayer.objectMonitor.muteBedObjects = muteBedObjects
-                exportLog.append("继承播放器监视器样式：\(originalStyle.displayName)，颜色=\(showsObjectColors)，编号=\(showsObjectNumbers)，流畅化=\(smoothsObjectMotion)，静音声床 Object=\(muteBedObjects)", module: "MonitorVideoExport")
-                logger.info("Inherited playback monitor style=\(originalStyle.rawValue, privacy: .public)")
+                // The export canvas keeps its camera frozen, so its toggle
+                // setters cannot lay out labels on their own. Refresh both
+                // appearances explicitly after the final style is in place.
+                canvas.refreshExportObjectAppearance()
+                // Match the playback monitor: switching style snaps the orbit to
+                // that style's angle preset. Keeping the playback angle only
+                // when the style is unchanged preserves the user's drag.
+                let styleOrbit = targetStyle == originalStyle
+                    ? nil : SpeakerMonitorViewpoint.anglePreset(for: targetStyle)
+                let playbackOrbit = SpeakerMonitorViewpoint.Orbit(
+                    yaw: originalYaw, pitch: originalPitch, zoom: originalZoom)
+                exportLog.append("监视器样式：\(targetStyle.displayName)（\(exportStyle.title)），颜色=\(showsObjectColors)，编号=\(showsObjectNumbers)，流畅化=\(smoothsObjectMotion)，静音声床 Object=\(muteBedObjects)", module: "MonitorVideoExport")
+                logger.info("Export monitor style=\(targetStyle.rawValue, privacy: .public) source=\(self.exportStyle.rawValue, privacy: .public)")
                 try exportPlayer.beginMonitorExportDecode(duration: duration)
                 canvas.beginExportPresentation(); canvas.objectsAnimating = originalSmooth
-                let selectedViews: [ExportViewpoint] = [.custom]
-                let selectedAppearances = [canvas.currentColorScheme == .light ? MonitorVideoAppearance.light : .dark]
+                // Order the checked viewpoints so combined exports are
+                // deterministic regardless of the click order.
+                let views = exportViewpoints.isEmpty ? [ExportViewpoint.custom] : ExportViewpoint.allCases.filter { exportViewpoints.contains($0) }
+                let selectedViews: [ExportViewpoint] = views
+                let selectedAppearances = exportAppearances.isEmpty
+                    ? [MonitorVideoAppearance.current(canvas.currentColorScheme)]
+                    : MonitorVideoAppearance.allCases.filter { exportAppearances.contains($0) }
                 let variants = selectedAppearances.flatMap { appearance in
                     selectedViews.map { (appearance: appearance, viewpoint: $0) }
                 }
@@ -485,18 +673,24 @@ struct MonitorVideoExportView: View {
                     canvas.objectsAnimating = smoothsObjectMotion
                     let backgroundColor = self.videoBackgroundColor(for: source, appearance: appearance)
                     exportLog.append("开始 \(viewpoint.title) · \(appearance.title)；背景 sRGB：\(backgroundColor)", module: "MonitorVideoExport")
-                    let customOrbit = SpeakerMonitorViewpoint.Orbit(yaw: originalYaw, pitch: originalPitch, zoom: originalZoom)
-                    let orbit = customOrbit
+                    // A per-viewpoint orbit refits the lens for the video aspect;
+                    // "当前视角" keeps the playback camera untouched.
+                    let orbit = viewpoint.orbit(preservingCurrent: playbackOrbit, style: targetStyle)
+                        ?? styleOrbit ?? playbackOrbit
                     exportLog.append("准备视角 \(viewpoint.title)：yaw=\(orbit.yaw)，pitch=\(orbit.pitch)，zoom=\(orbit.zoom)", module: "MonitorVideoExport")
                     let segmentDirectory = FileManager.default.temporaryDirectory
                         .appendingPathComponent("MonitorVideoSegments-\(UUID().uuidString)", isDirectory: true)
                     try FileManager.default.createDirectory(at: segmentDirectory, withIntermediateDirectories: true)
                     defer { try? FileManager.default.removeItem(at: segmentDirectory) }
                     let renderingStarted = CACurrentMediaTime()
+                    // Only an explicit orbit asks the renderer to refit the lens.
+                    // "当前视角" without a style change keeps the playback lens.
+                    let requestedOrbit = viewpoint.usesPlaybackOrbit ? styleOrbit : orbit
                     let segments = try await MonitorSegmentRenderer.export(player: exportPlayer, canvas: canvas,
                         duration: duration, width: parts[0], height: parts[1], fps: fps,
-                        directory: segmentDirectory, viewpoint: nil, backgroundColor: backgroundColor,
-                        colorScheme: canvas.currentColorScheme) { fraction, message, currentSegment, totalSegments in
+                        directory: segmentDirectory,
+                        viewpoint: requestedOrbit, backgroundColor: backgroundColor,
+                        colorScheme: appearance.colorScheme) { fraction, message, currentSegment, totalSegments in
                         let overall = (Double(index) + fraction) / Double(variants.count) * 0.9
                         queue.currentSegment = currentSegment
                         queue.totalSegments = totalSegments
@@ -505,13 +699,8 @@ struct MonitorVideoExportView: View {
                     }
                     exportLog.append(String(format: "%@ · %@ 渲染完成：%.2f 秒", viewpoint.title, appearance.title,
                         CACurrentMediaTime() - renderingStarted), module: "MonitorVideoExport")
-                    let viewDestination: URL
-                    if variants.count == 1 { viewDestination = destination }
-                    else {
-                        let stem = destination.deletingPathExtension().lastPathComponent
-                        viewDestination = destination.deletingLastPathComponent()
-                            .appendingPathComponent("\(stem)-\(viewpoint.rawValue)-\(appearance.rawValue).mp4")
-                    }
+                    let viewDestination = Self.outputURL(destination: destination, variants: variants,
+                                                         viewpoint: viewpoint, appearance: appearance)
                     let staged = destination.deletingLastPathComponent()
                         .appendingPathComponent(".monitor-video-\(UUID().uuidString).mp4")
                     let silentStaged = destination.deletingLastPathComponent()
@@ -568,6 +757,17 @@ struct MonitorVideoExportView: View {
             let artwork = queue.artworks[source] ?? exportPlayer.artwork[source] ?? player.artwork[source]
             return PlaybackArtworkPalette(image: artwork).monitorBackground(for: appearance.colorScheme)
         }
+    }
+
+    /// A single video keeps the chosen output path; several videos get a
+    /// suffix per viewpoint and appearance so presets never overwrite each
+    /// other. Exposed for the export smoke test.
+    static func outputURL(destination: URL, variants: [(appearance: MonitorVideoAppearance, viewpoint: ExportViewpoint)],
+                          viewpoint: ExportViewpoint, appearance: MonitorVideoAppearance) -> URL {
+        guard variants.count > 1 else { return destination }
+        let stem = destination.deletingPathExtension().lastPathComponent
+        return destination.deletingLastPathComponent()
+            .appendingPathComponent("\(stem)-\(viewpoint.rawValue)-\(appearance.rawValue).mp4")
     }
 
     private static func installExport(at stagedURL: URL, to destination: URL) throws {

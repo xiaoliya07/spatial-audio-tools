@@ -47,7 +47,7 @@ struct WorkspaceHomeView: View {
                 .frame(maxWidth: 660, alignment: .leading)
                 .padding(.horizontal, geometry.size.width < 560 ? 8 : 32)
                 .padding(.top, min(64, max(24, geometry.size.height * 0.07)))
-                .padding(.bottom, 32)
+                .padding(.bottom, PlaybackTransportView.contentClearance + 32)
                 .frame(maxWidth: .infinity, alignment: .center)
             }
         }

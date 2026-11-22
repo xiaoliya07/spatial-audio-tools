@@ -9,6 +9,7 @@ enum PlaybackLyricsReader {
         if let cached = MusicLyricsCache.text(for: url), let text = normalized(cached) {
             return text
         }
+        if let text = normalized(MusicPlaybackBridge.readSiblingLyrics(for: url)) { return text }
         let asset = AVURLAsset(url: url)
         let native = try? await asset.load(.lyrics)
         try Task.checkCancellation()

@@ -40,6 +40,7 @@ struct PlaybackView: View {
             }
             .padding(.trailing, 2)
         }
+        .contentMargins(.bottom, PlaybackTransportView.contentClearance, for: .scrollContent)
         .defaultScrollAnchor(.top)
         .focusable()
         .focusEffectDisabled()

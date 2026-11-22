@@ -7,29 +7,29 @@ struct ADMEncodingView: View {
     var addToPlaylist: (URL) -> Void
 
     var body: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    settings
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    destination
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    queue
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    if !model.log.isEmpty {
-                        GroupBox("输出日志") {
-                            ScrollView {
-                                Text(model.log).font(.system(.caption, design: .monospaced))
-                                    .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                            }.frame(height: 160).padding(8)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                settings
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                destination
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                queue
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if !model.log.isEmpty {
+                    GroupBox("输出日志") {
+                        ScrollView {
+                            Text(model.log).font(.system(.caption, design: .monospaced))
+                                .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                        }.frame(height: 160).padding(8)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(.horizontal, 4)
-                .padding(.vertical, 8)
-                .frame(maxWidth: .infinity)
             }
+            .padding(.horizontal, 4)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             HStack(spacing: 16) {
                 Text(model.status).font(.callout).foregroundStyle(.secondary).lineLimit(2)
                 Spacer()
@@ -46,6 +46,7 @@ struct ADMEncodingView: View {
             .protectsWorkspaceLogoPattern()
             .padding(.horizontal, 18)
             .padding(.vertical, 8)
+            .padding(.bottom, PlaybackTransportView.contentClearance)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .confirmationDialog("替换已有输出文件？", isPresented: $model.confirmOverwrite, titleVisibility: .visible) {

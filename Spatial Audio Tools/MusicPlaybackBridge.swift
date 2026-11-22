@@ -81,6 +81,7 @@ final class MusicPlaybackBridge: ObservableObject {
     }
 
     @Published private(set) var origin: PlaybackOrigin?
+    @Published private(set) var originFile: URL?
 
     private let support = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/amdl", isDirectory: true)
@@ -94,6 +95,7 @@ final class MusicPlaybackBridge: ObservableObject {
 
     /// 曲目标识 → 已落盘文件，避免重复解析同一首。
     private var resolvedCache: [String: URL] = [:]
+    private var directlyRequestedLyrics = Set<URL>()
 
     private var coreURL: URL? {
         guard let bundled = Bundle.main.resourceURL?.appendingPathComponent("AppleMusic/amdl"),
@@ -143,6 +145,7 @@ final class MusicPlaybackBridge: ObservableObject {
         lastPlayedTitle = title
         // 单曲搜索的 URL 是 album 链接带 i= 参数，从里面也能解析出专辑 ID。
         let resolvedCollection = collectionID ?? AppleMusicDownloadModel.collectionID(from: url)
+        originFile = nil
         origin = PlaybackOrigin(trackID: trackID, collectionID: resolvedCollection,
                                 trackURL: url, albumURL: url,
                                 title: title, artist: artist,
@@ -153,15 +156,21 @@ final class MusicPlaybackBridge: ObservableObject {
 
         task = Task { [weak self] in
             guard let self else { return }
-            defer { Task { @MainActor in self.preparingID = nil; self.stage = nil } }
+            defer {
+                if !Task.isCancelled {
+                    self.preparingID = nil
+                    self.stage = nil
+                    player.endBuffering()
+                }
+            }
             do {
                 // 专辑结果没有 trackId，得先用 collectionId 反查首曲。
                 // 单曲结果直接用 trackId，省掉这次网络往返。
                 let songID: String?
-                if let trackID {
+                if let trackID = trackID ?? Self.adamID(from: url), !trackID.isEmpty {
                     songID = trackID
                 } else {
-                    songID = await self.firstSongID(collectionID: collectionID)
+                    songID = await self.firstSongID(collectionID: resolvedCollection)
                 }
 
                 // 歌词请求与音源解析并行，互不阻塞。
@@ -172,13 +181,10 @@ final class MusicPlaybackBridge: ObservableObject {
                                                       quality: quality)
                 try Task.checkCancellation()
 
+                let lyricsFile = file.standardizedFileURL
+                self.directlyRequestedLyrics.insert(lyricsFile)
+                defer { self.directlyRequestedLyrics.remove(lyricsFile) }
                 self.stage = .loading
-                if let lyrics = await lyricsTask {
-                    MusicLyricsCache.store(lyrics, for: file)
-                } else if let text = self.readSiblingLyrics(for: file) {
-                    MusicLyricsCache.store(text, for: file)
-                }
-
                 navigation.page = .spatialPlayback
                 navigation.inspector = .lyrics
 
@@ -188,15 +194,23 @@ final class MusicPlaybackBridge: ObservableObject {
                     player.setArtwork(image, for: file)
                 }
 
+                self.originFile = file.standardizedFileURL
                 await self.handOff(file: file, player: player)
+                try Task.checkCancellation()
                 self.playingTrackID = id
-                // 真实文件接管后再撤掉占位，避免播放条信息闪回空态。
+                self.preparingID = nil
+                self.stage = nil
                 player.endBuffering()
+
+                let lyrics = await lyricsTask
+                try Task.checkCancellation()
+                if let text = lyrics ?? Self.readSiblingLyrics(for: file) {
+                    player.setLyrics(text, for: file)
+                }
             } catch is CancellationError {
-                player.endBuffering()
                 return
             } catch {
-                player.endBuffering()
+                guard !Task.isCancelled else { return }
                 self.failureMessage = error.localizedDescription
             }
         }
@@ -440,21 +454,56 @@ final class MusicPlaybackBridge: ObservableObject {
         return components.string ?? url
     }
 
-    private func fetchSyllableLyrics(songID: String?, url: String) async -> String? {
-        if let lyrics = await requestLyrics(adamID: songID) { return lyrics }
-        if let fromURL = Self.adamID(from: url), fromURL != songID,
-           let lyrics = await requestLyrics(adamID: fromURL) { return lyrics }
+    func lyricsForDownloadedFile(_ file: URL, metadata: PlaybackTrackMetadata) async -> String? {
+        let root = downloadRoot.resolvingSymlinksInPath().standardizedFileURL.path
+        guard !directlyRequestedLyrics.contains(file.standardizedFileURL),
+              file.resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(root + "/"),
+              !metadata.title.isEmpty, !metadata.artist.isEmpty, !metadata.album.isEmpty else { return nil }
+
+        let storefront = downloader?.configValue("storefront") ?? "us"
+        var components = URLComponents(string: "https://itunes.apple.com/search")
+        components?.queryItems = [
+            URLQueryItem(name: "term", value: "\(metadata.title) \(metadata.artist)"),
+            URLQueryItem(name: "entity", value: "song"),
+            URLQueryItem(name: "limit", value: "25"),
+            URLQueryItem(name: "country", value: storefront),
+        ]
+        guard let url = components?.url,
+              let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 8)),
+              let response = try? JSONDecoder().decode(MusicSearchResponse.self, from: data),
+              !Task.isCancelled else { return nil }
+
+        let matches = response.results.filter {
+            $0.trackName?.caseInsensitiveCompare(metadata.title) == .orderedSame
+                && $0.artistName?.caseInsensitiveCompare(metadata.artist) == .orderedSame
+                && $0.collectionName?.caseInsensitiveCompare(metadata.album) == .orderedSame
+        }
+        for match in matches.prefix(3) {
+            guard !Task.isCancelled else { return nil }
+            guard let id = match.trackId else { continue }
+            if let lyrics = await fetchSyllableLyrics(songID: String(id), url: "") { return lyrics }
+        }
         return nil
     }
 
-    /// wrapper-lite 的 /lyrics 带 syllable=1 时返回 TTML 逐字时间轴。
-    private func requestLyrics(adamID: String?) async -> String? {
-        guard let adamID, !adamID.isEmpty else { return nil }
+    private func fetchSyllableLyrics(songID: String?, url: String) async -> String? {
+        let linkedID = Self.adamID(from: url)
+        for adamID in [songID, linkedID == songID ? nil : linkedID].compactMap({ $0 }) {
+            if let lyrics = await requestLyrics(adamID: adamID, syllable: true) { return lyrics }
+            guard !Task.isCancelled else { return nil }
+            if let lyrics = await requestLyrics(adamID: adamID, syllable: false) { return lyrics }
+            guard !Task.isCancelled else { return nil }
+        }
+        return nil
+    }
+
+    private func requestLyrics(adamID: String, syllable: Bool) async -> String? {
+        guard !adamID.isEmpty else { return nil }
         var components = URLComponents(url: wrapperBase.appendingPathComponent("lyrics"), resolvingAgainstBaseURL: false)
         components?.queryItems = [
             URLQueryItem(name: "adamId", value: adamID),
-            URLQueryItem(name: "language", value: ""),
-            URLQueryItem(name: "syllable", value: "1"),
+            URLQueryItem(name: "language", value: "zh-Hans"),
+            URLQueryItem(name: "syllable", value: syllable ? "1" : "0"),
         ]
         guard let url = components?.url else { return nil }
 
@@ -475,7 +524,7 @@ final class MusicPlaybackBridge: ObservableObject {
         return lyrics
     }
 
-    private func readSiblingLyrics(for file: URL) -> String? {
+    nonisolated static func readSiblingLyrics(for file: URL) -> String? {
         for ext in ["ttml", "lrc"] {
             let candidate = file.deletingPathExtension().appendingPathExtension(ext)
             if let text = try? String(contentsOf: candidate, encoding: .utf8),

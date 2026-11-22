@@ -382,6 +382,20 @@ final class SpeakerRoomSceneCanvas: SCNView {
         material.diffuse.contents = displayedColorScheme == .light ? light : dark
     }
 
+    /// An export canvas freezes its camera for per-frame worker updates. Object
+    /// toggles still have to take effect on it, so expose one explicit refresh
+    /// that does not depend on the camera cache being primed.
+    func refreshExportObjectAppearance() {
+        SCNTransaction.begin()
+        SCNTransaction.disableActions = true
+        numberKeys.removeAll()
+        updateObjectColors(force: true)
+        updateObjectNumbers()
+        SCNTransaction.commit()
+        SCNTransaction.flush()
+        needsDisplay = true
+    }
+
     func updateMonitorStyle(_ style: ObjectMonitorStyle) {
         guard style != monitorStyle else { return }
         cancelOrbitTransition()
@@ -921,7 +935,13 @@ final class SpeakerRoomSceneCanvas: SCNView {
         dragPosition = nil
         synchronizeOrbit(yaw: orbit.yaw, pitch: orbit.pitch, zoom: orbit.zoom, animating: false)
         lastCameraInput = nil
+        // Freeze the camera for per-frame worker updates, but a requested
+        // export viewpoint must still move it once. Unlock for this call so
+        // updateCamera actually places the camera at the requested orbit.
+        let wasCameraLocked = exportCameraLocked
+        exportCameraLocked = false
         updateCamera()
+        exportCameraLocked = wasCameraLocked
         SCNTransaction.begin()
         SCNTransaction.disableActions = true
         configureProjection(calibratingFor: orbit)
@@ -2045,7 +2065,10 @@ final class SpeakerRoomSceneCanvas: SCNView {
     private func updateObjectNumbers() {
         guard showsObjectNumbers else { return }
         let size = presentationSize
-        guard size.width > 0, size.height > 0, lastCameraInput != nil else { return }
+        // An export canvas keeps its camera locked, so updateCamera never primes
+        // lastCameraInput there. Labels are positioned from the live camera
+        // transform below, which is valid as soon as the canvas has a size.
+        guard size.width > 0, size.height > 0, lastCameraInput != nil || isExportingPresentation else { return }
         let cameraPosition = cameraNode.simdWorldPosition
         let cameraTransform = cameraNode.simdWorldTransform
         let up = SIMD3(cameraTransform.columns.1.x, cameraTransform.columns.1.y, cameraTransform.columns.1.z)

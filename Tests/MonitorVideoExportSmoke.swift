@@ -134,6 +134,65 @@ private struct MonitorExportFixture: View {
         try require(window.attachedSheet != nil, "Real SwiftUI export sheet must be presented")
         try require(try sheet.canvasReference.resolve() === canvas, "Opening the sheet must retain the current canvas")
         print("PASS SwiftUI canvas handoff: sheet constructed before canvas, native view replaced, window resized, export sheet opened")
+        // The export page exposes a monitor style picker again; each option must
+        // map to a real style, and "follow" must resolve to nil so the export
+        // inherits whatever the playback page currently shows.
+        try require(MonitorVideoExportStyleOptions.followPlayback.style == nil,
+                    "Follow-playback must not force a style")
+        try require(MonitorVideoExportStyleOptions.allCases.filter { $0.style != nil }.count
+                        == ObjectMonitorStyle.allCases.count,
+                    "Export style picker must offer every monitor style exactly once")
+        for option in MonitorVideoExportStyleOptions.allCases {
+            guard let style = option.style else { continue }
+            try require(option.title == style.displayName, "Export style option \(option.rawValue) must show its display name")
+        }
+        print("PASS export page style picker covers follow + \(ObjectMonitorStyle.allCases.count) monitor styles")
+        // The export page also offers a viewpoint multi-select. Each preset must
+        // produce a distinct orbit, "当前视角" must leave the lens alone, and the
+        // option set must stay stable so file naming cannot collide.
+        try require(ExportViewpoint.allCases.count >= 4, "Export page must offer the monitor viewpoint presets")
+        try require(ExportViewpoint.custom.usesPlaybackOrbit, "当前视角 must keep the playback camera")
+        for viewpoint in ExportViewpoint.allCases where viewpoint != .custom {
+            try require(!viewpoint.usesPlaybackOrbit, "\(viewpoint.title) must request its own orbit")
+        }
+        let presetOrbits = ExportViewpoint.allCases.compactMap {
+            $0.orbit(preservingCurrent: .init(yaw: 0, pitch: 0, zoom: 1), style: .dolbyAtmosRenderer)
+        }
+        try require(Set(presetOrbits.map { "\($0.yaw)|\($0.pitch)" }).count == presetOrbits.count,
+                    "Every export viewpoint preset must be a distinct camera angle")
+        print("PASS export page viewpoint picker: \(ExportViewpoint.allCases.count) options, \(presetOrbits.count) distinct preset orbits")
+        // Multiple viewpoints must land in distinct files; a single video keeps
+        // the user's chosen path untouched.
+        let singleDestination = output.appendingPathComponent("single.mp4")
+        let singleVariants = [(appearance: MonitorVideoAppearance.dark, viewpoint: ExportViewpoint.custom)]
+        try require(MonitorVideoExportView.outputURL(destination: singleDestination, variants: singleVariants,
+                                                     viewpoint: .custom, appearance: .dark) == singleDestination,
+                    "A single video must keep the chosen destination path")
+        var multiVariants: [(appearance: MonitorVideoAppearance, viewpoint: ExportViewpoint)] = []
+        for viewpoint in ExportViewpoint.allCases {
+            for appearance in MonitorVideoAppearance.allCases {
+                multiVariants.append((appearance: appearance, viewpoint: viewpoint))
+            }
+        }
+        let multiNames = multiVariants.map {
+            MonitorVideoExportView.outputURL(destination: singleDestination, variants: multiVariants,
+                                             viewpoint: $0.viewpoint, appearance: $0.appearance).lastPathComponent
+        }
+        try require(Set(multiNames).count == multiVariants.count,
+                    "Every viewpoint/appearance pair must produce a unique file name: \(multiNames)")
+        print("PASS viewpoint export naming: \(multiNames.count) unique file names")
+        // The appearance buttons must actually drive the encoded surface and
+        // Object styling. A duplicate scheme would silently produce two
+        // identical videos, which is what a dead picker looks like.
+        try require(MonitorVideoAppearance.allCases.count >= 2, "Export page must offer dark and light")
+        for appearance in MonitorVideoAppearance.allCases {
+            try require(!appearance.title.isEmpty && !appearance.symbol.isEmpty,
+                        "\(appearance.rawValue) appearance button needs a title and an icon")
+        }
+        try require(MonitorVideoAppearance.current(.dark) == .dark
+                        && MonitorVideoAppearance.current(.light) == .light,
+                    "Appearance must follow the monitor's current scheme when none is chosen")
+        print("PASS appearance buttons: \(MonitorVideoAppearance.allCases.map(\.title).joined(separator: "/"))")
         let testStyle: ObjectMonitorStyle
         switch ProcessInfo.processInfo.environment["SPATIAL_EXPORT_TEST_STYLE"] {
         case "logic": testStyle = .logicPro
@@ -141,12 +200,26 @@ private struct MonitorExportFixture: View {
         default: testStyle = .dolbyAtmosRenderer
         }
         let testScheme: ColorScheme = ProcessInfo.processInfo.environment["SPATIAL_EXPORT_TEST_APPEARANCE"] == "light" ? .light : .dark
+        let testViewpoint: SpeakerMonitorViewpoint.Orbit? = {
+            switch ProcessInfo.processInfo.environment["SPATIAL_EXPORT_TEST_VIEWPOINT"] {
+            case "rear": return .init(yaw: SpeakerMonitorViewpoint.rearYaw, pitch: 0, zoom: 1)
+            case "left": return .init(yaw: SpeakerMonitorViewpoint.leftYaw, pitch: 0, zoom: 1)
+            case "right": return .init(yaw: SpeakerMonitorViewpoint.rightYaw, pitch: 0, zoom: 1)
+            case "top": return .init(yaw: SpeakerMonitorViewpoint.overheadYaw, pitch: SpeakerMonitorViewpoint.maximumPitch, zoom: 1)
+            default: return SpeakerMonitorViewpoint.anglePreset(for: testStyle)
+            }
+        }()
         canvas.updateMonitorStyle(testStyle)
         canvas.updateSurfaceColor(for: testScheme)
         canvas.synchronizeOrbit(yaw: SpeakerMonitorViewpoint.anglePreset(for: testStyle).yaw,
             pitch: SpeakerMonitorViewpoint.anglePreset(for: testStyle).pitch, zoom: 1, animating: false)
         canvas.updateSpeakers(SpeakerMonitorLayout(), visible: false)
         canvas.showsObjectNumbers = true
+        // Reference frames must use the production export lens. MonitorSegmentRenderer
+        // refits the field of view for the video viewport and requested viewpoint, so
+        // sampling the live window lens here would compare two different framings.
+        canvas.setExportViewport(CGSize(width: 450 * 640 / 360, height: 450))
+        if let testViewpoint { canvas.prepareExportViewpoint(testViewpoint) }
         canvas.updateCamera()
         canvas.updateObjects([])
         let imageContext = CIContext(options: [.workingColorSpace: NSNull()])
@@ -186,8 +259,13 @@ private struct MonitorExportFixture: View {
         var references: [Int: CGImage] = [:]
         for (index, objects) in frames.enumerated() {
             while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(2)) }
-            canvas.updateObjects(objects, at: presentationOrigin + Double(index) / 30)
-            canvas.displayFrame(at: CACurrentMediaTime())
+            // Sample the presentation tween at the frame's own media time, not
+            // at wall clock: the production worker evaluates at
+            // origin + frame/fps, so a wall-clock timestamp here would advance
+            // the 50 ms interpolation by an unrelated, machine-dependent amount.
+            let frameTime = presentationOrigin + Double(index) / 30
+            canvas.updateObjects(objects, at: frameTime)
+            canvas.displayFrame(at: frameTime)
             SCNTransaction.flush()
             let visible = canvas.scene!.rootNode.childNodes.reduce(0) { count, node in
                 guard let marker = node.childNode(withName: "ADMObjectSphere", recursively: false) else { return count }
@@ -252,15 +330,6 @@ private struct MonitorExportFixture: View {
         let albumBackground: NSColor? = ProcessInfo.processInfo.environment["SPATIAL_EXPORT_TEST_BACKGROUND"] == "album"
             ? PlaybackArtworkPalette(image: player.artwork[source]).monitorBackground(for: testScheme)
             : nil
-        let testViewpoint: SpeakerMonitorViewpoint.Orbit? = {
-            switch ProcessInfo.processInfo.environment["SPATIAL_EXPORT_TEST_VIEWPOINT"] {
-            case "rear": return .init(yaw: SpeakerMonitorViewpoint.rearYaw, pitch: 0, zoom: 1)
-            case "left": return .init(yaw: SpeakerMonitorViewpoint.leftYaw, pitch: 0, zoom: 1)
-            case "right": return .init(yaw: SpeakerMonitorViewpoint.rightYaw, pitch: 0, zoom: 1)
-            case "top": return .init(yaw: SpeakerMonitorViewpoint.overheadYaw, pitch: SpeakerMonitorViewpoint.maximumPitch, zoom: 1)
-            default: return SpeakerMonitorViewpoint.anglePreset(for: testStyle)
-            }
-        }()
         // Export must ignore a square live viewport, light appearance and the
         // transparent surface through which album artwork is normally visible.
         window.setContentSize(NSSize(width: 600, height: 600))
@@ -419,6 +488,82 @@ private struct MonitorExportFixture: View {
             }
         }
         print("PASS 36 private export canvas style/appearance combinations")
+
+        // The export canvas locks its camera, so the plain toggles cannot lay
+        // out Object labels there. The page relies on refreshExportObjectAppearance
+        // instead; prove it creates labels and that colour toggling reaches the
+        // sphere material on that locked canvas.
+        do {
+            let reference = makeCanvas(.dolbyAtmosRenderer, .dark)
+            let canvas = reference.makeExportCanvas()
+            canvas.beginExportPresentation()
+            defer { canvas.endExportPresentation(); reference.scene = nil; canvas.scene = nil }
+            let objects = [ADMObjectPosition(id: "test", name: "Object 1", x: -0.2, y: -0.1,
+                z: 0.6, signalLevel: 0.5, visibility: 1, ordinal: 3)]
+            canvas.objectsAnimating = false
+            canvas.updateObjects(objects)
+            canvas.showsObjectNumbers = true
+            canvas.showsObjectColors = false
+            canvas.refreshExportObjectAppearance()
+            SCNTransaction.flush()
+            func labels() -> [SCNNode] {
+                canvas.scene!.rootNode.childNodes.flatMap { node in
+                    [node.childNode(withName: "ADMObjectNumber", recursively: false)].compactMap { $0 }
+                }
+            }
+            let created = labels()
+            try require(created.count == 1, "Locked export canvas must still create Object labels: \(created.count)")
+            let layout = created.first.map { ($0.simdPosition, $0.simdWorldOrientation) }
+            // A label that never got laid out keeps its zero local position and
+            // identity rotation, which puts every number at the camera origin.
+            try require(layout.map { simd_length($0.0) > 0 } ?? false,
+                        "Export Object label must be positioned, not left at the origin")
+            canvas.showsObjectNumbers = false
+            canvas.refreshExportObjectAppearance()
+            try require(labels().allSatisfy(\.isHidden), "Turning numbers off must hide every export label")
+            canvas.showsObjectNumbers = true
+            canvas.refreshExportObjectAppearance()
+            try require(labels().allSatisfy { !$0.isHidden }, "Turning numbers back on must show export labels")
+
+            func sphereColor() -> NSColor? {
+                canvas.scene!.rootNode.childNodes
+                    .compactMap { $0.childNode(withName: "ADMObjectSphere", recursively: false) }
+                    .first?.geometry?.firstMaterial?.diffuse.contents as? NSColor
+            }
+            canvas.showsObjectColors = false
+            canvas.refreshExportObjectAppearance()
+            let banded = sphereColor()
+            canvas.showsObjectColors = true
+            canvas.refreshExportObjectAppearance()
+            let rainbow = sphereColor()
+            try require(banded != nil && rainbow != nil, "Object sphere must keep a diffuse colour")
+            try require(banded != rainbow,
+                        "显示颜色 must change the export sphere colour: \(String(describing: banded)) / \(String(describing: rainbow))")
+            print("PASS export canvas object toggles: labelled=\(created.count), colour \(banded!) -> \(rainbow!)")
+
+            // The worker renders from a detached copy of this graph, so the
+            // toggles must survive that freeze, not just the live canvas.
+            // Object nodes live in segment.frames (the detached root excludes
+            // them and re-adds them per frame), not in scene.rootNode.
+            func frozenLabelsVisible(numbers: Bool) async throws -> Int {
+                canvas.showsObjectNumbers = numbers
+                canvas.showsObjectColors = numbers
+                canvas.refreshExportObjectAppearance()
+                canvas.objectsAnimating = false
+                canvas.updateObjects(objects)
+                let segment = try await canvas.makeExportSegment(startFrame: 0, frames: [objects],
+                    fps: 30, origin: CACurrentMediaTime(), width: 640, height: 360)
+                return segment.frames.flatMap { $0 }.reduce(0) { total, node in
+                    guard let label = node.childNode(withName: "ADMObjectNumber", recursively: false) else { return total }
+                    return total + ((label.isHidden || label.opacity <= 0.01) ? 0 : 1)
+                }
+            }
+            let visibleWhenOff = try await frozenLabelsVisible(numbers: false)
+            let visibleWhenOn = try await frozenLabelsVisible(numbers: true)
+            try require(visibleWhenOff == 0, "Numbers off must reach the worker scene: \(visibleWhenOff) visible")
+            try require(visibleWhenOn > 0, "Numbers on must reach the worker scene: \(visibleWhenOn) visible")
+            print("PASS export worker honours toggles: \(visibleWhenOff) labels off / \(visibleWhenOn) on")
+        }
 
         for style in ObjectMonitorStyle.allCases {
             for scheme: ColorScheme in [.dark, .light] {
