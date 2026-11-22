@@ -93,14 +93,14 @@ struct ContentView: View {
                     .padding(.top, titlebarClearance)
                     .frame(width: sidebarWidth)
                     .frame(maxHeight: .infinity, alignment: .topLeading)
-                    .background { workspacePanelBackground() }
+                    .background { workspaceMirroredPanelBackground }
                     .overlay(alignment: .trailing) { panelSeparator }
             }
             .overlay(alignment: .trailing) {
                 playbackInspector(selected: selected)
                     .frame(width: inspectorWidth)
                     .frame(maxHeight: .infinity, alignment: .topLeading)
-                    .background { workspacePanelBackground() }
+                    .background { workspaceMirroredPanelBackground }
                     .overlay(alignment: .leading) { panelSeparator }
                     .offset(x: inspectorWidth - visibleWidth)
                     .allowsHitTesting(navigation.inspectorPresented)
@@ -114,6 +114,36 @@ struct ContentView: View {
             .frame(width: 1)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
+    }
+
+    private var workspaceMirroredPanelBackground: some View {
+        workspacePanelBackground()
+            .background(alignment: .top) {
+                if isMusicWorkspace, musicDownload.section == .search,
+                   musicDownload.openedAlbum == nil, musicDownload.openedPlaylist == nil,
+                   let media = musicDownload.openedArtist?.headerMedia,
+                   let artwork = media.banner ?? (media.video == nil ? media.portrait : nil) {
+                    GeometryReader { geometry in
+                        AsyncImage(url: artwork) { image in
+                            image.resizable()
+                                .scaledToFill()
+                                .frame(width: geometry.size.width, height: 540)
+                                .clipped()
+                                .scaleEffect(x: -1, y: 1)
+                                .blur(radius: 38)
+                                .mask {
+                                    LinearGradient(colors: [.black, .black, .clear],
+                                                   startPoint: .top, endPoint: .bottom)
+                                }
+                        } placeholder: {
+                            Color.clear
+                        }
+                    }
+                    .clipped()
+                    .accessibilityHidden(true)
+                    .allowsHitTesting(false)
+                }
+            }
     }
 
     private func workspacePanelBackground() -> some View {

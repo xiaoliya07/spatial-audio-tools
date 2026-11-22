@@ -2,6 +2,7 @@ import AVFoundation
 import AppKit
 import Combine
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum MusicSection: String, CaseIterable, Identifiable {
     case search = "搜索", download = "下载", settings = "设置"
@@ -199,6 +200,14 @@ struct PlaylistDetail: Identifiable {
 }
 
 /// 艺人页数据：基本资料 + 代表作 + 按类型分组的专辑。
+struct ArtistHeaderMedia {
+    let portrait: URL?
+    let banner: URL?
+    let video: URL?
+    let logo: URL?
+    var alternateLogo: URL? = nil
+}
+
 struct ArtistProfile: Identifiable {
     let id: String
     let name: String
@@ -220,6 +229,8 @@ struct ArtistProfile: Identifiable {
     let playlists: [MusicSearchResult]
     /// 参演作品（views=appears-on）。
     let appearsOn: [MusicSearchResult]
+
+    var headerMedia: ArtistHeaderMedia? = nil
 
     /// 用于副标题统计的总作品数。
     var releaseCount: Int {
@@ -457,7 +468,7 @@ final class AppleMusicDownloadModel: ObservableObject {
     }
 
     private var bundledResources: URL? { Bundle.main.resourceURL?.appendingPathComponent("AppleMusic", isDirectory: true) }
-    private var bundledFFmpeg: URL? {
+    fileprivate var bundledFFmpeg: URL? {
         guard let bundledResources else { return nil }
         let url = bundledResources.appendingPathComponent("ffmpeg")
         return FileManager.default.isExecutableFile(atPath: url.path) ? url : nil
@@ -994,14 +1005,14 @@ final class AppleMusicDownloadModel: ObservableObject {
         let storefront = configValue("storefront") ?? "us"
         let generation = detailGeneration
         Task {
-            defer { isLoadingArtist = false }
+            defer { if generation == detailGeneration { isLoadingArtist = false } }
             guard let token = catalogToken() else {
                 if generation == detailGeneration {
                     artistError = "需要先登录 Apple Music 才能查看艺人。"
                 }
                 return
             }
-            if let profile = await fetchArtistProfile(artistID: artistID, storefront: storefront, token: token) {
+            if let profile = await fetchArtistProfile(artistID: artistID, storefront: storefront, token: token, generation: generation) {
                 guard generation == detailGeneration else { return }
                 openedArtist = profile
                 refreshTopSnapshot()
@@ -1271,7 +1282,7 @@ final class AppleMusicDownloadModel: ObservableObject {
     }
 
     /// 艺人资料：一次取回基本信息、热门歌曲与专辑。
-    private func fetchArtistProfile(artistID: String, storefront: String, token: String) async -> ArtistProfile? {
+    private func fetchArtistProfile(artistID: String, storefront: String, token: String, generation: Int) async -> ArtistProfile? {
         // 一次请求拿全部视图，避免多次往返；Apple 对未知 view 会静默忽略。
         // view 名以实测有效为准：singles / featured-playlists / appears-on-albums，
         // 写错的名字 Apple 会静默忽略，返回空数组。
@@ -1282,6 +1293,7 @@ final class AppleMusicDownloadModel: ObservableObject {
         var components = URLComponents(string: "https://amp-api.music.apple.com/v1/catalog/\(storefront)/artists/\(artistID)")!
         components.queryItems = [
             URLQueryItem(name: "views", value: views),
+            URLQueryItem(name: "extend", value: "editorialVideo,editorialArtwork"),
             URLQueryItem(name: "l", value: "en-US"),
         ]
         var request = URLRequest(url: components.url!, timeoutInterval: 25)
@@ -1301,13 +1313,50 @@ final class AppleMusicDownloadModel: ObservableObject {
         let genre = (attributes["genreNames"] as? [String])?.first
         let entryViews = entry["views"] as? [String: Any] ?? [:]
 
+        let editorialVideo = attributes["editorialVideo"] as? [String: Any]
+        let motion = (editorialVideo?["motionArtistWide16x9"]
+            ?? editorialVideo?["motionArtistFullscreen16x9"]
+            ?? editorialVideo?["motionArtistSquare1x1"]) as? [String: Any]
+        let video = (motion?["video"] as? String).flatMap { URL(string: $0) }
+        let poster = artistArtworkURL(motion?["previewFrame"] as? [String: Any],
+                                      width: 1440, height: 810, crop: "sr")
+        let editorialArtwork = attributes["editorialArtwork"] as? [String: Any]
+        let logoArtwork = editorialArtwork?["musicContentColorLogoTrimmed"] as? [String: Any]
+        let logo = artistArtworkURL(logoArtwork, width: 640, height: 640, crop: "bb", format: "png")
+        let originalLogo = artistArtworkURL(logoArtwork, width: 640, height: 640, crop: "bb")
+        async let webMedia = video == nil || poster == nil || logo == nil
+            ? fetchArtistHeaderMedia(artistID: artistID, storefront: storefront) : nil
+
+
+        let fallbackMedia = await webMedia
+        let headerMedia = ArtistHeaderMedia(
+            portrait: fallbackMedia?.portrait ?? artwork,
+            banner: poster ?? fallbackMedia?.banner,
+            video: video ?? fallbackMedia?.video,
+            logo: fallbackMedia?.logo ?? logo,
+            alternateLogo: originalLogo
+        )
+        guard generation == detailGeneration else { return nil }
+        openedArtist = ArtistProfile(id: artistID, name: name, artworkURL: artwork, genre: genre,
+                                     topSongs: [], featuredAlbums: [], albums: [], singlesAndEPs: [],
+                                     liveAlbums: [], compilations: [], playlists: [], appearsOn: [],
+                                     headerMedia: headerMedia)
+        refreshTopSnapshot()
+
+        let addedSongs = await fetchArtistPages(next: (entryViews["top-songs"] as? [String: Any])?["next"] as? String, request: request)
+        let addedAlbums = await fetchArtistPages(next: (entryViews["full-albums"] as? [String: Any])?["next"] as? String, request: request)
+        let addedSingles = await fetchArtistPages(next: (entryViews["singles"] as? [String: Any])?["next"] as? String, request: request)
+        let catalogAlbums = await fetchAllArtistAlbums(artistID: artistID, storefront: storefront, token: token)
+
         func viewData(_ key: String) -> [[String: Any]] {
             (entryViews[key] as? [String: Any])?["data"] as? [[String: Any]] ?? []
         }
 
         // 热门歌曲
         var topSongs: [MusicSearchResult] = []
-        for song in viewData("top-songs") {
+        var seenSongs = Set<String>()
+        for song in viewData("top-songs") + (addedSongs) {
+            guard let id = song["id"] as? String, seenSongs.insert(id).inserted else { continue }
             guard let songAttributes = song["attributes"] as? [String: Any],
                   let songName = songAttributes["name"] as? String else { continue }
             topSongs.append(MusicSearchResult(
@@ -1330,9 +1379,11 @@ final class AppleMusicDownloadModel: ObservableObject {
         }
 
         // 专辑条目 → 展示模型。
-        func albumItems(_ key: String) -> [MusicSearchResult] {
-            viewData(key).compactMap { item in
-                guard let a = item["attributes"] as? [String: Any],
+        func albumItems(_ key: String, extra: [[String: Any]] = []) -> [MusicSearchResult] {
+            var seen = Set<String>()
+            return (viewData(key) + extra).compactMap { item in
+                guard let id = item["id"] as? String, seen.insert(id).inserted,
+                      let a = item["attributes"] as? [String: Any],
                       let albumName = a["name"] as? String else { return nil }
                 return MusicSearchResult(
                     trackId: nil,
@@ -1387,8 +1438,9 @@ final class AppleMusicDownloadModel: ObservableObject {
             }
         }
 
-        let fullAlbumEntries = viewData("full-albums")
-        let fullAlbums = newestFirst(albumItems("full-albums"), fullAlbumEntries)
+        let extraAlbums = addedAlbums
+        let fullAlbumEntries = viewData("full-albums") + extraAlbums
+        let fullAlbums = newestFirst(albumItems("full-albums", extra: extraAlbums), fullAlbumEntries)
 
         // EP 与单曲：views=singles 只给 10 条且不含 EP，需要从全量专辑里按名称补。
         // Apple 把 EP 标成 isSingle=false，名称后缀是唯一可靠依据。
@@ -1400,8 +1452,10 @@ final class AppleMusicDownloadModel: ObservableObject {
                 singleEP.append(item)
             }
         }
-        addSingleEP(albumItems("singles"))
-        if let allAlbums = await fetchAllArtistAlbums(artistID: artistID, storefront: storefront, token: token) {
+        let extraSingles = addedSingles
+        let allAlbums = catalogAlbums
+        addSingleEP(albumItems("singles", extra: extraSingles))
+        if let allAlbums {
             let epItems = allAlbums.compactMap { entry -> MusicSearchResult? in
                 guard let a = entry["attributes"] as? [String: Any],
                       let albumName = a["name"] as? String else { return nil }
@@ -1424,7 +1478,7 @@ final class AppleMusicDownloadModel: ObservableObject {
             }
             addSingleEP(epItems)
         }
-        let singlesAndEPs = singleEP
+        let singlesAndEPs = newestFirst(singleEP, viewData("singles") + extraSingles + (allAlbums ?? []))
 
         let liveAlbums = albumItems("live-albums")
         let compilations = albumItems("compilation-albums")
@@ -1441,35 +1495,96 @@ final class AppleMusicDownloadModel: ObservableObject {
             liveAlbums: liveAlbums,
             compilations: compilations,
             playlists: playlists,
-            appearsOn: appearsOn
+            appearsOn: appearsOn,
+            headerMedia: headerMedia
         )
     }
 
-    /// 分页拉取艺人全部专辑：艺人页需要按类型完整分组，不能只拿首屏 25 张。
-    /// 每页 100 条，最多 5 页（500 张）足够覆盖任何艺人，避免异常数据导致死循环。
-    private func fetchAllArtistAlbums(artistID: String, storefront: String, token: String) async -> [[String: Any]]? {
-        var collected: [[String: Any]] = []
-        for page in 0..<5 {
-            var components = URLComponents(string: "https://amp-api.music.apple.com/v1/catalog/\(storefront)/artists/\(artistID)/albums")!
-            components.queryItems = [
-                URLQueryItem(name: "limit", value: "100"),
-                URLQueryItem(name: "offset", value: String(page * 100)),
-                URLQueryItem(name: "l", value: "en-US"),
-            ]
-            var request = URLRequest(url: components.url!, timeoutInterval: 20)
-            request.setValue("Bearer \(token.replacingOccurrences(of: "Bearer ", with: ""))", forHTTPHeaderField: "Authorization")
-            request.setValue("https://music.apple.com", forHTTPHeaderField: "Origin")
-            request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+    private func fetchArtistHeaderMedia(artistID: String, storefront: String) async -> ArtistHeaderMedia? {
+        // The public artist page supplies the editorial artwork and logo used by Apple Music on the web.
+        let url = URL(string: "https://music.apple.com")!
+            .appendingPathComponent(storefront).appendingPathComponent("artist").appendingPathComponent(artistID)
+        let request = URLRequest(url: url, timeoutInterval: 8)
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let html = String(data: data, encoding: .utf8),
+              let script = html.range(of: #"id="serialized-server-data">"#),
+              let end = html.range(of: "</script>", range: script.upperBound..<html.endIndex),
+              let root = try? JSONSerialization.jsonObject(with: Data(html[script.upperBound..<end.lowerBound].utf8)) as? [String: Any],
+              let pages = root["data"] as? [[String: Any]] else { return nil }
 
-            guard let (data, response) = try? await URLSession.shared.data(for: request),
+        let sections = pages.flatMap { ($0["data"] as? [String: Any])?["sections"] as? [[String: Any]] ?? [] }
+        guard let header = sections.lazy.compactMap({ $0["items"] as? [[String: Any]] })
+            .joined().first(where: { $0["id"] as? String == artistID && $0.keys.contains("circleArtwork") })
+        else { return nil }
+
+        let portrait = header["circleArtwork"] as? [String: Any]
+        let wide = header["wideArtwork"] as? [String: Any]
+        let wideVideo = (header["wideVideoArtwork"] as? [String: Any])?["dictionary"] as? [String: Any]
+        let motion = (wideVideo?["motionArtistWide16x9"] ?? wideVideo?["motionArtistFullscreen16x9"]) as? [String: Any]
+        let poster = motion?["previewFrame"] as? [String: Any]
+        let logo = (header["artistLogo"] as? [String: Any])?["dictionary"] as? [String: Any]
+
+        return ArtistHeaderMedia(
+            portrait: artistArtworkURL(portrait?["dictionary"] as? [String: Any], width: 480, height: 480,
+                                 crop: portrait?["cropStyle"] as? String ?? "sr"),
+            banner: artistArtworkURL(poster, width: 1440, height: 810, crop: "sr")
+                ?? artistArtworkURL(wide?["dictionary"] as? [String: Any], width: 1440, height: 810,
+                              crop: wide?["cropStyle"] as? String ?? "sr"),
+            video: (motion?["video"] as? String).flatMap { URL(string: $0) },
+            logo: artistArtworkURL(logo, width: 640, height: 640, crop: "bb", format: "png")
+        )
+    }
+
+    private func artistArtworkURL(_ artwork: [String: Any]?, width: Int, height: Int,
+                                  crop: String, format: String = "jpg") -> URL? {
+        guard let template = artwork?["url"] as? String else { return nil }
+        let resolved = template
+            .replacingOccurrences(of: "{w}", with: String(width))
+            .replacingOccurrences(of: "{h}", with: String(height))
+            .replacingOccurrences(of: "{c}", with: crop)
+            .replacingOccurrences(of: "{f}", with: format)
+        guard let url = URL(string: resolved) else { return nil }
+        if format == "png", url.pathExtension.lowercased() == "jpg" {
+            return url.deletingPathExtension().appendingPathExtension("png")
+        }
+        return url
+    }
+
+    private func fetchArtistPages(next: String?, request: URLRequest) async -> [[String: Any]] {
+        guard let baseURL = request.url else { return [] }
+        var next = next
+        var visited = Set<URL>()
+        var collected: [[String: Any]] = []
+        while !Task.isCancelled, let path = next,
+              let url = URL(string: path, relativeTo: baseURL)?.absoluteURL,
+              url.scheme == baseURL.scheme, url.host == baseURL.host,
+              visited.insert(url).inserted {
+            var pageRequest = request
+            pageRequest.url = url
+            guard let (data, response) = try? await URLSession.shared.data(for: pageRequest),
                   (response as? HTTPURLResponse)?.statusCode == 200,
                   let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let entries = root["data"] as? [[String: Any]] else { break }
             collected.append(contentsOf: entries)
-            // 不足一页说明已到底。
-            if entries.count < 100 { break }
+            next = root["next"] as? String
         }
-        return collected.isEmpty ? nil : collected
+        return collected
+    }
+
+    private func fetchAllArtistAlbums(artistID: String, storefront: String, token: String) async -> [[String: Any]]? {
+        var components = URLComponents(string: "https://amp-api.music.apple.com/v1/catalog/\(storefront)/artists/\(artistID)/albums")!
+        components.queryItems = [
+            URLQueryItem(name: "limit", value: "100"),
+            URLQueryItem(name: "l", value: "en-US"),
+        ]
+        guard let url = components.url else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: 20)
+        request.setValue("Bearer \(token.replacingOccurrences(of: "Bearer ", with: ""))", forHTTPHeaderField: "Authorization")
+        request.setValue("https://music.apple.com", forHTTPHeaderField: "Origin")
+        request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        let entries = await fetchArtistPages(next: url.absoluteString, request: request)
+        return entries.isEmpty ? nil : entries
     }
 
     /// 打开歌曲下载悬浮窗：先拉档位，再弹出「品质 / 歌词 / 元数据」。
@@ -2617,6 +2732,34 @@ struct AppleMusicDownloadView: View {
     @ObservedObject private var bridge = MusicPlaybackBridge.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(AppThemeAccent.storageKey) private var appAccent = AppThemeAccent.system
+    @State private var artworkTheme: (url: URL, palette: PlaybackArtworkPalette)?
+    @State private var savingArtistAsset = false
+    @State private var artistSaveError: String?
+
+    private var detailArtwork: URL? {
+        guard model.section == .search else { return nil }
+        if let playlist = model.openedPlaylist { return playlist.artworkURL }
+        if let album = model.openedAlbum { return album.artworkURL }
+        guard let artist = model.openedArtist else { return nil }
+        guard let media = artist.headerMedia else { return nil }
+        return media.banner ?? (media.video == nil ? media.portrait ?? artist.artworkURL : nil)
+    }
+
+    private var detailPalette: PlaybackArtworkPalette? {
+        guard let artworkTheme, artworkTheme.url == detailArtwork else { return nil }
+        return artworkTheme.palette
+    }
+
+    private var controlTint: Color {
+        guard let color = detailPalette?.dynamicBackgroundColor.usingColorSpace(.sRGB) else {
+            return appAccent.color ?? Color(nsColor: .controlAccentColor)
+        }
+        return Color(hue: color.hueComponent, saturation: max(0.18, color.saturationComponent),
+                     brightness: colorScheme == .dark ? 0.93 : 0.45)
+    }
+
     var body: some View {
         Group {
             switch model.section {
@@ -2635,6 +2778,43 @@ struct AppleMusicDownloadView: View {
             headerBar
                 .padding(.top, titlebarClearance + 4)
                 .padding(.bottom, 2)
+        }
+        .background(alignment: .top) {
+            if let palette = detailPalette {
+                LinearGradient(colors: [Color(nsColor: palette.monitorBackground(for: colorScheme)),
+                                        Color(nsColor: palette.monitorBackground(for: colorScheme)).opacity(0.65),
+                                        .clear],
+                               startPoint: .top, endPoint: .bottom)
+                    .padding(.leading, -shelfInsets.leading)
+                    .padding(.trailing, -shelfInsets.trailing)
+                    .ignoresSafeArea(.container, edges: .top)
+                    .allowsHitTesting(false)
+            }
+        }
+        .tint(controlTint)
+        .accentColor(controlTint)
+        .task(id: detailArtwork) {
+            guard let url = detailArtwork else { return }
+            let image: NSImage?
+            if let cached = AlbumArtworkCache.image(for: url) {
+                image = cached
+            } else if let (data, _) = try? await URLSession.shared.data(from: url),
+                      let downloaded = NSImage(data: data) {
+                AlbumArtworkCache.store(downloaded, for: url)
+                image = downloaded
+            } else {
+                image = nil
+            }
+            guard !Task.isCancelled, let image else { return }
+            artworkTheme = (url, PlaybackArtworkPalette(image: image))
+        }
+        .alert("无法保存艺人素材", isPresented: Binding(
+            get: { artistSaveError != nil },
+            set: { if !$0 { artistSaveError = nil } }
+        )) {
+            Button("好", role: .cancel) { artistSaveError = nil }
+        } message: {
+            Text(artistSaveError ?? "")
         }
         .modifier(WorkspaceScrollEdgeVisibility(edges: .top))
         .onAppear {
@@ -2685,7 +2865,10 @@ struct AppleMusicDownloadView: View {
 
     private var browseNavigationButton: some View {
         Button {
-            if showsBackButton {
+            if model.openedAlbum == nil, model.openedPlaylist == nil,
+               let artist = model.openedArtist, artistSelection?.artistID == artist.id {
+                artistSelection = nil
+            } else if showsBackButton {
                 model.goBackFromDetail()
             } else {
                 model.clearDetailStack()
@@ -2788,40 +2971,37 @@ struct AppleMusicDownloadView: View {
     }
 
     private var statusControl: some View {
-        VStack(alignment: .trailing, spacing: 8) {
-            Button { withAnimation(AppMotion.transition(reduceMotion: reduceMotion)) { model.statusExpanded.toggle(); model.refresh() } } label: {
-                VStack(spacing: 2) {
-                    statusDot(model.wrapperRunning ? .green : (model.loginCached ? .orange : .secondary))
-                    statusDot(model.coreURL == nil ? .red : .green)
-                    statusDot(model.ffmpegAvailable ? .green : .secondary)
-                }
+        let ready = model.wrapperRunning && model.coreURL != nil
+        return Button {
+            model.refresh()
+            model.statusExpanded.toggle()
+        } label: {
+            Image(systemName: ready ? "checkmark" : "exclamationmark")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(ready ? Color.green : Color.orange)
                 .frame(width: 34, height: 34)
                 .contentShape(Circle())
+        }
+        .buttonStyle(BrowseGlassBackStyle(shape: .circle))
+        .help("登录与插件状态")
+        .accessibilityLabel("登录与插件状态")
+        .accessibilityValue(ready ? "核心就绪" : "核心未就绪")
+        .popover(isPresented: $model.statusExpanded, arrowEdge: .top) {
+            VStack(alignment: .leading, spacing: 12) {
+                statusRow("Apple Music", value: model.loginCached ? "已登录" : "未登录", good: model.loginCached)
+                statusRow("wrapper-lite", value: model.wrapperRunning ? "已连接" : "未运行", good: model.wrapperRunning)
+                statusRow("amdl 核心", value: model.coreURL == nil ? "未找到" : "就绪", good: model.coreURL != nil)
+                statusRow("ffmpeg", value: model.ffmpegAvailable ? "已安装" : "未安装", good: model.ffmpegAvailable)
+                Divider()
+                if model.loginCached { Button("启动 wrapper-lite", systemImage: "play.fill") { model.startWrapper() }.disabled(model.wrapperRunning) }
+                Button(model.loginCached ? "切换 Apple Music 账号…" : "登录 Apple Music…", systemImage: "person.crop.circle") { model.loginPresented = true }
+                if !model.statusMessage.isEmpty { Text(model.statusMessage).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             }
-            .buttonStyle(BrowseGlassBackStyle(shape: .circle))
-            .help("登录与插件状态")
-            .accessibilityLabel("登录与插件状态")
-            if model.statusExpanded {
-                VStack(alignment: .leading, spacing: 12) {
-                    statusRow("Apple Music", value: model.loginCached ? "已登录" : "未登录", good: model.loginCached)
-                    statusRow("wrapper-lite", value: model.wrapperRunning ? "已连接" : "未运行", good: model.wrapperRunning)
-                    statusRow("amdl 核心", value: model.coreURL == nil ? "未找到" : "就绪", good: model.coreURL != nil)
-                    statusRow("ffmpeg", value: model.ffmpegAvailable ? "已安装" : "未安装", good: model.ffmpegAvailable)
-                    Divider()
-                    if model.loginCached { Button("启动 wrapper-lite", systemImage: "play.fill") { model.startWrapper() }.disabled(model.wrapperRunning) }
-                    Button(model.loginCached ? "切换 Apple Music 账号…" : "登录 Apple Music…", systemImage: "person.crop.circle") { model.loginPresented = true }
-                    if !model.statusMessage.isEmpty { Text(model.statusMessage).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
-                }
-                .padding(14).frame(width: 252, alignment: .leading)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.15)))
-                .shadow(color: .black.opacity(0.14), radius: 18, y: 8)
-                .transition(.asymmetric(insertion: .scale(scale: 0.94, anchor: .topTrailing).combined(with: .opacity), removal: .opacity))
-            }
-        }.zIndex(2)
+                .padding(14)
+                .frame(width: 252, alignment: .leading)
+        }
     }
 
-    private func statusDot(_ color: Color) -> some View { Circle().fill(color).frame(width: 5, height: 5) }
     private func statusRow(_ name: String, value: String, good: Bool) -> some View { HStack { Circle().fill(good ? .green : .orange).frame(width: 7, height: 7); Text(name); Spacer(); Text(value).foregroundStyle(.secondary) }.font(.caption) }
 
     private var downloadSection: some View {
@@ -2959,7 +3139,7 @@ struct AppleMusicDownloadView: View {
     }
 
     private var searchSection: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        ZStack(alignment: .topLeading) {
             // 搜索框已移到顶部栏，这里只负责内容层级。
 
             // 详情层级：播放列表 > 专辑 > 艺人 > 分类 > 搜索结果。进入任一详情时都让出列表位置。
@@ -2975,6 +3155,7 @@ struct AppleMusicDownloadView: View {
                         : .opacity)
             } else if let artist = model.openedArtist {
                 artistDetailView(artist)
+                    .id(artist.id)
                     .transition(.opacity)
             } else if let category = model.openedCategory {
                 categoryDetailView(category)
@@ -2984,8 +3165,24 @@ struct AppleMusicDownloadView: View {
                     .transition(.opacity)
             }
         }
-        .animation(AppMotion.transition(reduceMotion: reduceMotion), value: detailIdentity)
+        .animation(detailAnimation, value: detailIdentity)
+        .onChange(of: detailIdentity, initial: true) {
+            displayedArtistPage = detailIdentity.hasPrefix("artist-")
+        }
     }
+
+    private var artistPageAnimation: Animation? {
+        reduceMotion ? nil : .easeInOut(duration: 0.30)
+    }
+
+    private var detailAnimation: Animation? {
+        if model.openedArtist != nil || displayedArtistPage {
+            return artistPageAnimation
+        }
+        return AppMotion.transition(reduceMotion: reduceMotion)
+    }
+
+    @State private var displayedArtistPage = false
 
     /// 详情页身份：任何一个层级切换都触发一次统一过渡。
     private var detailIdentity: String {
@@ -3078,10 +3275,11 @@ struct AppleMusicDownloadView: View {
 
     @ViewBuilder
     private func songShelf(_ title: String, songs: [MusicSearchResult], showAlbum: Bool = false,
+                           onViewAll: (() -> Void)? = nil,
                            play: @escaping (MusicSearchResult) -> Void) -> some View {
         if !songs.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
-                Text(title).font(.title3.weight(.semibold))
+                artistSectionHeading(title, onViewAll: onViewAll)
                 ScrollView(.horizontal) {
                     LazyHGrid(rows: Array(repeating: GridItem(.fixed(54), spacing: 3),
                                          count: min(3, songs.count)), spacing: 18) {
@@ -3133,6 +3331,7 @@ struct AppleMusicDownloadView: View {
                         }
                     } else if browseCategories == nil {
                         ProgressView("正在加载浏览分类…")
+                            .frame(maxWidth: .infinity, alignment: .center)
                     }
 
                     LazyVGrid(
@@ -3189,7 +3388,7 @@ struct AppleMusicDownloadView: View {
             categoryHeader(category)
             ProgressView("正在载入分类内容…")
                 .controlSize(.small)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .center)
                 .padding(.vertical, 12)
         }
     }
@@ -3300,7 +3499,7 @@ struct AppleMusicDownloadView: View {
             if model.isLoadingCategory {
                 ProgressView("正在载入分类内容…")
                     .controlSize(.small)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.vertical, 12)
             } else if let error = model.categoryError {
                 Text(error)
@@ -3376,6 +3575,7 @@ struct AppleMusicDownloadView: View {
             if model.isLoadingPlaylist {
                 ProgressView("正在载入曲目…")
                     .controlSize(.small)
+                    .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.vertical, 12)
             } else if let error = model.playlistError {
                 Text(error).font(.callout).foregroundStyle(.secondary).padding(.vertical, 12)
@@ -3512,45 +3712,145 @@ struct AppleMusicDownloadView: View {
 
     // MARK: - 艺人页
 
-    private func artistDetailView(_ artist: ArtistProfile) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            // 返回按钮统一放在顶部栏，这里不再重复渲染。
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    artistHeader(artist)
+    private enum ArtistCollection: String {
+        case songs = "热门歌曲"
+        case albums = "专辑"
+        case singles = "EP 与单曲"
+    }
 
-                    if model.isLoadingArtist {
-                        ProgressView("正在载入艺人资料…")
-                            .controlSize(.small)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+    @State private var artistSelection: (artistID: String, collection: ArtistCollection)?
+
+    @State private var artistShelfWidth: CGFloat = 0
+
+    @ViewBuilder
+    private func artistSectionHeading(_ title: String, onViewAll: (() -> Void)?) -> some View {
+        if let onViewAll {
+            Button(action: onViewAll) {
+                HStack(spacing: 6) {
+                    Text(title).font(.title3.weight(.semibold))
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("查看全部\(title)")
+        } else {
+            Text(title).font(.title3.weight(.semibold))
+        }
+    }
+
+    private func artistShelfOverflows(columns: Int, itemWidth: CGFloat, spacing: CGFloat, padding: CGFloat = 0) -> Bool {
+        guard columns > 0, artistShelfWidth > 0 else { return false }
+        return CGFloat(columns) * itemWidth + CGFloat(columns - 1) * spacing + padding > artistShelfWidth
+    }
+
+    @ViewBuilder private func artistCollectionView(_ collection: ArtistCollection, artist: ArtistProfile) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if collection == .songs {
+                    Text("热门歌曲").font(.largeTitle.bold())
+                    LazyVStack(spacing: 0) {
+                        ForEach(artist.topSongs) { song in
+                            let subtitle = [song.collectionName, song.releaseYear]
+                                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                            MusicResultTile(result: song, subtitle: subtitle, artworkSize: 48,
+                                            isArtist: false, showsMenu: true, badges: qualityBadges(for: song.audioTraits),
+                                            usesSongListStyle: true) {
+                                playArtistSong(song)
+                            }
+                            .padding(.vertical, 4)
+                            if song.id != artist.topSongs.last?.id {
+                                Divider().padding(.leading, 58)
+                            }
+                        }
                     }
-
-                    if let error = model.artistError {
-                        Text(error).font(.callout).foregroundStyle(.secondary)
-                    }
-
-                    songShelf("热门歌曲", songs: artist.topSongs, showAlbum: true, play: playArtistSong)
-
-                    // 三个专辑类分区，各自一整行横向滑动；空的自动隐藏。
-                    // 分区顺序与 Apple Music 网页版一致；空的自动隐藏。
-                    artistAlbumSection("精选专辑", artist.featuredAlbums)
-                    artistAlbumSection("专辑", artist.albums)
-                    artistAlbumSection("EP 与单曲", artist.singlesAndEPs)
-                    artistAlbumSection("现场专辑", artist.liveAlbums)
-                    artistAlbumSection("合集", artist.compilations)
-                    artistPlaylistSection(artist.playlists)
-                    artistAlbumSection("参演作品", artist.appearsOn)
-
-                    if !model.isLoadingArtist && artist.topSongs.isEmpty && artist.releaseCount == 0
-                        && model.artistError == nil {
-                        ContentUnavailableView("暂无内容", systemImage: "person.crop.circle",
-                                               description: Text("该艺人没有可浏览的作品"))
+                } else {
+                    Text(artist.name).font(.callout).foregroundStyle(.secondary)
+                    Text("全部\(collection.rawValue)").font(.title.bold())
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 140, maximum: 200), spacing: 16)], spacing: 18) {
+                        ForEach(collection == .albums ? artist.albums : artist.singlesAndEPs) { album in
+                            CategoryAlbumTile(album: album) { openAlbumIfAvailable(album) }
+                        }
                     }
                 }
-                .padding(.bottom, transportBottomInset)
             }
-            .modifier(MusicShelfUnderlay(insets: shelfInsets))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.bottom, transportBottomInset)
         }
+        .modifier(MusicShelfUnderlay(insets: shelfInsets))
+        .id(collection)
+    }
+
+    private func artistDetailView(_ artist: ArtistProfile) -> some View {
+        let collection = artistSelection?.artistID == artist.id ? artistSelection?.collection : nil
+
+        return ZStack(alignment: .topLeading) {
+            if let collection {
+                artistCollectionView(collection, artist: artist)
+                    .transition(.opacity.combined(with: .offset(x: 24)))
+            } else {
+                artistOverview(artist)
+                    .transition(.opacity.combined(with: .offset(x: -12)))
+            }
+        }
+        .animation(artistPageAnimation, value: collection)
+    }
+
+    private func artistOverview(_ artist: ArtistProfile) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                if artist.headerMedia != nil || !model.isLoadingArtist {
+                    artistHeader(artist)
+                        .transition(.opacity)
+                } else {
+                    Color.clear.frame(height: titlebarClearance + 68)
+                }
+
+                if model.isLoadingArtist {
+                    ProgressView("正在载入艺人资料…")
+                        .controlSize(.small)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                }
+
+                if let error = model.artistError {
+                    Text(error).font(.callout).foregroundStyle(.secondary)
+                }
+
+                songShelf("热门歌曲", songs: artist.topSongs, showAlbum: true,
+                          onViewAll: artistShelfOverflows(columns: (artist.topSongs.count + 2) / 3,
+                                                      itemWidth: 300, spacing: 18)
+                              ? { artistSelection = (artist.id, .songs) } : nil,
+                          play: playArtistSong)
+
+                // 三个专辑类分区，各自一整行横向滑动；空的自动隐藏。
+                // 分区顺序与 Apple Music 网页版一致；空的自动隐藏。
+                artistAlbumSection("代表作", artist.featuredAlbums)
+                artistAlbumSection("专辑", artist.albums,
+                                   onViewAll: artistShelfOverflows(columns: artist.albums.count,
+                                                                  itemWidth: 140, spacing: 14, padding: 4)
+                                       ? { artistSelection = (artist.id, .albums) } : nil)
+                artistAlbumSection("EP 与单曲", artist.singlesAndEPs,
+                                   onViewAll: artistShelfOverflows(columns: artist.singlesAndEPs.count,
+                                                                  itemWidth: 140, spacing: 14, padding: 4)
+                                       ? { artistSelection = (artist.id, .singles) } : nil)
+                artistAlbumSection("现场专辑", artist.liveAlbums)
+                artistAlbumSection("合集", artist.compilations)
+                artistPlaylistSection(artist.playlists)
+                artistAlbumSection("参演作品", artist.appearsOn)
+
+                if !model.isLoadingArtist && artist.topSongs.isEmpty && artist.releaseCount == 0
+                    && model.artistError == nil {
+                    ContentUnavailableView("暂无内容", systemImage: "person.crop.circle",
+                                           description: Text("该艺人没有可浏览的作品"))
+                }
+            }
+            .padding(.bottom, transportBottomInset)
+        }
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { artistShelfWidth = $0 }
+        .modifier(MusicShelfUnderlay(insets: shelfInsets))
+        .ignoresSafeArea(.container, edges: .top)
+        .animation(artistPageAnimation, value: artist.headerMedia != nil)
     }
 
     /// 播放列表分区：点击打开播放列表详情。
@@ -3586,10 +3886,11 @@ struct AppleMusicDownloadView: View {
                            artworkURL: playlist.artworkURL)
     }
     @ViewBuilder
-    private func artistAlbumSection(_ title: String, _ albums: [MusicSearchResult]) -> some View {
+    private func artistAlbumSection(_ title: String, _ albums: [MusicSearchResult],
+                                    onViewAll: (() -> Void)? = nil) -> some View {
         if !albums.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                Text(title).font(.title3.weight(.semibold))
+                artistSectionHeading(title, onViewAll: onViewAll)
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: 14) {
                         ForEach(albums) { album in
@@ -3607,32 +3908,226 @@ struct AppleMusicDownloadView: View {
         }
     }
 
-    /// 艺人头部：圆形头像 + 名称 + 类别。
+    @ViewBuilder
     private func artistHeader(_ artist: ArtistProfile) -> some View {
-        HStack(alignment: .center, spacing: 16) {
-            AsyncImage(url: artist.artworkURL) { phase in
-                if let image = phase.image {
-                    image.resizable().scaledToFill()
-                } else {
-                    ZStack {
-                        Circle().fill(.quaternary)
-                        Image(systemName: "person.fill").foregroundStyle(.secondary)
+        let media = artist.headerMedia
+        let portrait = media?.portrait ?? artist.artworkURL
+        let hasBanner = media?.banner != nil || media?.video != nil
+        VStack(alignment: .leading, spacing: 0) {
+            if hasBanner {
+                Spacer(minLength: 0)
+                artistHeading(artist)
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .overlay(alignment: .bottomTrailing) {
+                        artistSaveMenu(artist, onBanner: true)
+                    }
+                    .padding(.bottom, 32)
+            } else {
+                VStack(spacing: 20) {
+                    AsyncImage(url: portrait) { phase in
+                        if let image = phase.image {
+                            image.resizable().scaledToFill()
+                        } else {
+                            Circle().fill(.quaternary).overlay {
+                                Image(systemName: "person.fill").foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .frame(width: 180, height: 180)
+                    .clipShape(Circle())
+                    .accessibilityHidden(true)
+
+                    artistHeading(artist)
+                }
+                .frame(maxWidth: .infinity)
+                .overlay(alignment: .bottomTrailing) {
+                    artistSaveMenu(artist, onBanner: false)
+                }
+                .padding(.bottom, 36)
+            }
+        }
+        .padding(.top, titlebarClearance + 68)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(minHeight: hasBanner ? 540 : 0, alignment: .bottomLeading)
+        .background {
+            Group {
+                if hasBanner {
+                    ArtistBanner(poster: media?.banner, video: media?.video)
+                        .overlay {
+                            LinearGradient(stops: [
+                                .init(color: .black.opacity(0.22), location: 0),
+                                .init(color: .clear, location: 0.38),
+                                .init(color: .black.opacity(0.30), location: 0.76),
+                                .init(color: .black.opacity(0.30), location: 1)
+                            ], startPoint: .top, endPoint: .bottom)
+                        }
+                } else if let portrait {
+                    GeometryReader { geometry in
+                        AsyncImage(url: portrait) { image in
+                            image.resizable().scaledToFill()
+                                .frame(width: geometry.size.width, height: geometry.size.height)
+                                .blur(radius: 56)
+                                .opacity(0.38)
+                        } placeholder: {
+                            Color.clear
+                        }
+                    }
+                    .clipped()
+                }
+            }
+            .mask {
+                LinearGradient(stops: [
+                    .init(color: .black, location: 0),
+                    .init(color: .black, location: 0.46),
+                    .init(color: .black.opacity(0.90), location: 0.58),
+                    .init(color: .black.opacity(0.55), location: 0.72),
+                    .init(color: .black.opacity(0.16), location: 0.87),
+                    .init(color: .black.opacity(0.035), location: 0.96),
+                    .init(color: .clear, location: 1)
+                ], startPoint: .top, endPoint: .bottom)
+            }
+            .padding(.leading, -24)
+            .padding(.trailing, -24)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+
+    @ViewBuilder
+    private func artistSaveMenu(_ artist: ArtistProfile, onBanner: Bool) -> some View {
+        let media = artist.headerMedia
+        let background = media?.banner ?? (media?.video == nil ? media?.portrait ?? artist.artworkURL : nil)
+        if media?.logo != nil || background != nil || media?.video != nil {
+            Menu {
+                if let logo = media?.logo {
+                    Button("保存艺人标志", systemImage: "signature") {
+                        saveArtistAsset(logo, name: artist.name + " - Logo", type: .png, fallback: media?.alternateLogo)
                     }
                 }
+                if let background {
+                    Button("保存背景图片", systemImage: "photo") {
+                        saveArtistAsset(background, name: artist.name + " - 背景", type: .jpeg)
+                    }
+                }
+                if let video = media?.video {
+                    Button("保存动态背景", systemImage: "film") {
+                        saveArtistAsset(video, name: artist.name + " - 动态背景", type: .mpeg4Movie)
+                    }
+                }
+            } label: {
+                Label("保存艺人素材", systemImage: "arrow.down.to.line")
+                    .labelStyle(.iconOnly)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(onBanner ? .white : controlTint)
+                    .frame(width: 36, height: 36)
+                    .background(.regularMaterial, in: Circle())
+                    .overlay {
+                        Circle().strokeBorder(controlTint.opacity(0.65), lineWidth: 1)
+                    }
             }
-            .frame(width: 96, height: 96)
-            .clipShape(Circle())
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .disabled(savingArtistAsset)
+            .help("保存艺人标志或背景")
+        }
+    }
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text(artist.name).font(.title.weight(.bold)).lineLimit(2)
-                if let genre = artist.genre {
-                    Text(genre).font(.callout).foregroundStyle(.secondary)
+    private func saveArtistAsset(_ source: URL, name: String, type: UTType, fallback: URL? = nil) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [type]
+        panel.nameFieldStringValue = name.replacingOccurrences(of: "/", with: "-")
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+
+        savingArtistAsset = true
+        Task {
+            defer { savingArtistAsset = false }
+            do {
+                if type == .mpeg4Movie {
+                    try await saveArtistVideo(source, to: destination)
+                } else if type == .png {
+                    guard let image = await ArtistLogoTitle.loadLogo(source, fallback: fallback),
+                          let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+                          let data = NSBitmapImageRep(cgImage: cgImage).representation(using: .png, properties: [:])
+                    else { throw URLError(.cannotDecodeContentData) }
+                    try data.write(to: destination, options: .atomic)
+                } else {
+                    let (data, response) = try await URLSession.shared.data(from: source)
+                    guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                          NSImage(data: data) != nil else { throw URLError(.cannotDecodeContentData) }
+                    try data.write(to: destination, options: .atomic)
                 }
-                if artist.releaseCount > 0 {
-                    Text("\(artist.releaseCount) 个作品").font(.caption).foregroundStyle(.tertiary)
+            } catch {
+                artistSaveError = error.localizedDescription
+            }
+        }
+    }
+
+    private func saveArtistVideo(_ source: URL, to destination: URL) async throws {
+        guard let ffmpeg = model.bundledFFmpeg else {
+            throw CocoaError(.executableNotLoadable)
+        }
+        let temporaryFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString).appendingPathExtension("mp4")
+        defer { try? FileManager.default.removeItem(at: temporaryFile) }
+
+        let input: URL
+        if source.pathExtension.lowercased() == "m3u8" {
+            let (data, response) = try await URLSession.shared.data(from: source)
+            guard (response as? HTTPURLResponse)?.statusCode == 200,
+                  let manifest = String(data: data, encoding: .utf8) else {
+                throw URLError(.cannotDecodeContentData)
+            }
+            let lines = manifest.split(whereSeparator: \.isNewline)
+            let variant = zip(lines, lines.dropFirst()).first { metadata, path in
+                metadata.hasPrefix("#EXT-X-STREAM-INF:") && metadata.contains("avc1.") && !path.hasPrefix("#")
+            }
+            input = variant.flatMap { URL(string: String($0.1), relativeTo: response.url ?? source)?.absoluteURL } ?? source
+        } else {
+            input = source
+        }
+
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let process = Process()
+            process.executableURL = ffmpeg
+            process.arguments = ["-nostdin", "-loglevel", "error", "-rw_timeout", "15000000",
+                                 "-i", input.absoluteString, "-map", "0:v:0", "-c:v", "copy",
+                                 "-movflags", "+faststart", temporaryFile.path]
+            process.standardError = FileHandle.nullDevice
+            process.terminationHandler = { process in
+                if process.terminationStatus == 0 {
+                    continuation.resume()
+                } else {
+                    continuation.resume(throwing: URLError(.cannotDecodeContentData))
                 }
             }
-            Spacer()
+            do {
+                try process.run()
+            } catch {
+                continuation.resume(throwing: error)
+            }
+        }
+
+        let data = try Data(contentsOf: temporaryFile, options: .mappedIfSafe)
+        try data.write(to: destination, options: .atomic)
+    }
+
+    private func artistHeading(_ artist: ArtistProfile) -> some View {
+        VStack(alignment: .center, spacing: artist.headerMedia?.logo == nil ? 6 : 14) {
+            ArtistLogoTitle(name: artist.name, url: artist.headerMedia?.logo, alternateURL: artist.headerMedia?.alternateLogo)
+                .multilineTextAlignment(.center)
+                .accessibilityAddTraits(.isHeader)
+            let metadata = [artist.genre, artist.releaseCount > 0 ? "\(artist.releaseCount) 个作品" : nil]
+                .compactMap { $0 }
+                .filter { !$0.isEmpty }
+            if !metadata.isEmpty {
+                Text(metadata.joined(separator: " · "))
+                    .font(.callout)
+                    .opacity(0.82)
+                    .lineLimit(1)
+            }
         }
     }
 
@@ -3819,7 +4314,10 @@ struct AppleMusicDownloadView: View {
             .padding(.bottom, 12)
 
             if model.isLoadingAlbum {
-                ProgressView("正在载入曲目…").controlSize(.small).padding(.vertical, 12)
+                ProgressView("正在载入曲目…")
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.vertical, 12)
             } else if let error = model.albumError {
                 Text(error).font(.callout).foregroundStyle(.secondary).padding(.vertical, 12)
             } else {
@@ -3885,7 +4383,7 @@ struct AppleMusicDownloadView: View {
 
             if model.isLoadingAudioProfile {
                 ProgressView("正在解析…").controlSize(.small)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .center)
             } else {
                 let categories = model.isAlbumVariantsMode ? model.albumCategories
                     : (model.audioProfile.map { TrackAudioProfile.categories(from: [$0]) } ?? [])
@@ -4645,6 +5143,7 @@ private struct MusicResultTile: View {
     let isArtist: Bool
     let showsMenu: Bool
     var badges: [QualityBadge] = []
+    var usesSongListStyle = false
     var open: () -> Void
 
     var body: some View {
@@ -4667,7 +5166,9 @@ private struct MusicResultTile: View {
 
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 4) {
-                            Text(result.title).font(.callout.weight(.semibold)).lineLimit(1)
+                            Text(result.title)
+                                .font(usesSongListStyle ? .body : .callout.weight(.semibold))
+                                .lineLimit(1)
                             if result.isExplicit {
                                 Image(systemName: "e.square.fill")
                                     .font(.caption2)
@@ -5279,8 +5780,164 @@ private enum AlbumArtworkCache {
     static func store(_ image: NSImage, for url: URL) { cache.setObject(image, forKey: url as NSURL) }
 }
 
+private struct ArtistBanner: View {
+    let poster: URL?
+    let video: URL?
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var player: AVPlayer?
+    @State private var hasVideoFrame = false
+
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack {
+                Rectangle().fill(.quaternary)
+                AsyncImage(url: poster) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    Color.clear
+                }
+                if let player, !reduceMotion {
+                    AnimatedArtworkPlayer(player: player, onReady: {
+                        guard self.player === player else { return }
+                        withAnimation(.easeInOut(duration: 0.24)) { hasVideoFrame = true }
+                    })
+                    .id(ObjectIdentifier(player))
+                    .opacity(hasVideoFrame ? 1 : 0.001)
+                }
+            }
+            .frame(width: geometry.size.width, height: geometry.size.height)
+            .clipped()
+        }
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
+        .task(id: reduceMotion ? nil : video) {
+            guard !reduceMotion, let video else { return }
+            let item = AVPlayerItem(url: video)
+            let videoPlayer = AVPlayer(playerItem: item)
+            videoPlayer.isMuted = true
+            videoPlayer.actionAtItemEnd = .none
+            hasVideoFrame = false
+            player = videoPlayer
+            defer {
+                videoPlayer.pause()
+                if player === videoPlayer {
+                    player = nil
+                    hasVideoFrame = false
+                }
+            }
+            let playbackEnded = NotificationCenter.default.notifications(named: .AVPlayerItemDidPlayToEndTime, object: item)
+            videoPlayer.playImmediately(atRate: 1)
+            for await _ in playbackEnded {
+                guard !Task.isCancelled else { return }
+                await videoPlayer.seek(to: .zero)
+                if !Task.isCancelled { videoPlayer.playImmediately(atRate: 1) }
+            }
+        }
+    }
+}
+
+private struct ArtistLogoTitle: View {
+    let name: String
+    let url: URL?
+    let alternateURL: URL?
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var image: NSImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(nsImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: 220, maxHeight: 72, alignment: .center)
+                    .transition(.opacity)
+            } else {
+                Text(name).font(.largeTitle.bold()).lineLimit(2)
+                    .transition(.opacity)
+            }
+        }
+        .frame(minHeight: url == nil ? 0 : 72)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(name)
+        .task(id: url) {
+            image = nil
+            guard let url else { return }
+            let loaded = await Self.loadLogo(url, fallback: alternateURL)
+            guard !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
+                image = loaded
+            }
+        }
+    }
+
+    nonisolated static func loadLogo(_ url: URL, fallback: URL?) async -> NSImage? {
+        if let image = await loadLogo(url) { return image }
+        guard !Task.isCancelled, let fallback, fallback != url else { return nil }
+        return await loadLogo(fallback)
+    }
+
+    private nonisolated static func loadLogo(_ url: URL) async -> NSImage? {
+        guard let (data, response) = try? await URLSession.shared.data(from: url),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let original = NSImage(data: data),
+              let image = original.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        else { return nil }
+
+        let width = image.width
+        let height = image.height
+        guard width > 1, height > 1, width <= 1024, height <= 1024 else { return original }
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+        guard let canvas = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                     bytesPerRow: width * 4, space: colorSpace,
+                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let pixels = canvas.data?.assumingMemoryBound(to: UInt8.self)
+        else { return original }
+        canvas.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+        func isBackground(_ pixel: Int) -> Bool {
+            let index = pixel * 4
+            return pixels[index + 3] == 255 && pixels[index] >= 246
+                && pixels[index + 1] >= 246 && pixels[index + 2] >= 246
+        }
+
+        let corners = [0, width - 1, (height - 1) * width, width * height - 1]
+        guard corners.allSatisfy(isBackground) else { return original }
+        var queue: [Int] = []
+        func clear(_ pixel: Int) {
+            guard isBackground(pixel) else { return }
+            let index = pixel * 4
+            for channel in 0..<4 { pixels[index + channel] = 0 }
+            queue.append(pixel)
+        }
+
+        for column in 0..<width {
+            clear(column)
+            clear((height - 1) * width + column)
+        }
+        for row in 0..<height {
+            clear(row * width)
+            clear(row * width + width - 1)
+        }
+
+        var next = 0
+        while next < queue.count {
+            let pixel = queue[next]
+            next += 1
+            if pixel % width > 0 { clear(pixel - 1) }
+            if pixel % width < width - 1 { clear(pixel + 1) }
+            if pixel >= width { clear(pixel - width) }
+            if pixel < (height - 1) * width { clear(pixel + width) }
+        }
+        guard queue.count < width * height, let transparent = canvas.makeImage() else { return nil }
+        return NSImage(cgImage: transparent, size: original.size)
+    }
+}
+
 private struct AnimatedArtworkPlayer: NSViewRepresentable {
     let player: AVPlayer
+    var onReady: (@MainActor @Sendable () -> Void)? = nil
 
     func makeNSView(context: Context) -> NSView {
         let view = PlayerLayerView()
@@ -5290,6 +5947,12 @@ private struct AnimatedArtworkPlayer: NSViewRepresentable {
         // AVPlayerLayer 用 videoGravity 控制缩放；.resizeAspectFill 填满不留黑边。
         layer?.videoGravity = .resizeAspectFill
         layer?.masksToBounds = true
+        if let layer, let onReady {
+            view.displayObservation = layer.observe(\.isReadyForDisplay, options: [.initial, .new]) { layer, _ in
+                guard layer.isReadyForDisplay else { return }
+                DispatchQueue.main.async { onReady() }
+            }
+        }
         return view
     }
 
@@ -5301,6 +5964,8 @@ private struct AnimatedArtworkPlayer: NSViewRepresentable {
     }
 
     private final class PlayerLayerView: NSView {
+        var displayObservation: NSKeyValueObservation?
+
         override func makeBackingLayer() -> CALayer {
             let layer = AVPlayerLayer()
             layer.videoGravity = .resizeAspectFill
