@@ -73,6 +73,8 @@ final class MonitorRevealAnchor<Monitor: View, Transport: View>: NSView {
         monitorHost = NSHostingView(rootView: MonitorPageContent(monitor: monitor, monitorHeight: 0, topInset: 0))
         transportHost = NSHostingView(rootView: MonitorTransportContent(transport: transport, width: 0))
         super.init(frame: .zero)
+        monitorHost.appearance = NSAppearance(named: .darkAqua)
+        transportHost.appearance = NSAppearance(named: .darkAqua)
         monitorHost.sizingOptions = []
         transportHost.sizingOptions = []
         monitorHost.autoresizingMask = [.width, .height]

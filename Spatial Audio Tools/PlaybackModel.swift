@@ -112,8 +112,14 @@ final class PlaybackModel: ObservableObject {
     var isAC4AJOC: Bool { isAC4 && ac4PresentationRoute.supportsAJOCAudio }
     var isAC4IMS: Bool { isAC4 && ac4PresentationRoute == .immersiveStereo }
     private var isADMObjectInput: Bool { isADMBWF || isAC4AJOC }
+    private var appleMusicPlaybackFile: URL?
+
+    private var pcmPlaybackLookahead: Double {
+        file != nil && file == appleMusicPlaybackFile ? 15 : 20
+    }
+
     private var playbackLookahead: Double {
-        isAC4AJOC ? ADMVisualizationSession.ac4AJOCPlaybackLookahead : 20
+        isAC4AJOC ? ADMVisualizationSession.ac4AJOCPlaybackLookahead : pcmPlaybackLookahead
     }
     private var playbackEngineTitle: String {
         if isAC4IMS { return "Dolby AC-4 IMS" }
@@ -353,10 +359,24 @@ final class PlaybackModel: ObservableObject {
     }
 
     func addFiles(_ urls: [URL]) {
+        importFiles(urls)
+    }
+
+    func playAppleMusicFile(_ file: URL) async {
+        let task = importFiles([file], playingAppleMusic: file.standardizedFileURL)
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    @discardableResult
+    private func importFiles(_ urls: [URL], playingAppleMusic: URL? = nil) -> Task<Void, Never> {
         let importGeneration = playlistGeneration
         importsInFlight += 1
         isImporting = true
-        Task {
+        return Task {
             defer { importsInFlight -= 1; isImporting = importsInFlight > 0 }
             let candidates = await Task.detached {
                 var found: [URL] = []
@@ -376,7 +396,7 @@ final class PlaybackModel: ObservableObject {
                 }
                 return found.sorted { $0.path < $1.path }
             }.value
-            guard playlistGeneration == importGeneration else { return }
+            guard !Task.isCancelled, playlistGeneration == importGeneration else { return }
             var known = Set(files.map(\.standardizedFileURL))
             let added = candidates.map(\.standardizedFileURL).filter { known.insert($0).inserted }
             files.append(contentsOf: added)
@@ -385,28 +405,36 @@ final class PlaybackModel: ObservableObject {
                 metadataRequests[url] = id
                 return (url, id)
             }
-            if !playing, let first = added.first { select(first) }
+            if let target = playingAppleMusic, known.contains(target) {
+                appleMusicPlaybackFile = target
+                if file != target || !playing { select(target) }
+            } else if !playing, let first = added.first {
+                select(first)
+            }
             if !added.isEmpty { filesImported.send() }
             let metadataResources = resources
-            await withTaskGroup(of: (URL, UUID, PlaybackTrackMetadata).self) { group in
-                var next = 0
-                for _ in 0..<min(4, requests.count) {
-                    let (url, id) = requests[next]; next += 1
-                    group.addTask { (url, id, await PlaybackMetadataReader.read(url, resources: metadataResources)) }
-                }
-                while let (url, id, info) = await group.next() {
-                    if metadataRequests[url] == id, files.contains(url) {
-                        metadata[url] = info
-                        metadataRequests[url] = nil
-                        if let data = info.artworkData { artwork[url] = NSImage(data: data) }
-                        if file == url { duration = info.duration }
-                    }
-                    if next < requests.count {
+            let metadataTask = Task {
+                await withTaskGroup(of: (URL, UUID, PlaybackTrackMetadata).self) { group in
+                    var next = 0
+                    for _ in 0..<min(4, requests.count) {
                         let (url, id) = requests[next]; next += 1
                         group.addTask { (url, id, await PlaybackMetadataReader.read(url, resources: metadataResources)) }
                     }
+                    while let (url, id, info) = await group.next() {
+                        if metadataRequests[url] == id, files.contains(url) {
+                            metadata[url] = info
+                            metadataRequests[url] = nil
+                            if let data = info.artworkData { artwork[url] = NSImage(data: data) }
+                            if file == url { duration = info.duration }
+                        }
+                        if next < requests.count {
+                            let (url, id) = requests[next]; next += 1
+                            group.addTask { (url, id, await PlaybackMetadataReader.read(url, resources: metadataResources)) }
+                        }
+                    }
                 }
             }
+            if playingAppleMusic == nil { await metadataTask.value }
         }
     }
 
@@ -907,7 +935,8 @@ final class PlaybackModel: ObservableObject {
                                             rawAudioVividSource: isVivid && ((url == file ? vividInputInfo : metadata[url]?.audioVividInfo)?.objectCount ?? 0) > 0,
                                             isAC4IMS: isAC4IMS,
                                             channelAudioInfo: channels, onLog: onLog)
-        session.requestPlayback(until: seconds + (isAC4AJOC ? ADMVisualizationSession.ac4AJOCPlaybackLookahead : 20))
+        let lookahead = isAC4AJOC ? ADMVisualizationSession.ac4AJOCPlaybackLookahead : pcmPlaybackLookahead
+        session.requestPlayback(until: seconds + lookahead)
         decodedSessions.append(session)
         return session
     }
@@ -2091,7 +2120,7 @@ final class PlaybackModel: ObservableObject {
 
     private func playSpeakerStream(file: URL, start: Double, initiallyPaused: Bool) {
         guard let session = decodedSession(for: file, at: start) else { status = "内置空间音频解码引擎缺失。"; return }
-        session.requestPlayback(until: start + 20)
+        session.requestPlayback(until: start + pcmPlaybackLookahead)
         let state = PlaybackPCM(names: names)
         state.setChannels(muted: muted, solo: solo)
         state.volume = Float(volume)
@@ -2391,7 +2420,7 @@ final class PlaybackModel: ObservableObject {
                     let duration = Double(decoded.frames) / rate
                     if self.duration != duration { self.duration = duration }
                 }
-                session?.requestPlayback(until: self.elapsed + 20)
+                session?.requestPlayback(until: self.elapsed + self.pcmPlaybackLookahead)
                 self.objectSession?.requestPlayback(until: self.elapsed + self.playbackLookahead)
                 self.prepareNextTrack()
             }

@@ -1,3 +1,4 @@
+import AVFoundation
 import Combine
 import Foundation
 import os
@@ -195,7 +196,7 @@ final class MusicPlaybackBridge: ObservableObject {
                 }
 
                 self.originFile = file.standardizedFileURL
-                await self.handOff(file: file, player: player)
+                await player.playAppleMusicFile(file)
                 try Task.checkCancellation()
                 self.playingTrackID = id
                 self.preparingID = nil
@@ -258,6 +259,63 @@ final class MusicPlaybackBridge: ObservableObject {
         player?.endBuffering()
     }
 
+    func detectMusicVideo(id: String?, server: String?) async throws -> (video: [Int: String], audio: [String]) {
+        struct Response: Decodable {
+            struct Payload: Decodable { let m3u8: URL }
+            let data: Payload
+        }
+        let base = server.flatMap { URL(string: $0) } ?? wrapperBase
+        guard let id, var endpoint = URLComponents(url: base.appendingPathComponent("webplayback"),
+                                                   resolvingAgainstBaseURL: false) else { throw BridgeError.noOutput }
+        endpoint.queryItems = [URLQueryItem(name: "adamId", value: id)]
+        guard let url = endpoint.url else { throw BridgeError.noOutput }
+        let (data, response) = try await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 10))
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw BridgeError.noOutput }
+        let manifest = try JSONDecoder().decode(Response.self, from: data).data.m3u8
+        let (playlist, playlistResponse) = try await URLSession.shared.data(for: URLRequest(url: manifest, timeoutInterval: 10))
+        guard (playlistResponse as? HTTPURLResponse)?.statusCode == 200,
+              let master = String(data: playlist, encoding: .utf8) else { throw BridgeError.noOutput }
+
+        let lines = master.split(whereSeparator: \.isNewline)
+        var video: [Int: String] = [:]
+        for line in lines where line.hasPrefix("#EXT-X-STREAM-INF:") {
+            guard let match = line.firstMatch(of: #/RESOLUTION=([0-9]+)x([0-9]+)/#),
+                  let height = Int(match.2) else { continue }
+            let range = line.firstMatch(of: #/VIDEO-RANGE=([A-Z0-9]+)/#).map { " · " + String($0.1) } ?? ""
+            if video[height] == nil { video[height] = "\(match.1) × \(match.2)\(range)" }
+        }
+        let groups = lines.filter { $0.hasPrefix("#EXT-X-MEDIA:") && $0.contains("TYPE=AUDIO") }
+            .compactMap { $0.firstMatch(of: #/GROUP-ID="([^"]+)"/#).map { String($0.1) } }
+        let audio = ["atmos", "ac3", "aac"].filter { type in
+            groups.contains { group in
+                type == "aac" ? group.hasPrefix("audio-stereo-") || group.hasPrefix("audio-HE-stereo-")
+                    || group.hasPrefix("audio-HE2-stereo-") : group == "audio-" + type
+            }
+        }
+        guard !video.isEmpty, !audio.isEmpty else { throw BridgeError.noOutput }
+        return (video, audio)
+    }
+
+    func prepareMusicVideo(id: String?, url: String) async throws -> URL {
+        guard let coreURL, !url.isEmpty else { throw BridgeError.noOutput }
+        let key = "mv|\(id ?? url)"
+        if let cached = resolvedCache[key], FileManager.default.fileExists(atPath: cached.path) {
+            return cached
+        }
+        let file = try await runAmdl(coreURL: coreURL, url: url, quality: "mv")
+        try Task.checkCancellation()
+        let asset = AVURLAsset(url: file)
+        guard try await asset.loadTracks(withMediaType: .video).first != nil,
+              try await asset.load(.isPlayable) else { throw BridgeError.noOutput }
+        resolvedCache[key] = file
+        return file
+    }
+
+    func pauseAudioForVideo() {
+        cancel()
+        if let player, !player.paused { player.pause() }
+    }
+
     // MARK: - 音源
 
     private enum BridgeError: LocalizedError {
@@ -314,7 +372,11 @@ final class MusicPlaybackBridge: ObservableObject {
         }
         args.append(url)
 
-        let result = try await runProcess(coreURL, args)
+        let result = try await runProcess(coreURL, args, audioPlayback: quality != "mv")
+        if let path = result.readyPath {
+            let file = resolve(path)
+            if FileManager.default.fileExists(atPath: file.path) { return file }
+        }
         guard result.status == 0 else {
             throw BridgeError.processFailed(Self.lastMeaningfulLine(result.stderr.isEmpty ? result.stdout : result.stderr))
         }
@@ -545,41 +607,17 @@ final class MusicPlaybackBridge: ObservableObject {
     /// PlaybackModel.select 在 metadata 为空时会走异步分类，而 addFiles 在空闲时也会
     /// 自动 select 一次；两次 select 会互相作废 classificationID，导致界面卡在加载。
     /// 因此：已自动选中就直接返回，否则等元数据就绪再 select。
-    private func handOff(file: URL, player: PlaybackModel) async {
-        let target = file.standardizedFileURL
-
-        player.addFiles([file])
-
-        // 等条目追加进队列。
-        var waited = 0
-        while waited < 60, !player.files.contains(where: { $0.standardizedFileURL == target }) {
-            if Task.isCancelled { return }
-            try? await Task.sleep(for: .milliseconds(40))
-            waited += 1
-        }
-
-        // addFiles 在空闲时会自动选中并开始播放，这里不必再等元数据。
-        if player.file?.standardizedFileURL == target { return }
-
-        // 需要自己切曲时，才等元数据，避免落到异步分类分支上。
-        waited = 0
-        while waited < 40, player.metadata[target] == nil {
-            if Task.isCancelled { return }
-            try? await Task.sleep(for: .milliseconds(40))
-            waited += 1
-        }
-        player.select(file, autoplay: true)
-    }
-
     // MARK: - 进程（流式读取进度）
 
     private struct ProcessResult {
         let status: Int32
         let stdout: String
         let stderr: String
+        var readyPath: String? = nil
     }
 
-    private func runProcess(_ executable: URL, _ arguments: [String]) async throws -> ProcessResult {
+    private func runProcess(_ executable: URL, _ arguments: [String],
+                            audioPlayback: Bool) async throws -> ProcessResult {
         let process = Process()
         process.executableURL = executable
         process.arguments = arguments
@@ -587,6 +625,7 @@ final class MusicPlaybackBridge: ObservableObject {
         var env = ProcessInfo.processInfo.environment
         let bundled = Bundle.main.resourceURL?.appendingPathComponent("AppleMusic", isDirectory: true).path ?? ""
         env["PATH"] = "\(bundled):/opt/homebrew/bin:/usr/local/bin:\(env["PATH"] ?? "/usr/bin:/bin")"
+        env["SPATIAL_AUDIO_PLAYBACK_READY"] = audioPlayback ? "1" : nil
         process.environment = env
 
         try FileManager.default.createDirectory(at: downloadRoot, withIntermediateDirectories: true)
@@ -599,29 +638,10 @@ final class MusicPlaybackBridge: ObservableObject {
         process.standardInput = FileHandle.nullDevice
 
         let box = OutputBox()
-        // amdl 的进度用 \r 原地刷新，必须边读边解析才能看到百分比。
-        out.fileHandleForReading.readabilityHandler = { handle in
-            let data = handle.availableData
-            guard !data.isEmpty else { return }
-            box.append(data)
-            if let percent = OutputBox.lastPercent(in: data) {
-                Task { @MainActor [weak self] in self?.stage = .downloading(percent: percent) }
-            } else if OutputBox.mentionsDecrypt(in: data) {
-                Task { @MainActor [weak self] in
-                    if self?.stage?.percent == nil { self?.stage = .downloading(percent: nil) }
-                }
-            }
-        }
-        err.fileHandleForReading.readabilityHandler = { handle in
-            let data = handle.availableData
-            guard !data.isEmpty else { return }
-            box.appendError(data)
-        }
-
+        let workingDirectory = downloadRoot
         return try await withCheckedThrowingContinuation { continuation in
             // terminationHandler 与超时都可能结束这次调用，只允许一个赢家。
             let resumed = OSAllocatedUnfairLock(initialState: false)
-            let box = box
             @Sendable func finish(_ result: Result<ProcessResult, Error>) {
                 let already = resumed.withLock { done -> Bool in
                     if done { return true }
@@ -629,19 +649,65 @@ final class MusicPlaybackBridge: ObservableObject {
                     return false
                 }
                 guard !already else { return }
-                out.fileHandleForReading.readabilityHandler = nil
-                err.fileHandleForReading.readabilityHandler = nil
                 continuation.resume(with: result)
             }
 
+            let outputDrained = DispatchGroup()
+            outputDrained.enter()
+            outputDrained.enter()
+
+            // amdl 的进度用 \r 原地刷新，必须边读边解析才能看到百分比。
+            out.fileHandleForReading.readabilityHandler = { handle in
+                let data = handle.availableData
+                guard !data.isEmpty else {
+                    handle.readabilityHandler = nil
+                    outputDrained.leave()
+                    return
+                }
+                box.append(data)
+                if let path = box.playbackReadyPath,
+                   FileManager.default.fileExists(atPath: URL(fileURLWithPath: path, relativeTo: workingDirectory).path) {
+                    finish(.success(ProcessResult(status: 0, stdout: "", stderr: "", readyPath: path)))
+                    return
+                }
+                guard audioPlayback, !resumed.withLock({ $0 }) else { return }
+                if let percent = OutputBox.lastPercent(in: data) {
+                    Task { @MainActor [weak self] in
+                        guard !resumed.withLock({ $0 }) else { return }
+                        self?.stage = .downloading(percent: percent)
+                    }
+                } else if OutputBox.mentionsDecrypt(in: data) {
+                    Task { @MainActor [weak self] in
+                        guard !resumed.withLock({ $0 }) else { return }
+                        if self?.stage?.percent == nil { self?.stage = .downloading(percent: nil) }
+                    }
+                }
+            }
+            err.fileHandleForReading.readabilityHandler = { handle in
+                let data = handle.availableData
+                guard !data.isEmpty else {
+                    handle.readabilityHandler = nil
+                    outputDrained.leave()
+                    return
+                }
+                box.appendError(data)
+            }
+
+            @Sendable func clearHandlers() {
+                out.fileHandleForReading.readabilityHandler = nil
+                err.fileHandleForReading.readabilityHandler = nil
+            }
+
             process.terminationHandler = { finished in
-                finish(.success(ProcessResult(status: finished.terminationStatus,
-                                              stdout: box.stdout,
-                                              stderr: box.stderr)))
+                let status = finished.terminationStatus
+                outputDrained.notify(queue: .global(qos: .utility)) {
+                    finish(.success(ProcessResult(status: status, stdout: box.stdout, stderr: box.stderr)))
+                }
             }
             do {
                 try process.run()
             } catch {
+                clearHandlers()
                 finish(.failure(error))
                 return
             }
@@ -671,6 +737,14 @@ private final class OutputBox: @unchecked Sendable {
 
     func append(_ data: Data) { lock.withLock { outData.append(data) } }
     func appendError(_ data: Data) { lock.withLock { errData.append(data) } }
+
+    var playbackReadyPath: String? {
+        lock.withLock {
+            guard let marker = outData.range(of: Data("SPATIAL_AUDIO_READY ".utf8), options: .backwards),
+                  let newline = outData[marker.upperBound...].firstIndex(of: 0x0A) else { return nil }
+            return try? JSONDecoder().decode(String.self, from: outData[marker.upperBound..<newline])
+        }
+    }
 
     static func lastPercent(in data: Data) -> Int? {
         guard let text = String(data: data, encoding: .utf8) else { return nil }

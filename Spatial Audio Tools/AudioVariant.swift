@@ -41,9 +41,9 @@ struct AudioVariant: Identifiable, Hashable, Sendable {
         case .ac3: return "杜比音频"
         case .aac:
             switch render {
-            case .standard: return "AAC"
-            case .binaural: return "AAC 双耳"
-            case .downmix: return "AAC 下混"
+            case .standard: return "高品质"
+            case .binaural: return "高品质双耳"
+            case .downmix: return "高品质下混"
             }
         }
     }
@@ -67,8 +67,7 @@ struct AudioVariant: Identifiable, Hashable, Sendable {
         case .ac3:
             return "杜比音频 · \(bitrateOrSampleRate) Kbps"
         case .aac:
-            let codecName = codec == "HE-AAC" ? "HE-AAC" : "AAC"
-            var text = "\(codecName) · \(bitrateOrSampleRate) Kbps"
+            var text = "高品质 · \(bitrateOrSampleRate) Kbps"
             switch render {
             case .binaural: text += " · 双耳"
             case .downmix: text += " · 下混"
@@ -93,7 +92,9 @@ struct TrackAudioProfile: Identifiable, @unchecked Sendable {
     }
     /// ALAC 最高采样率档位。
     var bestALAC: AudioVariant? {
-        variants.filter { $0.kind == .alac }.max { $0.bitrateOrSampleRate < $1.bitrateOrSampleRate }
+        variants.filter { $0.kind == .alac }.max {
+            ($0.bitrateOrSampleRate, $0.bitDepth ?? 0) < ($1.bitrateOrSampleRate, $1.bitDepth ?? 0)
+        }
     }
     /// AAC 编码列表（含 HE-AAC）。
     var aacVariants: [AudioVariant] {
@@ -137,18 +138,22 @@ struct TrackAudioProfile: Identifiable, @unchecked Sendable {
 
         var lines: [String] = []
         if let alac = bestALAC {
-            let khz = alac.bitrateOrSampleRate / 1000
-            let bit = alac.bitDepth ?? 16
-            lines.append("ALAC \(channelCount(alac.channels))ch \(bit)bit \(khz)kHz")
+            var fields = ["ALAC", "\(channelCount(alac.channels))ch"]
+            if let bit = alac.bitDepth, bit > 0 { fields.append("\(bit)bit") }
+            if alac.bitrateOrSampleRate > 0 {
+                let rate = Double(alac.bitrateOrSampleRate) / 1000
+                fields.append("\(rate.formatted(.number.precision(.fractionLength(0...3))))kHz")
+            }
+            lines.append(fields.joined(separator: " "))
         }
         if let atmos = bestAtmos {
-            // 全景声统一按 768kbps 标注：Apple 的 Atmos 档位码率随曲目浮动
-            // （实测有 2448 / 2768），但对外呈现用统一基准更稳定。
-            lines.append("EAC3JOC \(channelCount(atmos.channels))ch 768kbps")
+            let bitrate = atmos.bitrateOrSampleRate
+            let rate = bitrate > 0 ? " \(bitrate)kbps" : ""
+            lines.append("EAC3JOC \(channelCount(atmos.channels))ch\(rate)")
         }
         if lines.isEmpty,
            let aac = aacVariants.max(by: { $0.bitrateOrSampleRate < $1.bitrateOrSampleRate }) {
-            lines.append("AAC \(channelCount(aac.channels))ch \(aac.bitrateOrSampleRate)kbps")
+            lines.append("高品质 \(channelCount(aac.channels))ch \(aac.bitrateOrSampleRate)kbps")
         }
         return lines.isEmpty ? nil : lines.joined(separator: "\n")
     }
@@ -172,7 +177,7 @@ struct TrackAudioProfile: Identifiable, @unchecked Sendable {
             }
         }
         // 按类别分组。
-        let order = ["杜比全景声", "无损", "AAC 下混", "AAC 双耳", "AAC"]
+        let order = ["杜比全景声", "无损", "高品质下混", "高品质双耳", "高品质"]
         var groups: [String: [AudioVariant]] = [:]
         for variant in all {
             groups[variant.categoryTitle, default: []].append(variant)
@@ -197,7 +202,7 @@ struct TrackAudioProfile: Identifiable, @unchecked Sendable {
             lines.append("ALAC 最高：\(alac.bitDepth ?? 0)-bit / \(alac.bitrateOrSampleRate / 1000) kHz")
         }
         for aac in aacVariants {
-            lines.append("AAC 编码：\(aac.displayTitle)")
+            lines.append("高品质编码：\(aac.displayTitle)")
         }
         return lines
     }

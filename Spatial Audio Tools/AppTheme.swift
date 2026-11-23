@@ -58,6 +58,7 @@ enum AppThemeAccent: String, CaseIterable, Identifiable {
 
 /// Apply at every hosting root so split columns and the expanded monitor share the preference.
 struct AppThemeModifier: ViewModifier {
+    var appliesAppearance = true
     @AppStorage(AppThemeAccent.storageKey) private var accent = AppThemeAccent.system
     @AppStorage(AppAppearance.storageKey) private var appearance = AppAppearance.system
 
@@ -65,6 +66,6 @@ struct AppThemeModifier: ViewModifier {
         content
             .accentColor(accent.color)
             .tint(accent.color ?? Color(nsColor: .controlAccentColor))
-            .preferredColorScheme(appearance.colorScheme)
+            .preferredColorScheme(appliesAppearance ? appearance.colorScheme : nil)
     }
 }

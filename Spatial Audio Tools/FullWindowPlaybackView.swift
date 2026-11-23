@@ -11,7 +11,9 @@ struct FullWindowPlaybackView: View {
     enum Pane { case lyrics, playlist }
     @State private var pane: Pane? = .lyrics
     @State private var lyricsAnnotations: (file: URL, value: PlaybackLyricsAnnotations)?
-    @State private var showsMonitor = true
+    @State private var monitorOverride: Bool?
+    private var isStereo: Bool { player.channelAudioInfo?.channels == 2 }
+    private var showsMonitor: Bool { monitorOverride ?? !isStereo }
     @State private var flipDirection = 1.0
     @State private var flipVertical = false
     @Namespace private var paneSelection
@@ -76,7 +78,11 @@ struct FullWindowPlaybackView: View {
         .focusEffectDisabled()
         .focused($focused)
         .onAppear { focused = active }
-        .onChange(of: active) { _, value in focused = value }
+        .onChange(of: active) { _, value in
+            focused = value
+            if !value { monitorOverride = nil }
+        }
+        .onChange(of: isStereo) { _, _ in monitorOverride = nil }
         .onExitCommand(perform: exit)
         .animation(AppMotion.transition(reduceMotion: reduceMotion), value: pane)
     }
@@ -126,7 +132,7 @@ struct FullWindowPlaybackView: View {
             paneButton("空间监视器", symbol: "cube.transparent", selected: showsMonitor) {
                 flipDirection = Bool.random() ? 1 : -1
                 flipVertical = Bool.random()
-                showsMonitor.toggle()
+                monitorOverride = !showsMonitor
             }
             .padding(3)
             .modifier(PlaybackListeningGlass(interactive: true))

@@ -72,7 +72,12 @@ struct PlaybackLyricsTextPreparation {
         var romanRanges: [NSRange] = []
         var romanTiming: [Phrase] = []
         var mainTiming: [Phrase] = []
-        if let groups = Self.alignedGroups(original: original, main: originalPhrases,
+        // Kana tokens are often timed syllables. Romanization columns stretch
+        // the original text, so keep the reading on a separate line.
+        let containsKana = mainText.unicodeScalars.contains {
+            (0x3041...0x30FF).contains($0.value) || (0xFF66...0xFF9F).contains($0.value)
+        }
+        if !containsKana, let groups = Self.alignedGroups(original: original, main: originalPhrases,
                                           roman: romanSource, romanPhrases: romanPhrases,
                                           font: romanFont, width: width - 48) {
             text.mutableString.setString("")

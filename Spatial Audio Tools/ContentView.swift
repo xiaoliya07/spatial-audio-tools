@@ -223,8 +223,8 @@ struct ContentView: View {
                     .background {
                         MonitorWindowReveal(presented: navigation.objectMonitorFullscreen, reduceMotion: reduceMotion,
                             fillsWindow: true,
-                            monitor: fullWindowPlayback.modifier(AppThemeModifier()),
-                            transport: transport.modifier(AppThemeModifier()))
+                            monitor: fullWindowPlayback.modifier(AppThemeModifier(appliesAppearance: false)),
+                            transport: transport.modifier(AppThemeModifier(appliesAppearance: false)))
                     }
             }
             .frame(height: PlaybackTransportView.height)

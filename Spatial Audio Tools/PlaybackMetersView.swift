@@ -166,6 +166,8 @@ private struct PlaybackMetersView: View {
                     // 三个并排按钮，便于随时切换，不用展开菜单。
                     if player.isADMBWF {
                         Text(PlaybackAudioOutput.admBWF.rawValue).foregroundStyle(.secondary)
+                    } else if player.channelAudioInfo?.channels == 2 {
+                        outputBadge("立体声直通", selected: true)
                     } else {
                         outputButton(.atmosPassthrough, player: player)
                         outputButton(.speakerLayout, player: player)
@@ -306,20 +308,7 @@ private struct PlaybackMetersView: View {
         Button {
             player.audioOutput = option
         } label: {
-            Text(option.rawValue)
-                .font(.caption.weight(selected ? .semibold : .regular))
-                .foregroundStyle(selected ? Color.white : Color.secondary)
-                .padding(.horizontal, 10)
-                .frame(height: 26)
-                .background {
-                    // 选中态用实心强调色胶囊，小窗口下也能一眼看出当前模式。
-                    if selected {
-                        Capsule().fill(Color.accentColor)
-                    } else {
-                        Capsule().fill(.quaternary.opacity(0.35))
-                    }
-                }
-                .contentShape(Capsule())
+            outputBadge(option.rawValue, selected: selected)
         }
         .buttonStyle(.plain)
         // 不再按音源类型禁用：直通把文件交给系统解码，任何音源都可用；
@@ -327,6 +316,22 @@ private struct PlaybackMetersView: View {
         // 而不是让按钮变成点不动的灰块。
         .accessibilityLabel(option.rawValue)
         .help(option.helpText)
+    }
+
+    private func outputBadge(_ title: String, selected: Bool) -> some View {
+        Text(title)
+            .font(.caption.weight(selected ? .semibold : .regular))
+            .foregroundStyle(selected ? Color.white : Color.secondary)
+            .padding(.horizontal, 10)
+            .frame(height: 26)
+            .background {
+                if selected {
+                    Capsule().fill(Color.accentColor)
+                } else {
+                    Capsule().fill(.quaternary.opacity(0.35))
+                }
+            }
+            .contentShape(Capsule())
     }
 
     private func selectionRow(soloMode: Bool) -> some View {

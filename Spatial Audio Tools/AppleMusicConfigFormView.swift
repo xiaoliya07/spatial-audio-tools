@@ -95,12 +95,12 @@ struct AMDLConfigFormSection: View {
                                options: [(192000, "192 kHz"), (96000, "96 kHz"), (48000, "48 kHz"), (44100, "44.1 kHz")])
                 ConfigPickerRow(label: "全景声码率上限", selection: bind(\.atmosMax),
                                options: [(2768, "2768 kbps"), (2448, "2448 kbps")])
-                ConfigPickerRow(label: "AAC 流规格", selection: bind(\.aacType),
-                               options: [("aac-lc", "AAC-LC"), ("aac", "AAC"), ("aac-binaural", "双耳"), ("aac-downmix", "下混")])
+                ConfigPickerRow(label: "高品质流规格", selection: bind(\.aacType),
+                               options: [("aac-lc", "高品质（LC）"), ("aac", "高品质"), ("aac-binaural", "双耳"), ("aac-downmix", "下混")])
             } trailing: {
                 ConfigToggleRow(label: "修复受损 ALAC", hint: "自动修补异常的 ALAC 数据包", isOn: bind(\.alacFix))
                 ConfigPickerRow(label: "MV 音轨编码", selection: bind(\.mvAudioType),
-                               options: [("atmos", "杜比全景声"), ("ac3", "AC-3"), ("aac", "AAC")])
+                               options: [("atmos", "杜比全景声"), ("ac3", "AC-3"), ("aac", "高品质")])
                 ConfigPickerRow(label: "MV 分辨率上限", selection: bind(\.mvMax),
                                options: [(2160, "4K (2160)"), (1080, "1080"), (720, "720")])
             }
@@ -115,7 +115,7 @@ struct AMDLConfigFormSection: View {
             ConfigColumns {
                 ConfigTextFieldRow(label: "ALAC 目录", text: bind(\.pathAlac))
                 ConfigTextFieldRow(label: "全景声目录", text: bind(\.pathAtmos))
-                ConfigTextFieldRow(label: "AAC 目录", text: bind(\.pathAac))
+                ConfigTextFieldRow(label: "高品质目录", text: bind(\.pathAac))
                 ConfigTextFieldRow(label: "MV 目录", text: bind(\.pathMv))
                 ConfigTextFieldRow(label: "专辑文件夹", hint: "{AlbumName}、{ArtistName} 等", text: bind(\.albumFolder))
                 ConfigTextFieldRow(label: "播放列表文件夹", hint: "{PlaylistName}、{PlaylistId} 等", text: bind(\.playlistFolder))

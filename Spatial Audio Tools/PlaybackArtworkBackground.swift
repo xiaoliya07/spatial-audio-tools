@@ -280,14 +280,27 @@ struct PlaybackArtworkPalette {
     static let fallback = PlaybackArtworkPalette(colors: [NSColor(white: 0.18, alpha: 1),
         NSColor(white: 0.12, alpha: 1), NSColor(white: 0.25, alpha: 1)])
     static let empty = PlaybackArtworkPalette(colors: Array(repeating: NSColor(white: 0.35, alpha: 1), count: 3))
-    private init(colors: [NSColor]) { self.colors = colors }
+    private let prefersBackground: Bool
+
+    private init(colors: [NSColor]) {
+        self.colors = colors
+        prefersBackground = false
+    }
+
+    init?(backgroundHex: String) {
+        guard backgroundHex.count == 6, let rgb = UInt32(backgroundHex, radix: 16) else { return nil }
+        let color = NSColor(srgbRed: CGFloat((rgb >> 16) & 255) / 255,
+                            green: CGFloat((rgb >> 8) & 255) / 255,
+                            blue: CGFloat(rgb & 255) / 255, alpha: 1)
+        self.init(colors: Array(repeating: color, count: 3))
+    }
 
     var dynamicBackgroundColor: NSColor {
         let primary = colors[0].usingColorSpace(.sRGB)!
         let secondary = colors[1].usingColorSpace(.sRGB)!
         let secondaryIsDarkAccent = secondary.saturationComponent >= primary.saturationComponent * 0.85
             && secondary.brightnessComponent < primary.brightnessComponent * 0.78
-        return secondaryIsDarkAccent ? secondary : primary
+        return !prefersBackground && secondaryIsDarkAccent ? secondary : primary
     }
 
     func monitorBackground(for appearance: ColorScheme) -> NSColor {
@@ -299,7 +312,7 @@ struct PlaybackArtworkPalette {
                        blue: base.blueComponent * (1 - amount) + target * amount, alpha: 1)
     }
 
-    init(image: NSImage?) {
+    init(image: NSImage?, prefersBackground: Bool = false) {
         guard let image, let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
             self = Self.fallback; return
         }
@@ -330,7 +343,11 @@ struct PlaybackArtworkPalette {
             let color = NSColor(srgbRed: r, green: g, blue: b, alpha: 1)
             let saturation = color.saturationComponent, brightness = color.brightnessComponent
             let bucket = saturation < 0.08 || brightness < 0.10 ? 24 : min(23, Int(color.hueComponent * 24))
-            let weight = alpha * (0.65 + 0.35 * saturation) * max(0.15, brightness)
+            let x = index / 4 % side
+            let y = index / 4 / side
+            let distanceToEdge = min(x, y, side - 1 - x, side - 1 - y)
+            let edgeWeight = prefersBackground && distanceToEdge < side / 5 ? 5.0 : 1.0
+            let weight = alpha * (0.65 + 0.35 * saturation) * max(0.15, brightness) * edgeWeight
             buckets[bucket].r += r * weight; buckets[bucket].g += g * weight
             buckets[bucket].b += b * weight; buckets[bucket].weight += weight
         }
@@ -350,6 +367,7 @@ struct PlaybackArtworkPalette {
             if chosen.count == 3 { break }
         }
         while chosen.count < 3 { chosen.append(chosen[0]) }
+        self.prefersBackground = prefersBackground
         colors = chosen.enumerated().map { index, color in
             let saturation = min(0.60, color.saturationComponent * 0.90)
             // Bright yellows need a warm amber shade under white text;

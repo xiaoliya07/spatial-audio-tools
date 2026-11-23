@@ -773,9 +773,14 @@ final class PlaybackLyricsCanvas: NSView {
                                    blue: dark ? 0.95 : 0.16, alpha: 1))
                 let paragraph = NSMutableParagraphStyle()
                 paragraph.lineSpacing = 6
+                // CATextLayer draws outside the view's current appearance.
+                let creditsGray: CGFloat = immersive || dark
+                    ? (increasedContrast ? 1 : 0.86)
+                    : (increasedContrast ? 0.13 : 0.31)
+                let creditsColor = NSColor(srgbRed: creditsGray, green: creditsGray, blue: creditsGray, alpha: 1)
                 let credits = NSAttributedString(string: document.productionCredits.joined(separator: "\n"),
                     attributes: [.font: NSFont.systemFont(ofSize: 15, weight: .bold),
-                                 .foregroundColor: increasedContrast ? NSColor.labelColor : NSColor.secondaryLabelColor,
+                                 .foregroundColor: creditsColor,
                                  .paragraphStyle: paragraph])
                 creditsLayer.string = credits
                 creditsLayer.contentsScale = scale
