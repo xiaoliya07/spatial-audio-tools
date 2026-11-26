@@ -931,12 +931,16 @@ final class PlaybackLyricsCanvas: NSView {
             time >= document.cues[$0.previousIndex].time && time < $0.start
         }) { return gap.previousIndex }
         if hasIntroSpacer, let handoff = introHandoff, time < handoff { return -1 }
-        var anchor = min(max(0, scrollCue ?? 0), lastVocalIndex ?? max(0, rows.count - 1))
+        let centersCurrentCue = immersive && activeCue != nil
+        let readingCue = centersCurrentCue ? activeCue : scrollCue
+        var anchor = min(max(0, readingCue ?? 0), lastVocalIndex ?? max(0, rows.count - 1))
         // Early scroll publications must respect the selected handoff lead,
         // even when the next line's voice overlaps the previous line.
-        while anchor > 0 && time < handoffStart(for: anchor) { anchor -= 1 }
-        while anchor + 1 <= (lastVocalIndex ?? rows.count - 1)
-            && time >= handoffStart(for: anchor + 1) { anchor += 1 }
+        if !centersCurrentCue {
+            while anchor > 0 && time < handoffStart(for: anchor) { anchor -= 1 }
+            while anchor + 1 <= (lastVocalIndex ?? rows.count - 1)
+                && time >= handoffStart(for: anchor + 1) { anchor += 1 }
+        }
         return min(anchor, lastVocalIndex ?? anchor)
     }
 

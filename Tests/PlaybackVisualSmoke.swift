@@ -215,6 +215,48 @@ import SwiftUI
         print("PASS nested TTML timings, overlapping parenthetical/background vocals, duration spans, translations and pronunciations, legacy brackets and chronological cue order")
     }
 
+    @MainActor static func verifyImmersiveCurrentCueAlignment() {
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 800, height: 600),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let canvas = PlaybackLyricsCanvas(frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+        window.contentView = canvas
+        window.makeKeyAndOrderFront(nil)
+        defer { canvas.suspend(); window.close() }
+
+        let document = PlaybackLyricsDocument("[00:00]Current lyric\n[00:10]Upcoming lyric\n[00:20]Later lyric")
+        let time = 9.6
+        let activeCue = document.activeCueIndex(at: time)
+        let scrollCue = document.scrollCueIndex(at: time, preDelay: 0.72)
+        precondition(activeCue == 0 && scrollCue == 1,
+                     "The fixture must reproduce an upcoming line arriving before the active lyric changes")
+
+        func configure(immersive: Bool) -> [CALayer] {
+            canvas.configure(document: document, activeCue: activeCue, scrollCue: scrollCue,
+                canSeek: true, isPresented: true, reduceMotion: true, increasedContrast: false,
+                seek: { _ in }, playbackTime: { time }, immersive: immersive)
+            canvas.layoutSubtreeIfNeeded()
+            canvas.displayFrame(at: CACurrentMediaTime())
+            return canvas.layer!.sublayers!.filter { $0.sublayers?.first is LyricsTextLayer }
+        }
+
+        let immersiveRows = configure(immersive: true)
+        let activeRow = immersiveRows[activeCue!]
+        let activeFrame = activeRow.convert(activeRow.bounds, to: canvas.layer!)
+        precondition(abs(activeFrame.midY - canvas.bounds.midY) < 1,
+                     "Fullscreen must align the currently active lyric with the artwork centerline")
+        let upcomingFrame = immersiveRows[scrollCue!].convert(immersiveRows[scrollCue!].bounds, to: canvas.layer!)
+        precondition(abs(upcomingFrame.midY - canvas.bounds.midY) > 40,
+                     "An early scroll cue must not displace the current fullscreen lyric")
+
+        let ordinaryRows = configure(immersive: false)
+        let normalHeaderInset = min(max(canvas.safeAreaInsets.top, 42), canvas.bounds.height * 0.20)
+        let normalAnchor = normalHeaderInset + (canvas.bounds.height - normalHeaderInset) * 0.025
+        precondition(abs(ordinaryRows[scrollCue!].position.y - normalAnchor) < 1,
+                     "The regular lyrics inspector must preserve its early scroll cue")
+        print("PASS fullscreen centers the active lyric while ordinary lyrics retain early scrolling")
+    }
+
     @MainActor static func verifyOverlapAndPausedAnchor() {
         let document = PlaybackLyricsDocument("""
         <tt xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><body><div>
@@ -676,6 +718,7 @@ import SwiftUI
         Task { @MainActor in
             do {
                 verifyLyrics()
+                verifyImmersiveCurrentCueAlignment()
                 verifyTimedBackgroundParsing()
                 verifyOverlapAndPausedAnchor()
                 verifyLyricHistory()
