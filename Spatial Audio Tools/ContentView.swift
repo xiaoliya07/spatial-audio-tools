@@ -110,7 +110,7 @@ struct ContentView: View {
 
     private var panelSeparator: some View {
         Rectangle()
-            .fill(.separator)
+            .fill(Color.primary.opacity(0.18))
             .frame(width: 1)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
@@ -149,7 +149,7 @@ struct ContentView: View {
     private func workspacePanelBackground() -> some View {
         Rectangle().fill(.thickMaterial)
             .overlay {
-                Rectangle().fill(Color(nsColor: .underPageBackgroundColor).opacity(0.68))
+                Rectangle().fill(Color(nsColor: .underPageBackgroundColor).opacity(0.92))
             }
             .ignoresSafeArea(.container, edges: .vertical)
     }

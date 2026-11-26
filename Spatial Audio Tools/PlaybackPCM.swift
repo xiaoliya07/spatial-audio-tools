@@ -304,8 +304,10 @@ final class PlaybackPCM: @unchecked Sendable {
             vDSP_vsmul(left, 1, &compensation, left, 1, vDSP_Length(available))
             vDSP_vsmul(right, 1, &compensation, right, 1, vDSP_Length(available))
         }
-        Self.softClip(left, count: available)
-        Self.softClip(right, count: available)
+        if channels > 2 || followsADM || compensation * gain > 1 {
+            Self.softClip(left, count: available)
+            Self.softClip(right, count: available)
+        }
 
         var outL: Float = 0, outR: Float = 0
         vDSP_maxmgv(left, 1, &outL, vDSP_Length(available))

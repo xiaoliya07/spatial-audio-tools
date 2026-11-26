@@ -536,7 +536,10 @@ final class PlaybackLyricsCanvas: NSView {
 
     override var isFlipped: Bool { true }
     private var readingAnchor: CGFloat {
-        if immersive { return topInset + (bounds.height - topInset) * 0.43 }
+        if immersive {
+            let height = rows.indices.contains(positionedAnchor) ? rows[positionedAnchor].height : 0
+            return bounds.midY - height / 2
+        }
         let headerInset = min(max(topInset, 42), bounds.height * 0.20)
         return headerInset + (bounds.height - headerInset) * 0.025
     }

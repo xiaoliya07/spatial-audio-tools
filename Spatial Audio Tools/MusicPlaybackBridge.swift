@@ -268,13 +268,13 @@ final class MusicPlaybackBridge: ObservableObject {
         player?.endBuffering()
     }
 
-    nonisolated static func webPlaybackManifest(id: String?, server: String? = nil) async throws -> URL {
+    nonisolated static func webPlaybackManifest(id: String?, server: String? = nil, enhanced: Bool = false) async throws -> URL {
         struct Response: Decodable {
             struct Payload: Decodable { let m3u8: URL }
             let data: Payload
         }
         let base = server.flatMap { URL(string: $0) } ?? URL(string: "http://127.0.0.1:12340")!
-        guard let id, var endpoint = URLComponents(url: base.appendingPathComponent("webplayback"),
+        guard let id, var endpoint = URLComponents(url: base.appendingPathComponent(enhanced ? "m3u8" : "webplayback"),
                                                    resolvingAgainstBaseURL: false) else { throw BridgeError.noOutput }
         endpoint.queryItems = [URLQueryItem(name: "adamId", value: id)]
         guard let url = endpoint.url else { throw BridgeError.noOutput }
@@ -387,7 +387,7 @@ final class MusicPlaybackBridge: ObservableObject {
         var args = ["--config", configPath.path, "--json"]
         switch quality {
         case "atmos": args.append("--atmos")
-        case "aac": args.append("--aac")
+        case "aac": args += ["--aac", "--aac-type", "aac-lc"]
         default: break
         }
         args.append(url)

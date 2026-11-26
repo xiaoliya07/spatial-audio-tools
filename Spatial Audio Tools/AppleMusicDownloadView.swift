@@ -581,7 +581,7 @@ final class AppleMusicDownloadModel: ObservableObject {
         let commands: [(URL, [String], Bool, UUID)] = values.map { value in
             var args = ["--config", configURL.path]
             if search { args += ["--search", searchMode, value] }
-            else { if quality == "atmos" { args.append("--atmos") }; if quality == "aac" { args.append("--aac") }; args.append(value) }
+            else { if quality == "atmos" { args.append("--atmos") }; if quality == "aac" { args += ["--aac", "--aac-type", "aac-lc"] }; args.append(value) }
             let job = MusicDownloadJob(title: value, artist: nil, artworkURL: nil, kind: kind)
             jobs.insert(job, at: 0)
             return (binary, args, search, job.id)
@@ -917,13 +917,13 @@ final class AppleMusicDownloadModel: ObservableObject {
             for entry in entries {
                 guard let trackID = entry["id"] as? String else { continue }
                 result[trackID] = (album: relationshipID(entry, "albums"),
-                                   artists: artistCredits(entry))
+                                   artists: artistCredits(entry, included: root["included"] as? [[String: Any]] ?? []))
             }
         }
         return result
     }
 
-    private func artistCredits(_ entry: [String: Any]) -> [MusicArtistCredit] {
+    private func artistCredits(_ entry: [String: Any], included: [[String: Any]] = []) -> [MusicArtistCredit] {
         let relationships = entry["relationships"] as? [String: Any]
         let relation = relationships?["artists"] as? [String: Any]
         let artists = relation?["data"] as? [[String: Any]] ?? []
@@ -933,7 +933,9 @@ final class AppleMusicDownloadModel: ObservableObject {
             guard let id = artist["id"] as? String, !id.isEmpty,
                   seen.insert(id).inserted else { return nil }
             let entryAttributes = entry["attributes"] as? [String: Any]
-            let name = attributes?["name"] as? String
+            let includedArtist = included.first { ($0["type"] as? String) == "artists" && ($0["id"] as? String) == id }
+            let includedName = (includedArtist?["attributes"] as? [String: Any])?["name"] as? String
+            let name = attributes?["name"] as? String ?? includedName
                 ?? (artists.count == 1 ? entryAttributes?["artistName"] as? String : nil)
             guard let name, !name.isEmpty else { return nil }
             return MusicArtistCredit(id: id, name: name)
@@ -1038,7 +1040,7 @@ final class AppleMusicDownloadModel: ObservableObject {
                 let albumArtist = openedAlbum?.artist ?? ""
                 let tracks = openedAlbum?.tracks ?? []
                 let guestTrackIDs = tracks.filter {
-                    $0.isPlayable && !$0.isVideo && $0.artistCredits.isEmpty
+                    !$0.isVideo
                         && !$0.artist.isEmpty && $0.artist.caseInsensitiveCompare(albumArtist) != .orderedSame
                 }.map(\.id)
                 async let guestCredits = fetchTrackRelations(ids: guestTrackIDs, storefront: storefront, token: token)
@@ -1321,7 +1323,10 @@ final class AppleMusicDownloadModel: ObservableObject {
                     durationMilliseconds: a["durationInMillis"] as? Int,
                     isPlayable: !(a["url"] as? String ?? "").isEmpty
                         && (!hasPlaybackMetadata || a["playParams"] is [String: Any]),
-                    playbackArtworkURL: artworkTemplate(a["artwork"], size: 1200).flatMap { URL(string: $0) },
+                    playbackArtworkURL: artworkTemplate(
+                        (a["editorialVideo"] as? [String: [String: Any]])?["motionDetailSquare"]?["preview"] ?? a["artwork"],
+                        size: 1200
+                    ).flatMap { URL(string: $0) },
                     animatedArtworkURL: ((a["editorialVideo"] as? [String: [String: Any]])?["motionDetailSquare"]?["video"] as? String)
                         .flatMap { URL(string: $0) }
                 ))
@@ -2664,11 +2669,16 @@ final class AppleMusicDownloadModel: ObservableObject {
         if let enhanced = assets?["enhancedHls"] as? String, let url = URL(string: enhanced) {
             available = await variants(at: url)
         }
-        if !Task.isCancelled, !available.contains(where: { $0.kind == .alac }),
-           let standard = try? await MusicPlaybackBridge.webPlaybackManifest(id: trackID, server: configValue("lite-server")) {
+        if !available.contains(where: { $0.kind == .alac }) {
+            let server = configValue("lite-server")
             var seen = Set(available.map(\.groupID))
-            for variant in await variants(at: standard) where seen.insert(variant.groupID).inserted {
-                available.append(variant)
+            for enhanced in [false, true] {
+                guard !Task.isCancelled,
+                      let url = try? await MusicPlaybackBridge.webPlaybackManifest(id: trackID, server: server, enhanced: enhanced)
+                else { continue }
+                for variant in await variants(at: url) where seen.insert(variant.groupID).inserted {
+                    available.append(variant)
+                }
             }
         }
         guard !Task.isCancelled, !available.isEmpty else { return nil }
@@ -2699,11 +2709,12 @@ final class AppleMusicDownloadModel: ObservableObject {
             supported = album.tracks
         }
 
-        guard !supported.isEmpty else {
+        let playable = supported.filter { $0.isPlayable && !$0.isVideo }
+        guard !playable.isEmpty else {
             append("该专辑没有支持此品质的曲目")
             return
         }
-        for track in supported {
+        for track in playable {
             enqueue(title: track.title, artist: track.artist,
                     artworkURL: album.artworkURL, url: track.url,
                     kind: kind, includeLyrics: kind != .lyricsPlain && kind != .lyricsLine && kind != .lyricsWord)
@@ -2789,11 +2800,12 @@ final class AppleMusicDownloadModel: ObservableObject {
         default:
             supported = playlist.tracks
         }
-        guard !supported.isEmpty else {
+        let playable = supported.filter(\.isPlayable)
+        guard !playable.isEmpty else {
             append("该播放列表没有支持此品质的曲目")
             return
         }
-        for track in supported {
+        for track in playable {
             enqueue(title: track.title, artist: track.artistName,
                     artworkURL: track.artworkURL, url: track.url,
                     kind: kind,
@@ -2884,11 +2896,7 @@ final class AppleMusicDownloadModel: ObservableObject {
                 args.append(contentsOf: ["--atmos-max", String(variant.bitrateOrSampleRate)])
             }
         case .aac:
-            args.append("--aac")
-            // 指定 AAC 精确档位：传 groupID 作为 --aac-type。
-            if let variant, variant.kind == .aac, let aacType = variant.aacType {
-                args.append(contentsOf: ["--aac-type", aacType])
-            }
+            args += ["--aac", "--aac-type", variant?.aacType ?? "aac-lc"]
         case .alac:
             // 指定 ALAC 采样率上限。
             if let variant, variant.kind == .alac {
@@ -2903,12 +2911,9 @@ final class AppleMusicDownloadModel: ObservableObject {
 
         pendingCommands.append((binary, args, false, job.id))
 
-        if includeLyrics {
-            // 歌词单独再跑一次：只落 ttml，不重复下载音频。
-            var lyricArgs = ["--config", configURL.path, "--json"]
-            if kind == .atmos { lyricArgs.append("--atmos") }
-            lyricArgs.append(url)
-            pendingCommands.append((binary, lyricArgs, false, job.id))
+        if includeLyrics, let trackID = Self.trackAdamID(from: url) {
+            enqueue(title: title, artist: artist, artworkURL: artworkURL, url: url,
+                    kind: .lyricsLine, lyricsTrackID: trackID)
         }
 
         updateQueuedCount()
@@ -3254,53 +3259,126 @@ final class AppleMusicDownloadModel: ObservableObject {
     func startWrapper() {
         guard loginCached else { loginPresented = true; return }
         docker(["rm", "-f", "wrapper-lite"], silent: true)
-        docker(["run", "-d", "--name", "wrapper-lite", "--privileged", "-p", "127.0.0.1:12340:12340", "-v", "\(wrapperData.path):/app/rootfs/data", "--entrypoint", "/app/wrapper-lite-rootless", "wrapper-lite-app:latest", "--base-dir", "/data", "--host", "0.0.0.0", "--port", "12340"])
+        docker(wrapperArguments())
         refresh()
     }
 
     func login() {
-        guard !username.isEmpty, !password.isEmpty else { loginStep = "请输入 Apple Music 账号和密码"; statusMessage = loginStep; return }
-        guard dockerURL != nil else { loginStep = "未找到 Docker。请安装并启动 Docker Desktop 后重试"; statusMessage = loginStep; return }
+        guard !loginInProgress else { return }
+        guard !username.isEmpty, !password.isEmpty else { loginStep = "请输入 Apple Music 账号和密码"; return }
+        guard let dockerURL else { loginStep = "未找到 Docker。请安装并启动 Docker Desktop 后重试"; return }
+        let loginValue = "\(username):\(password)"
+        let codeFile = wrapperData.appendingPathComponent("2fa.txt")
+        do {
+            try FileManager.default.createDirectory(at: wrapperData, withIntermediateDirectories: true)
+            if FileManager.default.fileExists(atPath: codeFile.path) {
+                try FileManager.default.removeItem(at: codeFile)
+            }
+        } catch {
+            loginStep = "无法准备登录目录"
+            return
+        }
+        password = ""
+        twoFactorCode = ""
         needsTwoFactor = false
         loginInProgress = true
-        loginCached = false
         loginDetail = ""
         loginStep = "正在启动登录服务…"
-        statusMessage = loginStep
-        try? FileManager.default.createDirectory(at: wrapperData, withIntermediateDirectories: true)
-        docker(["rm", "-f", "wrapper-lite"], silent: true)
-        let loginValue = "\(username):\(password)"
-        password = ""
-        docker(["run", "-d", "--name", "wrapper-lite", "--privileged", "-p", "127.0.0.1:12340:12340", "-v", "\(wrapperData.path):/app/rootfs/data", "--entrypoint", "/app/wrapper-lite-rootless", "wrapper-lite-app:latest", "--login", loginValue, "--code-from-file", "--base-dir", "/data", "--host", "0.0.0.0", "--port", "12340"])
+        let arguments = wrapperArguments(login: loginValue)
+        let serverArguments = wrapperArguments()
         loginMonitor?.cancel()
         loginMonitor = Task {
-            for _ in 0..<100 {
-                if Task.isCancelled { return }
-                let logs = dockerOutput(["logs", "wrapper-lite"])
-                if logs.localizedCaseInsensitiveContains("two-factor") || logs.localizedCaseInsensitiveContains("2fa") || logs.localizedCaseInsensitiveContains("verification code") {
-                    needsTwoFactor = true
-                    loginStep = "Apple Music 要求验证码，请输入验证码后提交"
-                    statusMessage = loginStep
-                } else if logs.localizedCaseInsensitiveContains("invalid") || logs.localizedCaseInsensitiveContains("failed") || logs.localizedCaseInsensitiveContains("error") {
-                    loginStep = "登录失败"
-                    loginDetail = loginFailureDetail(from: logs)
-                    statusMessage = loginStep
-                    loginInProgress = false
-                    loginMonitor?.cancel()
-                }
-                refresh()
-                if loginCached && wrapperRunning && loginDetail.isEmpty {
-                    loginInProgress = false
-                    loginStep = "登录完成，authorization-token 已保存"
-                    statusMessage = loginStep
-                    loginPresented = false
+            defer {
+                loginInProgress = false
+                needsTwoFactor = false
+                twoFactorCode = ""
+                try? FileManager.default.removeItem(at: codeFile)
+                statusMessage = loginStep
+            }
+            _ = await Self.runDocker(dockerURL, ["rm", "-f", "wrapper-lite"])
+            let started = await Self.runDocker(dockerURL, arguments)
+            guard started.status == 0 else { loginStep = "无法启动登录服务，请检查 Docker"; return }
+            for _ in 0..<120 {
+                guard !Task.isCancelled else { return }
+                let logs = await Self.runDocker(dockerURL, ["logs", "wrapper-lite"]).output
+                let lines = logs.lowercased().split(whereSeparator: \.isNewline)
+                if lines.contains(where: { $0.contains("login complete") }) {
+                    needsTwoFactor = false
+                    loginCached = true
+                    loginStep = "登录完成，正在启动播放与下载服务…"
+                    _ = await Self.runDocker(dockerURL, ["rm", "-f", "wrapper-lite"])
+                    let server = await Self.runDocker(dockerURL, serverArguments)
+                    guard server.status == 0 else {
+                        loginStep = "登录已保存，服务启动失败，可在设置中重试"
+                        return
+                    }
+                    for _ in 0..<10 {
+                        let request = URLRequest(url: wrapperAddress, timeoutInterval: 2)
+                        if let (_, response) = try? await URLSession.shared.data(for: request),
+                           let http = response as? HTTPURLResponse, http.statusCode < 500 {
+                            wrapperRunning = true
+                            loginStep = "登录完成，服务已连接"
+                            loginPresented = false
+                            return
+                        }
+                        try? await Task.sleep(for: .seconds(1))
+                    }
+                    loginStep = "登录已保存，服务连接超时"
                     return
                 }
-                try? await Task.sleep(for: .seconds(2))
+                let state = lines.last { line in
+                    ["enter your 2fa code", "code file detected", "login successful", "login failed",
+                     "auth error:", "server message:", "logging in..."].contains { line.contains($0) }
+                }
+                if let state {
+                    if state.contains("login failed") || state.contains("auth error:") || state.contains("server message:") {
+                        loginStep = "登录失败"
+                        loginDetail = loginFailureDetail(from: logs)
+                        return
+                    }
+                    if state.contains("login successful") {
+                        needsTwoFactor = false
+                        loginStep = "验证成功，正在保存登录缓存…"
+                    } else if state.contains("code file detected") {
+                        needsTwoFactor = false
+                        loginStep = "验证码已接收，正在验证…"
+                    } else if state.contains("enter your 2fa code"), !FileManager.default.fileExists(atPath: codeFile.path) {
+                        needsTwoFactor = true
+                        loginStep = "请输入 Apple 设备上显示的六位验证码"
+                    } else if state.contains("logging in..."), !needsTwoFactor {
+                        loginStep = "正在验证 Apple Music 账号…"
+                    }
+                }
+                try? await Task.sleep(for: .seconds(1))
             }
-            loginInProgress = false
-            if !loginCached { loginStep = "登录超时，请查看 Docker 日志后重试"; statusMessage = loginStep }
+            loginStep = "登录超时，请重试"
         }
+    }
+
+    private func wrapperArguments(login: String? = nil) -> [String] {
+        var args = ["run", "-d", "--name", "wrapper-lite", "--privileged", "-p", "127.0.0.1:12340:12340",
+                    "-v", "\(wrapperData.path):/app/rootfs/data", "--entrypoint", "/app/wrapper-lite-rootless", "wrapper-lite-app:latest"]
+        if let login { args += ["--login", login, "--code-from-file"] }
+        return args + ["--base-dir", "/data", "--host", "0.0.0.0", "--port", "12340"]
+    }
+
+    private nonisolated static func runDocker(_ executable: URL, _ arguments: [String]) async -> (status: Int32, output: String) {
+        await Task.detached {
+            let process = Process()
+            process.executableURL = executable
+            process.arguments = arguments
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            process.standardError = pipe
+            do {
+                try process.run()
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+            } catch {
+                return (-1, "")
+            }
+        }.value
     }
 
     private func loginFailureDetail(from logs: String) -> String {
@@ -3316,19 +3394,19 @@ final class AppleMusicDownloadModel: ObservableObject {
 
     func submitCode() {
         let code = twoFactorCode.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !code.isEmpty else { return }
-        try? FileManager.default.createDirectory(at: wrapperData, withIntermediateDirectories: true)
-        try? (code + "\n").write(to: wrapperData.appendingPathComponent("2fa.txt"), atomically: true, encoding: .utf8)
-        twoFactorCode = ""
-        loginStep = "验证码已提交，等待 Apple Music 完成验证…"
-        statusMessage = loginStep
-    }
-
-    private func dockerOutput(_ args: [String]) -> String {
-        guard let docker = dockerURL else { return "" }
-        let task = Process(); task.executableURL = docker; task.arguments = args
-        let pipe = Pipe(); task.standardOutput = pipe; task.standardError = pipe
-        do { try task.run(); let data = pipe.fileHandleForReading.readDataToEndOfFile(); task.waitUntilExit(); return String(data: data, encoding: .utf8) ?? "" } catch { return "" }
+        guard loginInProgress, needsTwoFactor, code.utf8.count == 6,
+              code.utf8.allSatisfy({ (48...57).contains($0) }) else {
+            loginStep = "请输入六位数字验证码"
+            return
+        }
+        do {
+            try (code + "\n").write(to: wrapperData.appendingPathComponent("2fa.txt"), atomically: true, encoding: .utf8)
+            twoFactorCode = ""
+            needsTwoFactor = false
+            loginStep = "验证码已提交，等待 Apple Music 完成验证…"
+        } catch {
+            loginStep = "无法写入验证码，请重试"
+        }
     }
 
     private var dockerURL: URL? { ["/opt/homebrew/bin/docker", "/usr/local/bin/docker"].map(URL.init(fileURLWithPath:)).first { FileManager.default.isExecutableFile(atPath: $0.path) } }
@@ -5786,8 +5864,8 @@ if model.isLoadingAlbum {
         VStack(alignment: .leading, spacing: 16) {
             Text("Apple Music 登录").font(.title2.weight(.semibold))
             Text("登录信息交由本机 wrapper-lite 处理，并保存在 amdl 的本地登录缓存中。").font(.callout).foregroundStyle(.secondary)
-            TextField("Apple Music 账号", text: $model.username).textFieldStyle(.roundedBorder)
-            SecureField("密码", text: $model.password).textFieldStyle(.roundedBorder)
+            TextField("Apple Music 账号", text: $model.username).textFieldStyle(.roundedBorder).disabled(model.loginInProgress)
+            SecureField("密码", text: $model.password).textFieldStyle(.roundedBorder).disabled(model.loginInProgress)
             if model.needsTwoFactor {
                 VStack(alignment: .leading, spacing: 8) {
                     Label("需要 Apple Music 双重认证", systemImage: "checkmark.shield").font(.callout.weight(.medium))
@@ -6899,7 +6977,7 @@ private struct PlaylistTrackRow: View {
                 .frame(width: Self.qualityWidth, height: 28, alignment: .trailing)
 
                 Text(durationText)
-                    .font(.callout.monospacedDigit())
+                    .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .frame(width: Self.durationWidth, alignment: .leading)
@@ -6913,6 +6991,7 @@ private struct PlaylistTrackRow: View {
             .disabled(!track.isPlayable)
             .help("下载这首歌")
         }
+        .opacity(track.isPlayable ? 1 : 0.58)
         .padding(.horizontal, 6)
         .padding(.vertical, 6)
         .background(hovering ? Color.primary.opacity(0.06) : Color.clear,
@@ -7096,6 +7175,7 @@ private struct AlbumTrackRow: View {
         let owner = albumArtist.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trackArtist.isEmpty else { return false }
         return trackArtist.compare(owner, options: [.caseInsensitive, .diacriticInsensitive]) != .orderedSame
+            || track.artistCredits.contains { $0.name.compare(owner, options: [.caseInsensitive, .diacriticInsensitive]) != .orderedSame }
     }
 
     var body: some View {
@@ -7186,6 +7266,7 @@ private struct AlbumTrackRow: View {
             .frame(width: 24)
             .help("下载（品质 / 歌词 / 元数据）")
         }
+        .opacity(track.isPlayable ? 1 : 0.58)
         .padding(.horizontal, 6)
         .padding(.vertical, 7)
         .background(hovering ? Color.primary.opacity(0.06) : Color.clear,
@@ -7234,8 +7315,6 @@ private struct AlbumArtworkView: View {
     let artworkURL: URL?
     let motionURL: URL?
     let placeholder: String
-    @State private var player: AVPlayer?
-    @State private var animatedReady = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var videoURL: URL? {
@@ -7273,50 +7352,17 @@ private struct AlbumArtworkView: View {
                     Image(systemName: placeholder).foregroundStyle(.secondary)
                 }
 
-                if let player {
-                    AnimatedArtworkPlayer(player: player, onReady: {
-                        guard self.player === player else { return }
-                        animatedReady = true
-                    })
-                    .id(videoURL)
-                    .opacity(animatedReady ? 1 : 0)
+                if let videoURL, staticImage != nil || artworkURL == nil {
+                    PlaybackAnimatedArtwork(url: videoURL, playing: true)
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                        .allowsHitTesting(false)
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
         }
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .animation(.easeInOut(duration: 0.3), value: id)
-        .animation(.easeInOut(duration: 0.3), value: animatedReady)
         .task(id: artworkURL) { await loadStaticArtwork() }
-        .task(id: videoURL) {
-            animatedReady = false
-            player?.pause()
-            player = nil
-            guard let videoURL else { return }
-            try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled else { return }
-
-            let item = AVPlayerItem(url: videoURL)
-            let created = AVPlayer(playerItem: item)
-            created.isMuted = true
-            created.actionAtItemEnd = .none
-            let observer = NotificationCenter.default.addObserver(
-                forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
-            ) { _ in
-                created.seek(to: .zero)
-                created.play()
-            }
-            defer {
-                NotificationCenter.default.removeObserver(observer)
-                created.pause()
-            }
-
-            player = created
-            created.play()
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(60))
-            }
-        }
     }
 
     private func loadStaticArtwork() async {
@@ -7324,6 +7370,7 @@ private struct AlbumArtworkView: View {
             staticImage = nil
             return
         }
+        staticImage = AlbumArtworkCache.image(for: artworkURL)
         let image = await AlbumArtworkCache.load(artworkURL)
         guard !Task.isCancelled else { return }
         staticImage = image
@@ -7716,7 +7763,6 @@ private struct DetectedQualityLabel: View {
                 ForEach(result.split(separator: "\n"), id: \.self) { line in
                     Text(String(line))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.85)
                 }
             }
             .font(.caption.monospacedDigit())

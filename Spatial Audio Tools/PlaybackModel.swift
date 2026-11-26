@@ -809,8 +809,8 @@ final class PlaybackModel: ObservableObject {
     func refreshMeters(from state: PlaybackPCM) -> (frames: Int64, finished: Bool) {
         var (peaks, speakerOutputs, speakerAlarms, frames, finished) = state.lock.withLock {
             let result = (state.peaks, state.outputPeaks, state.outputAlarms, state.frames, state.ended && state.drained)
-            state.peaks = state.peaks.map { $0 * 0.7 }
-            state.outputPeaks = state.outputPeaks.map { $0 * 0.7 }
+            for index in state.peaks.indices { state.peaks[index] *= 0.7 }
+            for index in state.outputPeaks.indices { state.outputPeaks[index] *= 0.7 }
             return result
         }
         var outputs = speakerOutputs, deviceAlarms = speakerAlarms
@@ -1149,7 +1149,7 @@ final class PlaybackModel: ObservableObject {
             let snapshot = session.snapshot(at: at)
             // 直通时解码进度可能落后于系统播放位置，这个时刻还没有数据；
             // 此时保留上一次的对象位置，否则 3D 视图会整片清空。
-            if snapshot.positions.isEmpty, usesPassthroughClock {
+            if at > snapshot.availableUntil + 0.00002 || snapshot.availableUntil == 0 {
                 return self.objectMonitor.applyingControls(self.objectPositions)
             }
             return self.objectMonitor.applyingControls(snapshot.positions)
@@ -1403,6 +1403,10 @@ final class PlaybackModel: ObservableObject {
         }
         guard let objectSession else { return }
         let snapshot = objectSession.snapshot(at: seconds)
+        guard seconds <= snapshot.availableUntil + 0.00002, snapshot.availableUntil > 0 else {
+            if let error = snapshot.error, objectStatus != error { objectStatus = error }
+            return
+        }
         let visible = snapshot.positions
         if isADMObjectInput {
             let objectIDs = Set(visible.map(\.id))
@@ -1927,7 +1931,7 @@ final class PlaybackModel: ObservableObject {
 
     /// 按当前输出模式设置增益：扬声器布局额外 +10 dB，其它模式只补回这部分。
     private func applyOutputGain() {
-        let gain = PlaybackAudioOutput.playbackGain(for: audioOutput)
+        let gain: Float = isChannelAudio ? 1 : PlaybackAudioOutput.playbackGain(for: audioOutput)
         pcm?.lock.withLock { pcm?.outputGain = gain }
         // ADM BWF 从 objects 环出声，切换模式时同样要跟上。
         objectPCM?.lock.withLock { objectPCM?.outputGain = gain }
@@ -2404,7 +2408,7 @@ final class PlaybackModel: ObservableObject {
             // AC-4 publishes a short playable prefix before the complete A-JOC
             // timeline has been buffered. Preserve the container duration so
             // transport seeks can target samples beyond that initial window.
-            if !isAC4AJOC || duration <= 0 { duration = availableDuration }
+            if duration <= 0, objectSession.snapshot(at: start).finished { duration = availableDuration }
         }
         startupTimings["engineSetup"] = Date.timeIntervalSinceReferenceDate
         let audio = AVAudioEngine()
@@ -2514,7 +2518,7 @@ final class PlaybackModel: ObservableObject {
                 guard now - self.lastPlaybackMaintenance >= 0.25 else { return }
                 self.lastPlaybackMaintenance = now
                 let objects = self.objectSession?.audio.snapshot
-                let metadata = self.objectSession?.snapshot(at: self.elapsed)
+                let metadata = session == nil ? self.objectSession?.snapshot(at: elapsed) : nil
                 let decoded = session?.snapshot ?? PlaybackDecodeSession.Snapshot(rate: objects?.rate ?? rate, frames: objects?.frames ?? 0,
                                                                                   finished: metadata?.finished ?? false, error: metadata?.error)
                 let progress = decoded.finished && decoded.error == nil ? 1 :
@@ -2524,8 +2528,9 @@ final class PlaybackModel: ObservableObject {
                     let duration = Double(decoded.frames) / rate
                     if self.duration != duration { self.duration = duration }
                 }
-                session?.requestPlayback(until: self.elapsed + self.pcmPlaybackLookahead)
-                self.objectSession?.requestPlayback(until: self.elapsed + self.playbackLookahead)
+                session?.requestPlayback(until: elapsed + self.pcmPlaybackLookahead)
+                self.meterDecodeSession?.requestPlayback(until: elapsed + self.pcmPlaybackLookahead)
+                self.objectSession?.requestPlayback(until: elapsed + self.playbackLookahead)
                 self.prepareNextTrack()
             }
         }
@@ -2596,6 +2601,9 @@ final class PlaybackModel: ObservableObject {
                                                    channelMap: [Int]) -> AVAudioSourceNode {
         AVAudioSourceNode(format: format) { _, _, count, list in
             let buffers = UnsafeMutableAudioBufferListPointer(list)
+            for buffer in buffers {
+                if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) }
+            }
             // 先判断该由哪个环出声：ADM BWF / 对象输入时音频在 objects 环，
             // 其余情况在 state 环。多声道输出同样要遵守这个选择，
             // 否则会去读一个空的环（表现为引擎在跑但 avail=0、几秒就停）。

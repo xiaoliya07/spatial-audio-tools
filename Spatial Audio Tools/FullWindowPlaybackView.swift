@@ -52,10 +52,13 @@ struct FullWindowPlaybackView: View {
                                 .accessibilityHidden(showsMonitor)
                         }
                         .frame(width: cover, height: cover)
+                        .overlay(alignment: .bottom) {
+                            FullWindowPlaybackControls(player: player)
+                                .alignmentGuide(.bottom) { $0[.top] - 18 }
+                        }
                         .environment(\.playbackFlipVertical, flipVertical)
                         .animation(reduceMotion ? .easeInOut(duration: 0.18) : .easeInOut(duration: 0.64),
                                    value: showsMonitor)
-                        FullWindowPlaybackControls(player: player)
                     }
                     .frame(width: cover)
                     .frame(maxHeight: .infinity)

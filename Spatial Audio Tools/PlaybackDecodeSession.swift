@@ -192,6 +192,9 @@ final class PlaybackDecodeSession: @unchecked Sendable {
     private let resources: URL
     private let expectedDuration: Double
     private let lock = NSLock()
+    private let meterLock = NSLock()
+    private var meterReader: FileHandle?
+    private var meterWindow: (start: Int64, end: Int64, peaks: [Float])?
     private var process: Process?
     private var rangeProcess: Process?
     private var origin: Int64 = 0
@@ -260,32 +263,38 @@ final class PlaybackDecodeSession: @unchecked Sendable {
         let frameOffset = startFrame - state.origin
         let byteOffset = UInt64(frameOffset * Int64(channels * MemoryLayout<Float>.size))
         let byteCount = Int(frameCount) * channels * MemoryLayout<Float>.size
-        do {
-            let handle = try FileHandle(forReadingFrom: pcmURL)
-            defer { try? handle.close() }
-            try handle.seek(toOffset: byteOffset)
-            guard let data = try handle.read(upToCount: byteCount), data.count == byteCount else { return nil }
+        return meterLock.withLock {
+            if let meterWindow, meterWindow.start == startFrame, meterWindow.end == endFrame {
+                return meterWindow.peaks
+            }
+            do {
+                if meterReader == nil { meterReader = try FileHandle(forReadingFrom: pcmURL) }
+                guard let handle = meterReader else { return nil }
+                try handle.seek(toOffset: byteOffset)
+                guard let data = try handle.read(upToCount: byteCount), data.count == byteCount else { return nil }
 
-            var peaks = Array(repeating: Float(0), count: channels)
-            data.withUnsafeBytes { bytes in
-                for frame in 0..<Int(frameCount) {
-                    let frameOffset = frame * channels
-                    for channel in 0..<channels {
-                        let sampleOffset = (frameOffset + channel) * MemoryLayout<Float>.size
-                        let value: Float
-                        if isIntegerPCM {
-                            let integer = bytes.loadUnaligned(fromByteOffset: sampleOffset, as: Int32.self)
-                            value = Float(Int32(littleEndian: integer)) / 2_147_483_648
-                        } else {
-                            value = bytes.loadUnaligned(fromByteOffset: sampleOffset, as: Float.self)
+                var peaks = Array(repeating: Float(0), count: channels)
+                data.withUnsafeBytes { bytes in
+                    for frame in 0..<Int(frameCount) {
+                        let frameOffset = frame * channels
+                        for channel in 0..<channels {
+                            let sampleOffset = (frameOffset + channel) * MemoryLayout<Float>.size
+                            let value: Float
+                            if isIntegerPCM {
+                                let integer = bytes.loadUnaligned(fromByteOffset: sampleOffset, as: Int32.self)
+                                value = Float(Int32(littleEndian: integer)) / 2_147_483_648
+                            } else {
+                                value = bytes.loadUnaligned(fromByteOffset: sampleOffset, as: Float.self)
+                            }
+                            if value.isFinite { peaks[channel] = max(peaks[channel], abs(value)) }
                         }
-                        if value.isFinite { peaks[channel] = max(peaks[channel], abs(value)) }
                     }
                 }
+                meterWindow = (startFrame, endFrame, peaks)
+                return peaks
+            } catch {
+                return nil
             }
-            return peaks
-        } catch {
-            return nil
         }
     }
 
@@ -301,7 +310,10 @@ final class PlaybackDecodeSession: @unchecked Sendable {
         }
     }
 
-    deinit { try? FileManager.default.removeItem(at: work) }
+    deinit {
+        try? meterReader?.close()
+        try? FileManager.default.removeItem(at: work)
+    }
 
     private func decode() {
         lock.withLock { timings["decodeWorker"] = Date.timeIntervalSinceReferenceDate }

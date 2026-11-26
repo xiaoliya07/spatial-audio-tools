@@ -15,7 +15,7 @@ struct AudioVariant: Identifiable, Hashable, Sendable {
     let channels: String
     /// 渲染类型：标准 / 双耳(binaural) / 下混(downmix)。
     let render: AudioVariantRender
-    /// 对应 amdl 的 --aac-type 取值。
+    /// 对应 amdl 的 AAC 模式。
     let aacType: String?
 
     enum AudioVariantRender: String, Sendable {
@@ -409,7 +409,7 @@ enum AudioVariantParser {
             variants.append(AudioVariant(id: id, groupID: id,
                                          codec: codec == "mp4a.40.5" || codec == "mp4a.40.29" ? "HE-AAC" : "AAC",
                                          bitrateOrSampleRate: kbps, bitDepth: nil,
-                                         channels: attrs["CHANNELS"] ?? "", render: .standard, aacType: nil))
+                                         channels: attrs["CHANNELS"] ?? "", render: .standard, aacType: "aac"))
         }
         // 按类别和码率排序：Atmos → ALAC → AAC，同类从高到低。
         return variants.sorted { lhs, rhs in
@@ -459,16 +459,6 @@ enum AudioVariantParser {
             render = .standard
         }
 
-        let aacType: String?
-        if groupID.contains("atmos") {
-            aacType = nil
-        } else if groupID.contains("alac") {
-            aacType = nil
-        } else {
-            // AAC 变体：给出 amdl 的 --aac-type 精确 groupID。
-            aacType = groupID
-        }
-
         if groupID.contains("atmos") {
             let bitrate = lastNumber(in: groupID) ?? 0
             return AudioVariant(id: groupID, groupID: groupID, codec: "E-AC-3",
@@ -496,7 +486,7 @@ enum AudioVariantParser {
         let bitrate = lastNumber(in: groupID) ?? 0
         return AudioVariant(id: groupID, groupID: groupID, codec: codecName,
                             bitrateOrSampleRate: bitrate, bitDepth: nil,
-                            channels: channels, render: render, aacType: aacType)
+                            channels: channels, render: render, aacType: groupID)
     }
 
     private static func lastNumber(in groupID: String) -> Int? {
