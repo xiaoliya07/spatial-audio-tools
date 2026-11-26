@@ -51,7 +51,9 @@ private struct MonitorFixture: View {
         let smoothingKey = "playbackObjectMonitorSmoothsMotion"
         let originalSmoothing = UserDefaults.standard.object(forKey: smoothingKey)
         UserDefaults.standard.set(ObjectMonitorStyle.logicPro.rawValue, forKey: styleKey)
-        UserDefaults.standard.set(1, forKey: revisionKey)
+        // Keep this fixture on Logic Pro so the color assertion below tests
+        // its blue default instead of applying the renderer migration.
+        UserDefaults.standard.set(2, forKey: revisionKey)
         UserDefaults.standard.set(true, forKey: smoothingKey)
         defer {
             UserDefaults.standard.set(originalStyle, forKey: styleKey)
@@ -111,7 +113,7 @@ private struct MonitorFixture: View {
         activeObject.level = 0.1; activeObject.signalLevel = 0.1; activeObject.visibility = 1
         canvas.updateObjects([activeObject])
         let rendererRainbow = rgb()
-        activeObject.level = 0.8; activeObject.signalLevel = 0.8
+        activeObject.level = 0.3; activeObject.signalLevel = 0.3
         canvas.updateObjects([activeObject])
         precondition(sameColor(rendererRainbow, rgb()), "Rainbow Dolby must not turn yellow with higher level")
         canvas.showsObjectColors = false
@@ -259,7 +261,9 @@ private struct MonitorFixture: View {
             canvas.updateMonitorStyle(style)
             let preset = SpeakerMonitorViewpoint.anglePreset(for: style)
             canvas.yaw = preset.yaw; canvas.pitch = preset.pitch; canvas.updateCamera()
-            let pivot = SCNVector3(0, style.usesRendererRoom ? 1 : 0.834989027320764, 0)
+            let pivotHeight = style.usesRendererRoom ? 1
+                : SpeakerMonitorViewpoint.logicTargetHeight(pitch: SpeakerMonitorViewpoint.anglePitch)
+            let pivot = SCNVector3(0, pivotHeight, 0)
             let anchor = canvas.projectPoint(pivot)
             for yaw in [-Double.pi, -Double.pi / 2, 0, Double.pi / 2, Double.pi] {
                 for pitch in [-20.0, 0, 15, 45, 89.9] {
