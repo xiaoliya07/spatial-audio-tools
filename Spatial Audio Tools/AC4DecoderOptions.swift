@@ -2,6 +2,7 @@ import Foundation
 
 enum AC4PresentationRoute: Equatable, Sendable {
     case immersiveStereo
+    case dialoguePresentation
     case channelBased
     case ajocL3
     case ajocL4
@@ -18,9 +19,20 @@ enum AC4PresentationRoute: Equatable, Sendable {
     }
 
     var supportsAJOCAudio: Bool { self == .ajocL3 || self == .ajocL4 }
+    static func channelOutput(for level: Int?) -> (config: String, channels: Int, sourceLayout: String)? {
+        switch level {
+        case 1: ("5.1", 6, "5.1(side)")
+        // DRP permits multichannel file rendering up to 7.1, while its CLI
+        // rejects height layouts with --audio-out-file. Render mdcompat 2 to
+        // the supported 5.1 downmix until the decoder exposes multichannel PCM.
+        case 2: ("5.1", 6, "5.1(side)")
+        default: nil
+        }
+    }
     var formatTitle: String {
         switch self {
         case .immersiveStereo: "AC-4 IMS"
+        case .dialoguePresentation: "AC-4 音乐与音效 + 对白"
         case .channelBased: "AC-4 声道型"
         case .ajocL3: "AC-4 L3"
         case .ajocL4: "AC-4 L4"
@@ -30,6 +42,7 @@ enum AC4PresentationRoute: Equatable, Sendable {
     var title: String {
         switch self {
         case .immersiveStereo: "IMS"
+        case .dialoguePresentation: "音乐与音效 + 对白"
         case .channelBased: "声道型 AC-4"
         case .ajocL3: "A-JOC L3"
         case .ajocL4: "A-JOC L4"

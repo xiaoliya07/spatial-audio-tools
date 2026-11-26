@@ -149,7 +149,7 @@ struct ContentView: View {
     private func workspacePanelBackground() -> some View {
         Rectangle().fill(.thickMaterial)
             .overlay {
-                Rectangle().fill(Color(nsColor: .windowBackgroundColor).opacity(0.28))
+                Rectangle().fill(Color(nsColor: .underPageBackgroundColor).opacity(0.68))
             }
             .ignoresSafeArea(.container, edges: .vertical)
     }

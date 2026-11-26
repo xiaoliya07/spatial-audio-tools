@@ -30,15 +30,32 @@ EOF
     fi
 done
 
-MACINDECODE_AC4_SPEC_DIR="$SPEC" "$CARGO_BIN" build --locked --release --manifest-path "$VENDOR/Cargo.toml" \
+PATCH_NAMES=(ac4-raw-window-pcm.patch ac4-channel-pcm.patch ac4-adm-rf64-alignment.patch ac4-adm-dolby-profile.patch ac4-adm-interpolation.patch)
+SOURCE="$VENDOR"
+for patch_name in "${PATCH_NAMES[@]}"; do
+    patch="$ROOT/EngineSources/Patches/$patch_name"
+    if git -C "$VENDOR" apply --reverse --check "$patch" 2>/dev/null; then
+        continue
+    fi
+    if [[ "$SOURCE" == "$VENDOR" ]]; then
+        WORK="$(mktemp -d)"
+        trap 'rm -rf "$WORK"' EXIT
+        rsync -a --exclude=/.git --exclude=/target "$VENDOR/" "$WORK/"
+        SOURCE="$WORK"
+    fi
+    (cd "$SOURCE" && git apply "$patch")
+done
+
+MACINDECODE_AC4_SPEC_DIR="$SPEC" "$CARGO_BIN" build --locked --release --manifest-path "$SOURCE/Cargo.toml" \
     -p macindecode-ac4-cli --features audio-decode
 mkdir -p "$OUTPUT"
-cp "$VENDOR/target/release/macinac4" "$OUTPUT/macinac4"
+cp "$SOURCE/target/release/macinac4" "$OUTPUT/macinac4"
 cp "$VENDOR/LICENSE" "$OUTPUT/LICENSE"
 cat > "$OUTPUT/UPSTREAM.md" <<EOF
 AC-4 A-JOC decoder built from MacinDecode-AC4-Core.
 Source: https://github.com/SakuzyPeng/MacinDecode-AC4-Core
 Pinned revision: $(git -C "$VENDOR" rev-parse HEAD)
+Local patches in EngineSources/Patches: ${PATCH_NAMES[*]}
 Build feature: audio-decode
 EOF
 chmod +x "$OUTPUT/macinac4"

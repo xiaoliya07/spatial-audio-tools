@@ -186,13 +186,15 @@ struct FullWindowPlaybackView: View {
             ZStack {
                 if let file = player.file, let image = player.artwork[file] {
                     Image(nsImage: image).resizable().scaledToFill()
+                        .frame(width: size, height: size).clipped()
                 } else {
                     Color(white: 0.15)
                     Image(systemName: "music.note").font(.system(size: size * 0.40))
                         .foregroundStyle(.white.opacity(0.28))
                 }
-                if !reduceMotion, let file = player.file, let video = player.metadata[file]?.animatedArtworkURL {
+                if active, !showsMonitor, !reduceMotion, let file = player.file, let video = player.animatedArtwork(for: file) {
                     PlaybackAnimatedArtwork(url: video, playing: active && !showsMonitor && player.playing && !player.paused)
+                        .frame(width: size, height: size)
                         .allowsHitTesting(false)
                 }
             }

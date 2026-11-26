@@ -43,10 +43,10 @@ struct PlaybackLyricsDocument: Sendable, Equatable {
 
     init(_ source: String) {
         if source.range(of: #"<\s*(?:[\w.-]+:)?tt(?:\s|>)"#,
-                        options: .regularExpression) != nil,
-           let parsed = TTMLLyricsParser.parse(source) {
-            cues = parsed
-            plainLines = []
+                        options: .regularExpression) != nil {
+            let parsed = TTMLLyricsParser.parse(source)
+            cues = parsed?.cues ?? []
+            plainLines = parsed?.plainLines ?? []
             return
         }
         var entries: [(time: Double, text: String, order: Int)] = []
@@ -219,6 +219,9 @@ private final class TTMLLyricsParser: NSObject, XMLParserDelegate {
     }
 
     private var lines: [Line] = []
+    private var plainLines: [String] = []
+    private var insideBody = false
+    private var untimedParagraph = false
     private var groupAgents = Set<String>()
     private var line: Line?
     private var contexts: [Context] = []
@@ -234,18 +237,18 @@ private final class TTMLLyricsParser: NSObject, XMLParserDelegate {
     private var annotationContexts: [Context] = []
     private var annotationFragments: [Fragment] = []
 
-    static func parse(_ source: String) -> [PlaybackLyricsDocument.Cue]? {
+    static func parse(_ source: String) -> (cues: [PlaybackLyricsDocument.Cue], plainLines: [String])? {
         guard let data = source.data(using: .utf8) else { return nil }
         let delegate = TTMLLyricsParser()
         let parser = XMLParser(data: data)
         parser.delegate = delegate
         parser.shouldProcessNamespaces = false
         parser.shouldResolveExternalEntities = false
-        guard parser.parse(), !delegate.lines.isEmpty else { return nil }
+        guard parser.parse() else { return nil }
         var previousSoloAgent: String?
         var soloAlignsRight = false
         // Binary-search consumers require chronological cues and dense IDs.
-        return delegate.lines.enumerated().sorted {
+        let cues = delegate.lines.enumerated().sorted {
             $0.element.start == $1.element.start ? $0.offset < $1.offset : $0.element.start < $1.element.start
         }.flatMap { entry -> [PlaybackLyricsDocument.Cue] in
             var line = entry.element
@@ -312,6 +315,7 @@ private final class TTMLLyricsParser: NSObject, XMLParserDelegate {
             cue.id = index
             return cue
         }
+        return (cues, delegate.plainLines)
     }
 
     private static func normalized(_ text: String) -> String {
@@ -414,9 +418,12 @@ private final class TTMLLyricsParser: NSObject, XMLParserDelegate {
            let id = attributes.first(where: { Self.localName($0.key) == "id" })?.value {
             groupAgents.insert(id)
         }
-        if name == "p" {
+        if name == "body" { insideBody = true }
+        if name == "p", insideBody {
             contexts = []
-            guard let start = Self.timestamp(attributes["begin"]) else { line = nil; return }
+            let begin = Self.timestamp(attributes["begin"])
+            untimedParagraph = begin == nil
+            let start = begin ?? 0
             let end = Self.timestamp(attributes["end"])
                 ?? Self.timestamp(attributes["dur"]).map { start + $0 }
             let key = attributes.first { Self.localName($0.key) == "key" }?.value
@@ -426,6 +433,9 @@ private final class TTMLLyricsParser: NSObject, XMLParserDelegate {
             return
         }
         guard line != nil, var context = contexts.last else { return }
+        if name == "br" {
+            self.parser(parser, foundCharacters: " ")
+        }
         let role = attributes.first { Self.localName($0.key) == "role" }?.value
         if context.annotation == nil {
             if role == "x-translation" { context.annotation = .translation }
@@ -556,12 +566,18 @@ private final class TTMLLyricsParser: NSObject, XMLParserDelegate {
             }
             return
         }
+        if name == "body" { insideBody = false }
         guard var line else { return }
         if name == "p" {
             line.pronunciationWords = Self.pronunciationWords(annotationFragments.filter { !$0.context.background })
             line.backgroundPronunciationWords = Self.pronunciationWords(annotationFragments.filter(\.context.background))
             annotationFragments = []
-            lines.append(line)
+            if untimedParagraph {
+                let text = Self.normalized(line.fragments.filter { !$0.context.background }.map(\.text).joined())
+                if !text.isEmpty { plainLines.append(text) }
+            } else {
+                lines.append(line)
+            }
             self.line = nil
             contexts = []
         } else if contexts.count > 1 {

@@ -64,6 +64,16 @@ struct PlaybackLyricsSmoke {
         require(enhanced.cues.first?.text == "Hello world\n译文")
         let invalid = PlaybackLyricsDocument("[00:99.00]Invalid time\n[00:NaN]Invalid number")
         require(invalid.cues.isEmpty)
+        let untimedTTML = PlaybackLyricsDocument("""
+        <tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal" itunes:timing="None">
+          <head><metadata><itunes:translations/></metadata></head>
+          <body dur="38.472"><div><p>First &amp; <span>second</span></p><p>Final line</p></div></body>
+        </tt>
+        """)
+        require(untimedTTML.cues.isEmpty && untimedTTML.plainLines == ["First & second", "Final line"])
+        let truncatedTTML = PlaybackLyricsDocument("<tt><body><d")
+        require(truncatedTTML.cues.isEmpty && truncatedTTML.plainLines.isEmpty)
+
         let ttml = PlaybackLyricsDocument("""
         <tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" itunes:timing="Word"><head><metadata><ttm:agent type="person" xml:id="v1"/></metadata></head><body><div begin="10.352"><p begin="10.352" end="12.951" itunes:key="L1" ttm:agent="v1"><span begin="10.352" end="11.117">다친대도</span> <span begin="11.117" end="13.117">(hold me)</span> <span begin="11.423" end="11.787">길을</span> <span begin="11.787" end="12.307">Kiss</span> <span begin="12.508" end="12.951">me</span> <span begin="12.000" end="14.000">lasting</span></p><p begin="13.231" end="15.849"><span begin="13.231" end="13.594">쉽지</span> <span ttm:role="x-translation">easy</span></p></div></body></tt>
         """)

@@ -127,7 +127,7 @@ struct TrackAudioProfile: Identifiable, @unchecked Sendable {
     /// 该曲目的最高品质描述，用于「检测最高品质」模式。
     ///
     /// 规则：同时有无损与杜比全景声时两行都显示；只有其一时显示对应那行；
-    /// 两者都没有则显示 AAC。每行用换行分隔。
+    /// 没有无损时显示最高 AAC 档位。每行用换行分隔。
     /// 例：ALAC 2ch 24bit 48kHz / EAC3JOC 16ch 768kbps
     var bestQualityDescription: String? {
         /// channels 可能是 "2"、"16/JOC"、"2/-/BINAURAL"，只取开头的声道数。
@@ -151,9 +151,12 @@ struct TrackAudioProfile: Identifiable, @unchecked Sendable {
             let rate = bitrate > 0 ? " \(bitrate)kbps" : ""
             lines.append("EAC3JOC \(channelCount(atmos.channels))ch\(rate)")
         }
-        if lines.isEmpty,
+        if bestALAC == nil,
            let aac = aacVariants.max(by: { $0.bitrateOrSampleRate < $1.bitrateOrSampleRate }) {
-            lines.append("高品质 \(channelCount(aac.channels))ch \(aac.bitrateOrSampleRate)kbps")
+            var fields = [aac.codec]
+            if !aac.channels.isEmpty { fields.append("\(channelCount(aac.channels))ch") }
+            if aac.bitrateOrSampleRate > 0 { fields.append("\(aac.bitrateOrSampleRate)kbps") }
+            lines.append(fields.joined(separator: " "))
         }
         return lines.isEmpty ? nil : lines.joined(separator: "\n")
     }
@@ -380,21 +383,33 @@ enum AudioVariantParser {
         var variants: [AudioVariant] = []
         var seen = Set<String>()
 
-        for rawLine in masterPlaylist.components(separatedBy: .newlines) {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            guard line.hasPrefix("#EXT-X-MEDIA:TYPE=AUDIO") else { continue }
+        let lines = masterPlaylist.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+        for line in lines where line.hasPrefix("#EXT-X-MEDIA:") {
             let attrs = parseAttributes(line)
-            guard let groupID = attrs["GROUP-ID"], !groupID.isEmpty else { continue }
-            guard !seen.contains(groupID) else { continue }
-            seen.insert(groupID)
+            guard attrs["TYPE"] == "AUDIO", let groupID = attrs["GROUP-ID"], !groupID.isEmpty,
+                  seen.insert(groupID).inserted else { continue }
 
-            let channels = attrs["CHANNELS"] ?? ""
-            let sampleRate = Int(attrs["SAMPLE-RATE"] ?? "0") ?? 0
-            let bitDepth = Int(attrs["BIT-DEPTH"] ?? "0") ?? 0
-
-            let variant = classify(groupID: groupID, channels: channels,
-                                   sampleRate: sampleRate, bitDepth: bitDepth)
-            if let variant { variants.append(variant) }
+            if let variant = classify(groupID: groupID, channels: attrs["CHANNELS"] ?? "",
+                                      sampleRate: Int(attrs["SAMPLE-RATE"] ?? "") ?? 0,
+                                      bitDepth: Int(attrs["BIT-DEPTH"] ?? "") ?? 0) {
+                variants.append(variant)
+            }
+        }
+        // AAC-only masters can describe streams directly, with no rendition group.
+        for line in lines where line.hasPrefix("#EXT-X-STREAM-INF:") {
+            let attrs = parseAttributes(line)
+            let codecs = attrs["CODECS"]?.split(separator: ",") ?? []
+            guard attrs["AUDIO"] == nil, attrs["RESOLUTION"] == nil, codecs.count == 1,
+                  let codec = codecs.first, codec.hasPrefix("mp4a.40."),
+                  let bandwidth = Int(attrs["AVERAGE-BANDWIDTH"] ?? attrs["BANDWIDTH"] ?? ""), bandwidth > 0 else { continue }
+            let kbps = Int((Double(bandwidth) / 1000).rounded())
+            let id = "aac-stream-\(codec)-\(kbps)"
+            guard seen.insert(id).inserted else { continue }
+            variants.append(AudioVariant(id: id, groupID: id,
+                                         codec: codec == "mp4a.40.5" || codec == "mp4a.40.29" ? "HE-AAC" : "AAC",
+                                         bitrateOrSampleRate: kbps, bitDepth: nil,
+                                         channels: attrs["CHANNELS"] ?? "", render: .standard, aacType: nil))
         }
         // 按类别和码率排序：Atmos → ALAC → AAC，同类从高到低。
         return variants.sorted { lhs, rhs in

@@ -24,7 +24,8 @@ final class AnimatedArtworkSurface: NSView {
         super.init(frame: frame)
         wantsLayer = true
         videoLayer.videoGravity = .resizeAspectFill
-        videoLayer.isHidden = true
+        videoLayer.opacity = 0
+        videoLayer.masksToBounds = true
         layer?.addSublayer(videoLayer)
         setAccessibilityElement(false)
     }
@@ -53,8 +54,11 @@ final class AnimatedArtworkSurface: NSView {
             looper = AVPlayerLooper(player: queue, templateItem: AVPlayerItem(url: url))
             readiness = videoLayer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] _, _ in
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    videoLayer.isHidden = !videoLayer.isReadyForDisplay
+                    guard let self, sourceURL == url else { return }
+                    CATransaction.begin()
+                    CATransaction.setAnimationDuration(0.3)
+                    videoLayer.opacity = videoLayer.isReadyForDisplay ? 1 : 0
+                    CATransaction.commit()
                 }
             }
         }
@@ -81,7 +85,10 @@ final class AnimatedArtworkSurface: NSView {
         player?.removeAllItems()
         player = nil
         videoLayer.player = nil
-        videoLayer.isHidden = true
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        videoLayer.opacity = 0
+        CATransaction.commit()
         sourceURL = nil
     }
 }

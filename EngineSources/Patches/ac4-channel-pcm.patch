@@ -1,0 +1,261 @@
+diff --git a/crates/macindecode-ac4-cli/src/ims_stream.rs b/crates/macindecode-ac4-cli/src/ims_stream.rs
+index f4a1ed4..4aadfbc 100644
+--- a/crates/macindecode-ac4-cli/src/ims_stream.rs
++++ b/crates/macindecode-ac4-cli/src/ims_stream.rs
+@@ -1,9 +1,8 @@
+-//! Stream stereo IMS PCM from Dolby Reference Player's AC-4 decoder.
++//! Stream AC-4 PCM from Dolby Reference Player in a supported speaker layout.
+ //!
+-//! IMS uses a dedicated presentation and rendering path. The AC-4 TOC's channel
+-//! mode describes coded syntax, not the PCM layout exposed by the selected IMS
+-//! presentation. Keep the proprietary reference decoder as the authority for
+-//! that presentation and expose its verified 2.0 output to the player.
++//! Dolby Reference Player renders the selected AC-4 presentation to a concrete
++//! speaker layout. Keep that renderer as the authority and expose verified PCM
++//! with an explicit rate/channel header to the player.
+ 
+ use std::{
+     env, fs,
+@@ -15,8 +14,7 @@ use std::{
+ };
+ 
+ const SAMPLE_RATE: u32 = 48_000;
+-const CHANNELS: u16 = 2;
+-const PCM_BLOCK_ALIGN: u16 = CHANNELS * 2;
++
+ // DRP writes a short container trailer and fixes ds64 after the PCM payload.
+ const RF64_FINAL_TRAILER_RESERVE: u64 = 64;
+ 
+@@ -103,7 +101,7 @@ struct Rf64Layout {
+ 
+ /// Read the RF64 header as soon as the reference decoder has written it.
+ /// A partial chunk table is normal while DRP is creating the output file.
+-fn rf64_layout(file: &mut File) -> Result<Option<Rf64Layout>, String> {
++fn rf64_layout(file: &mut File, channels: u16) -> Result<Option<Rf64Layout>, String> {
+     let file_size = file.metadata().map_err(|error| error.to_string())?.len();
+     if file_size < 12 {
+         return Ok(None);
+@@ -153,18 +151,28 @@ fn rf64_layout(file: &mut File) -> Result<Option<Rf64Layout>, String> {
+                 if chunk_size < 16 {
+                     return Err("RF64 fmt chunk is shorter than 16 bytes".to_owned());
+                 }
+-                if file_size - offset - 8 < 16 {
++                let required = if chunk_size >= 40 { 40 } else { 16 };
++                if file_size - offset - 8 < required {
+                     return Ok(None);
+                 }
+-                let mut format = [0u8; 16];
++                let mut format = vec![0u8; required as usize];
+                 file.read_exact(&mut format)
+                     .map_err(|error| error.to_string())?;
++                let tag = read_u16(&format, 0).unwrap_or(0);
++                let (subformat, valid_bits) = if tag == 0xfffe && format.len() >= 40 {
++                    (
++                        read_u16(&format, 24).unwrap_or(0),
++                        read_u16(&format, 18).unwrap_or(0),
++                    )
++                } else {
++                    (tag, read_u16(&format, 14).unwrap_or(0))
++                };
+                 pcm_format = Some((
+-                    read_u16(&format, 0).unwrap_or(0),
++                    subformat,
+                     read_u16(&format, 2).unwrap_or(0),
+                     read_u32(&format, 4).unwrap_or(0),
+                     read_u16(&format, 12).unwrap_or(0),
+-                    read_u16(&format, 14).unwrap_or(0),
++                    valid_bits,
+                 ));
+             }
+             b"data" => {
+@@ -173,16 +181,11 @@ fn rf64_layout(file: &mut File) -> Result<Option<Rf64Layout>, String> {
+                 } else {
+                     chunk_size
+                 };
+-                if pcm_format != Some((1, CHANNELS, SAMPLE_RATE, PCM_BLOCK_ALIGN, 16)) {
++                if pcm_format != Some((1, channels, SAMPLE_RATE, channels * 2, 16)) {
+                     return Err(format!(
+                         "Dolby Reference Player IMS PCM format is unsupported: {pcm_format:?}"
+                     ));
+                 }
+-                if data_size == 0 || data_size % u64::from(PCM_BLOCK_ALIGN) != 0 {
+-                    return Err(format!(
+-                        "Dolby Reference Player returned invalid PCM data size: {data_size}"
+-                    ));
+-                }
+                 return Ok(Some(Rf64Layout {
+                     data_offset: offset + 8,
+                     data_size,
+@@ -200,7 +203,7 @@ fn rf64_layout(file: &mut File) -> Result<Option<Rf64Layout>, String> {
+     }
+ }
+ 
+-fn emit_reference_rf64(path: &Path, child: &mut Child) -> Result<u64, String> {
++fn emit_reference_rf64(path: &Path, child: &mut Child, channels: u16) -> Result<u64, String> {
+     let mut file = loop {
+         match File::open(path) {
+             Ok(file) => break file,
+@@ -221,7 +224,7 @@ fn emit_reference_rf64(path: &Path, child: &mut Child) -> Result<u64, String> {
+     };
+     let mut output = BufWriter::new(std::io::stdout().lock());
+     let layout = loop {
+-        if let Some(layout) = rf64_layout(&mut file)? {
++        if let Some(layout) = rf64_layout(&mut file, channels)? {
+             break layout;
+         }
+         if child
+@@ -239,7 +242,7 @@ fn emit_reference_rf64(path: &Path, child: &mut Child) -> Result<u64, String> {
+     let mut output_buffer = Vec::with_capacity(input_buffer.len() * 2);
+     output
+         .write_all(&(SAMPLE_RATE as i32).to_le_bytes())
+-        .and_then(|()| output.write_all(&(i32::from(CHANNELS)).to_le_bytes()))
++        .and_then(|()| output.write_all(&(i32::from(channels)).to_le_bytes()))
+         .map_err(|error| error.to_string())?;
+     let mut consumed = 0u64;
+     let mut cursor = layout.data_offset;
+@@ -249,12 +252,21 @@ fn emit_reference_rf64(path: &Path, child: &mut Child) -> Result<u64, String> {
+             .map_err(|error| error.to_string())?
+             .is_some()
+         {
+-            Some(rf64_layout(&mut file)?.ok_or_else(|| {
++            Some(rf64_layout(&mut file, channels)?.ok_or_else(|| {
+                 "Dolby Reference Player returned an incomplete RF64 header".to_owned()
+             })?)
+         } else {
+             None
+         };
++        if let Some(final_layout) = &final_layout
++            && (final_layout.data_size == 0
++                || final_layout.data_size % u64::from(channels * 2) != 0)
++        {
++            return Err(format!(
++                "Dolby Reference Player returned invalid PCM data size: {}",
++                final_layout.data_size
++            ));
++        }
+         let file_size = file.metadata().map_err(|error| error.to_string())?.len();
+         let available = if let Some(final_layout) = &final_layout {
+             if consumed > final_layout.data_size {
+@@ -277,7 +289,8 @@ fn emit_reference_rf64(path: &Path, child: &mut Child) -> Result<u64, String> {
+                 .saturating_sub(RF64_FINAL_TRAILER_RESERVE)
+         };
+         let amount = usize::try_from(available.min(input_buffer.len() as u64)).unwrap_or(0);
+-        let amount = amount - amount % usize::from(PCM_BLOCK_ALIGN);
++        let block_align = usize::from(channels) * 2;
++        let amount = amount - amount % block_align;
+         if amount > 0 {
+             file.seek(SeekFrom::Start(cursor))
+                 .map_err(|error| error.to_string())?;
+@@ -300,21 +313,38 @@ fn emit_reference_rf64(path: &Path, child: &mut Child) -> Result<u64, String> {
+             && consumed == final_layout.data_size
+         {
+             output.flush().map_err(|error| error.to_string())?;
+-            return Ok(final_layout.data_size / u64::from(PCM_BLOCK_ALIGN));
++            return Ok(final_layout.data_size / u64::from(channels * 2));
+         }
+         std::thread::sleep(std::time::Duration::from_millis(2));
+     }
+ }
+ 
+-pub(crate) fn run(input: &Path) -> Result<(), String> {
++pub(crate) fn run(
++    input: &Path,
++    output_config: &str,
++    presentation: Option<usize>,
++) -> Result<(), String> {
++    let channels = match output_config {
++        "2.0" => 2,
++        "5.1" => 6,
++        _ => {
++            return Err(format!(
++                "unsupported Dolby Reference Player output layout: {output_config}"
++            ));
++        }
++    };
+     let decoder = reference_player()?;
+     let workspace = temporary_directory()?;
+     let wave = workspace.0.join("ims-reference.rf64");
+     let stderr_path = workspace.0.join("drp.stderr.log");
+     let stderr = File::create(&stderr_path).map_err(|error| error.to_string())?;
+-    let mut child = Command::new(&decoder)
++    let mut command = Command::new(&decoder);
++    if let Some(index) = presentation {
++        command.arg("--ac4dec-pres-index").arg(index.to_string());
++    }
++    let mut child = command
+         .arg("--out-ch-config")
+-        .arg("2.0")
++        .arg(output_config)
+         .arg("--audio-out-file")
+         .arg(&wave)
+         .arg(input)
+@@ -328,7 +358,7 @@ pub(crate) fn run(input: &Path) -> Result<(), String> {
+                 decoder.display()
+             )
+         })?;
+-    let emit_result = emit_reference_rf64(&wave, &mut child);
++    let emit_result = emit_reference_rf64(&wave, &mut child, channels);
+     if emit_result.is_err() {
+         let _ = child.kill();
+     }
+@@ -345,7 +375,7 @@ pub(crate) fn run(input: &Path) -> Result<(), String> {
+     }
+     let samples_per_channel = emit_result?;
+     eprintln!(
+-        "IMS decoded by Dolby Reference Player: samples_per_channel={samples_per_channel}, rate={SAMPLE_RATE} Hz, channels={CHANNELS}"
++        "AC-4 decoded by Dolby Reference Player: samples_per_channel={samples_per_channel}, rate={SAMPLE_RATE} Hz, channels={channels}, layout={output_config}"
+     );
+     Ok(())
+ }
+diff --git a/crates/macindecode-ac4-cli/src/main.rs b/crates/macindecode-ac4-cli/src/main.rs
+index 05c897d..7f6aff5 100644
+--- a/crates/macindecode-ac4-cli/src/main.rs
++++ b/crates/macindecode-ac4-cli/src/main.rs
+@@ -69,11 +69,17 @@ enum Command {
+     ExportAspxPcm(ExportAspxPcmArgs),
+     /// Export final PCM for full A-JOC objects with LFE reinserted.
+     ExportObjectsPcm(ExportObjectsPcmArgs),
+-    /// Stream normalized stereo PCM from Dolby Reference Player's AC-4 IMS decoder.
++    /// Stream AC-4 presentation PCM from Dolby Reference Player in the selected speaker layout.
+     #[cfg(feature = "audio-decode")]
+     StreamImsPcm {
+         /// Raw AC-4 syncframes or an AC-4 MP4/M4A file.
+         input: PathBuf,
++        /// Dolby Reference Player output layout. Supports 2.0 and 5.1.
++        #[arg(long, default_value = "2.0")]
++        out_ch_config: String,
++        /// Zero-based AC-4 presentation index.
++        #[arg(long)]
++        presentation: Option<usize>,
+     },
+ }
+ 
+@@ -468,11 +474,16 @@ fn main() -> ExitCode {
+     }
+ 
+     #[cfg(feature = "audio-decode")]
+-    if let Command::StreamImsPcm { input } = &cli.command {
+-        return match ims_stream::run(input) {
++    if let Command::StreamImsPcm {
++        input,
++        out_ch_config,
++        presentation,
++    } = &cli.command
++    {
++        return match ims_stream::run(input, out_ch_config, *presentation) {
+             Ok(()) => ExitCode::SUCCESS,
+             Err(error) => {
+-                eprintln!("IMS stream decode failed: {error}");
++                eprintln!("AC-4 stream decode failed: {error}");
+                 ExitCode::FAILURE
+             }
+         };
+@@ -498,7 +509,7 @@ fn main() -> ExitCode {
+         Command::ExportAspxPcm(args) => ("export-aspx-pcm", corepcm::run_aspx(args)),
+         Command::ExportObjectsPcm(args) => ("export-objects-pcm", corepcm::run_objects(args)),
+         #[cfg(feature = "audio-decode")]
+-        Command::StreamImsPcm { .. } => unreachable!("IMS streaming is handled above"),
++        Command::StreamImsPcm { .. } => unreachable!("AC-4 streaming is handled above"),
+     };
+     match result.and_then(|legacy| wire::prepare(command, &legacy)) {
+         Ok(success) => match success

@@ -105,7 +105,7 @@ struct RAPlaybackMonitorView: View {
                     }.labelsHidden().fixedSize()
                 } else { Text(style.displayName).foregroundStyle(.secondary) }
                 Spacer(minLength: 0)
-                Text(player.isChannelAudio ? "源文件 · \(player.meterLayout.name)" : (player.isAudioVivid ? "AV3A · \(player.layout.name)" : "CICP \(player.mpegHLayout.cicp) · \(player.mpegHLayout.title)"))
+                Text(player.isChannelAudio ? "\(player.isAC4ChannelBased ? "AC-4 PCM" : "源文件") · \(player.meterLayout.name)" : (player.isAudioVivid ? "AV3A · \(player.layout.name)" : "CICP \(player.mpegHLayout.cicp) · \(player.mpegHLayout.title)"))
                     .foregroundStyle(.secondary)
             }.font(.callout).controlSize(.small)
             monitor

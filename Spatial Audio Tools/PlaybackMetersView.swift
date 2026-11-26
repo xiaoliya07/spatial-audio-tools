@@ -38,29 +38,31 @@ private struct PlaybackMetersView: View {
 
     private var fixedAC4Engine: RenderEngine? {
         if player.isAC4IMS { return .dolbyAC4IMS }
+        if player.isAC4ChannelBased { return .dolbyReferencePlayer }
         if player.isAC4AJOC { return .ac4AJOC }
         return nil
     }
 
     private var ac4LayoutOptions: [RenderLayout] {
-        RenderLayout.menuOptions.map { option in
+        if player.isAC4ChannelBased { return [meterLayout] }
+        return RenderLayout.menuOptions.map { option in
             player.availableSpeakerLayouts.first(where: { $0.name == option.name }) ?? option
         }
     }
 
     private var ac4DisabledLayouts: Set<RenderLayout> {
-        Set(ac4LayoutOptions.filter { !player.isAC4IMS || $0.name != "2.0" })
+        return Set(ac4LayoutOptions.filter { !player.isAC4IMS || $0.name != "2.0" })
     }
 
     private var ac4SpeakerLayoutControl: some View {
         HStack(spacing: 6) {
             Text("扬声器布局").fixedSize()
             TrailingMenuPicker(title: "扬声器布局",
-                               selection: .constant(player.isAC4IMS ? meterLayout : player.layout),
+                               selection: .constant((player.isAC4IMS || player.isAC4ChannelBased) ? meterLayout : player.layout),
                                items: ac4LayoutOptions.map { ($0, $0.name) },
                                disabledValues: ac4DisabledLayouts)
                 .fixedSize()
-                .help(player.isAC4IMS ? "AC-4 IMS 仅支持 2.0 扬声器布局。" : "AC-4 L3/L4 仅支持 ADM BWF，不支持扬声器布局解码。")
+                .help(player.isAC4IMS ? "AC-4 IMS 仅支持 2.0 扬声器布局。" : player.isAC4ChannelBased ? "声道型 AC-4 使用其呈现对应的固定扬声器布局。" : "AC-4 L3/L4 使用 ADM BWF 对象监视器。")
         }
         .fixedSize(horizontal: true, vertical: false)
     }
@@ -128,6 +130,12 @@ private struct PlaybackMetersView: View {
                     Text("2.0 · Dolby AC-4 IMS").foregroundStyle(.secondary)
                 }
                 .fixedSize(horizontal: true, vertical: false)
+            } else if player.isAC4ChannelBased {
+                ac4SpeakerLayoutControl
+                HStack(spacing: 5) {
+                    Text("PCM 输出").fixedSize()
+                    Text("\(player.meterLayout.name) · \(player.meterNames.count) 声道").foregroundStyle(.secondary)
+                }.fixedSize(horizontal: true, vertical: false)
             } else if player.audioVividHasObjects || player.isAC4AJOC {
                 HStack(spacing: 5) {
                     Text("源声道").fixedSize()
@@ -182,7 +190,7 @@ private struct PlaybackMetersView: View {
                 Button {
                     ac4PresentationSettingsPresented.toggle()
                 } label: {
-                    Label("Presentation \(player.ac4DecoderOptions.presentationIndex)",
+                    Label("呈现 #\(player.activeAC4PresentationIndex + 1)",
                           systemImage: player.isAC4AJOC ? "cube.transparent" : "waveform")
                 }
                 .fixedSize()
@@ -190,13 +198,17 @@ private struct PlaybackMetersView: View {
                       ? "L3/L4 从 A-JOC 解出独立对象 PCM，并读取 OAMD 位置数据。"
                       : player.isAC4IMS
                         ? "选择 AC-4 IMS presentation；使用 Dolby AC-4 IMS 解出 2.0 PCM。"
-                        : "选择一个 AC-4 presentation；目前只有 A-JOC L3/L4 接入了解码。")
+                        : player.isAC4ChannelBased
+                          ? "选择 AC-4 声道型 presentation；使用 Dolby Reference Player 解出对应的多声道 PCM。"
+                        : "选择一个 AC-4 presentation。")
                 .popover(isPresented: $ac4PresentationSettingsPresented, arrowEdge: .bottom) {
-                    AC4DecoderSettingsView(options: $player.ac4DecoderOptions)
+                    AC4DecoderSettingsView(options: $player.ac4DecoderOptions,
+                                           presentationLabels: player.ac4PresentationLabels,
+                                           activeIndex: player.activeAC4PresentationIndex)
                 }
                 .accessibilityIdentifier("ac4AJocPresentationButton")
             }
-            if player.isAC4 && !player.isAC4AJOC && !player.isAC4IMS {
+            if player.isAC4 && !player.isAC4AJOC && !player.isAC4IMS && !player.isAC4ChannelBased {
                 Label("\(player.ac4PresentationRoute.title) 解码尚未实现", systemImage: "info.circle")
                     .font(.caption)
                     .foregroundStyle(.secondary)

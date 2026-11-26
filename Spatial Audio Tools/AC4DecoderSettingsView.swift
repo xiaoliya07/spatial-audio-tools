@@ -3,12 +3,26 @@ import SwiftUI
 struct AC4DecoderSettingsView: View {
     @Binding var options: AC4DecoderOptions
 
+    let presentationLabels: [String]
+    let activeIndex: Int
+
     var body: some View {
         Form {
-            Section("A-JOC 呈现") {
-                presentationIndexControl
+            Section("AC-4 呈现") {
+                if !presentationLabels.isEmpty {
+                    Picker("呈现", selection: Binding(
+                        get: { activeIndex },
+                        set: { options.presentationIndex = $0 }
+                    )) {
+                        ForEach(presentationLabels.indices, id: \.self) { index in
+                            Text(presentationLabels[index]).tag(index)
+                        }
+                    }
+                } else {
+                    presentationIndexControl
+                }
             }
-            Text("选择零基 presentation 索引；更改后会重新解码 A-JOC 对象 PCM。")
+            Text("切换呈现后，将从当前播放位置重新解码。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
