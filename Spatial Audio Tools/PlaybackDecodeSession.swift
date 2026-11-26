@@ -233,6 +233,57 @@ final class PlaybackDecodeSession: @unchecked Sendable {
         lock.withLock { Snapshot(rate: rate, origin: origin, frames: origin + frames, finished: finished, error: failure) }
     }
 
+    /// Measures the decoded layout PCM in the requested playback window.
+    /// Values are taken before playback volume and output compensation.
+    func peakLevels(endingAt seconds: Double, windowDuration: Double) -> [Float]? {
+        let state = snapshot
+        let channels = layout.channels
+        guard state.rate > 0, channels > 0,
+              seconds.isFinite, seconds >= 0,
+              windowDuration.isFinite, windowDuration > 0 else { return nil }
+        let requestedEnd = seconds * state.rate
+        let requestedWindow = windowDuration * state.rate
+        guard requestedEnd < Double(Int64.max), requestedWindow < Double(Int64.max) else { return nil }
+
+        let endFrame = Int64(requestedEnd.rounded(.down))
+        guard endFrame <= state.frames, endFrame > state.origin else { return nil }
+        let windowFrames = max(1, Int64(requestedWindow.rounded(.up)))
+        let startFrame = max(state.origin, endFrame - windowFrames)
+        let frameCount = endFrame - startFrame
+        guard frameCount > 0 else { return nil }
+
+        let frameOffset = startFrame - state.origin
+        let byteOffset = UInt64(frameOffset * Int64(channels * MemoryLayout<Float>.size))
+        let byteCount = Int(frameCount) * channels * MemoryLayout<Float>.size
+        do {
+            let handle = try FileHandle(forReadingFrom: pcmURL)
+            defer { try? handle.close() }
+            try handle.seek(toOffset: byteOffset)
+            guard let data = try handle.read(upToCount: byteCount), data.count == byteCount else { return nil }
+
+            var peaks = Array(repeating: Float(0), count: channels)
+            data.withUnsafeBytes { bytes in
+                for frame in 0..<Int(frameCount) {
+                    let frameOffset = frame * channels
+                    for channel in 0..<channels {
+                        let sampleOffset = (frameOffset + channel) * MemoryLayout<Float>.size
+                        let value: Float
+                        if isIntegerPCM {
+                            let integer = bytes.loadUnaligned(fromByteOffset: sampleOffset, as: Int32.self)
+                            value = Float(Int32(littleEndian: integer)) / 2_147_483_648
+                        } else {
+                            value = bytes.loadUnaligned(fromByteOffset: sampleOffset, as: Float.self)
+                        }
+                        if value.isFinite { peaks[channel] = max(peaks[channel], abs(value)) }
+                    }
+                }
+            }
+            return peaks
+        } catch {
+            return nil
+        }
+    }
+
     func requestPlayback(until seconds: Double) {
         lock.withLock { requestedUntil = seconds }
     }

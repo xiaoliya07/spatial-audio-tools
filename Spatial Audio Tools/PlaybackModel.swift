@@ -95,6 +95,7 @@ final class PlaybackModel: ObservableObject {
     @Published private(set) var isADMBWF = false
     @Published private(set) var isMPEGH = false
     @Published private(set) var isAudioVivid = false
+    @Published private(set) var classifiedAudioFormat: String?
     @Published private(set) var isAC4 = false
     @Published private(set) var ac4MinimalCompatibilityLevel: Int?
     @Published var ac4DecoderOptions = AC4DecoderOptions.load() {
@@ -146,7 +147,7 @@ final class PlaybackModel: ObservableObject {
     }
     var inputFormat: String? {
         guard let file else { return nil }
-        return isADMBWF ? "ADM BWF" : (isAudioVivid ? "AV3A" : (isMPEGH ? "MPEG-H 3D" : (isAC4 ? ac4PresentationRoute.formatTitle : metadata[file]?.audioFormat)))
+        return isADMBWF ? "ADM BWF" : (isAudioVivid ? "AV3A" : (isMPEGH ? "MPEG-H 3D" : (isAC4 ? ac4PresentationRoute.formatTitle : classifiedAudioFormat ?? metadata[file]?.audioFormat)))
     }
     @Published private(set) var admBedChannels: [ADMObjectPosition] = []
     @Published private(set) var admHasSolo = false
@@ -231,6 +232,7 @@ final class PlaybackModel: ObservableObject {
     }
     private(set) var startupTimings: [String: TimeInterval] = [:]
     private var decodedSessions: [PlaybackDecodeSession] = []
+    private var meterDecodeSession: PlaybackDecodeSession?
     @Published private(set) var outputMuted: Set<Int> = []
     @Published private(set) var outputSolo: Set<Int> = []
     private(set) var outputHeldPeaks: [Float] {
@@ -456,6 +458,7 @@ final class PlaybackModel: ObservableObject {
         isAudioVivid = !isADMBWF && (metadata[url]?.audioFormat == "Audio Vivid" || AudioVividDecoder.isCandidate(url))
         isMPEGH = !isADMBWF && !isAudioVivid && (metadata[url]?.audioFormat == "MPEG-H 3D" || PlaybackMetadataReader.hasMHASSync(url))
         isAC4 = !isADMBWF && !isMPEGH && !isAudioVivid && metadata[url]?.audioFormat == "AC-4"
+        classifiedAudioFormat = metadata[url]?.audioFormat
         ac4MinimalCompatibilityLevel = isAC4 ? metadata[url]?.ac4MinimalCompatibilityLevel : nil
         channelAudioInfo = isAC4IMS ? ChannelAudioInfo(sampleRate: 48_000, channels: 2, sourceLayout: "stereo")
             : !isADMBWF && !isMPEGH && !isAudioVivid && !isAC4 ? metadata[url]?.channelAudioInfo : nil
@@ -502,6 +505,7 @@ final class PlaybackModel: ObservableObject {
                                                       resources: metadataResources)
                 }.value
                 guard classificationID == request, file == url else { return }
+                classifiedAudioFormat = input?.format ?? metadata[url]?.audioFormat
                 if vividNeedsProbe {
                     vividInputInfo = vivid
                     layout = availableSpeakerLayouts.max { $0.channels < $1.channels }!
@@ -581,6 +585,7 @@ final class PlaybackModel: ObservableObject {
             isADMBWF = false
             isMPEGH = false
             isAudioVivid = false
+            classifiedAudioFormat = nil
             isAC4 = false
             ac4MinimalCompatibilityLevel = nil
             channelAudioInfo = nil
@@ -613,6 +618,7 @@ final class PlaybackModel: ObservableObject {
         isADMBWF = false
         isMPEGH = false
         isAudioVivid = false
+        classifiedAudioFormat = nil
         isAC4 = false
         ac4MinimalCompatibilityLevel = nil
         channelAudioInfo = nil
@@ -773,10 +779,10 @@ final class PlaybackModel: ObservableObject {
             return result
         }
         var outputs = speakerOutputs, deviceAlarms = speakerAlarms
-        // 电平表只有一个来源：解码出的多声道布局电平，与输出模式无关。
-        // 扬声器布局模式过去用引擎渲染的 peaks，直通用布局电平，两条路径
-        // 的取值口径不同，读数与上限条才会不一致。这里统一成同一条。
-        if let session = objectSession {
+        if inputFormat == "E-AC-3 JOC" {
+            let at = objectPlaybackStart + Double(frames) / max(sampleRate, 1)
+            peaks = decodedDolbyMeterLevels(at: at)
+        } else if let session = objectSession {
             let at = objectPlaybackStart + Double(frames) / max(sampleRate, 1)
             let mapped = layoutChannelLevels(at: at, session: session)
             let count = max(meterNames.count, 1)
@@ -863,6 +869,8 @@ final class PlaybackModel: ObservableObject {
     }
 
     func cancelDecodedSessions() {
+        releaseMeterDecodeSession()
+        meterDecodeSession = nil
         decodedSessions.forEach { $0.cancel() }
         decodedSessions = []
     }
@@ -939,6 +947,55 @@ final class PlaybackModel: ObservableObject {
         session.requestPlayback(until: seconds + lookahead)
         decodedSessions.append(session)
         return session
+    }
+
+    private func releaseMeterDecodeSession(keeping session: PlaybackDecodeSession? = nil) {
+        guard let existing = meterDecodeSession, existing !== session,
+              !decodedSessions.contains(where: { $0 === existing }) else { return }
+        existing.cancel()
+    }
+
+    private func configureDolbyMeterSession(for url: URL, at seconds: Double,
+                                            reusing playbackSession: PlaybackDecodeSession? = nil) {
+        guard inputFormat == "E-AC-3 JOC" else {
+            releaseMeterDecodeSession()
+            meterDecodeSession = nil
+            return
+        }
+        let session: PlaybackDecodeSession?
+        if let playbackSession,
+           playbackSession.decoder == .dolbyReferencePlayer,
+           playbackSession.layout == meterLayout {
+            session = playbackSession
+        } else if let current = meterDecodeSession,
+                  current.file == url,
+                  current.layout == meterLayout,
+                  current.snapshot.error == nil,
+                  current.snapshot.rate > 0,
+                  Double(current.snapshot.origin) / current.snapshot.rate <= seconds,
+                  Double(current.snapshot.frames) / current.snapshot.rate > seconds {
+            session = current
+        } else if let resources {
+            let sourceDuration = metadata[url]?.duration ?? (file == url ? duration : 0)
+            session = PlaybackDecodeSession(file: url, decoder: .dolbyReferencePlayer,
+                                            layout: meterLayout, duration: sourceDuration,
+                                            resources: resources, startSeconds: seconds)
+        } else {
+            session = nil
+        }
+        releaseMeterDecodeSession(keeping: session)
+        meterDecodeSession = session
+        session?.requestPlayback(until: seconds + pcmPlaybackLookahead)
+    }
+
+    private func decodedDolbyMeterLevels(at seconds: Double) -> [Float] {
+        let count = max(meterNames.count, 1)
+        guard let session = meterDecodeSession,
+              let levels = session.peakLevels(endingAt: seconds, windowDuration: SpatialAudioRefresh.interval) else {
+            return Array(repeating: 0, count: count)
+        }
+        let levelsByName = Dictionary(uniqueKeysWithValues: zip(session.layout.exportChannelNames, levels))
+        return meterNames.map { levelsByName[$0] ?? 0 }
     }
 
     private func prepareNextTrack() {
@@ -1475,6 +1532,8 @@ final class PlaybackModel: ObservableObject {
         timer?.invalidate(); timer = nil; pcm = nil
         preparationTimer?.invalidate(); preparationTimer = nil
         objectSession = nil
+        releaseMeterDecodeSession()
+        meterDecodeSession = nil
         if !preservingObjects {
             objectMonitor.isPreparingSeek = false
             objectPositions = []; objectMonitor.beds = []; objectMonitor.lfe = nil; objectMonitor.updateLevels([])
@@ -1529,6 +1588,7 @@ final class PlaybackModel: ObservableObject {
             objectMonitor.isPreparingSeek = false
             status = "无法读取解码引擎资源。"; return
         }
+        configureDolbyMeterSession(for: file, at: start, reusing: session)
         session?.requestPlayback(until: start + playbackLookahead)
         admSession.requestPlayback(until: start + playbackLookahead)
         isDecoding = true
@@ -1836,6 +1896,7 @@ final class PlaybackModel: ObservableObject {
     /// 直通模式的全部驱动：AVPlayer 出声，ADM 可视化会话供电平与对象位置。
     /// 不启动 AVAudioEngine，避免引擎的 frames 比实际出声跑得快。
     private func attachPassthroughTimers(file: URL, start: Double) {
+        configureDolbyMeterSession(for: file, at: start)
         // 直通不跑引擎，但电平与对象位置仍然依赖可视化会话。
         // 会话原本在 startAudio 里建立，而直通已提前返回，必须在这里补建，
         // 否则 objectSession 为 nil，电平表拿到空数组、读数不跳动。
@@ -1951,6 +2012,7 @@ final class PlaybackModel: ObservableObject {
                 self.elapsed = self.duration > 0 ? min(seconds, self.duration) : seconds
                 // 让解码持续跟上，避免缓冲用完后 peaks 停更。
                 self.objectSession?.requestPlayback(until: seconds + self.playbackLookahead)
+                self.meterDecodeSession?.requestPlayback(until: seconds + self.pcmPlaybackLookahead)
                 // 没有引擎就不再有 render 回调更新 peaks，电平在这里直接按
                 // 播放位置从可视化会话取，并推动对象位置。
                 self.refreshPassthroughVisuals(at: seconds)
@@ -2104,7 +2166,12 @@ final class PlaybackModel: ObservableObject {
         // 它和音频输出模式无关，因此这里直接取布局通道峰值，喂给与引擎路径
         // 完全相同的 applyMeterLevels（含衰减与峰值保持），
         // 这样白色上限条、回落速度都与扬声器布局一致。
-        var mapped = layoutChannelLevels(at: seconds)
+        var mapped: [Float]
+        if inputFormat == "E-AC-3 JOC" {
+            mapped = decodedDolbyMeterLevels(at: seconds)
+        } else {
+            mapped = layoutChannelLevels(at: seconds)
+        }
         let count = max(meterNames(for360RA: false).count, 1)
         if mapped.count != count {
             mapped = mapped.count > count
@@ -2421,6 +2488,7 @@ final class PlaybackModel: ObservableObject {
                     if self.duration != duration { self.duration = duration }
                 }
                 session?.requestPlayback(until: self.elapsed + self.pcmPlaybackLookahead)
+                self.meterDecodeSession?.requestPlayback(until: self.elapsed + self.pcmPlaybackLookahead)
                 self.objectSession?.requestPlayback(until: self.elapsed + self.playbackLookahead)
                 self.prepareNextTrack()
             }
