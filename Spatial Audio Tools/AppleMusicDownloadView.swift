@@ -3278,7 +3278,6 @@ final class AppleMusicDownloadModel: ObservableObject {
             loginStep = "无法准备登录目录"
             return
         }
-        password = ""
         twoFactorCode = ""
         needsTwoFactor = false
         loginInProgress = true
@@ -3292,6 +3291,7 @@ final class AppleMusicDownloadModel: ObservableObject {
                 loginInProgress = false
                 needsTwoFactor = false
                 twoFactorCode = ""
+                if !loginPresented { password = "" }
                 try? FileManager.default.removeItem(at: codeFile)
                 statusMessage = loginStep
             }
@@ -3305,6 +3305,7 @@ final class AppleMusicDownloadModel: ObservableObject {
                 if lines.contains(where: { $0.contains("login complete") }) {
                     needsTwoFactor = false
                     loginCached = true
+                    password = ""
                     loginStep = "登录完成，正在启动播放与下载服务…"
                     _ = await Self.runDocker(dockerURL, ["rm", "-f", "wrapper-lite"])
                     let server = await Self.runDocker(dockerURL, serverArguments)
@@ -3384,10 +3385,26 @@ final class AppleMusicDownloadModel: ObservableObject {
     private func loginFailureDetail(from logs: String) -> String {
         let lines = logs.split(whereSeparator: \.isNewline).map(String.init)
         if let server = lines.last(where: { $0.localizedCaseInsensitiveContains("server message:") }) {
-            return server.replacingOccurrences(of: "server message:", with: "", options: .caseInsensitive).trimmingCharacters(in: .whitespacesAndNewlines)
+            let message = server.replacingOccurrences(of: "server message:", with: "", options: .caseInsensitive)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !message.isEmpty { return message }
         }
         if let auth = lines.last(where: { $0.localizedCaseInsensitiveContains("auth error:") }) {
-            return auth.trimmingCharacters(in: .whitespacesAndNewlines)
+            let detail = auth.trimmingCharacters(in: .whitespacesAndNewlines)
+            let code = detail.components(separatedBy: "code=").dropFirst().first?
+                .components(separatedBy: ",").first?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let message = detail.components(separatedBy: "message=").dropFirst().last?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if message?.isEmpty == true, let code, !code.isEmpty {
+                let requestedTwoFactor = lines.contains { line in
+                    let normalized = line.localizedLowercase
+                    return normalized.contains("credentialhandler:") && normalized.contains("2fa: true")
+                }
+                let twoFactorContext = requestedTwoFactor ? "" : "这次没有请求双重认证验证码。"
+                return "Apple Music 没有提供失败原因（错误码 \(code)）。\(twoFactorContext)请核对账号和密码后重试。"
+            }
+            return detail
         }
         return "请检查 Apple Music 账号、密码，或确认账号所在地区与网络可用。"
     }
@@ -5880,9 +5897,24 @@ if model.isLoadingAlbum {
             if !model.loginStep.isEmpty { Text(model.loginStep).font(.callout).foregroundStyle(model.needsTwoFactor ? .primary : .secondary).fixedSize(horizontal: false, vertical: true) }
             else if !model.statusMessage.isEmpty { Text(model.statusMessage).font(.caption).foregroundStyle(.secondary) }
             if !model.loginDetail.isEmpty { Text(model.loginDetail).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
-            HStack { Spacer(); Button("关闭") { model.loginPresented = false }.keyboardShortcut(.cancelAction); Button(model.loginInProgress ? "正在登录…" : "登录") { model.login() }.buttonStyle(.borderedProminent).disabled(model.loginInProgress || model.needsTwoFactor) }
+            HStack {
+                Spacer()
+                Button("关闭") {
+                    model.loginPresented = false
+                    if !model.loginInProgress { model.password = "" }
+                }.keyboardShortcut(.cancelAction)
+                Button(loginButtonTitle) { model.login() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.loginInProgress || model.needsTwoFactor)
+            }
         }
         .animation(.easeInOut(duration: 0.22), value: model.needsTwoFactor)
+    }
+
+    private var loginButtonTitle: String {
+        if model.loginInProgress { return "正在登录…" }
+        if model.loginStep == "登录失败" { return "重新登录" }
+        return "登录"
     }
 }
 
