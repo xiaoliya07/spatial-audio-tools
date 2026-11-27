@@ -24,6 +24,9 @@ struct ContentView: View {
     @State private var raMonitorOrbit = RAMonitorOrbitState()
     @State private var speakerLayoutState = SpeakerLayoutWorkspaceState()
     @State private var monitorCanvas = MonitorCanvasReference()
+    @State private var musicSidebarTint: Color?
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -85,6 +88,11 @@ struct ContentView: View {
 
     private func workspaceContent(inspectorWidth visibleWidth: CGFloat, selected: WorkspaceNavigation.Inspector) -> some View {
         detailContent
+            .onPreferenceChange(MusicSidebarTintKey.self) { tint in
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
+                    musicSidebarTint = tint
+                }
+            }
             .padding(.top, isMusicWorkspace ? 0 : titlebarClearance)
             .padding(.leading, sidebarWidth)
             .padding(.trailing, visibleWidth)
@@ -93,14 +101,14 @@ struct ContentView: View {
                     .padding(.top, titlebarClearance)
                     .frame(width: sidebarWidth)
                     .frame(maxHeight: .infinity, alignment: .topLeading)
-                    .background { workspaceMirroredPanelBackground }
+                    .background { workspacePanelBackground }
                     .overlay(alignment: .trailing) { panelSeparator }
             }
             .overlay(alignment: .trailing) {
                 playbackInspector(selected: selected)
                     .frame(width: inspectorWidth)
                     .frame(maxHeight: .infinity, alignment: .topLeading)
-                    .background { workspaceMirroredPanelBackground }
+                    .background { workspacePanelBackground }
                     .overlay(alignment: .leading) { panelSeparator }
                     .offset(x: inspectorWidth - visibleWidth)
                     .allowsHitTesting(navigation.inspectorPresented)
@@ -116,40 +124,16 @@ struct ContentView: View {
             .accessibilityHidden(true)
     }
 
-    private var workspaceMirroredPanelBackground: some View {
-        workspacePanelBackground()
-            .background(alignment: .top) {
-                if isMusicWorkspace, musicDownload.section == .search,
-                   musicDownload.openedAlbum == nil, musicDownload.openedPlaylist == nil,
-                   let media = musicDownload.openedArtist?.headerMedia,
-                   let artwork = media.banner ?? (media.video == nil ? media.portrait : nil) {
-                    GeometryReader { geometry in
-                        AsyncImage(url: artwork) { image in
-                            image.resizable()
-                                .scaledToFill()
-                                .frame(width: geometry.size.width, height: 540)
-                                .clipped()
-                                .scaleEffect(x: -1, y: 1)
-                                .blur(radius: 38)
-                                .mask {
-                                    LinearGradient(colors: [.black, .black, .clear],
-                                                   startPoint: .top, endPoint: .bottom)
-                                }
-                        } placeholder: {
-                            Color.clear
-                        }
-                    }
-                    .clipped()
-                    .accessibilityHidden(true)
-                    .allowsHitTesting(false)
-                }
-            }
-    }
-
-    private func workspacePanelBackground() -> some View {
+    private var workspacePanelBackground: some View {
         Rectangle().fill(.thickMaterial)
             .overlay {
-                Rectangle().fill(Color(nsColor: .underPageBackgroundColor).opacity(0.92))
+                Color(nsColor: .underPageBackgroundColor)
+                    .opacity(reduceTransparency ? 1 : 0.92)
+            }
+            .overlay {
+                if isMusicWorkspace, let musicSidebarTint {
+                    musicSidebarTint.opacity(colorScheme == .dark ? 0.22 : 0.42)
+                }
             }
             .ignoresSafeArea(.container, edges: .vertical)
     }

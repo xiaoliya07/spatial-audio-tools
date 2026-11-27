@@ -3435,6 +3435,14 @@ final class AppleMusicDownloadModel: ObservableObject {
     }
 }
 
+struct MusicSidebarTintKey: PreferenceKey {
+    static let defaultValue: Color? = nil
+
+    static func reduce(value: inout Color?, nextValue: () -> Color?) {
+        value = nextValue() ?? value
+    }
+}
+
 struct AppleMusicDownloadView: View {
     @State private var musicVideo: MusicVideoRequest?
 
@@ -3608,6 +3616,8 @@ struct AppleMusicDownloadView: View {
             }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: editorialModal != nil || artistInfo != nil)
+        .preference(key: MusicSidebarTintKey.self,
+                    value: detailPalette.map { Color(nsColor: $0.dynamicBackgroundColor) })
         .environment(\.colorScheme, detailAppearance)
         .tint(controlTint)
         .accentColor(controlTint)
