@@ -3524,6 +3524,7 @@ struct AppleMusicDownloadView: View {
     @State private var editorialModal: MusicEditorialModal?
     @ObservedObject var model: AppleMusicDownloadModel
     @Binding var sidebarTint: Color?
+    @Binding var artistBackdrop: URL?
     var transportBottomInset: CGFloat = 0
     var titlebarClearance: CGFloat = 0
     private let headerControlHeight: CGFloat = 36
@@ -3760,6 +3761,9 @@ struct AppleMusicDownloadView: View {
             let palette = await AlbumArtworkCache.palette(for: url)
             guard !Task.isCancelled, detailArtwork == url else { return }
             withAnimation(detailAnimation) { artworkTheme = palette.map { (url, $0) } }
+        }
+        .onChange(of: showsArtistPage ? detailArtwork : nil, initial: true) { _, artwork in
+            artistBackdrop = artwork
         }
         .onChange(of: detailPalette.map { Color(nsColor: $0.dynamicBackgroundColor) }, initial: true) { _, tint in
             withAnimation(detailAnimation) {

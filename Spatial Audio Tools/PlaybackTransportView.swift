@@ -18,7 +18,6 @@ struct WorkspaceGlass<Surface: Shape>: ViewModifier {
     var clear = false
     var interactive = false
     var isInspector = false
-    var tint: Color?
     @AppStorage("workspaceGlassBlur") private var blur = 0.5
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -26,27 +25,30 @@ struct WorkspaceGlass<Surface: Shape>: ViewModifier {
     func body(content: Content) -> some View {
         let isLight = colorScheme == .light
         let amount = min(max(blur, 0), 1)
-        let materialOpacity = pow(amount, isInspector ? 0.15 : 0.25)
+        // Finish the transition from clear glass early so the default
+        // never mixes sharp artwork back into the frosted backdrop.
+        let materialOpacity = min(1, amount * 4)
+        let strongerFrost = min(1, amount * (isInspector ? 2 : 1.75))
         let tintOpacity = isLight
             ? (isInspector ? 0.30 : 0.34)
-            : (isInspector ? 0.22 : 0.28)
+            : (clear ? 0 : 0.49)
 
         content.background {
             if reduceTransparency {
                 shape.fill(Color(white: isLight ? 0.88 : 0.15))
             } else {
                 ZStack {
-                    if #available(macOS 26.0, *), amount < 1 {
+                    if #available(macOS 26.0, *), materialOpacity < 1 {
                         Color.clear
                             .glassEffect((clear ? Glass.clear : .regular).interactive(interactive), in: shape)
                             .opacity(1 - materialOpacity)
                     }
-                    shape.fill(.regularMaterial).opacity(materialOpacity)
-                    if let tint {
-                        shape.fill(tint).opacity(isInspector ? 0.06 : 0.14)
-                    }
+                    shape.fill(.regularMaterial)
+                        .opacity(materialOpacity)
+                    shape.fill(.thickMaterial)
+                        .opacity(strongerFrost)
                     shape.fill(isLight ? Color.white : Color.black)
-                        .opacity(tintOpacity * (0.6 + 0.8 * amount))
+                        .opacity(tintOpacity * (0.82 + 0.36 * amount))
                 }
             }
         }
