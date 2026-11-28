@@ -238,7 +238,7 @@ private struct AMDLConfigGroup<Content: View>: View {
                 content
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                    .modifier(WorkspaceGlass(shape: RoundedRectangle(cornerRadius: 12)))
                     .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.12)))
                     .padding(.top, 2)
             }

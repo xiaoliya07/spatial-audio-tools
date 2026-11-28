@@ -111,7 +111,7 @@ struct SpeakerLayoutGuideView: View {
                     .font(.callout.weight(.medium))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
-                    .background(.regularMaterial, in: Capsule())
+                    .modifier(WorkspaceGlass(shape: Capsule()))
                     .padding(12)
                     .allowsHitTesting(false)
                     .accessibilityIdentifier("speakerHoverName")

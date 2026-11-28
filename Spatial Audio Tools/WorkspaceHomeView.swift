@@ -6,6 +6,8 @@ struct WorkspaceHomeView: View {
     @AppStorage(WorkspacePlaybackBackground.storageKey) private var followsPlaybackBackground = false
     @AppStorage(AppAppearance.storageKey) private var appearance = AppAppearance.system
 
+    @AppStorage("workspaceGlassBlur") private var glassBlur = 0.5
+
     var body: some View {
         GeometryReader { geometry in
             ScrollView {
@@ -24,6 +26,15 @@ struct WorkspaceHomeView: View {
                         }
                         .pickerStyle(.segmented)
                         .frame(width: 300)
+                        Slider(value: $glassBlur, in: 0...1) {
+                            Text("液态玻璃模糊度")
+                        } minimumValueLabel: {
+                            Text("通透")
+                        } maximumValueLabel: {
+                            Text("磨砂")
+                        }
+                        .frame(maxWidth: 300)
+                        .accessibilityValue("\(Int((glassBlur * 100).rounded()))%")
                         Toggle("全局背景跟随播放页", isOn: $followsPlaybackBackground)
                             .toggleStyle(.switch)
                         Text("使用播放页的封面背景色，保留深色模式的灰度与浅色模式的白度。")

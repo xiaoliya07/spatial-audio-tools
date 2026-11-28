@@ -6,6 +6,13 @@ enum AppMotion {
         reduceMotion ? nil : .easeOut(duration: 0.12)
     }
 
+    static func pageTransition(reduceMotion: Bool) -> AnyTransition {
+        reduceMotion ? .identity : .asymmetric(
+            insertion: .opacity.combined(with: .offset(x: 0, y: 8)),
+            removal: .opacity
+        )
+    }
+
     static func transition(reduceMotion: Bool) -> Animation? {
         reduceMotion ? nil : .easeInOut(duration: 0.18)
     }

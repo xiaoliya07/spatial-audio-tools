@@ -160,12 +160,8 @@ struct FullWindowVolumeControl: View {
 
 struct PlaybackListeningGlass: ViewModifier {
     var interactive = true
-    @ViewBuilder func body(content: Content) -> some View {
-        if #available(macOS 26.0, *) {
-            content.glassEffect(interactive ? .regular.interactive() : .regular, in: Capsule())
-        } else {
-            content.background(.ultraThinMaterial, in: Capsule())
-        }
+    func body(content: Content) -> some View {
+        content.modifier(WorkspaceGlass(shape: Capsule(), interactive: interactive))
     }
 }
 

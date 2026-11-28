@@ -26,7 +26,7 @@ struct ContentView: View {
     @State private var monitorCanvas = MonitorCanvasReference()
     @State private var musicSidebarTint: Color?
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @AppStorage(AppAppearance.storageKey) private var appAppearance = AppAppearance.system
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -76,6 +76,14 @@ struct ContentView: View {
     private var isMusicWorkspace: Bool { navigation.page == .appleMusicDownload }
     private var visibleInspectorWidth: CGFloat { navigation.inspectorPresented ? inspectorWidth : 0 }
 
+    private var sidebarColorScheme: ColorScheme {
+        switch appAppearance {
+        case .dark: .dark
+        case .light: .light
+        case .system: colorScheme
+        }
+    }
+
     private var workspace: some View {
         WorkspaceInspectorAnimation(
             width: visibleInspectorWidth,
@@ -88,11 +96,6 @@ struct ContentView: View {
 
     private func workspaceContent(inspectorWidth visibleWidth: CGFloat, selected: WorkspaceNavigation.Inspector) -> some View {
         detailContent
-            .onPreferenceChange(MusicSidebarTintKey.self) { tint in
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
-                    musicSidebarTint = tint
-                }
-            }
             .padding(.top, isMusicWorkspace ? 0 : titlebarClearance)
             .padding(.leading, sidebarWidth)
             .padding(.trailing, visibleWidth)
@@ -101,14 +104,14 @@ struct ContentView: View {
                     .padding(.top, titlebarClearance)
                     .frame(width: sidebarWidth)
                     .frame(maxHeight: .infinity, alignment: .topLeading)
-                    .background { workspacePanelBackground }
+                    .background { workspacePanelBackground() }
                     .overlay(alignment: .trailing) { panelSeparator }
             }
             .overlay(alignment: .trailing) {
                 playbackInspector(selected: selected)
                     .frame(width: inspectorWidth)
                     .frame(maxHeight: .infinity, alignment: .topLeading)
-                    .background { workspacePanelBackground }
+                    .background { workspacePanelBackground(isInspector: true) }
                     .overlay(alignment: .leading) { panelSeparator }
                     .offset(x: inspectorWidth - visibleWidth)
                     .allowsHitTesting(navigation.inspectorPresented)
@@ -124,18 +127,13 @@ struct ContentView: View {
             .accessibilityHidden(true)
     }
 
-    private var workspacePanelBackground: some View {
-        Rectangle().fill(.thickMaterial)
-            .overlay {
-                Color(nsColor: .underPageBackgroundColor)
-                    .opacity(reduceTransparency ? 1 : 0.92)
-            }
-            .overlay {
-                if isMusicWorkspace, let musicSidebarTint {
-                    musicSidebarTint.opacity(colorScheme == .dark ? 0.22 : 0.42)
-                }
-            }
+    private func workspacePanelBackground(isInspector: Bool = false) -> some View {
+        Color.clear
+            .modifier(WorkspaceGlass(shape: Rectangle(), clear: true, isInspector: isInspector,
+                                     tint: isMusicWorkspace ? musicSidebarTint : nil))
+            .environment(\.colorScheme, sidebarColorScheme)
             .ignoresSafeArea(.container, edges: .vertical)
+            .allowsHitTesting(false)
     }
 
     private var detailContent: some View {
@@ -163,33 +161,29 @@ struct ContentView: View {
                     .accessibilityHidden(navigation.page != .spatialPlayback)
                 if navigation.page == .home {
                     WorkspaceHomeView()
-                        .transition(.opacity)
+                        .transition(AppMotion.pageTransition(reduceMotion: reduceMotion))
                 } else if navigation.page == .speakerLayout {
                     SpeakerLayoutWorkspaceView(state: speakerLayoutState)
-                        .transition(.opacity)
+                        .transition(AppMotion.pageTransition(reduceMotion: reduceMotion))
                 } else if navigation.page == .decode360RA {
                     RADecodeView(model: raDecoder, addToPlaylist: { player.addFiles([$0]) })
-                        .transition(.opacity)
+                        .transition(AppMotion.pageTransition(reduceMotion: reduceMotion))
                 } else if navigation.page == .decodeAudioVivid {
                     RADecodeView(model: vividDecoder, addToPlaylist: { player.addFiles([$0]) })
-                        .transition(.opacity)
+                        .transition(AppMotion.pageTransition(reduceMotion: reduceMotion))
                 } else if navigation.page == .admRendering {
                     ADMEncodingView(model: admEncoder, addToPlaylist: { player.addFiles([$0]) })
-                        .transition(.opacity)
+                        .transition(AppMotion.pageTransition(reduceMotion: reduceMotion))
                 } else if navigation.page == .monitorVideoExport {
                     MonitorVideoExportView(player: player, canvasReference: monitorCanvas,
                                            queue: monitorExportQueue)
-                        .transition(.opacity)
+                        .transition(AppMotion.pageTransition(reduceMotion: reduceMotion))
                 } else if navigation.page == .appleMusicDownload {
-                    AppleMusicDownloadView(model: musicDownload, transportBottomInset: PlaybackTransportView.contentClearance,
-                                           titlebarClearance: titlebarClearance,
-                                           shelfInsets: EdgeInsets(top: 0, leading: sidebarWidth + 24,
-                                                                   bottom: 0, trailing: visibleInspectorWidth + 24))
-                        .transition(.opacity)
+                    appleMusicDownloadContent(inspectorWidth: visibleInspectorWidth)
                 } else if navigation.page != .spatialPlayback {
                     exportContent
                         .id(navigation.page)
-                        .transition(.opacity)
+                        .transition(AppMotion.pageTransition(reduceMotion: reduceMotion))
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -254,6 +248,18 @@ struct ContentView: View {
         } message: {
             Text("一个或多个目标文件已存在。替换会覆盖它们的内容。")
         }
+    }
+
+    private func appleMusicDownloadContent(inspectorWidth: CGFloat) -> some View {
+        AppleMusicDownloadView(
+            model: musicDownload,
+            sidebarTint: $musicSidebarTint,
+            transportBottomInset: PlaybackTransportView.contentClearance,
+            titlebarClearance: titlebarClearance,
+            shelfInsets: EdgeInsets(top: 0, leading: sidebarWidth + 24,
+                                    bottom: 0, trailing: inspectorWidth + 24)
+        )
+        .transition(AppMotion.pageTransition(reduceMotion: reduceMotion))
     }
 
     private var transport: some View {
@@ -715,14 +721,8 @@ struct ContentView: View {
 }
 
 private extension View {
-    @ViewBuilder
     func liquidGlassSurface(cornerRadius: CGFloat) -> some View {
-        if #available(macOS 26.0, *) {
-            self.glassEffect(.regular, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        } else {
-            self.background(.ultraThinMaterial,
-                            in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        }
+        modifier(WorkspaceGlass(shape: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)))
     }
 }
 

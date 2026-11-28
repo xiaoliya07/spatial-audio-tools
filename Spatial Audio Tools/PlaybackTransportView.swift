@@ -13,14 +13,49 @@ struct WorkspaceScrollEdgeVisibility: ViewModifier {
     }
 }
 
-struct WorkspaceGlassCapsule: ViewModifier {
-    @ViewBuilder
+struct WorkspaceGlass<Surface: Shape>: ViewModifier {
+    let shape: Surface
+    var clear = false
+    var interactive = false
+    var isInspector = false
+    var tint: Color?
+    @AppStorage("workspaceGlassBlur") private var blur = 0.5
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
     func body(content: Content) -> some View {
-        if #available(macOS 26.0, *) {
-            content.glassEffect(.regular.interactive(), in: Capsule())
-        } else {
-            content.background(.regularMaterial, in: Capsule())
+        let isLight = colorScheme == .light
+        let amount = min(max(blur, 0), 1)
+        let materialOpacity = pow(amount, isInspector ? 0.15 : 0.25)
+        let tintOpacity = isLight
+            ? (isInspector ? 0.30 : 0.34)
+            : (isInspector ? 0.22 : 0.28)
+
+        content.background {
+            if reduceTransparency {
+                shape.fill(Color(white: isLight ? 0.88 : 0.15))
+            } else {
+                ZStack {
+                    if #available(macOS 26.0, *), amount < 1 {
+                        Color.clear
+                            .glassEffect((clear ? Glass.clear : .regular).interactive(interactive), in: shape)
+                            .opacity(1 - materialOpacity)
+                    }
+                    shape.fill(.regularMaterial).opacity(materialOpacity)
+                    if let tint {
+                        shape.fill(tint).opacity(isInspector ? 0.06 : 0.14)
+                    }
+                    shape.fill(isLight ? Color.white : Color.black)
+                        .opacity(tintOpacity * (0.6 + 0.8 * amount))
+                }
+            }
         }
+    }
+}
+
+struct WorkspaceGlassCapsule: ViewModifier {
+    func body(content: Content) -> some View {
+        content.modifier(WorkspaceGlass(shape: Capsule(), interactive: true))
     }
 }
 
