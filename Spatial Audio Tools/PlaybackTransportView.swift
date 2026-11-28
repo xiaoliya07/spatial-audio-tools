@@ -15,9 +15,8 @@ struct WorkspaceScrollEdgeVisibility: ViewModifier {
 
 struct WorkspaceGlass<Surface: Shape>: ViewModifier {
     let shape: Surface
-    var clear = false
     var interactive = false
-    var isInspector = false
+    var darkTint = true
     @AppStorage("workspaceGlassBlur") private var blur = 0.5
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -28,10 +27,8 @@ struct WorkspaceGlass<Surface: Shape>: ViewModifier {
         // Finish the transition from clear glass early so the default
         // never mixes sharp artwork back into the frosted backdrop.
         let materialOpacity = min(1, amount * 4)
-        let strongerFrost = min(1, amount * (isInspector ? 2 : 1.75))
-        let tintOpacity = isLight
-            ? (isInspector ? 0.30 : 0.34)
-            : (clear ? 0 : 0.49)
+        let strongerFrost = min(1, amount * 1.75)
+        let tintOpacity = isLight ? 0.34 : (darkTint ? 0.49 : 0)
 
         content.background {
             if reduceTransparency {
@@ -40,7 +37,7 @@ struct WorkspaceGlass<Surface: Shape>: ViewModifier {
                 ZStack {
                     if #available(macOS 26.0, *), materialOpacity < 1 {
                         Color.clear
-                            .glassEffect((clear ? Glass.clear : .regular).interactive(interactive), in: shape)
+                            .glassEffect(Glass.regular.interactive(interactive), in: shape)
                             .opacity(1 - materialOpacity)
                     }
                     shape.fill(.regularMaterial)
@@ -205,7 +202,7 @@ struct PlaybackTransportView: View {
         .padding(.horizontal, 18)
         .frame(height: Self.height - 4)
         .padding(.vertical, 2)
-        .modifier(WorkspaceGlassCapsule())
+        .modifier(WorkspaceGlass(shape: Capsule(), interactive: true, darkTint: false))
         .onChange(of: player.file) { _, _ in
             hoveredPosition = nil
             // 换曲时重开滚动周期，新标题从原位开始。

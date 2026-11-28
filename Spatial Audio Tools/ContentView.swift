@@ -24,8 +24,6 @@ struct ContentView: View {
     @State private var raMonitorOrbit = RAMonitorOrbitState()
     @State private var speakerLayoutState = SpeakerLayoutWorkspaceState()
     @State private var monitorCanvas = MonitorCanvasReference()
-    @State private var musicSidebarTint: Color?
-    @State private var musicArtistBackdrop: URL?
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(AppAppearance.storageKey) private var appAppearance = AppAppearance.system
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -41,7 +39,7 @@ struct ContentView: View {
                 showsFeedback: false,
                 itemCounts: player.$files.map(\.count).eraseToAnyPublisher(), accept: acceptPlaylistDrop))
             .toolbar(.visible, for: .windowToolbar)
-            .toolbarBackground(.hidden, for: .windowToolbar)
+            .toolbarBackground(.automatic, for: .windowToolbar)
             .modifier(WorkspacePlaybackBackground(player: player))
             .background(PlaybackKeyboardBridge(player: player).frame(width: 0, height: 0))
             .background(MainWindowControls().frame(width: 0, height: 0))
@@ -107,14 +105,14 @@ struct ContentView: View {
                     .frame(width: sidebarWidth)
                     .frame(maxHeight: .infinity, alignment: .topLeading)
                     .background { workspacePanelBackground() }
-                    .overlay(alignment: .trailing) { panelSeparator }
+                    .overlay(alignment: .trailing) { if !isMusicWorkspace { panelSeparator } }
             }
             .overlay(alignment: .trailing) {
                 playbackInspector(selected: selected)
                     .frame(width: inspectorWidth)
                     .frame(maxHeight: .infinity, alignment: .topLeading)
                     .background { workspacePanelBackground(isInspector: true) }
-                    .overlay(alignment: .leading) { panelSeparator }
+                    .overlay(alignment: .leading) { if !isMusicWorkspace { panelSeparator } }
                     .offset(x: inspectorWidth - visibleWidth)
                     .allowsHitTesting(navigation.inspectorPresented)
                     .accessibilityHidden(!navigation.inspectorPresented)
@@ -131,63 +129,21 @@ struct ContentView: View {
 
     private func workspacePanelBackground(isInspector: Bool = false) -> some View {
         Group {
-            if isMusicWorkspace, let musicArtistBackdrop, !reduceTransparency {
-                artistPanelBackground(musicArtistBackdrop, isInspector: isInspector)
+            if reduceTransparency {
+                Color(white: sidebarColorScheme == .dark ? 0.15 : 0.88)
             } else {
-                workspacePanelGlass(isInspector: isInspector)
-            }
-        }
-        .environment(\.colorScheme, sidebarColorScheme)
-        .ignoresSafeArea(.container, edges: .vertical)
-        .allowsHitTesting(false)
-    }
-
-    private func artistPanelBackground(_ artwork: URL, isInspector: Bool) -> some View {
-        GeometryReader { geometry in
-            let dark = sidebarColorScheme == .dark
-            let base = Color(white: dark ? 0.22 : 0.86)
-            let height = min(geometry.size.height, 560)
-
-            base.overlay(alignment: .top) {
-                AsyncImage(url: artwork) { image in
-                    image.resizable()
-                        .scaledToFill()
-                        .frame(width: geometry.size.width + 160, height: height + 160,
-                               alignment: isInspector ? .trailing : .leading)
-                        .clipped()
-                        .blur(radius: 64, opaque: true)
-                        .frame(width: geometry.size.width, height: height)
-                        .clipped()
-                } placeholder: {
-                    (musicSidebarTint ?? base).frame(height: height)
-                }
-                .opacity(dark ? 0.48 : 0.34)
-                .mask {
-                    LinearGradient(stops: [
-                        .init(color: .black, location: 0),
-                        .init(color: .black, location: 0.28),
-                        .init(color: .clear, location: 1)
-                    ], startPoint: .top, endPoint: .bottom)
-                }
-            }
-        }
-    }
-
-    private func workspacePanelGlass(isInspector: Bool) -> some View {
-        Color.clear
-            .modifier(WorkspaceGlass(shape: Rectangle(), clear: true, isInspector: isInspector))
-            .overlay {
-                if sidebarColorScheme == .dark && !reduceTransparency {
-                    if isMusicWorkspace, let musicSidebarTint {
-                        musicSidebarTint.opacity(isInspector ? 0.36 : 0.50)
+                WorkspaceSidebarMaterial(colorScheme: sidebarColorScheme)
+                    .overlay {
+                        if sidebarColorScheme == .dark {
+                            Color.black.opacity(isInspector ? 0.17 : 0.15)
+                        } else {
+                            Color.white.opacity(isInspector ? 0.30 : 0.34)
+                        }
                     }
-                }
             }
-            .overlay {
-                if sidebarColorScheme == .dark && !reduceTransparency {
-                    Color.black.opacity(isInspector ? 0.44 : 0.40)
-                }
-            }
+        }
+            .ignoresSafeArea(.container, edges: .vertical)
+            .allowsHitTesting(false)
     }
 
     private var detailContent: some View {
@@ -307,8 +263,6 @@ struct ContentView: View {
     private func appleMusicDownloadContent(inspectorWidth: CGFloat) -> some View {
         AppleMusicDownloadView(
             model: musicDownload,
-            sidebarTint: $musicSidebarTint,
-            artistBackdrop: $musicArtistBackdrop,
             transportBottomInset: PlaybackTransportView.contentClearance,
             titlebarClearance: titlebarClearance,
             shelfInsets: EdgeInsets(top: 0, leading: sidebarWidth + 24,
@@ -815,5 +769,22 @@ private struct WorkspaceInspectorAnimation<Content: View>: View {
                     displayedWidth = target
                 }
             }
+    }
+}
+
+
+private struct WorkspaceSidebarMaterial: NSViewRepresentable {
+    let colorScheme: ColorScheme
+
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .hudWindow
+        view.blendingMode = .withinWindow
+        view.state = .active
+        return view
+    }
+
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {
+        view.appearance = NSAppearance(named: colorScheme == .dark ? .darkAqua : .aqua)
     }
 }

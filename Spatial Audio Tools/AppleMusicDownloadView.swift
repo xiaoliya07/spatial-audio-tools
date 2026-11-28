@@ -3523,8 +3523,6 @@ struct AppleMusicDownloadView: View {
 
     @State private var editorialModal: MusicEditorialModal?
     @ObservedObject var model: AppleMusicDownloadModel
-    @Binding var sidebarTint: Color?
-    @Binding var artistBackdrop: URL?
     var transportBottomInset: CGFloat = 0
     var titlebarClearance: CGFloat = 0
     private let headerControlHeight: CGFloat = 36
@@ -3563,6 +3561,7 @@ struct AppleMusicDownloadView: View {
 
     @State private var presentedPage = DetailPage()
     @State private var browseScrollOffsets = BrowseScrollOffsets()
+    private let headerEdgeInset: CGFloat = 24
 
     private func browseScrollView<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         let page = visiblePage.identity
@@ -3651,8 +3650,7 @@ struct AppleMusicDownloadView: View {
         .animation(detailAnimation, value: model.section)
         .safeAreaInset(edge: .top, spacing: 16) {
             headerBar
-                .padding(.top, titlebarClearance + 4)
-                .padding(.bottom, 2)
+                .padding(.top, headerEdgeInset)
         }
         .background(alignment: .top) {
             if showsArtistPage, let portrait = blurredArtistPortrait {
@@ -3661,8 +3659,8 @@ struct AppleMusicDownloadView: View {
                         image.resizable()
                             .scaledToFill()
                             .frame(width: geometry.size.width, height: geometry.size.height)
-                            .blur(radius: 92)
-                            .opacity(0.40)
+                            .blur(radius: 44, opaque: true)
+                            .opacity(0.60)
                     } placeholder: {
                         Color.clear
                     }
@@ -3670,23 +3668,25 @@ struct AppleMusicDownloadView: View {
                     .clipped()
                 }
                 .background {
-                    Color(white: 0.17)
+                    Color(white: 0.19)
                         .overlay {
                             if let palette = detailPalette {
-                                Color(nsColor: palette.dynamicBackgroundColor).opacity(0.28)
+                                Color(nsColor: palette.dynamicBackgroundColor).opacity(0.52)
                             }
                         }
                 }
-                .padding(.horizontal, -24)
+                .padding(.leading, -shelfInsets.leading)
+                    .padding(.trailing, -shelfInsets.trailing)
                 .ignoresSafeArea(.container, edges: [.top, .bottom])
                 .allowsHitTesting(false)
             } else if showsArtistPage {
                 let palette = detailPalette ?? .fallback
                 let color = Color(nsColor: palette.monitorBackground(for: .dark))
-                LinearGradient(colors: [Color(nsColor: palette.dynamicBackgroundColor).opacity(0.48),
+                LinearGradient(colors: [Color(nsColor: palette.dynamicBackgroundColor).opacity(0.62),
                                         .clear], startPoint: .topLeading, endPoint: .bottomTrailing)
                     .background(color)
-                    .padding(.horizontal, -24)
+                    .padding(.leading, -shelfInsets.leading)
+                    .padding(.trailing, -shelfInsets.trailing)
                     .ignoresSafeArea(.container, edges: [.top, .bottom])
                     .allowsHitTesting(false)
             } else if let palette = detailPalette {
@@ -3762,14 +3762,6 @@ struct AppleMusicDownloadView: View {
             guard !Task.isCancelled, detailArtwork == url else { return }
             withAnimation(detailAnimation) { artworkTheme = palette.map { (url, $0) } }
         }
-        .onChange(of: showsArtistPage ? detailArtwork : nil, initial: true) { _, artwork in
-            artistBackdrop = artwork
-        }
-        .onChange(of: detailPalette.map { Color(nsColor: $0.dynamicBackgroundColor) }, initial: true) { _, tint in
-            withAnimation(detailAnimation) {
-                sidebarTint = tint
-            }
-        }
         .alert("无法保存艺人素材", isPresented: Binding(
             get: { artistSaveError != nil },
             set: { if !$0 { artistSaveError = nil } }
@@ -3789,17 +3781,20 @@ struct AppleMusicDownloadView: View {
 
     /// 顶部栏：返回（仅详情页显示）+ 居中搜索框 + 右侧下载/设置。
     private var headerBar: some View {
-        HStack(spacing: 10) {
-            browseNavigationButton
+        ZStack {
+            HStack(spacing: 10) {
+                browseNavigationButton
 
-            // 搜索框占据中间弹性空间。
+                Spacer(minLength: 0)
+
+                HStack(spacing: 10) {
+                    sectionToggle
+                    statusControl
+                }
+            }
+
             searchField
-                .frame(maxWidth: 520)
-
-            Spacer(minLength: 0)
-
-            sectionToggle
-            statusControl
+                .frame(maxWidth: 420)
         }
         .frame(maxWidth: .infinity)
     }
@@ -4892,7 +4887,9 @@ struct AppleMusicDownloadView: View {
         .background {
             Group {
                 if hasBanner {
-                    ArtistBanner(poster: media?.banner, video: media?.video) { video, palette in
+                    ArtistBanner(poster: media?.banner, video: media?.video,
+                                 leadingReflection: max(0, shelfInsets.leading - 24),
+                                 trailingReflection: max(0, shelfInsets.trailing - 24)) { video, palette in
                         guard showsArtistPage, visiblePage.artist?.id == artist.id,
                               visiblePage.artist?.headerMedia?.video == video, detailPaletteNeedsVideo else { return }
                         withAnimation(detailAnimation) {
@@ -4920,6 +4917,8 @@ struct AppleMusicDownloadView: View {
                     .init(color: .black.opacity(0.035), location: 0.96),
                     .init(color: .clear, location: 1)
                 ], startPoint: .top, endPoint: .bottom)
+                .padding(.leading, -max(0, shelfInsets.leading - 24))
+                .padding(.trailing, -max(0, shelfInsets.trailing - 24))
             }
             .padding(.leading, -24)
             .padding(.trailing, -24)
@@ -7609,6 +7608,8 @@ enum AlbumArtworkCache {
 private struct ArtistBanner: View {
     let poster: URL?
     let video: URL?
+    let leadingReflection: CGFloat
+    let trailingReflection: CGFloat
     let onVideoPalette: (URL, PlaybackArtworkPalette) -> Void
 
     private static let frameContext = CIContext()
@@ -7617,30 +7618,52 @@ private struct ArtistBanner: View {
     @State private var player: AVPlayer?
     @State private var hasVideoFrame = false
 
-    var body: some View {
-        GeometryReader { geometry in
-            ZStack {
-                Rectangle().fill(.quaternary)
-                if let poster, let cached = AlbumArtworkCache.image(for: poster) {
-                    Image(nsImage: cached).resizable().scaledToFill()
-                } else {
-                    AsyncImage(url: poster) { image in
-                        image.resizable().scaledToFill()
-                    } placeholder: {
-                        Color.clear
-                    }
-                }
-                if let player, !reduceMotion {
-                    AnimatedArtworkPlayer(player: player, onReady: {
-                        guard self.player === player else { return }
-                        withAnimation(.easeInOut(duration: 0.24)) { hasVideoFrame = true }
-                    })
-                    .id(ObjectIdentifier(player))
-                    .opacity(hasVideoFrame ? 1 : 0.001)
+    @ViewBuilder
+    private func reflection(width: CGFloat, size: CGSize, leading: Bool) -> some View {
+        if width > 0 {
+            bannerMedia(size: size, observesVideoReadiness: false)
+                .scaleEffect(x: -1, y: 1)
+                .frame(width: width, alignment: leading ? .trailing : .leading)
+                .clipped()
+                .offset(x: leading ? -width : width)
+        }
+    }
+
+    private func bannerMedia(size: CGSize, observesVideoReadiness: Bool) -> some View {
+        ZStack {
+            Rectangle().fill(.quaternary)
+            if let poster, let cached = AlbumArtworkCache.image(for: poster) {
+                Image(nsImage: cached).resizable().scaledToFill()
+            } else {
+                AsyncImage(url: poster) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    Color.clear
                 }
             }
-            .frame(width: geometry.size.width, height: geometry.size.height)
-            .clipped()
+            if let player, !reduceMotion {
+                AnimatedArtworkPlayer(player: player, onReady: {
+                    guard observesVideoReadiness, self.player === player else { return }
+                    withAnimation(.easeInOut(duration: 0.24)) { hasVideoFrame = true }
+                })
+                .id(ObjectIdentifier(player))
+                .opacity(hasVideoFrame ? 1 : 0.001)
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .clipped()
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            let size = geometry.size
+            bannerMedia(size: size, observesVideoReadiness: true)
+                .overlay(alignment: .leading) {
+                    reflection(width: leadingReflection, size: size, leading: true)
+                }
+                .overlay(alignment: .trailing) {
+                    reflection(width: trailingReflection, size: size, leading: false)
+                }
         }
         .accessibilityHidden(true)
         .allowsHitTesting(false)
