@@ -5405,6 +5405,8 @@ struct AppleMusicDownloadView: View {
                     .padding(.horizontal, 24 + albumContentLeading)
                     .padding(.bottom, 4)
                 }
+                .contentMargins(.leading, shelfInsets.leading, for: .scrollIndicators)
+                .contentMargins(.trailing, shelfInsets.trailing, for: .scrollIndicators)
                 .modifier(MusicShelfUnderlay(insets: shelfInsets))
             }
             .padding(.top, 24)
