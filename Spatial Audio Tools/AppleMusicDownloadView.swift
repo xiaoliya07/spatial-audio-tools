@@ -5405,6 +5405,7 @@ struct AppleMusicDownloadView: View {
                     .padding(.horizontal, 24 + albumContentLeading)
                     .padding(.bottom, 4)
                 }
+                .modifier(MusicShelfUnderlay(insets: shelfInsets))
             }
             .padding(.top, 24)
         }
@@ -5456,7 +5457,7 @@ struct AppleMusicDownloadView: View {
             }
             .padding(.leading, albumContentLeading)
             .padding(.bottom, 24)
-if model.isLoadingAlbum {
+            if model.isLoadingAlbum {
                 ProgressView("正在载入曲目…")
                     .controlSize(.small)
                     .frame(maxWidth: .infinity, alignment: .center)
@@ -5511,6 +5512,8 @@ if model.isLoadingAlbum {
                     .padding(.bottom, 2)
                     .padding(.bottom, transportBottomInset)
                 }
+                .contentMargins(.leading, shelfInsets.leading, for: .scrollContent)
+                .contentMargins(.trailing, shelfInsets.trailing, for: .scrollContent)
                 .mask(alignment: .top) {
                     VStack(spacing: 0) {
                         LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
@@ -5518,6 +5521,8 @@ if model.isLoadingAlbum {
                         Color.black
                     }
                 }
+                .padding(.leading, -shelfInsets.leading)
+                .padding(.trailing, -shelfInsets.trailing)
                 .padding(.horizontal, -24)
             }
         }
@@ -5784,6 +5789,7 @@ if model.isLoadingAlbum {
             .defaultScrollAnchor(.leading)
             .id(album.id)
             .frame(maxWidth: .infinity)
+            .modifier(MusicShelfUnderlay(insets: shelfInsets))
         }
         .padding(.vertical, 10)
         .background {
