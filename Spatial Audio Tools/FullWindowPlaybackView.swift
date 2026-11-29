@@ -134,7 +134,17 @@ struct FullWindowPlaybackView: View {
         .padding(.top, 10)
     }
 
-    private var paneControls: some View {
+    @ViewBuilder private var paneControls: some View {
+        if #available(macOS 26.0, *) {
+            GlassEffectContainer(spacing: 4) {
+                paneControlButtons
+            }
+        } else {
+            paneControlButtons
+        }
+    }
+
+    private var paneControlButtons: some View {
         HStack(spacing: 10) {
             paneButton("空间监视器", symbol: "cube.transparent", selected: showsMonitor) {
                 flipDirection = Bool.random() ? 1 : -1
@@ -156,8 +166,7 @@ struct FullWindowPlaybackView: View {
                 paneButton("显示播放列表", symbol: "list.bullet", selected: pane == .playlist) { toggle(.playlist) }
             }
             .padding(3)
-            .modifier(PlaybackListeningGlass(interactive: false))
-            .overlay { Capsule().strokeBorder(.white.opacity(0.24), lineWidth: 0.7).allowsHitTesting(false) }
+            .modifier(PlaybackListeningGlass())
         }
     }
 

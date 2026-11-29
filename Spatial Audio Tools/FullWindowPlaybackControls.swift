@@ -136,7 +136,15 @@ struct FullWindowVolumeControl: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         HStack(spacing: 10) {
-            PlaybackVolumeSlider(volume: $player.volume, reduceMotion: reduceMotion)
+            Slider(value: Binding(
+                get: { player.volume },
+                set: { player.volume = PlaybackSliderValues.snappedVolume($0) }
+            ), in: 0...PlaybackSliderValues.maximumVolume) {
+                Text("音量")
+            }
+                .labelsHidden()
+                .accessibilityLabel("音量")
+                .accessibilityValue("\(Int((player.volume * 100).rounded()))%")
                 .frame(width: 110, height: 24)
             Button(action: player.toggleMute) {
                 Image(systemName: player.volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill")
@@ -154,14 +162,22 @@ struct FullWindowVolumeControl: View {
         }
         .padding(.horizontal, 13)
         .frame(height: 34)
-        .modifier(PlaybackListeningGlass(interactive: false))
+        .background {
+            Color.clear
+                .modifier(PlaybackListeningGlass(interactive: false))
+                .allowsHitTesting(false)
+        }
     }
 }
 
 struct PlaybackListeningGlass: ViewModifier {
     var interactive = true
     func body(content: Content) -> some View {
-        content.modifier(WorkspaceGlass(shape: Capsule(), interactive: interactive))
+        if #available(macOS 26.0, *) {
+            content.glassEffect(.regular.interactive(interactive), in: Capsule())
+        } else {
+            content.background(.regularMaterial, in: Capsule())
+        }
     }
 }
 
