@@ -3439,9 +3439,9 @@ final class AppleMusicDownloadModel: ObservableObject {
 
 @MainActor
 private final class BrowseScrollOffsets {
-    private var positions: [String: CGFloat] = [:]
+    private var positions: [String: CGPoint] = [:]
 
-    subscript(key: String) -> CGFloat? {
+    subscript(key: String) -> CGPoint? {
         get { positions[key] }
         set {
             if positions.count >= 100, positions[key] == nil, let existingKey = positions.keys.first {
@@ -3489,7 +3489,7 @@ private struct BrowseScrollRestoration: NSViewRepresentable {
                 let clip = scroll.contentView
                 if let offset = self.offsets[self.key] {
                     var bounds = clip.bounds
-                    bounds.origin.y = offset
+                    bounds.origin = offset
                     clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
                     scroll.reflectScrolledClipView(clip)
                 }
@@ -3504,7 +3504,7 @@ private struct BrowseScrollRestoration: NSViewRepresentable {
 
         @objc private func boundsChanged(_ notification: Notification) {
             guard let scrollView else { return }
-            offsets[key] = scrollView.contentView.bounds.minY
+            offsets[key] = scrollView.contentView.bounds.origin
         }
     }
 }
@@ -3563,9 +3563,10 @@ struct AppleMusicDownloadView: View {
     @State private var browseScrollOffsets = BrowseScrollOffsets()
     private let headerEdgeInset: CGFloat = 24
 
-    private func browseScrollView<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+    private func browseScrollView<Content: View>(key explicitKey: String? = nil,
+                                                 @ViewBuilder content: () -> Content) -> some View {
         let page = visiblePage.identity
-        let key = page == "list" ? "list-\(model.lastSearchedTerm)" : page
+        let key = explicitKey ?? (page == "list" ? "list-\(model.lastSearchedTerm)" : page)
         return ScrollView {
             content()
                 .background(alignment: .topLeading) {
@@ -3575,6 +3576,19 @@ struct AppleMusicDownloadView: View {
                 }
         }
         .id(key)
+    }
+
+    private func browseHorizontalScrollView<Content: View>(key: String,
+                                                           showsIndicators: Bool = false,
+                                                           @ViewBuilder content: () -> Content) -> some View {
+        ScrollView(.horizontal, showsIndicators: showsIndicators) {
+            content()
+                .background(alignment: .topLeading) {
+                    BrowseScrollRestoration(offsets: browseScrollOffsets, key: key)
+                        .frame(width: 0, height: 0)
+                        .accessibilityHidden(true)
+                }
+        }
     }
 
     private var requestedPage: DetailPage {
@@ -3659,7 +3673,7 @@ struct AppleMusicDownloadView: View {
                         image.resizable()
                             .scaledToFill()
                             .frame(width: geometry.size.width, height: geometry.size.height)
-                            .blur(radius: 44, opaque: true)
+                            .blur(radius: 68, opaque: true)
                             .opacity(0.60)
                     } placeholder: {
                         Color.clear
@@ -4142,7 +4156,7 @@ struct AppleMusicDownloadView: View {
                     if !model.topResults.isEmpty {
                         VStack(alignment: .leading, spacing: 12) {
                             Text("最佳结果").font(.title3.weight(.semibold))
-                            ScrollView(.horizontal) {
+                            browseHorizontalScrollView(key: "\(visiblePage.identity)-top-results", showsIndicators: true) {
                                 LazyHGrid(rows: Array(repeating: GridItem(.fixed(72), spacing: 12),
                                                      count: min(2, model.topResults.count)), spacing: 12) {
                                     ForEach(model.topResults) { hit in
@@ -4180,6 +4194,8 @@ struct AppleMusicDownloadView: View {
                                 title: section.rawValue,
                                 hits: hits,
                                 shelfInsets: shelfInsets,
+                                scrollOffsets: browseScrollOffsets,
+                                scrollKey: "\(visiblePage.identity)-section-\(section.rawValue)",
                                 badges: { qualityBadges(for: $0.audioTraits) },
                                 play: { playSearchHit($0) },
                                 open: { openSearchHit($0) }
@@ -4201,7 +4217,7 @@ struct AppleMusicDownloadView: View {
         if !songs.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 artistSectionHeading(title, onViewAll: onViewAll)
-                ScrollView(.horizontal) {
+                browseHorizontalScrollView(key: "\(visiblePage.identity)-songs-\(title)", showsIndicators: true) {
                     songShelfGrid(songs, showAlbum: showAlbum, rowHeight: 54, rowSpacing: 3, play: play)
                 }
                 .modifier(MusicShelfUnderlay(insets: shelfInsets))
@@ -4350,7 +4366,7 @@ struct AppleMusicDownloadView: View {
                     ForEach(sections) { section in
                         VStack(alignment: .leading, spacing: 8) {
                             Text(section.title).font(.title3.weight(.semibold))
-                            ScrollView(.horizontal, showsIndicators: false) {
+                            browseHorizontalScrollView(key: "\(visiblePage.identity)-curator-\(section.id)") {
                                 LazyHStack(alignment: .top, spacing: 14) {
                                     ForEach(section.items) { item in
                                         CuratorItemCard(item: item) { openCuratorItem(item) }
@@ -4654,7 +4670,7 @@ struct AppleMusicDownloadView: View {
     }
 
     @ViewBuilder private func artistCollectionView(_ collection: ArtistCollection, artist: ArtistProfile) -> some View {
-        ScrollView {
+        browseScrollView(key: "artist-\(artist.id)-collection-\(collection.rawValue)") {
             VStack(alignment: .leading, spacing: 14) {
                 if collection == .songs {
                     Text("热门歌曲").font(.largeTitle.bold())
@@ -4777,7 +4793,7 @@ struct AppleMusicDownloadView: View {
         if !playlists.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 Text("播放列表").font(.title3.weight(.semibold))
-                ScrollView(.horizontal, showsIndicators: false) {
+                browseHorizontalScrollView(key: "artist-\(visiblePage.artist?.id ?? "unknown")-playlists") {
                     LazyHStack(spacing: 14) {
                         ForEach(playlists) { playlist in
                             CategoryAlbumTile(album: playlist) {
@@ -4810,7 +4826,7 @@ struct AppleMusicDownloadView: View {
         if !items.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 artistSectionHeading(title, onViewAll: onViewAll)
-                ScrollView(.horizontal, showsIndicators: false) {
+                browseHorizontalScrollView(key: "artist-\(visiblePage.artist?.id ?? "unknown")-related-\(title)") {
                     LazyHStack(alignment: .top, spacing: 14) {
                         ForEach(items) { item in
                             CategoryAlbumTile(album: item, artistPage: true) { open(item) }
@@ -4831,7 +4847,7 @@ struct AppleMusicDownloadView: View {
         if !albums.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 artistSectionHeading(title, onViewAll: onViewAll)
-                ScrollView(.horizontal, showsIndicators: false) {
+                browseHorizontalScrollView(key: "artist-\(visiblePage.artist?.id ?? "unknown")-albums-\(title)") {
                     LazyHStack(alignment: .top, spacing: 14) {
                         ForEach(albums) { album in
                             CategoryAlbumTile(album: album, artistPage: true, featured: featured) {
@@ -5074,7 +5090,7 @@ struct AppleMusicDownloadView: View {
         let rowHeight = (artistReleaseArtworkSize - 2 * rowSpacing) / 3
 
         if artist.latestRelease != nil || !artist.topSongs.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
+            browseHorizontalScrollView(key: "artist-\(artist.id)-release-and-songs") {
                 HStack(alignment: .top, spacing: 24) {
                     artistLatestRelease(artist.latestRelease)
                     if !artist.topSongs.isEmpty {
@@ -5379,7 +5395,7 @@ struct AppleMusicDownloadView: View {
             VStack(alignment: .leading, spacing: 12) {
                 artistSectionHeading(title, onViewAll: onViewAll)
                     .padding(.horizontal, 24 + albumContentLeading)
-                ScrollView(.horizontal) {
+                browseHorizontalScrollView(key: "\(visiblePage.identity)-recommendations-\(title)", showsIndicators: true) {
                     LazyHStack(alignment: .top, spacing: 16) {
                         ForEach(items) { item in
                             albumRecommendationCard(item, showYear: showYear)
@@ -5717,7 +5733,7 @@ if model.isLoadingAlbum {
                 .foregroundStyle(.primary)
                 .padding(.horizontal, 24 + albumContentLeading)
 
-            ScrollView(.horizontal, showsIndicators: false) {
+            browseHorizontalScrollView(key: "\(visiblePage.identity)-other-versions") {
                 HStack(alignment: .top, spacing: 20) {
                     ForEach(album.otherVersions) { version in
                         let open: () -> Void = {
@@ -6060,6 +6076,8 @@ private struct SearchSectionRow: View {
     let title: String
     let hits: [MusicSearchHit]
     let shelfInsets: EdgeInsets
+    let scrollOffsets: BrowseScrollOffsets
+    let scrollKey: String
     var badges: (MusicSearchResult) -> [QualityBadge]
     var play: (MusicSearchHit) -> Void
     var open: (MusicSearchHit) -> Void
@@ -6083,6 +6101,11 @@ private struct SearchSectionRow: View {
                 }
                 .padding(.horizontal, 2)
                 .padding(.vertical, 2)
+                .background(alignment: .topLeading) {
+                    BrowseScrollRestoration(offsets: scrollOffsets, key: scrollKey)
+                        .frame(width: 0, height: 0)
+                        .accessibilityHidden(true)
+                }
             }
             .modifier(MusicShelfUnderlay(insets: shelfInsets))
         }
