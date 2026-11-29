@@ -134,6 +134,16 @@ private struct FullWindowPlaybackProgress: View {
 struct FullWindowVolumeControl: View {
     @ObservedObject var player: PlaybackModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var volumeSymbol: String {
+        switch player.volume {
+        case 0: "speaker.slash.fill"
+        case ..<0.5: "speaker.wave.1.fill"
+        case ..<1: "speaker.wave.2.fill"
+        default: "speaker.wave.3.fill"
+        }
+    }
+
     var body: some View {
         HStack(spacing: 10) {
             Slider(value: Binding(
@@ -147,7 +157,7 @@ struct FullWindowVolumeControl: View {
                 .accessibilityValue("\(Int((player.volume * 100).rounded()))%")
                 .frame(width: 110, height: 24)
             Button(action: player.toggleMute) {
-                Image(systemName: player.volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                Image(systemName: volumeSymbol)
                     .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
                     .font(.system(size: 13))
                     .foregroundStyle(.white.opacity(0.8))
@@ -158,7 +168,7 @@ struct FullWindowVolumeControl: View {
             .help(player.volume == 0 ? "恢复音量" : "静音")
             .accessibilityLabel(player.volume == 0 ? "恢复音量" : "静音")
             .accessibilityValue("\(Int((player.volume * 100).rounded()))%")
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: player.volume == 0)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: volumeSymbol)
         }
         .padding(.horizontal, 13)
         .frame(height: 34)

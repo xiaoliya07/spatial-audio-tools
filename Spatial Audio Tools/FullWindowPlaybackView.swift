@@ -21,6 +21,7 @@ struct FullWindowPlaybackView: View {
     @Namespace private var paneSelection
     @FocusState private var focused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.monitorTitlebarInset) private var titlebarInset
 
     var body: some View {
         GeometryReader { viewport in
@@ -131,7 +132,7 @@ struct FullWindowPlaybackView: View {
         }
         .padding(.leading, 100)
         .padding(.trailing, 20)
-        .padding(.top, 10)
+        .padding(.top, max(10, titlebarInset + 4))
     }
 
     @ViewBuilder private var paneControls: some View {
