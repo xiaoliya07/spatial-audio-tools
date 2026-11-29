@@ -2,9 +2,6 @@ import AppKit
 import QuartzCore
 import SwiftUI
 
-extension EnvironmentValues {
-    @Entry var monitorTitlebarInset: CGFloat = 0
-}
 
 /// Anchored to the existing transport slot. The overlay is a window-content
 /// sibling so it covers both sidebars without changing the split view's layout.
@@ -30,13 +27,11 @@ private struct MonitorPageContent<Monitor: View>: View {
     var monitor: Monitor
     var monitorHeight: CGFloat
     var topInset: CGFloat
-    var titlebarInset: CGFloat = 0
 
     var body: some View {
         ZStack(alignment: .topLeading) {
             Color(nsColor: .windowBackgroundColor)
             monitor
-                .environment(\.monitorTitlebarInset, titlebarInset)
                 .frame(maxWidth: .infinity)
                 .frame(height: monitorHeight, alignment: .top)
                 .padding(.top, topInset)
@@ -136,8 +131,7 @@ final class MonitorRevealAnchor<Monitor: View, Transport: View>: NSView {
         // native titlebar controls remain above this sibling in AppKit order.
         let frame = attachment.convert(content.bounds, from: content)
         let usableFrame = attachment.convert(window.contentLayoutRect, from: nil)
-        let titlebarInset = max(0, frame.maxY - usableFrame.maxY)
-        let topInset = fillsWindow ? 0 : titlebarInset
+        let topInset = fillsWindow ? 0 : max(0, frame.maxY - usableFrame.maxY)
         let nativeTransport = convert(bounds, to: attachment)
         let sizeChanged = overlay.frame.size != frame.size
         CATransaction.begin()
@@ -154,12 +148,11 @@ final class MonitorRevealAnchor<Monitor: View, Transport: View>: NSView {
         transportHost.frame = local
         if sizeChanged { overlay.resizeSlide() }
         CATransaction.commit()
-        if refreshContent || sizeChanged || lastTransportFrame != local || lastMonitorHeight != monitorHeight || lastTopInset != titlebarInset {
+        if refreshContent || sizeChanged || lastTransportFrame != local || lastMonitorHeight != monitorHeight || lastTopInset != topInset {
             lastMonitorHeight = monitorHeight
-            lastTopInset = titlebarInset
+            lastTopInset = topInset
             lastTransportFrame = local
-            monitorHost.rootView = MonitorPageContent(monitor: monitor, monitorHeight: monitorHeight,
-                                                      topInset: topInset, titlebarInset: titlebarInset)
+            monitorHost.rootView = MonitorPageContent(monitor: monitor, monitorHeight: monitorHeight, topInset: topInset)
             transportHost.rootView = MonitorTransportContent(transport: transport, width: local.width)
         }
     }
@@ -194,6 +187,7 @@ final class MonitorRevealSurface: NSView, CAAnimationDelegate {
     convenience init() { self.init(frame: .zero) }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override var isFlipped: Bool { false }
+    override var mouseDownCanMoveWindow: Bool { false }
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard !isHidden, let window else { return nil }
         // This surface covers the titlebar visually. Leave the three system
