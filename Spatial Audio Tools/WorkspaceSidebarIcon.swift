@@ -19,7 +19,7 @@ struct WorkspaceSidebarIcon: View {
         Group {
             if page == .appleMusicDownload {
                 Image("SidebarAppleMusic")
-                    .renderingMode(.original)
+                    .renderingMode(.template)
                     .resizable()
                     .scaledToFit()
             } else if page == .admRendering {

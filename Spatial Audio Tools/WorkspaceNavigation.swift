@@ -90,7 +90,7 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .home: "主页"
-        case .appleMusicDownload: "Apple Music 下载器"
+        case .appleMusicDownload: "Apple Music"
         case .speakerLayout: "扬声器布局"
         case .spatialPlayback: "空间音频播放器"
         case .decode360RA: "360RA 解码"
