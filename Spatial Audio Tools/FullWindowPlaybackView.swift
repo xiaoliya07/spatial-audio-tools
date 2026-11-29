@@ -14,6 +14,8 @@ struct FullWindowPlaybackView: View {
     @State private var monitorOverride: Bool?
     private var isStereo: Bool { player.channelAudioInfo?.channels == 2 }
     private var showsMonitor: Bool { monitorOverride ?? !isStereo }
+    @State private var controlsHeight: CGFloat = 0
+    private let controlsSpacing: CGFloat = 18
     @State private var flipDirection = 1.0
     @State private var flipVertical = false
     @Namespace private var paneSelection
@@ -35,7 +37,7 @@ struct FullWindowPlaybackView: View {
                     .saturation(1.32)
                     .brightness(-0.045)
                 HStack(spacing: gap) {
-                    VStack(spacing: 18) {
+                    VStack(spacing: controlsSpacing) {
                         ZStack {
                             monitor
                                 .frame(width: monitorSize, height: monitorSize)
@@ -52,13 +54,14 @@ struct FullWindowPlaybackView: View {
                                 .accessibilityHidden(showsMonitor)
                         }
                         .frame(width: cover, height: cover)
-                        .overlay(alignment: .bottom) {
-                            FullWindowPlaybackControls(player: player)
-                                .alignmentGuide(.bottom) { $0[.top] - 18 }
-                        }
                         .environment(\.playbackFlipVertical, flipVertical)
                         .animation(reduceMotion ? .easeInOut(duration: 0.18) : .easeInOut(duration: 0.64),
                                    value: showsMonitor)
+                        FullWindowPlaybackControls(player: player)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) {
+                                controlsHeight = $0
+                            }
                     }
                     .frame(width: cover)
                     .frame(maxHeight: .infinity)
@@ -96,6 +99,7 @@ struct FullWindowPlaybackView: View {
             PlaybackLyricsView(player: player, isPresented: active, immersive: true) { file, annotations in
                 lyricsAnnotations = (file, annotations)
             }
+            .environment(\.immersiveLyricsCenterOffset, -(controlsHeight + controlsSpacing) / 2)
         case .playlist:
             PlaybackPlaylistView(player: player, isPresented: Binding(
                 get: { self.pane == .playlist }, set: { if !$0 { self.pane = nil } }))

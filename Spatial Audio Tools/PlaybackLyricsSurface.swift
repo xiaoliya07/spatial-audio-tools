@@ -369,6 +369,10 @@ final class LyricsTextLayer: CATextLayer {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var immersiveLyricsCenterOffset: CGFloat = 0
+}
+
 /// SwiftUI supplies discrete cue changes; native events and cached text layers
 /// handle scrolling at the display's refresh rate without republishing the audio clock.
 struct PlaybackLyricsSurface: NSViewRepresentable {
@@ -392,7 +396,8 @@ struct PlaybackLyricsSurface: NSViewRepresentable {
         view.configure(document: document, activeCue: activeCue, scrollCue: scrollCue,
             canSeek: canSeek, isPresented: isPresented, reduceMotion: reduceMotion,
             increasedContrast: increasedContrast, seek: seek, playbackTime: playbackTime,
-            isPlaying: isPlaying, immersive: immersive)
+            isPlaying: isPlaying, immersive: immersive,
+            immersiveCenterOffset: context.environment.immersiveLyricsCenterOffset)
     }
 
     static func dismantleNSView(_ view: PlaybackLyricsCanvas, coordinator: ()) { view.suspend() }
@@ -501,6 +506,7 @@ final class PlaybackLyricsCanvas: NSView {
     private var isPresented = false
     private var isPlaying = false
     private var immersive = false
+    private var immersiveCenterOffset: CGFloat = 0
     private var reduceMotion = false
     private var increasedContrast = false
     private var seek: (Double) -> Void = { _ in }
@@ -541,7 +547,7 @@ final class PlaybackLyricsCanvas: NSView {
                 ? positionedAnchor
                 : interludes.first(where: { $0.anchor == positionedAnchor }).map(\.previousIndex)
             let height = anchorIndex.flatMap { rows.indices.contains($0) ? rows[$0].height : nil } ?? 0
-            return bounds.midY - height / 2
+            return bounds.midY + immersiveCenterOffset - height / 2
         }
         let headerInset = min(max(topInset, 42), bounds.height * 0.20)
         return headerInset + (bounds.height - headerInset) * 0.025
@@ -618,7 +624,8 @@ final class PlaybackLyricsCanvas: NSView {
                    canSeek: Bool, isPresented: Bool, reduceMotion: Bool,
                    increasedContrast: Bool, seek: @escaping (Double) -> Void,
                    playbackTime: @escaping () -> TimeInterval = { 0 },
-                   isPlaying: Bool = false, immersive: Bool = false) {
+                   isPlaying: Bool = false, immersive: Bool = false,
+                   immersiveCenterOffset: CGFloat = 0) {
         let changedDocument = self.document != document
         let animatesAnnotations = changedDocument && self.isPresented && isPresented && !reduceMotion
             && !rows.isEmpty
@@ -631,6 +638,7 @@ final class PlaybackLyricsCanvas: NSView {
         let changedMotion = self.reduceMotion != reduceMotion
         let changedPlaying = self.isPlaying != isPlaying
         let changedPresentation = self.immersive != immersive
+        let changedCenter = self.immersiveCenterOffset != immersiveCenterOffset
         let becamePresented = !self.isPresented && isPresented
         self.activeCue = activeCue
         self.scrollCue = scrollCue
@@ -641,6 +649,7 @@ final class PlaybackLyricsCanvas: NSView {
         self.playbackTime = playbackTime
         self.isPlaying = isPlaying
         self.immersive = immersive
+        self.immersiveCenterOffset = immersiveCenterOffset
         if changedPresentation { layoutSize = .zero; needsLayout = true }
         self.isPresented = isPresented
         if changedDocument || becamePresented {
@@ -679,11 +688,11 @@ final class PlaybackLyricsCanvas: NSView {
             row.setAccessibilityValue(index == activeCue ? "当前歌词" : "")
         }
         if !isPresented { suspend() }
-        else if changedCue || changedContrast || changedDocument || becamePresented || changedMotion || changedPlaying || changedPresentation || !isPlaying {
+        else if changedCue || changedContrast || changedDocument || becamePresented || changedMotion || changedPlaying || changedPresentation || changedCenter || !isPlaying {
             if becamePresented { browsing = false; manualOffset = 0; displayedManualOffset = 0 }
-            if !browsing && (changedDocument || becamePresented || changedMotion
+            if !browsing && (changedDocument || becamePresented || changedMotion || changedCenter
                             || (changedScroll && automaticAnchor(at: playbackTime()) != positionedAnchor)) {
-                positionRows(animated: !changedDocument && !becamePresented)
+                positionRows(animated: !changedDocument && !becamePresented && !changedCenter)
             }
             // Publish a complete layer tree before SwiftUI reveals the page.
             // A display-link tick can arrive after the inspector crossfade starts.
