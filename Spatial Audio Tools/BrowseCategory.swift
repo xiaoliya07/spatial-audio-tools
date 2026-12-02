@@ -17,6 +17,20 @@ struct BrowseCategory: Identifiable, Hashable {
     var curatorURL: String = ""
 
     var id: String { curatorURL }
+    var isCharts: Bool {
+        query == "Charts" || query == "Top Charts"
+            || URL(string: curatorURL)?.path.hasSuffix("/viewTop") == true
+    }
+
+    static let chartGenres: [(id: String, name: String)] = [
+        ("34", "所有流派"), ("20", "另类"), ("1229", "Baile Funk"),
+        ("2", "蓝调"), ("5", "古典"), ("17", "舞曲"), ("1221", "Bossa Nova"),
+        ("4", "儿童音乐"), ("6", "乡村"), ("1223", "Forró"), ("7", "电子"),
+        ("18", "嘻哈／说唱"), ("11", "爵士"), ("51", "K-Pop"), ("12", "拉丁"),
+        ("1153", "金属"), ("1225", "MPB"), ("14", "流行"), ("15", "R&B／灵魂"),
+        ("24", "雷鬼"), ("21", "摇滚"), ("1227", "Samba"), ("1228", "Sertanejo"),
+        ("10", "唱作人"), ("16", "原声带"), ("19", "世界音乐"),
+    ]
 
     /// 按目标尺寸生成封面地址；`scale` 为屏幕倍率。
     func artworkURL(width: CGFloat, scale: CGFloat = 2) -> URL? {
@@ -96,6 +110,7 @@ extension BrowseCategory {
         "Americana": ("美式根源", nil),
         "Música Mexicana": ("墨西哥音乐", nil),
         "Charts": ("排行榜", nil),
+        "Top Charts": ("排行榜", nil),
         "Alternative": ("另类", "20"),
         "Acoustic": ("原声", "10"),
         "Afrobeats": ("非洲节拍", nil),

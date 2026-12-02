@@ -392,6 +392,7 @@ final class AppleMusicDownloadModel: ObservableObject {
     @Published var categoryAlbums: [MusicSearchResult] = []
     /// 分类页的编辑推荐分区（运行时从 curator 页面抓取）。
     @Published var categorySections: [CuratorSection] = []
+    @Published private(set) var chartGenre = "34"
     @Published var isLoadingCategory = false
     @Published var categoryError: String?
     /// 已打开的艺人页；与分类页互斥，进入新的一页会先清掉另一个。
@@ -1106,11 +1107,18 @@ final class AppleMusicDownloadModel: ObservableObject {
 
     /// 进入分类页：优先抓 curator 页面复刻编辑推荐分区，失败再回退 genre 排行榜。
     func openCategory(_ category: BrowseCategory) {
+        chartGenre = "34"
         openedCategory = category
         openedArtist = nil
         openedAlbum = nil
         openedPlaylist = nil
         pushDetail(DetailSnapshot(level: .category, category: category))
+        reloadCategory(category)
+    }
+
+    func selectChartGenre(_ genre: String) {
+        guard genre != chartGenre, let category = openedCategory, category.isCharts else { return }
+        chartGenre = genre
         reloadCategory(category)
     }
 
@@ -1121,7 +1129,8 @@ final class AppleMusicDownloadModel: ObservableObject {
         categorySections = []
         isLoadingCategory = true
 
-        let storefront = configValue("storefront") ?? "us"
+        let storefront = (configValue("storefront") ?? "us").lowercased()
+        let genre = chartGenre
         // 与其它详情页一致：捕获代次，过期结果直接丢弃。
         let generation = detailGeneration
         categoryRequest = Task {
@@ -1129,6 +1138,21 @@ final class AppleMusicDownloadModel: ObservableObject {
                 if !Task.isCancelled, generation == detailGeneration, openedCategory == category {
                     isLoadingCategory = false
                 }
+            }
+
+            if category.isCharts {
+                let sections: [CuratorSection]?
+                if genre == "34" {
+                    sections = await CuratorScraper.fetchCharts(storefront: storefront)
+                } else {
+                    sections = await fetchFilteredChartSections(genre: genre, storefront: storefront)
+                }
+                guard !Task.isCancelled, generation == detailGeneration, openedCategory == category else { return }
+                categorySections = sections ?? []
+                if categorySections.isEmpty {
+                    categoryError = "暂时无法加载此榜单。"
+                }
+                return
             }
 
             // 1) curator 页面：分区内容，不需要 token。
@@ -1165,6 +1189,25 @@ final class AppleMusicDownloadModel: ObservableObject {
     }
 
     private var categoryRequest: Task<Void, Never>?
+
+    private func fetchFilteredChartSections(genre: String, storefront: String) async -> [CuratorSection]? {
+        guard let token = catalogToken(),
+              storefront.count == 2, storefront.utf8.allSatisfy({ (97...122).contains($0) }) else { return nil }
+        var components = URLComponents(string: "https://amp-api.music.apple.com/v1/catalog/\(storefront)/charts")!
+        components.queryItems = [
+            URLQueryItem(name: "types", value: "songs,playlists,albums,music-videos"),
+            URLQueryItem(name: "chart", value: "most-played"),
+            URLQueryItem(name: "genre", value: genre),
+            URLQueryItem(name: "limit", value: "50"),
+        ]
+        guard let url = components.url else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: 15)
+        request.setValue("Bearer \(token.replacingOccurrences(of: "Bearer ", with: ""))", forHTTPHeaderField: "Authorization")
+        request.setValue("https://music.apple.com", forHTTPHeaderField: "Origin")
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return CuratorScraper.parseGenreCharts(data: data)
+    }
 
     func closeCategory() {
         categoryRequest?.cancel()
@@ -4315,7 +4358,9 @@ struct AppleMusicDownloadView: View {
     private func categoryDetailView(_ category: BrowseCategory) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             // 抓到了编辑推荐分区就渲染分区页；加载中显示进度；否则回退 genre 网格。
-            if !model.categorySections.isEmpty {
+            if category.isCharts {
+                curatorDetailView(category, sections: model.categorySections)
+            } else if !model.categorySections.isEmpty {
                 curatorDetailView(category, sections: model.categorySections)
             } else if model.isLoadingCategory {
                 categoryLoadingView(category)
@@ -4352,6 +4397,18 @@ struct AppleMusicDownloadView: View {
             Text(category.name)
                 .font(.title.weight(.bold))
             Spacer()
+            if category.isCharts {
+                Picker("音乐流派", selection: Binding(
+                    get: { model.chartGenre },
+                    set: { model.selectChartGenre($0) }
+                )) {
+                    ForEach(BrowseCategory.chartGenres, id: \.id) { genre in
+                        Text(genre.name).tag(genre.id)
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+            }
         }
         .padding(.bottom, 14)
     }
@@ -4361,15 +4418,34 @@ struct AppleMusicDownloadView: View {
         VStack(alignment: .leading, spacing: 0) {
             categoryHeader(category)
 
+            if category.isCharts && model.isLoadingCategory {
+                ProgressView("正在加载排行榜…")
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+            } else if category.isCharts, let error = model.categoryError {
+                ContentUnavailableView {
+                    Label(error, systemImage: "chart.bar")
+                } actions: {
+                    Button("重试") { model.reloadCategory(category) }
+                }
+            } else {
             browseScrollView {
                 LazyVStack(alignment: .leading, spacing: 22) {
                     ForEach(sections) { section in
                         VStack(alignment: .leading, spacing: 8) {
-                            Text(section.title).font(.title3.weight(.semibold))
-                            browseHorizontalScrollView(key: "\(visiblePage.identity)-curator-\(section.id)") {
-                                LazyHStack(alignment: .top, spacing: 14) {
-                                    ForEach(section.items) { item in
-                                        CuratorItemCard(item: item) { openCuratorItem(item) }
+                            artistSectionHeading(section.title, onViewAll: category.isCharts
+                                ? section.seeAllURL.map { url in { NSWorkspace.shared.open(url) } }
+                                : nil)
+                            browseHorizontalScrollView(key: "\(visiblePage.identity)-curator-\(section.id)-\(model.chartGenre)") {
+                                Group {
+                                    if category.isCharts && section.items.first?.kind == .song {
+                                        chartSongGrid(section.items)
+                                    } else {
+                                        LazyHStack(alignment: .top, spacing: 14) {
+                                            ForEach(section.items) { item in
+                                                CuratorItemCard(item: item) { openCuratorItem(item) }
+                                            }
+                                        }
                                     }
                                 }
                                 .padding(.horizontal, 2)
@@ -4382,6 +4458,30 @@ struct AppleMusicDownloadView: View {
                 .padding(.bottom, transportBottomInset)
             }
             .modifier(MusicShelfUnderlay(insets: shelfInsets))
+            }
+        }
+    }
+
+    private func chartSongGrid(_ items: [CuratorItem]) -> some View {
+        LazyHGrid(rows: Array(repeating: GridItem(.fixed(54), spacing: 4), count: min(3, items.count)), spacing: 18) {
+            ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+                let song = MusicSearchResult(trackId: Int(item.itemID), collectionId: nil,
+                                             trackName: item.title, collectionName: nil, artistName: item.subtitle,
+                                             artworkUrl100: item.artworkURL(side: 88)?.absoluteString,
+                                             trackViewUrl: item.url, collectionViewUrl: nil,
+                                             kind: "song", primaryGenreName: nil)
+                HStack(spacing: 10) {
+                    Text("\(index + 1)")
+                        .font(.callout.weight(.semibold).monospacedDigit())
+                        .frame(width: 26)
+                        .accessibilityLabel("第 \(index + 1) 名")
+                    MusicResultTile(result: song, subtitle: item.subtitle, artworkSize: 44,
+                                    isArtist: false, showsMenu: true, badges: []) {
+                        playArtistSong(song)
+                    }
+                }
+                .frame(width: 300, height: 54)
+            }
         }
     }
 

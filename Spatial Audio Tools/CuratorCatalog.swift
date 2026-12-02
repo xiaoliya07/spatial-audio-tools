@@ -7,6 +7,7 @@ struct CuratorSection: Identifiable {
     let id: String
     let title: String
     let items: [CuratorItem]
+    var seeAllURL: URL? = nil
 }
 
 /// 分区内的一张卡片。
@@ -82,6 +83,36 @@ struct CuratorItem: Identifiable {
 }
 
 enum CuratorScraper {
+    static func fetchCharts(storefront: String) async -> [CuratorSection]? {
+        guard storefront.count == 2, storefront.utf8.allSatisfy({ (97...122).contains($0) }) else { return nil }
+        return await fetch(pageURL: "https://music.apple.com/\(storefront)/new/top-charts")
+    }
+
+    static func parseGenreCharts(data: Data) -> [CuratorSection] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let results = root["results"] as? [String: [[String: Any]]] else { return [] }
+
+        let groups: [(type: String, kind: CuratorItem.Kind, title: String)] = [
+            ("songs", .song, "Top Songs"), ("playlists", .playlist, "Top Playlists"),
+            ("albums", .album, "Top Albums"), ("music-videos", .musicVideo, "Top Videos"),
+        ]
+        return groups.compactMap { group in
+            let entries = results[group.type]?.first?["data"] as? [[String: Any]] ?? []
+            let items = entries.compactMap { entry -> CuratorItem? in
+                guard let id = entry["id"] as? String,
+                      let attributes = entry["attributes"] as? [String: Any],
+                      let title = attributes["name"] as? String else { return nil }
+                let artwork = attributes["artwork"] as? [String: Any]
+                return CuratorItem(kind: group.kind, title: title,
+                                   subtitle: attributes["artistName"] as? String ?? attributes["curatorName"] as? String ?? "",
+                                   url: attributes["url"] as? String ?? "", itemID: id,
+                                   artwork: artwork?["url"] as? String ?? "")
+            }
+            guard !items.isEmpty else { return nil }
+            return CuratorSection(id: group.type, title: localized(group.title), items: items)
+        }
+    }
+
     /// 抓取并解析一个 curator 页面；失败返回 nil，由调用方回退。
     static func fetch(pageURL: String) async -> [CuratorSection]? {
         guard let url = URL(string: pageURL),
@@ -147,7 +178,12 @@ enum CuratorScraper {
             let cards = items.compactMap { card(from: $0, isHero: isHeroSection) }
             guard !cards.isEmpty else { continue }
 
-            sections.append(CuratorSection(id: title, title: title, items: cards))
+            let header = section["header"] as? [String: Any]
+            let item = header?["item"] as? [String: Any]
+            let link = item?["titleLink"] as? [String: Any]
+            let url = (link?["url"] as? String).flatMap { URL(string: $0) }
+            sections.append(CuratorSection(id: title, title: title, items: cards,
+                                           seeAllURL: url?.host == "music.apple.com" && url?.scheme == "https" ? url : nil))
         }
 
         return sections.isEmpty ? nil : sections
@@ -162,6 +198,11 @@ enum CuratorScraper {
         "Latest Releases": "最新发行",
         "Hot Tracks": "热门歌曲",
         "Top Songs": "热门歌曲",
+        "City Charts": "城市排行榜",
+        "Daily Top 100": "每日 Top 100",
+        "Top Playlists": "热门歌单",
+        "Top Albums": "热门专辑",
+        "Top Videos": "热门音乐视频",
         "Essential Albums": "经典专辑",
         "Artists We Love": "我们喜欢的艺人",
         "Hits by Year": "年度热门作品",
@@ -248,12 +289,13 @@ enum CuratorScraper {
         }
 
         // id：播放列表取 pl.xxx，其余取 url 末段数字。
-        var itemID = ""
-        if kind == .playlist {
+        let identifiers = descriptor["identifiers"] as? [String: Any]
+        var itemID = identifiers?["storeAdamID"] as? String ?? ""
+        if itemID.isEmpty, kind == .playlist {
             if let range = urlString.range(of: #"pl\.[a-f0-9]+"#, options: .regularExpression) {
                 itemID = String(urlString[range])
             }
-        } else if let range = urlString.range(of: #"/\d{5,}(?:\?|$)"#, options: .regularExpression) {
+        } else if itemID.isEmpty, let range = urlString.range(of: #"/\d{5,}(?:\?|$)"#, options: .regularExpression) {
             itemID = urlString[range].trimmingCharacters(in: CharacterSet(charactersIn: "/?"))
         }
 
