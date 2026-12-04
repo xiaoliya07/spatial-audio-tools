@@ -162,7 +162,7 @@ struct PlaybackObjectMonitorView: View {
                 ForEach(ObjectMonitorStyle.allCases) { style in
                     let title = switch style {
                     case .logicPro: "Logic Pro"
-                    case .dolbyAtmosRenderer: "杜比参考播放器 · 房间"
+                    case .dolbyAtmosRenderer: "杜比全景声渲染器 · 房间"
                     case .dolbyReferencePlayerPerson: "杜比全景声渲染器 · 人像"
                     }
                     Text(title).tag(style)
