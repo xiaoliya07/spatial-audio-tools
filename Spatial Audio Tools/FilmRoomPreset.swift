@@ -30,6 +30,26 @@ enum FilmRoomPreset: String, CaseIterable {
         return allCases.filter { $0 != .outdoorGeneral }
     }
 
+    var displayName: String {
+        switch self {
+        case .systemDefault: "系统默认"
+        case .smallRoom: "小房间"
+        case .mediumRoom: "中型房间"
+        case .largeRoom: "大房间"
+        case .largeRoom2: "大房间二"
+        case .mediumHall: "中型大厅"
+        case .mediumHall2: "中型大厅二"
+        case .mediumHall3: "中型大厅三"
+        case .largeHall: "大型大厅"
+        case .largeHall2: "大型大厅二"
+        case .mediumChamber: "中型混响室"
+        case .largeChamber: "大型混响室"
+        case .cathedral: "大教堂"
+        case .plate: "板式混响"
+        case .outdoorGeneral: "户外通用"
+        }
+    }
+
     var roomID: Int32 {
         let preset: AVAudioUnitReverbPreset
         switch self {

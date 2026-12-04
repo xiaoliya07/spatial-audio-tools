@@ -84,140 +84,158 @@ private struct PlaybackMetersView: View {
             }.labelsHidden().fixedSize()
         }.font(.callout).controlSize(.small)
       } else {
-        HStack(spacing: 10) {
-            HStack(spacing: 6) {
-                Text("渲染引擎").fixedSize()
-                if player.isAC4 {
-                    if player.isAC4AJOC {
-                        TrailingMenuPicker(title: "AC-4 ADM 解码引擎", selection: .constant(.dolbyAJOC),
-                                           items: ADMEngineMenuOption.allCases.map { ($0, $0.rawValue) },
-                                           disabledValues: Set(ADMEngineMenuOption.allCases.filter { $0 != .dolbyAJOC }))
-                            .fixedSize()
-                            .help("AC-4 L3/L4 仅支持 Dolby A-JOC。")
-                    } else if let fixedAC4Engine {
-                        TrailingMenuPicker(title: "AC-4 解码引擎", selection: .constant(fixedAC4Engine),
-                                           items: [fixedAC4Engine].map { ($0, $0.title) },
-                                           disabledValues: [fixedAC4Engine])
-                            .fixedSize()
-                        .help("\(player.ac4PresentationRoute.formatTitle) 仅支持 \(fixedAC4Engine.title)。")
-                    } else {
-                        Text(player.ac4PresentationRoute.formatTitle).foregroundStyle(.secondary)
-                    }
-                } else if player.isChannelAudio {
-                    Text("普通播放 · FFmpeg").foregroundStyle(.secondary)
-                } else if player.isAudioVivid {
-                    Text("AV3A · AVS3").foregroundStyle(.secondary)
-                } else {
-                    Picker("渲染引擎", selection: $player.decoder) {
-                        ForEach(RenderEngine.speakerEngines, id: \.self) { engine in
-                            Text(engine.title).tag(engine)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .labelsHidden()
-                    .fixedSize()
-                    .frame(minWidth: 190, alignment: .leading)
-                    .help("扬声器渲染引擎：Dolby Reference Player、OpenJOC、Cavernize。")
-                    .disabled(player.isADMBWF)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                meterEngineControl
+                meterLayoutControl
+                outputControl
+                ac4PresentationControl
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) { meterEngineControl; meterLayoutControl }
+                    VStack(alignment: .leading, spacing: 6) { meterEngineControl; meterLayoutControl }
                 }
+                outputControl
+                ac4PresentationControl
+            }
+        }
+        .font(.callout)
+        .controlSize(.small)
+      }
+    }
+
+    private var meterEngineControl: some View {
+        HStack(spacing: 6) {
+            Text("电平引擎").fixedSize()
+            if player.isAC4 {
+                if player.isAC4AJOC {
+                    TrailingMenuPicker(title: "AC-4 ADM 解码引擎", selection: .constant(.dolbyAJOC),
+                                       items: ADMEngineMenuOption.allCases.map { ($0, $0.rawValue) },
+                                       disabledValues: Set(ADMEngineMenuOption.allCases.filter { $0 != .dolbyAJOC }))
+                        .fixedSize()
+                        .help("AC-4 L3/L4 仅支持 Dolby A-JOC。")
+                } else if let fixedAC4Engine {
+                    TrailingMenuPicker(title: "AC-4 解码引擎", selection: .constant(fixedAC4Engine),
+                                       items: [fixedAC4Engine].map { ($0, $0.title) },
+                                       disabledValues: [fixedAC4Engine])
+                        .fixedSize()
+                    .help("\(player.ac4PresentationRoute.formatTitle) 仅支持 \(fixedAC4Engine.title)。")
+                } else {
+                    Text(player.ac4PresentationRoute.formatTitle).foregroundStyle(.secondary)
+                }
+            } else if player.isChannelAudio {
+                Text("普通播放 · FFmpeg").foregroundStyle(.secondary)
+            } else if player.isAudioVivid {
+                Text("AV3A · AVS3").foregroundStyle(.secondary)
+            } else {
+                Picker("渲染引擎", selection: $player.decoder) {
+                    ForEach(RenderEngine.speakerEngines, id: \.self) { engine in
+                        Text(engine == .dolbyReferencePlayer ? "杜比参考播放器" : engine.title).tag(engine)
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .fixedSize()
+                .help("扬声器渲染引擎：Dolby Reference Player、OpenJOC、Cavernize。")
+                .disabled(player.isADMBWF)
+            }
+        }
+        .foregroundStyle(player.isADMBWF ? Color.secondary : Color.primary)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    @ViewBuilder private var meterLayoutControl: some View {
+        if player.isAC4IMS {
+            ac4SpeakerLayoutControl
+            HStack(spacing: 5) {
+                Text("PCM 输出").fixedSize()
+                Text("2.0 · Dolby AC-4 IMS").foregroundStyle(.secondary)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+        } else if player.isAC4ChannelBased {
+            ac4SpeakerLayoutControl
+            HStack(spacing: 5) {
+                Text("PCM 输出").fixedSize()
+                Text("\(player.meterLayout.name) · \(player.meterNames.count) 声道").foregroundStyle(.secondary)
+            }.fixedSize(horizontal: true, vertical: false)
+        } else if player.audioVividHasObjects || player.isAC4AJOC {
+            HStack(spacing: 5) {
+                Text("源声道").fixedSize()
+                Text(player.isAC4AJOC ? "A-JOC 对象 PCM" : player.layout.name)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 180, alignment: .leading)
             }
             .foregroundStyle(player.isADMBWF ? Color.secondary : Color.primary)
             .fixedSize(horizontal: true, vertical: false)
-            if player.isAC4IMS {
-                ac4SpeakerLayoutControl
-                HStack(spacing: 5) {
-                    Text("PCM 输出").fixedSize()
-                    Text("2.0 · Dolby AC-4 IMS").foregroundStyle(.secondary)
+            if player.isAC4AJOC { ac4SpeakerLayoutControl }
+        } else if !player.isAC4 {
+            HStack(spacing: 5) {
+                Text("扬声器布局").fixedSize()
+                Picker("扬声器布局", selection: Binding(get: { meterLayout }, set: { player.layout = $0 })) {
+                ForEach((player.isADMBWF || player.isAC4AJOC) ? [meterLayout] : player.availableSpeakerLayouts) { Text($0.name).tag($0) }
                 }
-                .fixedSize(horizontal: true, vertical: false)
-            } else if player.isAC4ChannelBased {
-                ac4SpeakerLayoutControl
-                HStack(spacing: 5) {
-                    Text("PCM 输出").fixedSize()
-                    Text("\(player.meterLayout.name) · \(player.meterNames.count) 声道").foregroundStyle(.secondary)
-                }.fixedSize(horizontal: true, vertical: false)
-            } else if player.audioVividHasObjects || player.isAC4AJOC {
-                HStack(spacing: 5) {
-                    Text("源声道").fixedSize()
-                    Text(player.isAC4AJOC ? "A-JOC 对象 PCM" : player.layout.name)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 180, alignment: .leading)
-                }
-                .foregroundStyle(player.isADMBWF ? Color.secondary : Color.primary)
-                .fixedSize(horizontal: true, vertical: false)
-                if player.isAC4AJOC { ac4SpeakerLayoutControl }
-            } else if !player.isAC4 {
-                HStack(spacing: 5) {
-                    Text("扬声器布局").fixedSize()
-                    Picker("扬声器布局", selection: Binding(get: { meterLayout }, set: { player.layout = $0 })) {
-                    ForEach((player.isADMBWF || player.isAC4AJOC) ? [meterLayout] : player.availableSpeakerLayouts) { Text($0.name).tag($0) }
+                .labelsHidden()
+                .disabled(player.isClassifyingInput)
+                .frame(width: player.isChannelAudio ? 180 : 68)
+                .disabled(player.isADMBWF || player.isAC4AJOC || player.isChannelAudio)
+            }
+            .foregroundStyle(player.isADMBWF ? Color.secondary : Color.primary)
+            .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+
+    @ViewBuilder private var outputControl: some View {
+        if player.audioVividHasObjects || player.isAC4AJOC {
+            HStack(spacing: 6) {
+                Text("音频输出").fixedSize()
+                Text(player.isAC4AJOC ? "对象 PCM · 立体声监听" : "源声道 · 立体声监听")
+                    .foregroundStyle(.secondary).frame(width: 180, alignment: .leading)
+            }
+            .foregroundStyle(player.isADMBWF ? Color.secondary : Color.primary)
+            .fixedSize(horizontal: true, vertical: false)
+        } else if !player.isAC4 {
+            HStack(spacing: 6) {
+                Text("音频输出").fixedSize()
+                if player.isADMBWF {
+                    Text(PlaybackAudioOutput.admBWF.rawValue).foregroundStyle(.secondary)
+                } else if player.channelAudioInfo?.channels == 2 {
+                    outputBadge("立体声直通", selected: true)
+                } else {
+                    Picker("音频输出", selection: $player.audioOutput) {
+                        ForEach(PlaybackAudioOutput.allCases) { option in
+                            Text(option == .admBWF ? "跟随 ADM BWF" : option.rawValue).tag(option)
+                        }
                     }
                     .labelsHidden()
-                    .disabled(player.isClassifyingInput)
-                    .frame(width: player.isChannelAudio ? 180 : 68)
-                    .disabled(player.isADMBWF || player.isAC4AJOC || player.isChannelAudio)
+                    .accessibilityLabel("音频输出")
+                    .help(player.audioOutput.helpText)
+                    .fixedSize()
                 }
-                .foregroundStyle(player.isADMBWF ? Color.secondary : Color.primary)
-                .fixedSize(horizontal: true, vertical: false)
             }
-            if player.audioVividHasObjects || player.isAC4AJOC {
-                HStack(spacing: 6) {
-                    Text("音频输出").fixedSize()
-                    Text(player.isAC4AJOC ? "对象 PCM · 立体声监听" : "源声道 · 立体声监听")
-                        .foregroundStyle(.secondary).frame(width: 180, alignment: .leading)
-                }
-                .foregroundStyle(player.isADMBWF ? Color.secondary : Color.primary)
-                .fixedSize(horizontal: true, vertical: false)
-            } else if !player.isAC4 {
-                HStack(spacing: 6) {
-                    Text("音频输出").fixedSize()
-                    if player.isADMBWF {
-                        Text(PlaybackAudioOutput.admBWF.rawValue).foregroundStyle(.secondary)
-                    } else if player.channelAudioInfo?.channels == 2 {
-                        outputBadge("立体声直通", selected: true)
-                    } else {
-                        Picker("音频输出", selection: $player.audioOutput) {
-                            ForEach(PlaybackAudioOutput.allCases) { option in
-                                Text(option.rawValue).tag(option)
-                            }
-                        }
-                        .labelsHidden()
-                        .accessibilityLabel("音频输出")
-                        .help(player.audioOutput.helpText)
-                        .fixedSize()
-                    }
-                }
-                .fixedSize(horizontal: true, vertical: false)
-                .foregroundStyle(player.isADMBWF ? Color.secondary : Color.primary)
-                .fixedSize(horizontal: true, vertical: false)
-            }
-            if player.supportsFilmRoomSelection {
-                Picker("房间（实验性）", selection: $player.filmRoomPreset) {
-                    ForEach(FilmRoomPreset.available, id: \.self) { room in
-                        Text(room == .systemDefault ? "系统默认" : room.rawValue).tag(room)
-                    }
-                }
-                .fixedSize()
-                .help("在系统耳机或内建扬声器混音器上应用预设。切换时从当前进度重新起播。")
-                Text(player.playing ? player.filmRoomResult.label : "播放时检查是否生效")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+            .fixedSize(horizontal: true, vertical: false)
+            .foregroundStyle(player.isADMBWF ? Color.secondary : Color.primary)
+            .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+
+    @ViewBuilder private var ac4PresentationControl: some View {
+        Group {
             if player.isAC4 {
                 Button {
                     ac4PresentationSettingsPresented.toggle()
                 } label: {
-                    Label("呈现 #\(player.activeAC4PresentationIndex + 1)",
+                    Label("呈现 \(player.activeAC4PresentationIndex + 1)",
                           systemImage: player.isAC4AJOC ? "cube.transparent" : "waveform")
                 }
                 .fixedSize()
                 .help(player.isAC4AJOC
                       ? "L3/L4 从 A-JOC 解出独立对象 PCM，并读取 OAMD 位置数据。"
                       : player.isAC4IMS
-                        ? "选择 AC-4 IMS presentation；使用 Dolby AC-4 IMS 解出 2.0 PCM。"
+                        ? "选择 AC-4 IMS 呈现；使用 Dolby AC-4 IMS 解出 2.0 PCM。"
                         : player.isAC4ChannelBased
-                          ? "选择 AC-4 声道型 presentation；使用 Dolby Reference Player 解出对应的多声道 PCM。"
-                        : "选择一个 AC-4 presentation。")
+                          ? "选择 AC-4 声道型 呈现；使用 Dolby Reference Player 解出对应的多声道 PCM。"
+                        : "选择一个 AC-4 呈现。")
                 .popover(isPresented: $ac4PresentationSettingsPresented, arrowEdge: .bottom) {
                     AC4DecoderSettingsView(options: $player.ac4DecoderOptions,
                                            presentationLabels: player.ac4PresentationLabels,
@@ -230,12 +248,31 @@ private struct PlaybackMetersView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            Spacer(minLength: 8)
         }
-        .font(.system(size: NSFont.smallSystemFontSize))
-        .controlSize(.small)
-        .fixedSize(horizontal: false, vertical: true)
-      }
+    }
+
+    @ViewBuilder private var roomControls: some View {
+        if !mode360RA && player.supportsFilmRoomSelection {
+            HStack(spacing: 8) {
+                Label("房间预设", systemImage: "hifispeaker")
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+                Picker("房间预设", selection: $player.filmRoomPreset) {
+                    ForEach(FilmRoomPreset.available, id: \.self) { room in
+                        Text(room.displayName).tag(room)
+                    }
+                }
+                .labelsHidden()
+                .fixedSize()
+                .help("实验性功能，在系统耳机或内建扬声器混音器上应用预设。切换时从当前进度重新起播。")
+                Text(player.playing ? player.filmRoomResult.label : "播放时检查是否生效")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }
+            .font(.callout)
+            .controlSize(.small)
+        }
     }
 
     private var speakerMeterWidth: CGFloat {
@@ -250,27 +287,37 @@ private struct PlaybackMetersView: View {
 
     private var monitor: some View {
         PlaybackSection(title: "电平表", expanded: $expanded) {
-            GeometryReader { viewport in
-                VStack(spacing: 8) {
-                    HStack(spacing: 10) {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            configurationBar
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        Button("清除峰值", action: { player.clearMeterPeaks(for360RA: mode360RA) })
-                            .controlSize(.small).fixedSize()
+            VStack(alignment: .leading, spacing: 8) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: 12) {
+                        configurationBar
+                        Spacer(minLength: 8)
+                        clearPeaksButton
                     }
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .frame(height: 28)
+                    VStack(alignment: .leading, spacing: 6) {
+                        configurationBar
+                        clearPeaksButton.frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                }
+                roomControls
+                GeometryReader { viewport in
                     ScrollView(.horizontal, showsIndicators: false) {
                         meterSurface(width: max(surfaceWidth, viewport.size.width))
                     }
                 }
+                .frame(height: meterHeight + 138)
             }
-            .frame(height: meterHeight + 174)
             .padding(.top, 8)
         }
         .font(.callout.weight(.medium))
+    }
+
+    private var clearPeaksButton: some View {
+        Button(action: { player.clearMeterPeaks(for360RA: mode360RA) }) {
+            Label("清除峰值", systemImage: "arrow.counterclockwise")
+        }
+        .controlSize(.small)
+        .fixedSize()
     }
 
     private func meterSurface(width: CGFloat) -> some View {
