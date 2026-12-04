@@ -68,6 +68,7 @@ final class PlaybackModel: ObservableObject {
             }
             pcm?.lock.withLock { pcm?.volume = Float(volume) }
             objectPCM?.lock.withLock { objectPCM?.volume = Float(volume) }
+            passthroughRenderer?.setVolume(Float(volume))
             if volume > 0 { lastAudibleVolume = volume }
         }
     }
@@ -213,6 +214,18 @@ final class PlaybackModel: ObservableObject {
             if resume { play(from: position, initiallyPaused: wasPaused) }
         }
     }
+    @Published private(set) var filmRoomResult: FilmRoomResult = .pending
+    @Published var filmRoomPreset: FilmRoomPreset = .systemDefault {
+        didSet {
+            guard filmRoomPreset != oldValue, supportsFilmRoomSelection, playing else { return }
+            play(from: elapsed, initiallyPaused: paused, preservingObjects: true)
+        }
+    }
+
+    var supportsFilmRoomSelection: Bool {
+        inputFormat == "E-AC-3 JOC" && audioOutput == .atmosPassthrough
+    }
+
     @Published private var preferredAudioOutput: PlaybackAudioOutput = .atmosPassthrough
     var audioOutput: PlaybackAudioOutput {
         get { isADMBWF ? .admBWF : preferredAudioOutput }
@@ -264,7 +277,8 @@ final class PlaybackModel: ObservableObject {
     private var engine: AVAudioEngine?
     private var source: AVAudioSourceNode?
     /// 直通模式使用的 AVPlayer：把原始 E-AC-3 JOC 交给系统解码。
-    private var passthroughPlayer: AVPlayer?
+    private var passthroughRenderer: PlayerAudioPlayback?
+    private var passthroughPreparation: Task<Void, Never>?
     private var passthroughTimer: Timer?
     private var passthroughTemporaryDirectory: URL?
     private var isPreparingPassthrough = false
@@ -1136,7 +1150,7 @@ final class PlaybackModel: ObservableObject {
             guard let self, let session = self.objectSession else { return [] }
             // 直通：位置取系统播放器的当前时间，且没有 pcm 环可数。
             let at: Double
-            let usesPassthroughClock = self.passthroughPlayer != nil
+            let usesPassthroughClock = self.passthroughRenderer != nil
             if usesPassthroughClock {
                 at = self.passthroughClock
             } else {
@@ -1534,10 +1548,9 @@ final class PlaybackModel: ObservableObject {
 
     func pause() {
         paused.toggle()
-        // 直通模式：出声由 AVPlayer 暂停，但引擎仍在跑（电平表要它的 peaks），
-        // 所以必须同时暂停 PCM 环，否则暂停后电平表还会继续跳。
-        if let player = passthroughPlayer {
-            if paused { player.pause() } else { player.play() }
+        // 暂停直通时同时暂停电平与对象监视器的数据源。
+        if let renderer = passthroughRenderer {
+            if paused { renderer.pause() } else { renderer.play() }
             pcm?.lock.withLock { pcm?.paused = paused }
             objectPCM?.lock.withLock { objectPCM?.paused = paused }
             status = paused ? "已暂停" : passthroughStatusLabel
@@ -1566,9 +1579,12 @@ final class PlaybackModel: ObservableObject {
         objectPCM?.lock.withLock { objectPCM?.stopped = true }; objectPCM = nil
         engine?.stop(); engine = nil; source = nil
         outputLayoutNote = ""
-        passthroughPlayer?.pause()
-        passthroughPlayer?.replaceCurrentItem(with: nil)
-        passthroughPlayer = nil
+        passthroughPreparation?.cancel()
+        passthroughPreparation = nil
+        setSystemFilmRoom(-2)
+        filmRoomResult = .pending
+        passthroughRenderer?.stop()
+        passthroughRenderer = nil
         passthroughTimer?.invalidate(); passthroughTimer = nil
         isPreparingPassthrough = false
         if let directory = passthroughTemporaryDirectory {
@@ -1857,14 +1873,7 @@ final class PlaybackModel: ObservableObject {
         }
     }
 
-    /// 杜比全景声直通：把原始文件交给 AVPlayer，由系统解码器（AudioToolbox）
-    /// 直接输出 E-AC-3 JOC 音轨。不自研渲染、不产生 PCM 环，行为与
-    /// 文件预览 / QuickTime / Apple Music 一致。
-    ///
-    /// 系统只在已配置的 Atmos 输出设备上真正走对象渲染；否则会按普通
-    /// 多声道下混，这与系统播放器的行为相同。
-    /// 判断文件是否是可直通的容器格式。
-    /// 系统解码器只能从 mp4 / m4a 容器里取 E-AC-3 JOC 音轨。
+    /// 判断系统播放器能直接打开的容器。
     private func passthroughSourceURL(_ file: URL) -> Bool {
         switch file.pathExtension.lowercased() {
         case "mp4", "m4a", "m4v", "mov": return true
@@ -1888,9 +1897,9 @@ final class PlaybackModel: ObservableObject {
         reconcileOutputPath(mode)
     }
 
-    /// 按目标模式对齐实际引擎状态（AVPlayer / AVAudioEngine 二选一）。
+    /// 按目标模式对齐实际引擎状态（系统播放器 / AVAudioEngine 二选一）。
     private func reconcileOutputPath(_ mode: PlaybackAudioOutput) {
-        let wasPassthrough = passthroughPlayer != nil || isPreparingPassthrough
+        let wasPassthrough = passthroughRenderer != nil || isPreparingPassthrough
         let willPassthrough = mode == .atmosPassthrough
 
         pcm?.lock.withLock {
@@ -1901,9 +1910,9 @@ final class PlaybackModel: ObservableObject {
         // 存在 AVPlayer 或 AVAudioEngine 任一时，尽量不重建引擎，
         // 只切换输出路径与增益，避免切模式时的明显卡顿。
         if willPassthrough {
-            // 切到直通：先静音自研引擎（保留其可视化），再由 AVPlayer 出声。
+            // 切到直通：先静音自研引擎（保留其可视化），再由系统播放器出声。
             if let pcm { pcm.lock.withLock { pcm.outputGain = 0 } }
-            passthroughPlayer?.pause()
+            passthroughRenderer?.pause()
             guard let file else {
                 // 没有音源时允许先选模式：记住选择，等加载音频后按它播放。
                 // 不要回退，否则按钮会弹回去，看起来像功能消失。
@@ -1914,12 +1923,10 @@ final class PlaybackModel: ObservableObject {
             return
         }
         if wasPassthrough {
-            // 从直通切回：停掉 AVPlayer，然后按目标模式重新起播。
+            // 从直通切回：停掉系统播放器，然后按目标模式重新起播。
             // 必须重起，因为直通期间自研引擎没有在解码，光恢复增益会没声音。
             // preservingObjects 为 true：保留现有对象画面，避免新会话解码
             // 期间监视器闪成空白，用户会以为它消失了。
-            passthroughPlayer?.pause()
-            passthroughPlayer = nil
             let resumeAt = elapsed
             let wasPaused = paused
             play(from: resumeAt, initiallyPaused: wasPaused, preservingObjects: true)
@@ -1937,9 +1944,9 @@ final class PlaybackModel: ObservableObject {
         objectPCM?.lock.withLock { objectPCM?.outputGain = gain }
     }
 
-    /// 只负责「出声」：把原文件交给系统解码器（AVPlayer）。
+    /// 只负责「出声」：把原文件交给系统解码器。
     /// 电平与对象可视化由渲染引擎继续供给，两者互不干涉。
-    /// 直通模式的全部驱动：AVPlayer 出声，ADM 可视化会话供电平与对象位置。
+    /// 直通模式的全部驱动：系统播放器出声，ADM 可视化会话供电平与对象位置。
     /// 不启动 AVAudioEngine，避免引擎的 frames 比实际出声跑得快。
     private func attachPassthroughTimers(file: URL, start: Double) {
         configureDolbyMeterSession(for: file, at: start)
@@ -2020,40 +2027,62 @@ final class PlaybackModel: ObservableObject {
     }
 
     private func startPassthroughAudio(file: URL, start: Double, initiallyPaused: Bool) {
-        let item = AVPlayerItem(url: file)
-        item.allowedAudioSpatializationFormats = .multichannel
-        let player = AVPlayer(playerItem: item)
-        player.actionAtItemEnd = .pause
-        player.volume = Float(volume)
-        if start > 0 {
-            player.seek(to: CMTime(seconds: start, preferredTimescale: 600),
-                        toleranceBefore: .zero, toleranceAfter: .zero)
+        isPreparingPassthrough = true
+        paused = initiallyPaused
+        let id = generation
+        passthroughPreparation = Task { [weak self] in
+            let asset = AVURLAsset(url: file)
+            do {
+                guard let track = try await asset.loadTracks(withMediaType: .audio).first else {
+                    throw PlayerAudioPlayback.Failure.unreadableTrack
+                }
+                let descriptions = try await track.load(.formatDescriptions)
+                let description = descriptions.first
+                let channels = description.flatMap {
+                    CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee.mChannelsPerFrame
+                }
+                guard let self, self.generation == id, !Task.isCancelled else { return }
+                setSystemFilmRoom(self.supportsFilmRoomSelection ? self.filmRoomPreset.roomID : -2)
+                let renderer = PlayerAudioPlayback(asset: asset, channelCount: channels, start: start)
+                self.passthroughPreparation = nil
+                self.isPreparingPassthrough = false
+                self.activatePassthroughRenderer(renderer, start: start)
+            } catch {
+                guard let self, self.generation == id, !Task.isCancelled else { return }
+                self.stop()
+                self.status = "杜比全景声直通失败：" + error.localizedDescription
+            }
         }
+    }
 
-        passthroughPlayer = player
+    private func activatePassthroughRenderer(_ renderer: PlayerAudioPlayback, start: Double) {
+        renderer.setVolume(Float(volume))
+        passthroughRenderer = renderer
         seeking = false
         objectMonitor.isPreparingSeek = false
         decodeProgress = 1
-        paused = initiallyPaused
         // 时钟起点与播放位置对齐：定时器第一拍之前 UI 就会读这个值，
         // 若停在 0，界面会显示成从头开始（相对其它模式看起来「提前」）。
         passthroughClock = start
         elapsed = start
-        if !initiallyPaused { player.play() }
+        if !paused { renderer.play() }
 
-        // 直通的结束检测：引擎那条路径由渲染进度判断，直通看播放器位置。
         let passthroughTimer = Timer(timeInterval: SpatialAudioRefresh.interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, let current = self.passthroughPlayer, current === player else { return }
-                if let item = current.currentItem, item.status == .failed {
-                    let detail = item.error?.localizedDescription ?? "系统播放器无法读取音轨。"
+                guard let self, let current = self.passthroughRenderer else { return }
+                if let error = current.failure {
                     self.stop()
-                    self.status = "杜比全景声直通失败：" + detail
+                    self.status = "杜比全景声直通失败：" + error.localizedDescription
                     return
                 }
-                let seconds = CMTimeGetSeconds(current.currentTime())
+                if self.supportsFilmRoomSelection,
+                   let result = FilmRoomResult(rawValue: systemFilmRoomResult()),
+                   result != self.filmRoomResult {
+                    self.filmRoomResult = result
+                }
+                let seconds = current.currentTime.seconds
                 guard seconds.isFinite, seconds >= 0 else { return }
-                // 直通的时钟以 AVPlayer（系统）为准，并同步给监视器与对象位置。
+                // 直通的时钟以系统播放时钟为准，并同步给监视器与对象位置。
                 self.passthroughClock = seconds
                 self.elapsed = self.duration > 0 ? min(seconds, self.duration) : seconds
                 // 让解码持续跟上，避免缓冲用完后 peaks 停更。
@@ -2062,11 +2091,7 @@ final class PlaybackModel: ObservableObject {
                 // 没有引擎就不再有 render 回调更新 peaks，电平在这里直接按
                 // 播放位置从可视化会话取，并推动对象位置。
                 self.refreshPassthroughVisuals(at: seconds)
-                if current.rate == 0, !self.paused,
-                   let item = current.currentItem,
-                   item.status == .readyToPlay,
-                   self.duration > 0,
-                   seconds >= self.duration - 0.1 {
+                if current.finished, !self.paused {
                     self.passthroughTimer?.invalidate(); self.passthroughTimer = nil
                     if self.canPlayNext { self.nextTrack() }
                     else { self.stop(); self.status = "播放结束" }
@@ -2077,32 +2102,21 @@ final class PlaybackModel: ObservableObject {
         self.passthroughTimer = passthroughTimer
         RunLoop.main.add(passthroughTimer, forMode: .common)
 
-        let isAtmosTrack = inputFormat == "E-AC-3 JOC"
-        outputLayoutNote = isAtmosTrack ? "Dolby Atmos · 系统空间音频" : "系统解码"
-        passthroughStatusLabel = outputLayoutNote
-        status = initiallyPaused ? "已暂停" : passthroughStatusLabel
-
-        if !isAtmosTrack {
-            Task { [weak self, weak player] in
-                let tracks = try? await item.asset.loadTracks(withMediaType: .audio)
-                guard let track = tracks?.first,
-                      let descriptions = try? await track.load(.formatDescriptions),
-                      let description = descriptions.first,
-                      let format = CMAudioFormatDescriptionGetStreamBasicDescription(description),
-                      let self, let player, self.passthroughPlayer === player else { return }
-                let channels = format.pointee.mChannelsPerFrame
-                switch channels {
-                case 1: self.outputLayoutNote = "单声道 · 系统解码"
-                case 2: self.outputLayoutNote = "2.0 立体声 · 系统解码"
-                case 6: self.outputLayoutNote = "5.1 多声道音轨 · 系统空间音频"
-                case 8: self.outputLayoutNote = "7.1 多声道音轨 · 系统空间音频"
-                case 3...: self.outputLayoutNote = "多声道音轨（\(channels) 声道）· 系统空间音频"
-                default: return
-                }
-                self.passthroughStatusLabel = self.outputLayoutNote
-                if !self.paused { self.status = self.passthroughStatusLabel }
+        if inputFormat == "E-AC-3 JOC" {
+            outputLayoutNote = "Dolby Atmos · 系统空间音频"
+        } else {
+            switch renderer.channelCount {
+            case 1: outputLayoutNote = "单声道 · 系统解码"
+            case 2: outputLayoutNote = "2.0 立体声 · 系统解码"
+            case 6: outputLayoutNote = "5.1 多声道音轨 · 系统空间音频"
+            case 8: outputLayoutNote = "7.1 多声道音轨 · 系统空间音频"
+            case let channels? where channels >= 3:
+                outputLayoutNote = "多声道音轨（\(channels) 声道）· 系统空间音频"
+            default: outputLayoutNote = "系统解码"
             }
         }
+        passthroughStatusLabel = outputLayoutNote
+        status = paused ? "已暂停" : passthroughStatusLabel
     }
 
     /// Maps ADM bed and object levels to the selected speaker layout.

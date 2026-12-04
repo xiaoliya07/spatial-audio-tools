@@ -171,20 +171,37 @@ private struct PlaybackMetersView: View {
             } else if !player.isAC4 {
                 HStack(spacing: 6) {
                     Text("音频输出").fixedSize()
-                    // 三个并排按钮，便于随时切换，不用展开菜单。
                     if player.isADMBWF {
                         Text(PlaybackAudioOutput.admBWF.rawValue).foregroundStyle(.secondary)
                     } else if player.channelAudioInfo?.channels == 2 {
                         outputBadge("立体声直通", selected: true)
                     } else {
-                        outputButton(.atmosPassthrough, player: player)
-                        outputButton(.speakerLayout, player: player)
-                        outputButton(.admBWF, player: player)
+                        Picker("音频输出", selection: $player.audioOutput) {
+                            ForEach(PlaybackAudioOutput.allCases) { option in
+                                Text(option.rawValue).tag(option)
+                            }
+                        }
+                        .labelsHidden()
+                        .accessibilityLabel("音频输出")
+                        .help(player.audioOutput.helpText)
+                        .fixedSize()
                     }
                 }
                 .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(player.isADMBWF ? Color.secondary : Color.primary)
                 .fixedSize(horizontal: true, vertical: false)
+            }
+            if player.supportsFilmRoomSelection {
+                Picker("房间（实验性）", selection: $player.filmRoomPreset) {
+                    ForEach(FilmRoomPreset.available, id: \.self) { room in
+                        Text(room == .systemDefault ? "系统默认" : room.rawValue).tag(room)
+                    }
+                }
+                .fixedSize()
+                .help("在系统耳机或内建扬声器混音器上应用预设。切换时从当前进度重新起播。")
+                Text(player.playing ? player.filmRoomResult.label : "播放时检查是否生效")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             if player.isAC4 {
                 Button {
@@ -247,8 +264,6 @@ private struct PlaybackMetersView: View {
                     .frame(height: 28)
                     ScrollView(.horizontal, showsIndicators: false) {
                         meterSurface(width: max(surfaceWidth, viewport.size.width))
-                            .opacity(!mode360RA && !player.isADMBWF && !player.isSpeakerOnly && (player.audioOutput == .admBWF || player.audioOutput == .atmosPassthrough) ? 0.5 : 1)
-                            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: player.audioOutput)
                     }
                 }
             }
@@ -290,14 +305,15 @@ private struct PlaybackMetersView: View {
     private func meterCard<Content: View>(_ title: String, width: CGFloat,
                                          @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.9)
+            Text(title).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.9)
             content().frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.vertical, 12)
         .padding(.horizontal, 14)
         .frame(width: width)
         .background(WorkspacePanelSurface(fallback: Color(nsColor: .controlBackgroundColor).opacity(0.82), cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.18), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+            .allowsHitTesting(false))
     }
 
     private var meterScale: some View {
@@ -313,23 +329,6 @@ private struct PlaybackMetersView: View {
             }.frame(width: 35, height: meterHeight)
         }
     }
-    /// 音频输出的单个切换按钮：选中态用高亮，点击走 switchOutput。
-    @ViewBuilder
-    private func outputButton(_ option: PlaybackAudioOutput, player: PlaybackModel) -> some View {
-        let selected = player.audioOutput == option
-        Button {
-            player.audioOutput = option
-        } label: {
-            outputBadge(option.rawValue, selected: selected)
-        }
-        .buttonStyle(.plain)
-        // 不再按音源类型禁用：直通把文件交给系统解码，任何音源都可用；
-        // 另外两条路径在不适用的音源上由 switchOutput 自己给出提示，
-        // 而不是让按钮变成点不动的灰块。
-        .accessibilityLabel(option.rawValue)
-        .help(option.helpText)
-    }
-
     private func outputBadge(_ title: String, selected: Bool) -> some View {
         Text(title)
             .font(.caption.weight(selected ? .semibold : .regular))

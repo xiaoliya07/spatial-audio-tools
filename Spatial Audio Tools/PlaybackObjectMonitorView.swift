@@ -88,13 +88,13 @@ struct PlaybackObjectMonitorView: View {
                                              objectSeekRevision: objectSeekRevision, objectsPreparingSeek: objectsPreparingSeek,
                                              sharedOrbit: sharedOrbit,
                                              onCanvasReady: { resolvedCanvas.canvas = $0 })
-                        .frame(width: max(280, viewport.size.width * 0.68))
+                        .frame(width: viewport.size.width - min(248, viewport.size.width * 0.32) - 1)
                         .frame(maxHeight: .infinity)
                         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                         .shadow(color: .black.opacity(MonitorSurfaceShadowStyle.opacity),
                                 radius: MonitorSurfaceShadowStyle.radius,
                                 x: 0, y: MonitorSurfaceShadowStyle.verticalOffset)
-                    Divider().padding(.vertical, 12)
+                    Divider().padding(.vertical, 12).accessibilityHidden(true)
                     ADMObjectListView(state: state, monitorStyle: monitorStyle, showsObjectColors: showsObjectColors)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                   }
@@ -102,7 +102,7 @@ struct PlaybackObjectMonitorView: View {
                     fallback: Color(nsColor: SpeakerRoomSceneCanvas.surfaceColor(for: colorScheme, style: monitorStyle)),
                     cornerRadius: 16))
                 .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.18), lineWidth: 1)
+                    .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
                     .allowsHitTesting(false))
               }
             .frame(height: fullscreen ? nil : 320)

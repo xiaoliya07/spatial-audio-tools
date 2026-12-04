@@ -56,6 +56,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = 62EBF3383079328B0059E55C /* Build configuration list for PBXNativeTarget "Spatial Audio Tools" */;
 			buildPhases = (
+				C0DEC0033079328A0059E55C /* Build Film Room Library */,
 				62EBF3293079328A0059E55C /* Sources */,
 				62EBF32A3079328A0059E55C /* Frameworks */,
 				62EBF32B3079328A0059E55C /* Resources */,
@@ -115,6 +116,21 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
+		C0DEC0033079328A0059E55C /* Build Film Room Library */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = (
+				"$(SRCROOT)/EngineSources/FilmRoom/FilmRoom.c",
+				"$(SRCROOT)/script/build_film_room.sh",
+			);
+			outputPaths = ("$(TARGET_BUILD_DIR)/$(FRAMEWORKS_FOLDER_PATH)/libFilmRoom.dylib",);
+			runOnlyForDeploymentPostprocessing = 0;
+			name = "Build Film Room Library";
+			shellPath = /bin/bash;
+			shellScript = "/bin/bash \"$SCRIPT_INPUT_FILE_1\"\n";
+		};
 		A1B2C3D43079328A0059E55C /* Stage Audio Engines */ = {
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;
@@ -270,6 +286,7 @@
 				DEVELOPMENT_TEAM = 528ZYY7DWZ;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
+				OTHER_LDFLAGS = ("$(inherited)", "$(TARGET_BUILD_DIR)/$(FRAMEWORKS_FOLDER_PATH)/libFilmRoom.dylib",);
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SELECTED_FILES = readwrite;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -304,6 +321,7 @@
 				DEVELOPMENT_TEAM = 528ZYY7DWZ;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
+				OTHER_LDFLAGS = ("$(inherited)", "$(TARGET_BUILD_DIR)/$(FRAMEWORKS_FOLDER_PATH)/libFilmRoom.dylib",);
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SELECTED_FILES = readwrite;
 				GENERATE_INFOPLIST_FILE = YES;
