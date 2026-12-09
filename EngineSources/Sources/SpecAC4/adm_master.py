@@ -241,7 +241,8 @@ def dolby_metadata(channels, lfe_tracks, version, rate_code, existing=None):
     name = b'Spatial Audio Tools'
     atmos[32:32 + len(name)] = name
     atmos[96:99] = bytes(int(part) for part in (version.split(".") + ['0', '0'])[:3])
-    for offset, value in ((111, 0x20 | rate_code), (118, 0x10), (134, 0xf0),
+    # An unset First Frame of Action uses 0xff in the hours field.
+    for offset, value in ((111, 0x20 | rate_code), (112, 0xff), (118, 0x10), (134, 0xf0),
                           (135, 8), (139, 0x10), (152, 0x83), (168, 0xf0),
                           (170, 8), (184, 0xf0), (186, 8), (200, 0xf0), (202, 8)):
         atmos[offset] = value
