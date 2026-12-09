@@ -106,7 +106,7 @@ struct ADMOptimizationView: View {
                                        current: page == workPage || (separate && page == .export),
                                        complete: workComplete,
                                        available: session.canVisit(workPage))
-        guard session.review != nil else { return [input, target, work] }
+        guard separate, session.review != nil else { return [input, target, work] }
         let export = GuidedWorkflowStage(id: 4, title: "保存结果", page: .export,
                                          current: page == .export, complete: session.exported != nil,
                                          available: session.canVisit(.export))

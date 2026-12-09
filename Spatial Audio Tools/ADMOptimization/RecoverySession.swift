@@ -198,8 +198,8 @@ final class RecoverySession: ObservableObject {
         case .input: true
         case .target: source != nil && inspection?.hasADM == true && !working
         case .organize: source != nil && selectedTarget == .organize
-        case .recovery: selectedTarget == .separate || review != nil
-        case .export: review != nil
+        case .recovery: selectedTarget == .separate
+        case .export: selectedTarget == .separate && review != nil
         }
     }
 
@@ -220,7 +220,7 @@ final class RecoverySession: ObservableObject {
     }
 
     func organizeADM(deleteOriginal: Bool) {
-        guard !working, let source else {
+        guard !working, selectedTarget == .organize, let source else {
             error = "请先在“导入素材”中选择需要整理的 ADM BWF。"
             return
         }
@@ -295,7 +295,9 @@ final class RecoverySession: ObservableObject {
         guard target == .organize ? canOrganize : ready else { return }
         selectedTarget = target
         switch target {
-        case .organize: page = .organize
+        case .organize:
+            resetReview()
+            page = .organize
         case .separate: prepareRecovery()
         }
     }

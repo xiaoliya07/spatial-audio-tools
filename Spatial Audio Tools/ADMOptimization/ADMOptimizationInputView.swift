@@ -112,6 +112,9 @@ struct RecoveryInput: View {
                 Spacer()
                 Button("批量检查/解码") { session.prepareInputs(all: true, advance: false) }
                     .disabled(!session.canPrepareInputs)
+                if session.canOrganize, session.source == session.selectedInput?.preparedURL {
+                    Button("整理 ADM") { session.chooseTarget(.organize) }
+                }
                 Button(primaryTitle) {
                     if session.inspection?.hasADM == true, session.source == session.selectedInput?.preparedURL {
                         session.page = .target
