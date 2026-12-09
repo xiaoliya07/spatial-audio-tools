@@ -7,6 +7,7 @@ struct PlaybackObjectMonitorView: View {
     @Binding var dolbyResearchCompatibility: Bool
     var directADM = false
     var audioVivid = false
+    var ac4AJOC = false
     var fixedDecoderTitle: String? = nil
     var active = true
     var fullscreen = false
@@ -133,9 +134,9 @@ struct PlaybackObjectMonitorView: View {
                 if fixedDecoderTitle == "Dolby AC-4 IMS" {
                     Text("Dolby AC-4 IMS").foregroundStyle(.secondary)
                         .help("AC-4 IMS 仅支持 Dolby AC-4 IMS 扬声器解码。")
-                } else if fixedDecoderTitle == "Dolby A-JOC" {
+                } else if ac4AJOC {
                     Picker("AC-4 ADM 解码引擎", selection: admRendererChoice) {
-                        ForEach(ADMEngineMenuOption.allCases) {
+                        ForEach([ADMEngineMenuOption.macindecodeAC4, .dolbyAJOC]) {
                             Text($0 == .dolbyJOCCompatibility ? "杜比 JOC（兼容模式）" : $0.rawValue.replacingOccurrences(of: "Dolby", with: "杜比")).tag($0).disabled(!$0.isAC4Engine)
                         }
                     }
@@ -147,7 +148,7 @@ struct PlaybackObjectMonitorView: View {
                     Text(fixedDecoderTitle).foregroundStyle(.secondary)
                 } else {
                     Picker("ADM 对象重构引擎", selection: admRendererChoice) {
-                        ForEach(ADMEngineMenuOption.allCases) {
+                        ForEach(ADMEngineMenuOption.allCases.filter { !$0.isAC4Engine }) {
                             Text($0 == .dolbyJOCCompatibility ? "杜比 JOC（兼容模式）" : $0.rawValue.replacingOccurrences(of: "Dolby", with: "杜比")).tag($0).disabled($0 == .dolbyAJOC)
                         }
                     }
@@ -157,7 +158,7 @@ struct PlaybackObjectMonitorView: View {
                         .disabled(directADM)
                         .help(renderer.help)
                 }
-                if renderer == .dolby && !directADM && fixedDecoderTitle == nil {
+                if renderer == .dolby && !directADM && fixedDecoderTitle == nil && !ac4AJOC {
                     DolbyMonitorStatus(state: state) { dolbyResearchCompatibility = true }
                 }
             }
@@ -189,14 +190,23 @@ struct PlaybackObjectMonitorView: View {
 
     private var admRendererChoice: Binding<ADMEngineMenuOption> {
         Binding(get: {
+            if ac4AJOC { return renderer == .macindecodeAC4 ? .macindecodeAC4 : .dolbyAJOC }
             switch renderer {
-            case .cavern: .cavern
-            case .openJOC: .openJOC
-            case .dolby: dolbyResearchCompatibility ? .dolbyJOCCompatibility : .dolbyJOC
-            case .macindecodeAC4: .macindecodeAC4
-            case .dolbyAJOC: .dolbyAJOC
+            case .cavern: return ADMEngineMenuOption.cavern
+            case .openJOC: return ADMEngineMenuOption.openJOC
+            case .dolby: return dolbyResearchCompatibility ? .dolbyJOCCompatibility : .dolbyJOC
+            case .macindecodeAC4: return ADMEngineMenuOption.macindecodeAC4
+            case .dolbyAJOC: return ADMEngineMenuOption.dolbyAJOC
             }
         }, set: { choice in
+            if ac4AJOC {
+                switch choice {
+                case .macindecodeAC4: renderer = .macindecodeAC4
+                case .dolbyAJOC: renderer = .dolbyAJOC
+                default: return
+                }
+                return
+            }
             switch choice {
             case .cavern: renderer = .cavern
             case .openJOC: renderer = .openJOC

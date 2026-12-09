@@ -23,9 +23,10 @@ struct PlaybackView: View {
                             active: active && objectMonitorExpanded, sharedOrbit: raOrbit,
                             canvasReference: monitorCanvas)
                     } else {
-                        PlaybackObjectMonitorView(state: player.objectMonitor, renderer: $player.objectRenderer,
+                        PlaybackObjectMonitorView(state: player.objectMonitor, renderer: player.isAC4AJOC ? $player.ac4ObjectRenderer : $player.objectRenderer,
                             dolbyResearchCompatibility: $player.dolbyResearchCompatibility,
                             directADM: player.isADMBWF, audioVivid: player.isAudioVivid,
+                            ac4AJOC: player.isAC4AJOC,
                             fixedDecoderTitle: player.isAC4IMS ? "Dolby AC-4 IMS" : nil,
                             active: active && objectMonitorExpanded,
                             fullscreen: false, sharedOrbit: dolbyOrbit,

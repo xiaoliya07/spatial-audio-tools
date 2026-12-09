@@ -45,9 +45,9 @@ private struct PlaybackMetersView: View {
 
     private var ac4AJOCSelection: Binding<ADMEngineMenuOption> {
         Binding(get: {
-            player.objectRenderer == .macindecodeAC4 ? .macindecodeAC4 : .dolbyAJOC
+            player.ac4ObjectRenderer == .macindecodeAC4 ? .macindecodeAC4 : .dolbyAJOC
         }, set: { choice in
-            player.objectRenderer = choice == .macindecodeAC4 ? .macindecodeAC4 : .dolbyAJOC
+            player.ac4ObjectRenderer = choice == .macindecodeAC4 ? .macindecodeAC4 : .dolbyAJOC
         })
     }
 
@@ -119,8 +119,7 @@ private struct PlaybackMetersView: View {
             if player.isAC4 {
                 if player.isAC4AJOC {
                     TrailingMenuPicker(title: "AC-4 ADM 解码引擎", selection: ac4AJOCSelection,
-                                       items: ADMEngineMenuOption.allCases.map { ($0, $0.rawValue) },
-                                       disabledValues: Set(ADMEngineMenuOption.allCases.filter { !$0.isAC4Engine }))
+                                       items: ADMEngineMenuOption.allCases.filter(\.isAC4Engine).map { ($0, $0.rawValue) })
                         .fixedSize()
                         .help("选择 AC-4 A-JOC 解码引擎。")
                 } else if let fixedAC4Engine {

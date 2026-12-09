@@ -143,7 +143,7 @@ final class PlaybackModel: ObservableObject {
     }
     private var playbackEngineTitle: String {
         if isAC4IMS { return "Dolby AC-4 IMS" }
-        if isAC4AJOC { return objectRenderer == .macindecodeAC4 ? "MacindecodeAC4" : "Dolby A-JOC" }
+        if isAC4AJOC { return ac4ObjectRenderer.rawValue }
         return isADMBWF ? "ADM BWF" : decoder.title
     }
     let outputLog = DecoderOutputLog()
@@ -196,6 +196,14 @@ final class PlaybackModel: ObservableObject {
     @Published var decodeProgress = 0.0
     @Published var isDecoding = false {
         didSet { updateObjectAnimationState() }
+    }
+    @Published var ac4ObjectRenderer: ADMVisualizationEngine = .dolbyAJOC {
+        didSet {
+            guard isAC4AJOC, ac4ObjectRenderer != oldValue else { return }
+            let resume = playing, position = elapsed, wasPaused = paused
+            cancelObjectSessions()
+            if resume { play(from: position, initiallyPaused: wasPaused) }
+        }
     }
     @Published var objectRenderer: ADMVisualizationEngine = .dolby {
         didSet {
@@ -1106,14 +1114,15 @@ final class PlaybackModel: ObservableObject {
         let ac4AJOC = ac4Level.map { AC4PresentationRoute(minimalCompatibilityLevel: $0).supportsAJOCAudio } ?? false
         // AC-4 A-JOC uses the new Dolby path by default. The legacy
         // MacindecodeAC4 path remains available only when explicitly selected.
-        let selectedRenderer: ADMVisualizationEngine =
-            ac4AJOC && objectRenderer == .dolby ? .dolbyAJOC : objectRenderer
+        let selectedRenderer: ADMVisualizationEngine = ac4AJOC
+            ? (ac4ObjectRenderer == .macindecodeAC4 ? .macindecodeAC4 : .dolbyAJOC)
+            : (objectRenderer == .dolbyAJOC || objectRenderer == .macindecodeAC4 ? .dolby : objectRenderer)
         if let cached = objectSessions.first(where: {
             guard $0.file == url, $0.renderer == selectedRenderer,
                   !$0.isCancelled, $0.snapshot(at: seconds).error == nil else { return false }
             let audio = $0.audio.snapshot
             let continuousInput = isADMObjectInput && !$0.ac4AJOC
-            return abs($0.startSeconds - seconds) < 0.1 || selectedRenderer != .dolby || continuousInput ||
+            return abs($0.startSeconds - seconds) < 0.1 || (selectedRenderer != .dolby && selectedRenderer != .macindecodeAC4) || continuousInput ||
                 (audio.rate > 0 && Double(audio.origin) / audio.rate <= seconds && Double(audio.frames) / audio.rate > seconds + 0.1)
         }) {
             // Keep one continuous reconstruction alive across seeks. Restarting
@@ -1134,7 +1143,7 @@ final class PlaybackModel: ObservableObject {
                                              priorityUntil: priorityDuration,
                                              sourceDuration: metadata[url]?.duration ?? (file == url ? duration : 0),
                                              researchCompatibility: dolbyResearchCompatibility,
-                                             startSeconds: selectedRenderer == .dolby && (!isADMObjectInput || ac4AJOC) ? seconds : 0,
+                                             startSeconds: (selectedRenderer == .macindecodeAC4 || (selectedRenderer == .dolby && !isADMObjectInput)) ? seconds : 0,
                                              ac4AJOC: ac4AJOC,
                                              ac4PresentationIndex: ac4AJOC && url == file ? activeAC4PresentationIndex : 0)
         let lookahead = ac4AJOC ? ADMVisualizationSession.ac4AJOCPlaybackLookahead : 20
@@ -1462,7 +1471,7 @@ final class PlaybackModel: ObservableObject {
             message = snapshot.finished ? "此播放位置没有可用的 ADM 对象数据" : "正在解析当前播放位置的 ADM 对象…"
         } else if snapshot.objectCount == 0 { message = "此引擎未解析到可显示的 ADM 对象" }
         else {
-            let implementation = objectSession.ac4AJOC ? " · A-JOC 解码器" : objectSession.renderer == .dolby
+            let implementation = objectSession.ac4AJOC ? " · \(objectSession.renderer.rawValue)" : objectSession.renderer == .dolby
                 ? " · 公开规范实验实现" + (dolbyResearchCompatibility ? " · 兼容模式" : "") : ""
             message = "\(snapshot.objectCount) 个对象 · ADM 可视化 · 声音由 PCM 输出\(implementation)" +
                 (snapshot.trimNotice.map { " · \($0)" } ?? "")
@@ -1673,7 +1682,10 @@ final class PlaybackModel: ObservableObject {
         objectPlaybackStart = start
         beginObjectVisualization(using: admSession)
         beginPreparationProgress(session: session, adm: admSession, id: id)
-        if sourceIsADMBWF {
+        let expectsDirectPCM = sourceIsADMBWF || admSession.renderer == .dolbyAJOC
+        if admSession.ac4AJOC {
+            status = "正在解码 · \(admSession.renderer.rawValue)…"
+        } else if sourceIsADMBWF {
             status = start > 0 ? "正在定位 ADM BWF PCM · \(Int(start)) 秒…" : "正在准备 ADM BWF PCM…"
         } else {
             status = start > 0 ? "正在定位到 \(Int(start)) 秒…" : "正在解码…"
@@ -1750,7 +1762,7 @@ final class PlaybackModel: ObservableObject {
                     }
                     Thread.sleep(forTimeInterval: 0.005); continue
                 }
-                if sourceIsADMBWF && directADMSource == nil {
+                if expectsDirectPCM && directADMSource == nil {
                     Thread.sleep(forTimeInterval: 0.005); continue
                 }
                 guard objectAudio.rate == snapshot.rate else {

@@ -56,7 +56,7 @@ struct ADMObjectListView: View {
                             Text("\(group == .bed ? index + 1 : object.ordinal)").font(.caption.monospacedDigit())
                                 .foregroundStyle(.secondary).frame(width: 20, alignment: .trailing)
                             objectMeter(state.displayLevels[object.id] ?? 0)
-                            Text(displayName(object.name, ordinal: object.ordinal)).font(.system(size: 11)).lineLimit(1)
+                            Text(displayName(object.name)).font(.system(size: 11)).lineLimit(1)
                                 .frame(maxWidth: .infinity, alignment: .leading).help(object.name)
                             if group == .object {
                                 ADMObjectXYView(object: object, color: Color(nsColor:
@@ -88,13 +88,9 @@ struct ADMObjectListView: View {
         .padding(12)
     }
 
-    private func displayName(_ name: String, ordinal: Int) -> String {
+    private func displayName(_ name: String) -> String {
         let normalized = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalized.isEmpty else { return "未命名轨道" }
-        let lower = normalized.lowercased()
-        if lower.contains("ac-4") || lower.contains("full object") || lower == "object" {
-            return "Object \(ordinal)"
-        }
         return normalized.replacingOccurrences(of: "OpenJOC Reconstructed JOC Object ", with: "Object ")
             .replacingOccurrences(of: "OpenJOC Reconstructed Signal ", with: "Signal ")
     }

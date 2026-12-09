@@ -11,7 +11,7 @@ struct AC4AJOCSessionSmoke {
         }
         let input = URL(fileURLWithPath: CommandLine.arguments[1])
         let resources = URL(fileURLWithPath: CommandLine.arguments[4], isDirectory: true)
-        let session = ADMVisualizationSession(file: input, renderer: .dolby, resources: resources,
+        let session = ADMVisualizationSession(file: input, renderer: .macindecodeAC4, resources: resources,
                                               ac4AJOC: true, ac4PresentationIndex: 0)
         defer { session.cancel() }
 
@@ -86,7 +86,7 @@ struct AC4AJOCSessionSmoke {
         print("PASS app A-JOC session \(input.lastPathComponent): incremental windows reached 15s before EOF; \(audio.channels) PCM channels, \(audio.frames) frames, \(result.objectCount) objects, \(result.beds.count) beds, \(result.availableUntil)s OAMD timeline")
 
         for target in [60.0, 75.0] {
-            let seekSession = ADMVisualizationSession(file: input, renderer: .dolby, resources: resources,
+            let seekSession = ADMVisualizationSession(file: input, renderer: .macindecodeAC4, resources: resources,
                                                        startSeconds: target, ac4AJOC: true, ac4PresentationIndex: 0)
             defer { seekSession.cancel() }
             var seek = seekSession.snapshot(at: target)

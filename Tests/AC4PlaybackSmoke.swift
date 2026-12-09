@@ -94,6 +94,9 @@ import Foundation
         let player = PlaybackModel(resources: resources)
         player.volume = 0
         defer { player.clearPlaylist() }
+        // Keep the low-latency legacy-path tests explicit. Normal AC-4
+        // playback defaults to Dolby A-JOC and is verified independently below.
+        player.ac4ObjectRenderer = .macindecodeAC4
 
         try await verifyImmediateSeek(player, file: l3, format: "AC-4 L3", seconds: 15)
         try await verifyImmediateSeek(player, file: l3, format: "AC-4 L3", seconds: 60)
@@ -144,6 +147,21 @@ import Foundation
                       "\(expectedFormat) random seek failed: elapsed=\(player.elapsed), duration=\(player.duration), objects=\(player.objectPositions.count)")
             print(String(format: "PASS %@ playback and 60s random seek %.2fs", expectedFormat, seekLatency))
         }
+
+        player.clearPlaylist()
+        player.ac4ObjectRenderer = .dolbyAJOC
+        player.addFiles([l3])
+        try await wait(player, timeout: 180, until: {
+            !player.isImporting && player.files.contains(l3) && player.isAC4AJOC
+                && !player.isClassifyingInput && player.playing && !player.isDecoding
+                && !player.objectPositions.isEmpty
+        })
+        try check(player.ac4ObjectRenderer == .dolbyAJOC
+                  && player.objectStatus.contains("Dolby A-JOC")
+                  && player.objectPositions.allSatisfy({ $0.name.hasPrefix("Object ") }),
+                  "Dolby A-JOC selection did not create the independent AC-4 ADM session: \(player.objectStatus)")
+        try await verifyContinuousPlayback(player, seconds: 5)
+        print("PASS Dolby A-JOC independent PCM/OAMD playback")
     }
 
     static func main() {

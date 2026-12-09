@@ -116,6 +116,7 @@ enum ADMVisualizationEngine: String, CaseIterable, Identifiable, Sendable {
     case macindecodeAC4 = "MacindecodeAC4"
     case dolbyAJOC = "Dolby A-JOC"
     var id: Self { self }
+
     var help: String {
         switch self {
         case .dolby: return "依据公开 Dolby / ETSI 规范自行实现的 Dolby JOC 实验引擎。"
@@ -401,6 +402,9 @@ final class ADMVisualizationSession: @unchecked Sendable {
                 return
             }
             if ac4AJOC {
+                guard renderer == .macindecodeAC4 else {
+                    throw NSError(domain: "AC4AJOC", code: -10, userInfo: [NSLocalizedDescriptionKey: "AC-4 A-JOC 需要 Dolby A-JOC 或 MacindecodeAC4。"])
+                }
                 if startSeconds == 0 {
                     try reconstructAC4Windows()
                     return
