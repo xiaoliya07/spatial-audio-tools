@@ -72,8 +72,8 @@ def _track_position_spans(track, channel, programme_end, sample_rate, minimum_se
     A target coordinate is not a position held throughout its block. With the
     default interpolation the entire changed block is a ramp; jumpPosition can
     shorten that ramp. A tiny tail on each interpolated update is insufficient
-    evidence for recurrent stationary notes: require a subsequent unchanged
-    update, an instantaneous jump, or a long hold before extracting it.
+    evidence for recurrent stationary notes. Even zero-length jumps can encode
+    sampled motion, so a moving track must dwell for at least 100 ms.
     """
     blocks = [node for node in channel if _local(node) == "audioBlockFormat"]
     object_start = float(track.get("object_start_seconds", 0.0))
@@ -125,7 +125,9 @@ def _track_position_spans(track, channel, programme_end, sample_rate, minimum_se
         else:
             spans.append((start, end, position, confirmed))
     return ([(start, end, position) for start, end, position, confirmed in spans
-             if confirmed or end - start >= minimum_seconds], has_motion, known_position)
+             if end - start >= minimum_seconds
+             or (confirmed and (not has_motion or end - start >= 0.1 - 1e-7))],
+            has_motion, known_position)
 
 
 def _normalize_decoder_sample_interpolation(root, sample_rate):

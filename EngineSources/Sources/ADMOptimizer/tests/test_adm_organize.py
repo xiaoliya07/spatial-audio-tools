@@ -214,7 +214,7 @@ def test_organize_qualifies_short_position_fragments_by_recurrence(tmp_path):
     programme.set("end", "00:00:05.00000")
     target = (-0.7, 0.2, 0.3)
     spans = []
-    occurrence_count = 120
+    occurrence_count = 20
     for index in range(occurrence_count):
         start = index * 5.0 / occurrence_count
         midpoint = start + 2.5 / occurrence_count
@@ -439,7 +439,7 @@ def test_static_clone_serializes_cartesian_position_from_polar_template():
     }
 
 
-@pytest.mark.parametrize("motion", ["cyclic", "slow_drift", "tiny_drift", "long_pause"])
+@pytest.mark.parametrize("motion", ["cyclic", "jump_cyclic", "slow_drift", "tiny_drift", "long_pause"])
 def test_organize_preserves_moving_pcm_and_extracts_real_holds(tmp_path, motion):
     """Repeated motion stays moving; a true plateau remains useful to organize."""
     rate = 48000
@@ -448,7 +448,7 @@ def test_organize_preserves_moving_pcm_and_extracts_real_holds(tmp_path, motion)
     channel = next(node for node in root.iter() if _local_test(node) == "audioChannelFormat")
     programme = next(node for node in root.iter() if _local_test(node) == "audioProgramme")
     programme.set("end", "00:00:08.00000")
-    if motion == "cyclic":
+    if motion in {"cyclic", "jump_cyclic"}:
         # The same arc is visited repeatedly: old recurrence grouping created
         # separate static Objects along the entire motion path.
         spans = [(i * .02, (i + 1) * .02,
@@ -461,7 +461,7 @@ def test_organize_preserves_moving_pcm_and_extracts_real_holds(tmp_path, motion)
     else:
         spans = [(0., 5., (-.8, .1, .2)), (5., 6., (0., .5, .2)),
                  (6., 7., (-.8, .1, .2)), (7., 8., (.8, .1, .2))]
-    _set_channel_spans(channel, spans, interpolation=None)
+    _set_channel_spans(channel, spans, interpolation=0 if motion == "jump_cyclic" else None)
     automated = tmp_path / f"{motion}.wav"
     _replace_axml(source, automated, _serialize_adm_xml(root))
     output = tmp_path / f"{motion}-organized.wav"

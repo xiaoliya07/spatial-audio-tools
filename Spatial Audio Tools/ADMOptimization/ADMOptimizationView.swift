@@ -289,7 +289,7 @@ private struct ADMOrganizer: View {
                 }
                 DisclosureGroup("整理规则与高级选项") {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("连续停留至少 4 秒，或同一短固定片段出现至少 3 次时，才会创建固定位置对象。运动插值区间保留在原轨道。")
+                        Text("连续停留至少 4 秒，或同一短固定片段出现至少 3 次时，才会创建固定位置对象。运动对象每次至少停留 0.1 秒才计入短固定片段。")
                             .foregroundStyle(.secondary)
                         if session.selectedInput?.kind == .adm || session.selectedInput == nil {
                             Toggle("成功后将原文件移到废纸篓", isOn: $deleteOriginal)
