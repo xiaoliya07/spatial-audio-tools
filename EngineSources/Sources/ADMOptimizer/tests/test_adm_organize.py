@@ -199,7 +199,7 @@ def test_organize_creates_separate_tracks_for_mirrored_static_positions(tmp_path
     assert validate_adm_bwf(output)["valid"]
 
 
-def test_organize_qualifies_short_position_fragments_by_recurrence(tmp_path):
+def test_organize_keeps_recurrent_short_positions_on_moving_object(tmp_path):
     sample_rate = 48000
     source = _write_replace_fixture(tmp_path, objects=1, frames=sample_rate * 5)
     _, entries = wave_chunks(source)
@@ -229,23 +229,12 @@ def test_organize_qualifies_short_position_fragments_by_recurrence(tmp_path):
     output = tmp_path / "repeated_short_fragments_organized.wav"
 
     report = organize_static_objects(automated, output)
-    after = read_embedded_adm(output)
-
-    assert report["extracted_position_count"] == 1
-    group = report["merged_position_groups"][0]
-    assert tuple(round(value, 5) for value in group["position"]) == target
-    assert group["short_occurrence_count"] == occurrence_count
-    assert group["long_dwell_count"] == 0
-    # Fractional metadata boundaries round inwards by at most two samples per visit.
-    assert 2.5 - 2 * occurrence_count / sample_rate <= group["coverage_seconds"] <= 2.5
-    assert report["output_object_count"] == 2
-    assert validate_adm_bwf(output)["valid"]
+    assert report["extracted_position_count"] == 0
+    assert report["output_object_count"] == 1
+    assert len(report["dynamic_objects_preserved"]) == 1
     input_pcm, _ = sf.read(automated, dtype="int32", always_2d=True)
     output_pcm, _ = sf.read(output, dtype="int32", always_2d=True)
-    generated_index = after["element_tracks"][-1]["track_index"] - 1
-    np.testing.assert_array_equal(output_pcm[:, 0].astype(np.int64)
-                                  + output_pcm[:, generated_index].astype(np.int64),
-                                  input_pcm[:, 0].astype(np.int64))
+    np.testing.assert_array_equal(output_pcm, input_pcm)
 
 
 def test_organize_sorts_similar_mirrored_positions_as_adjacent_pairs(tmp_path):
@@ -283,6 +272,32 @@ def test_organize_sorts_similar_mirrored_positions_as_adjacent_pairs(tmp_path):
     assert all(group["waveform_pair_similarity"] >= 0.60
                for group in report["merged_position_groups"])
     assert validate_adm_bwf(output)["valid"]
+
+
+def test_organize_caps_objects_without_muting_skipped_tracks(tmp_path, monkeypatch):
+    from jotr import adm_organize
+
+    monkeypatch.setattr(adm_organize, "ORGANIZATION_OBJECT_LIMIT", 3)
+    rate = 48000
+    source = _write_replace_fixture(tmp_path, objects=2, frames=rate * 5)
+    root = ET.fromstring(read_wave_chunks(source, {b"axml"})[b"axml"])
+    programme = next(node for node in root.iter() if _local_test(node) == "audioProgramme")
+    programme.set("end", "00:00:05.00000")
+    channels = [node for node in root.iter() if _local_test(node) == "audioChannelFormat"]
+    for channel, x, duration in zip(channels, (-.5, .5), (5, 4.5), strict=True):
+        _set_channel_spans(channel, [(0, duration, (x, .2, .3))])
+    staged = tmp_path / "capacity-input.wav"
+    _replace_axml(source, staged, _serialize_adm_xml(root))
+    output = tmp_path / "capacity-output.wav"
+
+    report = organize_static_objects(staged, output)
+
+    assert report["output_object_count"] == 3
+    assert report["skipped_position_count"] == 1
+    original, _ = sf.read(staged, dtype="int32", always_2d=True)
+    result, _ = sf.read(output, dtype="int32", always_2d=True)
+    np.testing.assert_array_equal(result[:, 1], original[:, 1])
+    np.testing.assert_array_equal(result[:, 0].astype(np.int64) + result[:, 2], original[:, 0])
 
 
 def test_organize_repairs_stale_chna_format_references(tmp_path):
@@ -570,4 +585,4 @@ def test_missing_duration_object_offset_and_metadata_gaps_do_not_hide_motion():
     holds, moving, known = _track_position_spans(
         {"object_start_seconds": 2.}, channel, 12., 48000, 4.)
     assert moving and known
-    assert [(start, end) for start, end, _ in holds] == [(2., 3.), (4., 9.), (10., 11.)]
+    assert [(start, end) for start, end, _ in holds] == [(4., 9.)]

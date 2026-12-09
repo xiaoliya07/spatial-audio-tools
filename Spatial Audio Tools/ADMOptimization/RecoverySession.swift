@@ -71,6 +71,7 @@ struct RecoveryReview: Decodable {
 struct ADMOrganizationResult: Decodable {
     let source, output: String
     let inputObjectCount, outputObjectCount: Int
+    let skippedPositionCount: Int?
     let mergedPositionGroups: [PositionGroup]
     let dynamicObjectsPreserved, unclassifiedObjects: [String]
 
@@ -93,6 +94,7 @@ struct ADMOrganizationResult: Decodable {
         case source, output
         case inputObjectCount = "input_object_count"
         case outputObjectCount = "output_object_count"
+        case skippedPositionCount = "skipped_position_count"
         case mergedPositionGroups = "merged_position_groups"
         case dynamicObjectsPreserved = "dynamic_objects_preserved"
         case unclassifiedObjects = "unclassified_objects"

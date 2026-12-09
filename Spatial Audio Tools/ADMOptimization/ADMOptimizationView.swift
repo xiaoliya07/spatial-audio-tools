@@ -289,7 +289,7 @@ private struct ADMOrganizer: View {
                 }
                 DisclosureGroup("整理规则与高级选项") {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("连续停留至少 4 秒，或同一短固定片段出现至少 3 次时，才会创建固定位置对象。运动对象每次至少停留 0.1 秒才计入短固定片段。")
+                        Text("运动对象只有在同一位置连续停留至少 4 秒才会提取。整理结果最多保留 108 个对象。")
                             .foregroundStyle(.secondary)
                         if session.selectedInput?.kind == .adm || session.selectedInput == nil {
                             Toggle("成功后将原文件移到废纸篓", isOn: $deleteOriginal)
@@ -310,6 +310,10 @@ private struct ADMOrganizer: View {
                                 Metric("\(result.dynamicObjectsPreserved.count)", "保留运动的原对象")
                                 Metric("\(result.outputObjectCount)", "整理后对象")
                             }.padding(.vertical, 4)
+                            if let count = result.skippedPositionCount, count > 0 {
+                                Text("达到导出容量上限，\(count) 组固定位置的声音留在原轨道。")
+                                    .foregroundStyle(.secondary)
+                            }
                             if !result.unclassifiedObjects.isEmpty {
                                 Text("部分对象没有可用位置，因此原样保留：\(result.unclassifiedObjects.joined(separator: "、"))")
                                     .foregroundStyle(.orange)

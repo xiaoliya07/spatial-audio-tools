@@ -19,6 +19,8 @@ from .validation import validate_adm_bwf
 
 STATIC_POSITION_TOLERANCE = 0.04
 MINIMUM_SHORT_OCCURRENCES = 3
+ORGANIZATION_OBJECT_LIMIT = 108
+ATMOS_PCM_CHANNEL_LIMIT = 128
 
 
 def _local(node):
@@ -72,8 +74,8 @@ def _track_position_spans(track, channel, programme_end, sample_rate, minimum_se
     A target coordinate is not a position held throughout its block. With the
     default interpolation the entire changed block is a ramp; jumpPosition can
     shorten that ramp. A tiny tail on each interpolated update is insufficient
-    evidence for recurrent stationary notes. Even zero-length jumps can encode
-    sampled motion, so a moving track must dwell for at least 100 ms.
+    evidence for recurrent stationary notes. On a moving track, only a
+    continuous hold of at least minimum_seconds can be extracted.
     """
     blocks = [node for node in channel if _local(node) == "audioBlockFormat"]
     object_start = float(track.get("object_start_seconds", 0.0))
@@ -125,8 +127,7 @@ def _track_position_spans(track, channel, programme_end, sample_rate, minimum_se
         else:
             spans.append((start, end, position, confirmed))
     return ([(start, end, position) for start, end, position, confirmed in spans
-             if end - start >= minimum_seconds
-             or (confirmed and (not has_motion or end - start >= 0.1 - 1e-7))],
+             if end - start >= minimum_seconds or (confirmed and not has_motion)],
             has_motion, known_position)
 
 
@@ -576,6 +577,10 @@ def organize_static_objects(source, output, *, tolerance=STATIC_POSITION_TOLERAN
     tracks = sorted(metadata["element_tracks"], key=lambda t: int(t["track_index"]))
     all_tracks = sorted(metadata["element_tracks"] + metadata["bed_tracks"],
                         key=lambda t: int(t["track_index"]))
+    input_objects = len({track["original_adm_object_id"] for track in tracks})
+    budget = min(ORGANIZATION_OBJECT_LIMIT - input_objects, ATMOS_PCM_CHANNEL_LIMIT - len(all_tracks))
+    if budget < 0:
+        raise ValueError(f"源 ADM 已有 {input_objects} 个对象、{len(all_tracks)} 条音轨，超过整理上限（108 个对象、128 条音轨）。")
     track_spans, unknown, dynamic_ids = {}, [], []
     for track in tracks:
         channel = channels.get(track["audio_channel_format_id"])
@@ -590,9 +595,13 @@ def organize_static_objects(source, output, *, tolerance=STATIC_POSITION_TOLERAN
             track_spans[int(track["track_index"]) - 1] = spans
         if not known_position:
             unknown.append(track["original_adm_object_id"])
-    audible_spans = _audible_position_spans(source, track_spans, sample_rate)
+    audible_spans = _audible_position_spans(source, track_spans, sample_rate) if budget and track_spans else {}
     position_groups = _position_groups(audible_spans, tolerance, minimum_seconds,
                                        minimum_occurrences, short_fragment_seconds)
+    skipped_groups = max(0, len(position_groups) - budget)
+    if skipped_groups:
+        position_groups.sort(key=lambda group: (-group["coverage_seconds"], tuple(group["anchor"])))
+        position_groups = position_groups[:budget]
     muted_by_track = {}
     for group in position_groups:
         sources = []
@@ -689,13 +698,16 @@ def organize_static_objects(source, output, *, tolerance=STATIC_POSITION_TOLERAN
         validation = validate_adm_bwf(temporary)
         if not validation["valid"]:
             raise ValueError(f"Merged ADM failed validation: {validation['errors']}")
+        if validation["object_count"] > ORGANIZATION_OBJECT_LIMIT:
+            raise ValueError("整理后的 ADM 超过 108 个对象。")
         os.replace(temporary, output)
     finally:
         temporary.unlink(missing_ok=True)
-    return {"source": str(source), "output": str(output), "input_object_count": len(tracks),
+    return {"source": str(source), "output": str(output), "input_object_count": input_objects,
             "output_object_count": validation["object_count"], "merged_position_groups": report_groups,
             "dynamic_objects_preserved": dynamic_ids, "unclassified_objects": unknown,
             "extracted_position_count": len(position_groups),
+            "skipped_position_count": skipped_groups,
             "minimum_dwell_seconds": minimum_seconds,
             "minimum_occurrences": minimum_occurrences,
             "short_fragment_seconds": short_fragment_seconds,
