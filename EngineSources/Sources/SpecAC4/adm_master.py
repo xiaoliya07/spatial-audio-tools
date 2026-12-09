@@ -63,7 +63,7 @@ def make_graph(source, info):
     adm = root.find('.//{*}audioFormatExtended')
     if adm is None:
         raise ValueError('missing audioFormatExtended')
-    # Build a self-contained ADM version 2 graph, preserving source blocks.
+    # Build a self-contained Atmos master graph, preserving source blocks.
     for node in adm.iter():
         node.tag = node.tag.split('}')[-1]
     channels = {el.get('audioChannelFormatID'): el for el in adm.findall('audioChannelFormat')}
@@ -104,15 +104,20 @@ def make_graph(source, info):
         else:
             raise ValueError('unsupported AC-4 ADM channel type')
 
-    root = XML.Element('ebuCoreMain', xmlns='urn:ebu:metadata-schema:ebuCore_2016')
+    root = XML.Element('ebuCoreMain', {
+        'xmlns': 'urn:ebu:metadata-schema:ebuCore_2016',
+        'xmlns:xsi': 'http://www.w3.org/2001/XMLSchema-instance',
+        'xsi:schemaLocation': 'urn:ebu:metadata-schema:ebuCore_2016 ebucore.xsd',
+        'xml:lang': 'en',
+    })
     metadata = XML.SubElement(XML.SubElement(root, 'coreMetadata'), 'format')
-    adm = XML.SubElement(metadata, 'audioFormatExtended', version='ITU-R_BS.2076-2')
+    adm = XML.SubElement(metadata, 'audioFormatExtended')
     start = timecode(0)
     end = timecode(sample_time(info.frames, info.sample_rate))
     programme = XML.SubElement(adm, 'audioProgramme', audioProgrammeID='APR_1001',
-                               audioProgrammeName='SpecAC4', start=start, end=end)
+                               audioProgrammeName='Atmos_Master', start=start, end=end)
     ref(programme, 'audioContentIDRef', 'ACO_1001')
-    content = XML.SubElement(adm, 'audioContent', audioContentID='ACO_1001', audioContentName='AC-4 Presentation')
+    content = XML.SubElement(adm, 'audioContent', audioContentID='ACO_1001', audioContentName='Atmos_Master_Content')
     XML.SubElement(content, 'dialogue', mixedContentKind='0').text = '2'
     bed_obj, bed_pack = add_object(adm, content, '1001', 'Bed', '0001', 'DirectSpeakers', start, end)
     slots = []
@@ -144,10 +149,9 @@ def bed_channel(label, has_rear_pair):
         speaker += 's'
         coordinates = (coordinates[0], 0, 0)
     channel = XML.Element('audioChannelFormat', audioChannelFormatName=name, typeDefinition='DirectSpeakers', typeLabel='0001')
-    if label == 'LFE':
-        XML.SubElement(channel, 'frequency', typeDefinition='lowPass').text = '120'
     block = XML.SubElement(channel, 'audioBlockFormat')
     ref(block, 'speakerLabel', speaker)
+    ref(block, 'cartesian', '1')
     for axis, position in zip('XYZ', coordinates):
         XML.SubElement(block, 'position', coordinate=axis).text = str(position)
     return channel
@@ -176,6 +180,7 @@ def add_track(adm, obj, pack, channel, name, slot, info, bindings):
     audio_stream = XML.SubElement(adm, 'audioStreamFormat', audioStreamFormatID=stream, audioStreamFormatName=name,
                                   formatLabel='0001', formatDefinition='PCM')
     ref(audio_stream, 'audioChannelFormatIDRef', channel_id)
+    ref(audio_stream, 'audioPackFormatIDRef', pack_id)
     ref(audio_stream, 'audioTrackFormatIDRef', track)
     audio_track = XML.SubElement(adm, 'audioTrackFormat', audioTrackFormatID=track, audioTrackFormatName=name,
                                  formatLabel='0001', formatDefinition='PCM')
@@ -201,6 +206,10 @@ def normalize_blocks(channel, frames, rate):
         duration = sample_time(end, rate) - start_tick
         block.set('rtime', timecode(start_tick))
         block.set('duration', timecode(duration))
+        for zone in block.findall('zoneExclusion/zone'):
+            if zone.text == 'ZU' and tuple(float(zone.get(axis, 'nan')) for axis in
+                                           ('minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ')) == (-1, 1, -1, 1, 0.4995, 1):
+                zone.text = 'ZT'
         jump = block.find('jumpPosition')
         if jump is not None and jump.text == '1':
             ramp = round(Fraction(jump.get('interpolationLength', '0')) * rate)
@@ -282,20 +291,13 @@ def write_adm_master(staged, destination):
         stride = channels * 3
         pcm_size = stride * info.frames
         fmt = struct.pack('<HHIIHH', 1, channels, info.sample_rate, info.sample_rate * stride, stride, 24)
-        bext = bytearray(602)
-        bext[:7] = b'SpecAC4'
-        bext[256:263] = b'SpecAC4'
-        struct.pack_into('<H', bext, 346, 1)
-        before_data = [(b'fmt ', fmt), (b'chna', chna)]
-        after_data = [(b'axml', axml)]
+        before_data = [(b'JUNK', bytes(64)), (b'fmt ', fmt)]
+        after_data = [(b'axml', axml), (b'chna', chna)]
         riff_size = 4 + 8 + pcm_size + (pcm_size & 1) + sum(
             8 + len(body) + (len(body) & 1) for _, body in before_data + after_data)
-        large = riff_size + 8 + len(bext) >= 0xffffffff
+        large = riff_size >= 0xffffffff
         if large:
-            before_data.insert(0, (b'ds64', struct.pack('<QQQI', riff_size + 36, pcm_size, 0, 0)))
-        else:
-            before_data.insert(1, (b'bext', bext))
-            riff_size += 8 + len(bext)
+            before_data[0] = (b'ds64', struct.pack('<QQQI', riff_size - 36, pcm_size, info.frames, 0))
         with destination.open('xb') as out:
             out.write(struct.pack('<4sI4s', b'BW64' if large else b'RIFF', 0xffffffff if large else riff_size, b'WAVE'))
             for tag, body in before_data:
