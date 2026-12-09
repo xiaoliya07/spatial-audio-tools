@@ -289,7 +289,7 @@ private struct ADMOrganizer: View {
                 }
                 DisclosureGroup("整理规则与高级选项") {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("运动对象只有在同一位置连续停留至少 4 秒才会提取。整理结果最多保留 108 个对象。")
+                        Text("持续运动的对象保留原轨迹，连续停留至少 4 秒的片段可以提取。在固定位置间瞬跳的对象可按位置整理。结果最多保留 108 个对象。")
                             .foregroundStyle(.secondary)
                         if session.selectedInput?.kind == .adm || session.selectedInput == nil {
                             Toggle("成功后将原文件移到废纸篓", isOn: $deleteOriginal)

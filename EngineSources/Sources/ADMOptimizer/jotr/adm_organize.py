@@ -19,6 +19,10 @@ from .validation import validate_adm_bwf
 
 STATIC_POSITION_TOLERANCE = 0.04
 MINIMUM_SHORT_OCCURRENCES = 3
+MINIMUM_SWITCH_HOLD_SECONDS = 0.12
+MINIMUM_SWITCH_DISTANCE = 0.15
+MAXIMUM_SWITCH_RAMP_SECONDS = 0.01
+VELOCITY_CHANGE_TOLERANCE = 0.35
 ORGANIZATION_OBJECT_LIMIT = 108
 ATMOS_PCM_CHANNEL_LIMIT = 128
 
@@ -81,7 +85,11 @@ def _track_position_spans(track, channel, programme_end, sample_rate, minimum_se
     object_start = float(track.get("object_start_seconds", 0.0))
     parsed = []
     previous_position = None
-    has_motion = False
+    position_changed = False
+    only_abrupt_switches = True
+    previous_update = None
+    previous_velocity = None
+    smooth_steps = 0
     known_position = False
     for index, block in enumerate(blocks):
         start = object_start + adm_time_seconds(block.get("rtime", "00:00:00"))
@@ -97,7 +105,7 @@ def _track_position_spans(track, channel, programme_end, sample_rate, minimum_se
                    or not np.array_equal(position, previous_position)))
         if position is not None:
             known_position = True
-            has_motion |= changed
+        position_changed |= changed
         interpolation = block_duration
         jump = next((node for node in block if _local(node) == "jumpPosition"), None)
         if jump is not None and (jump.text or "").strip() == "1":
@@ -111,10 +119,25 @@ def _track_position_spans(track, channel, programme_end, sample_rate, minimum_se
                     interpolation = block_duration
             except (ValueError, TypeError):
                 interpolation = block_duration
+        if changed:
+            only_abrupt_switches &= (position is not None and previous_position is not None
+                                     and interpolation <= MAXIMUM_SWITCH_RAMP_SECONDS
+                                     and np.linalg.norm(position - previous_position) >= MINIMUM_SWITCH_DISTANCE)
+            if only_abrupt_switches and previous_update is not None and start > previous_update:
+                velocity = (position - previous_position) / (start - previous_update)
+                if (previous_velocity is not None and np.linalg.norm(velocity - previous_velocity)
+                        <= VELOCITY_CHANGE_TOLERANCE * np.linalg.norm(previous_velocity)):
+                    smooth_steps += 1
+                    if smooth_steps >= 2:
+                        only_abrupt_switches = False
+                else:
+                    smooth_steps = 0
+                previous_velocity = velocity
+            previous_update = start
         if position is not None and 0 <= start < end:
             hold_start = start + interpolation if changed else start
             if hold_start < end:
-                confirmed = not changed or interpolation == 0
+                confirmed = not changed or interpolation <= MAXIMUM_SWITCH_RAMP_SECONDS
                 parsed.append((hold_start, end, position, confirmed))
         previous_position = position
 
@@ -126,6 +149,12 @@ def _track_position_spans(track, channel, programme_end, sample_rate, minimum_se
             spans[-1] = (previous[0], max(previous[1], end), previous[2], previous[3] or confirmed)
         else:
             spans.append((start, end, position, confirmed))
+    # Require sustained plateaus on both sides of switches. Rapidly sampled
+    # motion can also use jumpPosition with zero interpolation.
+    switched_statics = (position_changed and only_abrupt_switches and len(spans) >= 2
+                        and all(end - start >= MINIMUM_SWITCH_HOLD_SECONDS - 1e-7
+                                for start, end, _, _ in spans))
+    has_motion = position_changed and not switched_statics
     return ([(start, end, position) for start, end, position, confirmed in spans
              if end - start >= minimum_seconds or (confirmed and not has_motion)],
             has_motion, known_position)

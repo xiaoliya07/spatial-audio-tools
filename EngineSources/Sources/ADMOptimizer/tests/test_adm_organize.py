@@ -151,7 +151,7 @@ def test_organize_extracts_position_audio_and_keeps_original_tracks(tmp_path):
     expected_mix = input_pcm[:, 0].astype(np.int64)
     expected_mix[sample_rate:] += input_pcm[sample_rate:, 1].astype(np.int64)
     np.testing.assert_array_equal(output_pcm[:, 3], expected_mix.astype(np.int32))
-    assert len(report["dynamic_objects_preserved"]) == 2
+    assert report["dynamic_objects_preserved"] == [before["element_tracks"][2]["original_adm_object_id"]]
     assert sf.info(output).channels == 4
     assert validate_adm_bwf(output)["valid"]
     _, output_chunks = wave_chunks(output)
@@ -199,7 +199,7 @@ def test_organize_creates_separate_tracks_for_mirrored_static_positions(tmp_path
     assert validate_adm_bwf(output)["valid"]
 
 
-def test_organize_keeps_recurrent_short_positions_on_moving_object(tmp_path):
+def test_organize_extracts_recurrent_holds_from_abrupt_switches(tmp_path):
     sample_rate = 48000
     source = _write_replace_fixture(tmp_path, objects=1, frames=sample_rate * 5)
     _, entries = wave_chunks(source)
@@ -229,12 +229,13 @@ def test_organize_keeps_recurrent_short_positions_on_moving_object(tmp_path):
     output = tmp_path / "repeated_short_fragments_organized.wav"
 
     report = organize_static_objects(automated, output)
-    assert report["extracted_position_count"] == 0
-    assert report["output_object_count"] == 1
-    assert len(report["dynamic_objects_preserved"]) == 1
+    assert report["extracted_position_count"] == 1
+    assert report["output_object_count"] == 2
+    assert report["dynamic_objects_preserved"] == []
+    assert report["merged_position_groups"][0]["position"] == list(target)
     input_pcm, _ = sf.read(automated, dtype="int32", always_2d=True)
     output_pcm, _ = sf.read(output, dtype="int32", always_2d=True)
-    np.testing.assert_array_equal(output_pcm, input_pcm)
+    np.testing.assert_array_equal(output_pcm.astype(np.int64).sum(axis=1), input_pcm[:, 0])
 
 
 def test_organize_sorts_similar_mirrored_positions_as_adjacent_pairs(tmp_path):
@@ -454,7 +455,7 @@ def test_static_clone_serializes_cartesian_position_from_polar_template():
     }
 
 
-@pytest.mark.parametrize("motion", ["cyclic", "jump_cyclic", "slow_drift", "tiny_drift", "long_pause"])
+@pytest.mark.parametrize("motion", ["cyclic", "jump_cyclic", "uniform_steps", "slow_drift", "tiny_drift", "long_pause"])
 def test_organize_preserves_moving_pcm_and_extracts_real_holds(tmp_path, motion):
     """Repeated motion stays moving; a true plateau remains useful to organize."""
     rate = 48000
@@ -469,6 +470,8 @@ def test_organize_preserves_moving_pcm_and_extracts_real_holds(tmp_path, motion)
         spans = [(i * .02, (i + 1) * .02,
                   (float(np.sin(i * np.pi / 20)), float(np.cos(i * np.pi / 20)), .2))
                  for i in range(400)]
+    elif motion == "uniform_steps":
+        spans = [(i * .5, (i + 1) * .5, (i * .18, .2, .3)) for i in range(16)]
     elif motion in {"slow_drift", "tiny_drift"}:
         # All coordinates fit inside the old .04 static grouping tolerance.
         step = .00005 if motion == "slow_drift" else .0000001
@@ -476,7 +479,7 @@ def test_organize_preserves_moving_pcm_and_extracts_real_holds(tmp_path, motion)
     else:
         spans = [(0., 5., (-.8, .1, .2)), (5., 6., (0., .5, .2)),
                  (6., 7., (-.8, .1, .2)), (7., 8., (.8, .1, .2))]
-    _set_channel_spans(channel, spans, interpolation=0 if motion == "jump_cyclic" else None)
+    _set_channel_spans(channel, spans, interpolation=0 if motion in {"jump_cyclic", "uniform_steps"} else None)
     automated = tmp_path / f"{motion}.wav"
     _replace_axml(source, automated, _serialize_adm_xml(root))
     output = tmp_path / f"{motion}-organized.wav"
