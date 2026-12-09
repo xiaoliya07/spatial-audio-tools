@@ -139,6 +139,9 @@ def make_graph(source, info):
         normalize_blocks(channel, info.frames, info.sample_rate)
         slots.append(index)
         add_track(adm, obj, pack, channel, name, len(slots), info, bindings)
+    order = ('audioProgramme', 'audioContent', 'audioObject', 'audioPackFormat',
+             'audioChannelFormat', 'audioStreamFormat', 'audioTrackFormat', 'audioTrackUID')
+    adm[:] = sorted(adm, key=lambda node: order.index(node.tag))
     return slots, XML.tostring(root, encoding='utf-8', xml_declaration=True), struct.pack('<HH', len(slots), len(slots)) + bindings
 
 
