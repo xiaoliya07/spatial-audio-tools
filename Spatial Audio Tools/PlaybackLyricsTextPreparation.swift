@@ -119,7 +119,12 @@ struct PlaybackLyricsTextPreparation {
             mainTiming = originalPhrases
         }
         mainLength = text.length
-        for (annotation, isPronunciation) in [(cue.pronunciation, true), (cue.translation, false)]
+        // Some TTML stores a combined lead and backing translation on the cue.
+        // Place it below both lyrics when the backing line has no separate translation.
+        let combinedTranslation = !cue.subtitle.isEmpty && cue.backgroundTranslation.isEmpty
+            ? cue.translation : ""
+        let leadTranslation = combinedTranslation.isEmpty ? cue.translation : ""
+        for (annotation, isPronunciation) in [(cue.pronunciation, true), (leadTranslation, false)]
             where !annotation.isEmpty && (!isPronunciation || romanRanges.isEmpty) {
             let separator = text.length == 0 ? "" : "\n"
             let start = text.length + separator.utf16.count
@@ -157,7 +162,8 @@ struct PlaybackLyricsTextPreparation {
         }
         var backgroundTiming: [Phrase] = []
         let backgroundAnnotationFont = PlaybackLyricsTypography.font(pointSize: fontSize * 0.44)
-        for (annotation, isPronunciation) in [(cue.backgroundPronunciation, true), (cue.backgroundTranslation, false)]
+        let subtitleTranslation = cue.backgroundTranslation.isEmpty ? combinedTranslation : cue.backgroundTranslation
+        for (annotation, isPronunciation) in [(cue.backgroundPronunciation, true), (subtitleTranslation, false)]
             where !annotation.isEmpty {
             let start = text.length + 1
             let annotationStyle = paragraph.mutableCopy() as! NSMutableParagraphStyle

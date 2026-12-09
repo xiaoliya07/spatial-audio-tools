@@ -26,6 +26,11 @@ struct PlaybackObjectMonitorView: View {
     @AppStorage("playbackObjectMonitorSmoothsMotion") private var smoothsObjectMotion = true
     @AppStorage("playbackObjectMonitorDefaultsRevision") private var defaultsRevision = 0
 
+    private func toggleObjectSolo(_ id: String) {
+        guard active, fixedViewpoint == nil else { return }
+        state.setObject(id, soloMode: true, enabled: !state.controlIsActive(id, soloMode: true))
+    }
+
     var body: some View {
         Group {
             if sceneOnly {
@@ -38,6 +43,8 @@ struct PlaybackObjectMonitorView: View {
                     showsObjectNumbers: showsObjectNumbers, showsObjectColors: showsObjectColors,
                     objectSeekRevision: objectSeekRevision, objectsPreparingSeek: objectsPreparingSeek,
                     sharedOrbit: sharedOrbit, sceneOnly: true, fixedViewpoint: fixedViewpoint,
+                    onObjectClick: { toggleObjectSolo($0) },
+                    soloObjectIDs: { state.solo },
                     onCanvasReady: { resolvedCanvas.canvas = $0 })
             } else {
                 workspaceMonitor
@@ -87,6 +94,8 @@ struct PlaybackObjectMonitorView: View {
                                              showsObjectColors: showsObjectColors,
                                              objectSeekRevision: objectSeekRevision, objectsPreparingSeek: objectsPreparingSeek,
                                              sharedOrbit: sharedOrbit,
+                                             onObjectClick: { toggleObjectSolo($0) },
+                                             soloObjectIDs: { state.solo },
                                              onCanvasReady: { resolvedCanvas.canvas = $0 })
                         .frame(width: viewport.size.width - min(248, viewport.size.width * 0.32) - 1)
                         .frame(maxHeight: .infinity)
@@ -125,15 +134,15 @@ struct PlaybackObjectMonitorView: View {
                     Text("Dolby AC-4 IMS").foregroundStyle(.secondary)
                         .help("AC-4 IMS 仅支持 Dolby AC-4 IMS 扬声器解码。")
                 } else if fixedDecoderTitle == "Dolby A-JOC" {
-                    Picker("AC-4 ADM 解码引擎", selection: Binding.constant(ADMEngineMenuOption.dolbyAJOC)) {
+                    Picker("AC-4 ADM 解码引擎", selection: admRendererChoice) {
                         ForEach(ADMEngineMenuOption.allCases) {
-                            Text($0 == .dolbyJOCCompatibility ? "杜比 JOC（兼容模式）" : $0.rawValue.replacingOccurrences(of: "Dolby", with: "杜比")).tag($0).disabled($0 != .dolbyAJOC)
+                            Text($0 == .dolbyJOCCompatibility ? "杜比 JOC（兼容模式）" : $0.rawValue.replacingOccurrences(of: "Dolby", with: "杜比")).tag($0).disabled(!$0.isAC4Engine)
                         }
                     }
                         .pickerStyle(.menu)
                         .labelsHidden()
                         .fixedSize()
-                        .help("AC-4 L3/L4 仅支持 Dolby A-JOC。")
+                        .help("选择 AC-4 L3/L4 的解码引擎。")
                 } else if let fixedDecoderTitle {
                     Text(fixedDecoderTitle).foregroundStyle(.secondary)
                 } else {
@@ -184,6 +193,8 @@ struct PlaybackObjectMonitorView: View {
             case .cavern: .cavern
             case .openJOC: .openJOC
             case .dolby: dolbyResearchCompatibility ? .dolbyJOCCompatibility : .dolbyJOC
+            case .macindecodeAC4: .macindecodeAC4
+            case .dolbyAJOC: .dolbyAJOC
             }
         }, set: { choice in
             switch choice {
@@ -195,7 +206,8 @@ struct PlaybackObjectMonitorView: View {
             case .dolbyJOCCompatibility:
                 dolbyResearchCompatibility = true
                 renderer = .dolby
-            case .dolbyAJOC: break
+            case .macindecodeAC4: renderer = .macindecodeAC4
+            case .dolbyAJOC: renderer = .dolbyAJOC
             }
         })
     }

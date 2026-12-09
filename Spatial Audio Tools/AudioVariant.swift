@@ -147,7 +147,11 @@ struct TrackAudioProfile: Identifiable, @unchecked Sendable {
             lines.append(fields.joined(separator: " "))
         }
         if let atmos = bestAtmos {
-            let bitrate = atmos.bitrateOrSampleRate
+            let bitrate = switch atmos.bitrateOrSampleRate {
+            case 2768: 768
+            case 2448: 448
+            default: atmos.bitrateOrSampleRate
+            }
             let rate = bitrate > 0 ? " \(bitrate)kbps" : ""
             lines.append("EAC3JOC \(channelCount(atmos.channels))ch\(rate)")
         }

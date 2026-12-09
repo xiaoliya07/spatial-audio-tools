@@ -17,6 +17,8 @@ python3 script/verify_runtime.py
 
 要求 Apple Silicon Mac、macOS 14+、Xcode。Dolby helper 和 DRPCore 使用原项目的 x86_64 内核，需要 Rosetta 2；CavernRenderer 和 OpenJOC 为 arm64。普通 Xcode 构建不需要 .NET SDK 或另行下载引擎。脚本会将最新构建同步到项目的 `build/Spatial Audio Tools.app` 并从这里启动；Xcode 中间产物仍保存在 `/tmp/SpatialAudioTools-build/Build/Products/`。
 
+在「Dolby Atmos 解码」的「ADM BWF 重构引擎」菜单中，依次提供 Cavern、OpenJOC、杜比JOC、杜比JOC兼容模式、MacindecodeAC4、杜比A-JOC。杜比A-JOC 在同页打开 Dolby AC-4 设置，可从处理队列或播放列表选择 AC-4 文件，查看横向呈现关系，并导出 PCM 或 ADM BWF。
+
 ## 移植范围
 
 - 播放 Atmos、渲染 Atmos、重构 ADM、渲染 ADM，保留原处理逻辑。
@@ -44,6 +46,12 @@ OpenJOC 默认优先准备前 15 秒；跳转到尚未解码的位置或切回 O
 对象球和列表采用一致的 15 色彩虹配色，球半径为前一版的 95%。列表包含真实对象电平与 M/S 控件。电平表更新不再触发整个分栏窗口重建，峰值批量发布；场景刷新最高 60 Hz，折叠或切到其他页面时停掉对象帧刷新并保留原生场景。视角切换、折叠和控件反馈使用短动画，遵循系统减少动态效果设置。可执行 `script/monitor_lifecycle_test.sh` 验证折叠和页面隐藏不会重建场景。
 
 Xcode 适配包含显式 Combine 导入、应用入口命名、资源打包及与原项目一致的 Swift 6 / macOS 14 编译设置。播放列表按用户要求使用原生侧栏和异步元数据缓存；清空/移除会使未完成读取失效，删除当前曲目时保留暂停状态。Swift 6 的音频回调改为在 nonisolated 工厂中创建，避免 Core Audio 线程触发 MainActor 断言。应用图标由 Resources/eac3decoder.icon 经 Xcode 原生编译，启动时显式加载编译后的 icns 作为 Dock 兼容图标，避免通用图标缓存。应用沿用原项目的非沙盒进程模型，以访问用户文件和启动嵌入的解码引擎。
+
+## ADM 优化
+
+“其他 → ADM 优化”集成桌面 obj解 项目的 ADM 整理与对象分离工作流，支持导入、对象复核、试听、母版对照及 ADM BWF 导出。分析器与 Python 环境随应用打包，默认工作文件夹为“文稿/ADM 优化”。集成与运行环境说明见 [ADM 优化](EngineSources/Sources/ADMOptimizer/README.md)。
+
+导入列表支持多选和拖放，可逐项继续或准备全部。E-AC-3 JOC 使用 Dolby JOC 兼容模式、AC-4 A-JOC L3/L4 使用 Dolby A-JOC 先解码为 ADM；ADM BWF 直接进入处理。列表显示识别、解码进度和失败原因，支持取消与重试，动画遵循系统减少动态效果。整理按 ADM 插值区分运动与静止：运动段音频留在原轨，变动载体中真正停稳的片段仍可归组，并保留原来的时间与轨迹自动化。
 
 ## Audio Vivid
 

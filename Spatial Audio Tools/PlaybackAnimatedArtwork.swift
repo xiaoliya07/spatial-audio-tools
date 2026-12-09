@@ -6,9 +6,12 @@ import SwiftUI
 struct PlaybackAnimatedArtwork: NSViewRepresentable {
     let url: URL
     let playing: Bool
+    var fadesIn = true
 
     func makeNSView(context: Context) -> AnimatedArtworkSurface { AnimatedArtworkSurface() }
-    func updateNSView(_ view: AnimatedArtworkSurface, context: Context) { view.update(url: url, playing: playing) }
+    func updateNSView(_ view: AnimatedArtworkSurface, context: Context) {
+        view.update(url: url, playing: playing, fadesIn: fadesIn)
+    }
     static func dismantleNSView(_ view: AnimatedArtworkSurface, coordinator: ()) { view.stop() }
 }
 
@@ -41,7 +44,7 @@ final class AnimatedArtworkSurface: NSView {
         CATransaction.commit()
     }
 
-    func update(url: URL, playing: Bool) {
+    func update(url: URL, playing: Bool, fadesIn: Bool) {
         if sourceURL != url {
             stop()
             sourceURL = url
@@ -56,6 +59,7 @@ final class AnimatedArtworkSurface: NSView {
                 Task { @MainActor [weak self] in
                     guard let self, sourceURL == url else { return }
                     CATransaction.begin()
+                    CATransaction.setDisableActions(!fadesIn)
                     CATransaction.setAnimationDuration(0.3)
                     videoLayer.opacity = videoLayer.isReadyForDisplay ? 1 : 0
                     CATransaction.commit()

@@ -109,9 +109,10 @@ enum RenderEngine: String, CaseIterable, Identifiable {
     case dolbyJOC
     case dolbyAC4IMS
     case ac4AJOC
-    static var allCases: [RenderEngine] { speakerEngines + [.dolbyJOC, .dolbyAC4IMS, .ac4AJOC] }
+    case dolbyAC4
+    static var allCases: [RenderEngine] { speakerEngines + [.dolbyJOC, .dolbyAC4, .dolbyAC4IMS, .ac4AJOC] }
     static let speakerEngines: [RenderEngine] = [.dolbyReferencePlayer, .openJOC, .cavernRenderer]
-    static let admEngines: [RenderEngine] = [.dolbyJOC, .cavernRenderer, .openJOC, .ac4AJOC]
+    static let admEngines: [RenderEngine] = [.dolbyJOC, .cavernRenderer, .openJOC, .ac4AJOC, .dolbyAC4]
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -119,8 +120,8 @@ enum RenderEngine: String, CaseIterable, Identifiable {
         case .dolbyReferencePlayer: "Dolby Reference Player"
         case .openJOC: "OpenJOC"
         case .dolbyJOC: "Dolby JOC"
-        case .dolbyAC4IMS: "Dolby AC-4 IMS"
-        case .ac4AJOC: "Dolby A-JOC"
+        case .dolbyAC4IMS, .ac4AJOC: "MacindecodeAC4"
+        case .dolbyAC4: "Dolby A-JOC"
         }
     }
 }
@@ -130,18 +131,22 @@ enum RenderEngine: String, CaseIterable, Identifiable {
 enum ADMEngineMenuOption: String, CaseIterable, Identifiable {
     case cavern = "Cavern"
     case openJOC = "OpenJOC"
-    case dolbyJOC = "Dolby JOC"
-    case dolbyJOCCompatibility = "Dolby JOC (兼容模式)"
+    case dolbyJOC = "杜比JOC"
+    case dolbyJOCCompatibility = "杜比JOC兼容模式"
+    case macindecodeAC4 = "MacindecodeAC4"
     case dolbyAJOC = "Dolby A-JOC"
 
     var id: Self { self }
+
+    var isAC4Engine: Bool { self == .macindecodeAC4 || self == .dolbyAJOC }
 
     var renderEngine: RenderEngine {
         switch self {
         case .cavern: .cavernRenderer
         case .openJOC: .openJOC
         case .dolbyJOC, .dolbyJOCCompatibility: .dolbyJOC
-        case .dolbyAJOC: .ac4AJOC
+        case .macindecodeAC4: .ac4AJOC
+        case .dolbyAJOC: .dolbyAC4
         }
     }
 }
@@ -177,6 +182,10 @@ struct AudioQueueItem: Identifiable, Equatable {
     var sampleRate: Int = 0
     var preferredTrack = 0
     var ac4MinimalCompatibilityLevel: Int?
+    var isAC4Candidate: Bool {
+        ac4MinimalCompatibilityLevel != nil || url.pathExtension.lowercased() == "ac4"
+            || audioTracks.contains { $0.codec.localizedCaseInsensitiveContains("AC-4") }
+    }
     var isRenderable: Bool { skipReason == nil }
     var durationText: String {
         guard durationSeconds.isFinite, durationSeconds > 0, durationSeconds < Double(Int.max) else { return "时长未知" }
@@ -230,6 +239,7 @@ final class ConversionModel: ObservableObject {
     @Published var outputMonoFiles = true
     @Published var outputADM = true { didSet { updateOutputNames() } }
     @Published var admEngine: RenderEngine = .dolbyJOC { didSet { updateOutputNames() } }
+    @Published var ac4ADMEngine: ADMEngineMenuOption = .macindecodeAC4
     /// nil means all channels, preserving the existing split-all export API.
     @Published var selectedMonoChannels: Set<String>?
     @Published var progress = 0.0
@@ -326,7 +336,10 @@ final class ConversionModel: ObservableObject {
     }
 
     var availableADMMenuOptions: [ADMEngineMenuOption] {
-        ADMEngineMenuOption.allCases.filter { availableADMEngines.contains($0.renderEngine) }
+        if isAC4Input {
+            return ADMEngineMenuOption.allCases.filter(\.isAC4Engine)
+        }
+        return ADMEngineMenuOption.allCases.filter { availableADMEngines.contains($0.renderEngine) }
     }
 
     private var selectedAC4Route: AC4PresentationRoute? {
@@ -337,7 +350,14 @@ final class ConversionModel: ObservableObject {
 
     var isAC4IMSInput: Bool { selectedAC4Route == .immersiveStereo }
     var isAC4AJOCInput: Bool { selectedAC4Route?.supportsAJOCAudio == true }
-
+    var isAC4Input: Bool {
+        guard let inputURL else { return false }
+        if inputURL.pathExtension.lowercased() == "ac4" { return true }
+        if let item = queueItems.first(where: { $0.url.standardizedFileURL == inputURL.standardizedFileURL }) {
+            return item.isAC4Candidate
+        }
+        return tracks.contains { $0.codec.localizedCaseInsensitiveContains("AC-4") }
+    }
     var availableLayouts: [RenderLayout] {
         if isAC4IMSInput { return RenderLayout.supported.filter { $0.name == "2.0" } }
         return engine == .openJOC ? RenderLayout.openJOCSupported : RenderLayout.supported
@@ -406,6 +426,7 @@ final class ConversionModel: ObservableObject {
     }
 
     private func engine(for mode: RenderOutputMode) -> RenderEngine {
+        if isAC4Input, ac4ADMEngine == .dolbyAJOC { return .dolbyAC4 }
         if isAC4IMSInput { return .dolbyAC4IMS }
         if isAC4AJOCInput { return .ac4AJOC }
         return mode == .admBWFAtmos && outputMode == .speakerLayout ? admEngine : engine
@@ -453,6 +474,8 @@ final class ConversionModel: ObservableObject {
             return openJOCURL
         case .dolbyJOC:
             return specJOCURL
+        case .dolbyAC4:
+            return nil
         case .ac4AJOC, .dolbyAC4IMS:
             return Bundle.main.resourceURL?.appendingPathComponent("MacinDecodeAC4/macinac4")
         }
@@ -522,7 +545,7 @@ final class ConversionModel: ObservableObject {
         if phase == .inspecting { return "正在读取音轨信息。" }
         if tracks.isEmpty { return "没有找到可读取的音轨。请选择 E-AC-3 JOC、ADM BWF、LAF 或 WAV 文件。" }
         if renderableQueueItems.contains(where: { $0.ac4MinimalCompatibilityLevel != nil }), !canRenderAC4Queue {
-            return "AC-4 文件请按呈现类型分别处理：IMS 仅导出 2.0 扬声器布局并使用 Dolby AC-4 IMS；L3/L4 仅导出 ADM BWF 并使用 Dolby A-JOC。不同 AC-4 呈现不能混合渲染。"
+            return "AC-4 文件请按呈现类型分别处理：MacindecodeAC4 对 IMS 导出 2.0 扬声器布局，对 L3/L4 导出 ADM BWF。不同 AC-4 呈现不能混合渲染。"
         }
         for mode in configuredPasses {
             let selectedEngine = engine(for: mode)
@@ -1071,7 +1094,7 @@ final class ConversionModel: ObservableObject {
             ]
             task.arguments = args
         } else if engine == .dolbyAC4IMS {
-            appendLog("[启动 Dolby AC-4 IMS] 参考解码器输出固定 48 kHz、2.0 浮点 PCM。\n")
+            appendLog("[启动 MacindecodeAC4 · IMS] 参考解码器输出固定 48 kHz、2.0 浮点 PCM。\n")
             task.arguments = ["stream-ims-pcm", inputURL.path]
         } else if engine == .dolbyJOC {
             appendLog("[启动 Dolby JOC] 公开规范实验实现，重构对象 PCM 和动态 ADM；非杜比官方 SDK。\n")
@@ -1079,7 +1102,7 @@ final class ConversionModel: ObservableObject {
                               "--adm-policy", "compatibility-sidecar"]
             if dolbyResearchCompatibility { task.arguments?.append("--research-allow-missing-codecdata") }
         } else if engine == .ac4AJOC {
-            appendLog("[启动 Dolby A-JOC] 独立 A-JOC 矩阵解码；使用 RF64/dbmd 兼容配置，不经过 DRP。\n")
+            appendLog("[启动 MacindecodeAC4 · A-JOC] 独立 A-JOC 矩阵解码；使用 RF64/dbmd 兼容配置，不经过 DRP。\n")
             task.arguments = ["export-full-adm-bwf", "--presentation", "0", "--compatibility", "logic",
                               "--output", stagedOutputURL.path, inputURL.path]
         } else if engine == .openJOC {
@@ -1380,10 +1403,10 @@ final class ConversionModel: ObservableObject {
         do {
             try task.run()
             phase = .rendering
-            status = engine == .dolbyAC4IMS ? "Dolby AC-4 IMS 正在解码 2.0…"
+            status = engine == .dolbyAC4IMS ? "MacindecodeAC4 正在解码 2.0…"
                 : engine == .openJOC ? "OpenJOC 正在读取并解析 JOC/OAMD…" : "正在渲染 \(inputURL.lastPathComponent)…"
             if isSpecADM { status = "Dolby 正在重构对象 PCM 和 ADM BWF…" }
-            if isAC4ADM { status = "Dolby A-JOC 正在解码对象 PCM 和 ADM BWF…" }
+            if isAC4ADM { status = "MacindecodeAC4 正在解码对象 PCM 和 ADM BWF…" }
             if engine == .openJOC {
                 openJOCProgressStart = Date()
                 openJOCLastLog = Date.distantPast

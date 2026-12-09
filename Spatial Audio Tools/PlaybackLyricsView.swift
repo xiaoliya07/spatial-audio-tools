@@ -36,7 +36,9 @@ struct PlaybackLyricsView: View {
                                             isPresented: isPresented, immersive: immersive, seek: player.seek)
                         .id(file)
                 } else {
-                    placeholder("未找到可用歌词")
+                    placeholder(player.appleMusicLyricsErrorFile == file.standardizedFileURL
+                                ? "歌词服务暂不可用（/lyrics 502）"
+                                : "未找到可用歌词")
                 }
             } else {
                 if immersive {

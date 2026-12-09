@@ -1152,6 +1152,12 @@ final class AppleMusicDownloadModel: ObservableObject {
                 if categorySections.isEmpty {
                     categoryError = "暂时无法加载此榜单。"
                 }
+                isLoadingCategory = false
+                if let sections, let token = catalogToken() {
+                    let enriched = await enrichChartSongTraits(sections, storefront: storefront, token: token)
+                    guard !Task.isCancelled, generation == detailGeneration, openedCategory == category else { return }
+                    categorySections = enriched
+                }
                 return
             }
 
@@ -1189,6 +1195,34 @@ final class AppleMusicDownloadModel: ObservableObject {
     }
 
     private var categoryRequest: Task<Void, Never>?
+
+    private func enrichChartSongTraits(_ sections: [CuratorSection], storefront: String,
+                                       token: String) async -> [CuratorSection] {
+        let ids = sections.flatMap(\.items).filter { $0.kind == .song && $0.audioTraits.isEmpty }
+            .map(\.itemID).filter { Int($0) != nil }
+        guard !ids.isEmpty else { return sections }
+        let entries = await albumShelfEntries(path: "/songs",
+                                              query: [URLQueryItem(name: "ids", value: ids.joined(separator: ","))],
+                                              storefront: storefront, token: token)
+        var traitsByID: [String: [String]] = [:]
+        for entry in entries {
+            guard let id = entry["id"] as? String,
+                  let attributes = entry["attributes"] as? [String: Any],
+                  let traits = attributes["audioTraits"] as? [String] else { continue }
+            traitsByID[id] = traits
+        }
+        guard !traitsByID.isEmpty else { return sections }
+        return sections.map { section in
+            let items = section.items.map { item in
+                var item = item
+                if item.kind == .song && item.audioTraits.isEmpty {
+                    item.audioTraits = traitsByID[item.itemID] ?? []
+                }
+                return item
+            }
+            return CuratorSection(id: section.id, title: section.title, items: items, seeAllURL: section.seeAllURL)
+        }
+    }
 
     private func fetchFilteredChartSections(genre: String, storefront: String) async -> [CuratorSection]? {
         guard let token = catalogToken(),
@@ -2576,6 +2610,19 @@ final class AppleMusicDownloadModel: ObservableObject {
         return text.range(of: pattern, options: .regularExpression) != nil
     }
 
+    func catalogAuthorizationExpired(at date: Date) -> Bool {
+        guard let token = catalogToken() else { return false }
+        let segments = token.split(separator: ".", omittingEmptySubsequences: false)
+        guard segments.count == 3 else { return false }
+        var payload = segments[1].replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        payload += String(repeating: "=", count: (4 - payload.utf8.count % 4) % 4)
+        guard let data = Data(base64Encoded: payload),
+              let claims = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let expiration = claims["exp"] as? TimeInterval else { return false }
+        return expiration <= date.timeIntervalSince1970
+    }
+
     private func catalogToken() -> String? {
         if let configured = authorizationToken()?.trimmingCharacters(in: .whitespacesAndNewlines),
            !configured.isEmpty, configured != "your-authorization-token" {
@@ -3706,8 +3753,21 @@ struct AppleMusicDownloadView: View {
         .id(model.section)
         .animation(detailAnimation, value: model.section)
         .safeAreaInset(edge: .top, spacing: 16) {
-            headerBar
-                .padding(.top, headerEdgeInset)
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+                let catalogExpired = model.catalogAuthorizationExpired(at: context.date)
+                VStack(alignment: .leading, spacing: 8) {
+                    headerBar(catalogExpired: catalogExpired)
+                    if catalogExpired {
+                        Label("Apple Music 目录授权已过期。音质徽标、排行榜和部分搜索结果可能缺失。请查看右上角的「登录与插件状态」。",
+                              systemImage: "exclamationmark.triangle")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(8)
+                    }
+                }
+            }
+            .padding(.top, headerEdgeInset)
         }
         .background(alignment: .top) {
             if showsArtistPage, let portrait = blurredArtistPortrait {
@@ -3837,7 +3897,7 @@ struct AppleMusicDownloadView: View {
     }
 
     /// 顶部栏：返回（仅详情页显示）+ 居中搜索框 + 右侧下载/设置。
-    private var headerBar: some View {
+    private func headerBar(catalogExpired: Bool) -> some View {
         ZStack {
             HStack(spacing: 10) {
                 browseNavigationButton
@@ -3846,7 +3906,7 @@ struct AppleMusicDownloadView: View {
 
                 HStack(spacing: 10) {
                     sectionToggle
-                    statusControl
+                    statusControl(catalogExpired: catalogExpired)
                 }
             }
 
@@ -3978,8 +4038,8 @@ struct AppleMusicDownloadView: View {
         model.searchCatalog()
     }
 
-    private var statusControl: some View {
-        let ready = model.wrapperRunning && model.coreURL != nil
+    private func statusControl(catalogExpired: Bool) -> some View {
+        let ready = model.wrapperRunning && model.coreURL != nil && !catalogExpired
         return Button {
             model.refresh()
             model.statusExpanded.toggle()
@@ -3993,10 +4053,13 @@ struct AppleMusicDownloadView: View {
         .buttonStyle(BrowseGlassBackStyle(shape: .circle))
         .help("登录与插件状态")
         .accessibilityLabel("登录与插件状态")
-        .accessibilityValue(ready ? "核心就绪" : "核心未就绪")
+        .accessibilityValue(catalogExpired ? "目录授权已过期" : ready ? "核心就绪" : "核心未就绪")
         .popover(isPresented: $model.statusExpanded, arrowEdge: .top) {
             VStack(alignment: .leading, spacing: 12) {
                 statusRow("Apple Music", value: model.loginCached ? "已登录" : "未登录", good: model.loginCached)
+                if catalogExpired {
+                    statusRow("Apple Music 目录授权", value: "已过期", good: false)
+                }
                 statusRow("wrapper-lite", value: model.wrapperRunning ? "已连接" : "未运行", good: model.wrapperRunning)
                 statusRow("amdl 核心", value: model.coreURL == nil ? "未找到" : "就绪", good: model.coreURL != nil)
                 statusRow("ffmpeg", value: model.ffmpegAvailable ? "已安装" : "未安装", good: model.ffmpegAvailable)
@@ -4463,24 +4526,38 @@ struct AppleMusicDownloadView: View {
     }
 
     private func chartSongGrid(_ items: [CuratorItem]) -> some View {
-        LazyHGrid(rows: Array(repeating: GridItem(.fixed(54), spacing: 4), count: min(3, items.count)), spacing: 18) {
+        let rowsPerColumn = 3
+        let rowHeight: CGFloat = 58
+        let rankWidth: CGFloat = 32
+        let artworkSize: CGFloat = 44
+        let spacing: CGFloat = 10
+        return LazyHGrid(rows: Array(repeating: GridItem(.fixed(rowHeight), spacing: 0),
+                                     count: min(rowsPerColumn, items.count)), spacing: 20) {
             ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                 let song = MusicSearchResult(trackId: Int(item.itemID), collectionId: nil,
                                              trackName: item.title, collectionName: nil, artistName: item.subtitle,
-                                             artworkUrl100: item.artworkURL(side: 88)?.absoluteString,
+                                                     artworkUrl100: item.artworkURL(side: artworkSize)?.absoluteString,
                                              trackViewUrl: item.url, collectionViewUrl: nil,
-                                             kind: "song", primaryGenreName: nil)
-                HStack(spacing: 10) {
+                                             kind: "song", primaryGenreName: nil, audioTraits: item.audioTraits)
+                HStack(spacing: spacing) {
                     Text("\(index + 1)")
                         .font(.callout.weight(.semibold).monospacedDigit())
-                        .frame(width: 26)
+                        .frame(width: rankWidth)
                         .accessibilityLabel("第 \(index + 1) 名")
-                    MusicResultTile(result: song, subtitle: item.subtitle, artworkSize: 44,
-                                    isArtist: false, showsMenu: true, badges: []) {
+                    MusicResultTile(result: song, subtitle: item.subtitle, artworkSize: artworkSize,
+                                    isArtist: false, showsMenu: true,
+                                    badges: qualityBadges(for: song.audioTraits), menuTint: .red) {
                         playArtistSong(song)
                     }
                 }
-                .frame(width: 300, height: 54)
+                .frame(width: 310, height: rowHeight)
+                .overlay(alignment: .bottom) {
+                    if index % rowsPerColumn < rowsPerColumn - 1 && index + 1 < items.count {
+                        Divider()
+                            .padding(.leading, rankWidth + artworkSize + spacing * 2)
+                            .allowsHitTesting(false)
+                    }
+                }
             }
         }
     }
@@ -6716,6 +6793,7 @@ private struct MusicResultTile: View {
     let showsMenu: Bool
     var badges: [QualityBadge] = []
     var usesSongListStyle = false
+    var menuTint: Color? = nil
     var openAlbum: (() -> Void)? = nil
     var open: () -> Void
     @State private var hoveringAlbum = false
@@ -6806,7 +6884,9 @@ private struct MusicResultTile: View {
                 Menu {
                     cardActions
                 } label: {
-                    Image(systemName: "ellipsis").frame(width: 20, height: 28)
+                    Image(systemName: "ellipsis")
+                        .foregroundStyle(menuTint ?? .primary)
+                        .frame(width: 20, height: 28)
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
@@ -7248,7 +7328,9 @@ private struct PlaylistTrackRow: View {
 
             HStack(spacing: Self.durationSpacing) {
                 ZStack(alignment: .trailing) {
-                    Color.clear.accessibilityHidden(true)
+                    Color.clear
+                        .frame(height: 1)
+                        .accessibilityHidden(true)
                     if showsBestQuality && track.isPlayable {
                         DetectedQualityLabel(result: realQuality)
                     } else {
@@ -7259,7 +7341,7 @@ private struct PlaylistTrackRow: View {
                         }
                     }
                 }
-                .frame(width: Self.qualityWidth, height: 28, alignment: .trailing)
+                .frame(width: Self.qualityWidth, alignment: .trailing)
 
                 Text(durationText)
                     .font(.caption.monospacedDigit())
@@ -7299,7 +7381,7 @@ private struct PlaylistTrackRow: View {
     private static let durationSpacing: CGFloat = 6
     private static let actionWidth: CGFloat = 18
 
-    private static let qualityWidth: CGFloat = 112
+    private static let qualityWidth: CGFloat = 174
 
     static var columnHeaders: some View {
         HStack(spacing: 10) {
@@ -7633,13 +7715,14 @@ private struct AlbumArtworkView: View {
                     Image(systemName: placeholder).foregroundStyle(.secondary)
                 }
 
-                if let videoURL, staticImage != nil || artworkURL == nil {
-                    PlaybackAnimatedArtwork(url: videoURL, playing: true)
+                if let videoURL {
+                    PlaybackAnimatedArtwork(url: videoURL, playing: true, fadesIn: false)
                         .frame(width: geometry.size.width, height: geometry.size.height)
                         .allowsHitTesting(false)
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
+            .clipped()
         }
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .animation(.easeInOut(duration: 0.3), value: id)
@@ -8053,7 +8136,8 @@ private struct DetectedQualityLabel: View {
             VStack(alignment: .trailing, spacing: 1) {
                 ForEach(result.split(separator: "\n"), id: \.self) { line in
                     Text(String(line))
-                        .lineLimit(1)
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .font(.caption.monospacedDigit())

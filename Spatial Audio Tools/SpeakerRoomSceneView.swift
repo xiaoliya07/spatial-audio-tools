@@ -87,6 +87,8 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
     var cameraInteractionEnabled = true
     var onSpeakerHover: ((String?) -> Void)? = nil
     var sceneInteractionEnabled = true
+    var onObjectClick: ((String) -> Void)? = nil
+    var soloObjectIDs: (() -> Set<String>)? = nil
     var onCanvasReady: ((SpeakerRoomSceneCanvas) -> Void)? = nil
 
     func makeNSView(context: Context) -> SpeakerRoomSceneHost {
@@ -119,6 +121,8 @@ struct SpeakerRoomSceneView: NSViewRepresentable {
         view.onInteractionBegan = onInteractionBegan
         view.cameraInteractionEnabled = cameraInteractionEnabled
         view.onSpeakerHover = onSpeakerHover
+        view.onObjectClick = onObjectClick
+        view.soloObjectIDs = soloObjectIDs
         view.sceneInteractionEnabled = sceneInteractionEnabled
         view.objectFrameProvider = objectFrameProvider
         view.objectsAnimating = objectsAnimating
@@ -540,6 +544,11 @@ final class SpeakerRoomSceneCanvas: SCNView {
     private var frameLink: CADisplayLink?
     private lazy var frameTarget = MonitorDisplayLinkTarget(canvas: self)
     private var dragPosition: NSPoint?
+    private var pressedObjectID: String?
+    private var objectHoverPoint: NSPoint?
+    private var hoveredObjectID: String?
+    var onObjectClick: ((String) -> Void)? = nil
+    var soloObjectIDs: (() -> Set<String>)? = nil
     var onSpeakerHover: ((String?) -> Void)?
     private var speakerTrackingArea: NSTrackingArea?
     private var hoveredSpeaker: String?
@@ -549,6 +558,9 @@ final class SpeakerRoomSceneCanvas: SCNView {
             if !sceneInteractionEnabled {
                 hoveredSpeaker = nil
                 dragPosition = nil
+                pressedObjectID = nil
+                objectHoverPoint = nil
+                updateHoveredObject()
             }
         }
     }
@@ -574,12 +586,21 @@ final class SpeakerRoomSceneCanvas: SCNView {
 
     override func mouseMoved(with event: NSEvent) {
         guard sceneInteractionEnabled, dragPosition == nil else { return }
-        let name = speakerName(at: convert(event.locationInWindow, from: nil))
+        let point = convert(event.locationInWindow, from: nil)
+        objectHoverPoint = point
+        updateHoveredObject()
+        let name = speakerName(at: point)
         hoveredSpeaker = name
         onSpeakerHover?(name)
     }
 
+    override func mouseEntered(with event: NSEvent) {
+        mouseMoved(with: event)
+    }
+
     override func mouseExited(with event: NSEvent) {
+        objectHoverPoint = nil
+        updateHoveredObject()
         guard sceneInteractionEnabled else { return }
         hoveredSpeaker = nil
         onSpeakerHover?(nil)
@@ -762,7 +783,50 @@ final class SpeakerRoomSceneCanvas: SCNView {
         updateDisplayLink()
     }
 
+    private func objectID(at point: NSPoint) -> String? {
+        let hits = hitTest(point, options: [.categoryBitMask: 4,
+                                            .searchMode: SCNHitTestSearchMode.all.rawValue,
+                                            .ignoreHiddenNodes: true])
+        for hit in hits where hit.node.name == "ADMObjectSphere" && !hit.node.isHidden {
+            if let id = objectNodes.first(where: { $0.value === hit.node.parent })?.key { return id }
+        }
+        return nil
+    }
+
+    private func updateHoveredObject() {
+        let candidate = objectHoverPoint.flatMap { point in
+            sceneInteractionEnabled && onObjectClick != nil && bounds.contains(point)
+                ? objectID(at: point) : nil
+        }
+        guard candidate != hoveredObjectID else { return }
+        let previous = hoveredObjectID
+        hoveredObjectID = candidate
+        let selectedIDs = soloObjectIDs?() ?? []
+        SCNTransaction.begin()
+        SCNTransaction.disableActions = true
+        for id in [previous, candidate].compactMap({ $0 }) {
+            if let marker = objectNodes[id]?.childNode(withName: "ADMObjectSphere", recursively: false) {
+                updateObjectEmission(marker, id: id, isSolo: selectedIDs.contains(id))
+            }
+        }
+        SCNTransaction.commit()
+        needsDisplay = true
+    }
+
+    private func updateObjectEmission(_ marker: SCNNode, id: String, isSolo: Bool) {
+        let color: NSColor
+        if id == hoveredObjectID {
+            color = isSolo ? .systemYellow : .white
+        } else {
+            color = isSolo ? .systemYellow.withAlphaComponent(0.65) : .clear
+        }
+        marker.geometry?.firstMaterial?.emission.contents = color
+    }
+
     override func mouseDown(with event: NSEvent) {
+        guard sceneInteractionEnabled else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        pressedObjectID = onObjectClick == nil ? nil : objectID(at: point)
         guard cameraInteractionEnabled else { return }
         hoveredSpeaker = nil
         onSpeakerHover?(nil)
@@ -775,6 +839,9 @@ final class SpeakerRoomSceneCanvas: SCNView {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        objectHoverPoint = nil
+        updateHoveredObject()
+        pressedObjectID = nil
         guard cameraInteractionEnabled else { return }
         let point = convert(event.locationInWindow, from: nil)
         if let previous = dragPosition {
@@ -789,6 +856,18 @@ final class SpeakerRoomSceneCanvas: SCNView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        defer {
+            if sceneInteractionEnabled {
+                objectHoverPoint = convert(event.locationInWindow, from: nil)
+                updateHoveredObject()
+            }
+        }
+        let clickedID = pressedObjectID
+        pressedObjectID = nil
+        if sceneInteractionEnabled, let clickedID, bounds.contains(convert(event.locationInWindow, from: nil)) {
+            onObjectClick?(clickedID)
+            if let objectFrameProvider { updateObjects(objectFrameProvider()) }
+        }
         guard cameraInteractionEnabled else { return }
         dragPosition = nil
         updateCamera()
@@ -1717,6 +1796,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
                 removed.removeFromParentNode()
             }
         }
+        let selectedIDs = soloObjectIDs?() ?? []
         for object in objects {
             let node: SCNNode
             let existed = objectNodes[object.id] != nil
@@ -1777,7 +1857,9 @@ final class SpeakerRoomSceneCanvas: SCNView {
                     ? Double(object.visibility ?? (ADMMonitorState.visibleSignal(object.signalLevel ?? object.level) > 0 ? 1 : 0))
                     : min(1, max(0, (db + 65) / 40))
                 if object.roomHeightIsAbsolute { opacity *= Double(object.visibility ?? 1) }
+                if selectedIDs.contains(object.id) { opacity = max(opacity, 0.8) }
                 marker.opacity = CGFloat(opacity)
+                updateObjectEmission(marker, id: object.id, isSolo: selectedIDs.contains(object.id))
                 marker.isHidden = opacity <= 0.001
                 updateObjectExtent(object, node: node, marker: marker)
             }
@@ -1785,6 +1867,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
         updateObjectColors()
         updateObjectPresentation()
         SCNTransaction.commit()
+        updateHoveredObject()
         if progress >= 1 { seekOrigins.removeAll(); seekStartedAt = nil }
         if !showsSpeakers { setAccessibilityValue("\(objects.count) 个 ADM 对象，跟随 PCM 播放进度") }
         needsDisplay = true

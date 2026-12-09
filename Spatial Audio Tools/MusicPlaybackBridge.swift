@@ -9,27 +9,27 @@ enum MusicPlaybackStage: Equatable, Sendable {
     /// 正在向 Apple Music 请求曲目信息。
     case locating
     /// 正在解密/下载音源，percent 为 nil 表示进度未知。
-    case downloading(percent: Int?)
+    case downloading(format: String, percent: Int?)
     /// 音源就绪，正在交给播放器。
     case loading
 
     var summary: String {
         switch self {
-        case .locating: "正在请求音源…"
-        case let .downloading(percent): percent.map { "正在解析 \($0)%" } ?? "正在解压音源…"
-        case .loading: "正在载入播放器…"
+        case .locating: "正在查询 Apple Music 曲目信息…"
+        case let .downloading(format, percent): percent.map { "正在缓冲 \(format) \($0)%" } ?? "正在请求 \(format) 音源…"
+        case .loading: "音源已就绪，正在载入播放器…"
         }
     }
 
     /// 下载阶段的百分比，其它阶段为 nil。
     var percent: Int? {
-        if case let .downloading(percent) = self { return percent }
+        if case let .downloading(_, percent) = self { return percent }
         return nil
     }
 }
 
 /// 把下载器搜索结果的曲目直接送进空间音频播放器：
-/// 默认杜比全景声 → 拿音源 → 取逐字歌词 → 切到播放器页面并打开歌词面板。
+/// 按所选音质拿音源 → 取逐字歌词 → 切到播放器页面并打开歌词面板。
 @MainActor
 final class MusicPlaybackBridge: ObservableObject {
     static let shared = MusicPlaybackBridge()
@@ -46,16 +46,8 @@ final class MusicPlaybackBridge: ObservableObject {
 
     private func syncBufferingProgress() {
         guard let player else { return }
-        switch stage {
-        case .locating:
-            player.updateBufferingProgress(nil)
-        case let .downloading(percent):
-            player.updateBufferingProgress(percent.map { Double($0) / 100 })
-        case .loading:
-            player.updateBufferingProgress(1)
-        case nil:
-            break
-        }
+        player.updateBufferingProgress(stage?.percent.map { Double($0) / 100 },
+                                       message: stage?.summary)
     }
 
     private weak var player: PlaybackModel?
@@ -95,6 +87,8 @@ final class MusicPlaybackBridge: ObservableObject {
 
     /// 曲目标识 → 已落盘文件，避免重复解析同一首。
     private var resolvedCache: [String: URL] = [:]
+    private let playbackCache = FileManager.default.temporaryDirectory
+        .appendingPathComponent("SpatialAudioTools-Playback-\(UUID().uuidString)", isDirectory: true)
     private var directlyRequestedLyrics = Set<URL>()
 
     private var coreURL: URL? {
@@ -113,7 +107,7 @@ final class MusicPlaybackBridge: ObservableObject {
     func isPreparing(_ id: String) -> Bool { preparingID == id }
     func stage(for id: String) -> MusicPlaybackStage? { preparingID == id ? stage : nil }
 
-    /// 播放入口。`quality` 默认 `atmos`；Atmos 不可用时自动回退 ALAC。
+    /// 播放入口。`quality` 默认 `atmos`。
     /// `trackID` 是单曲 adamId，`collectionID` 是专辑 adamId——专辑结果用它反查首曲。
     func play(id: String,
               url: String,
@@ -154,6 +148,7 @@ final class MusicPlaybackBridge: ObservableObject {
 
         // 立刻把曲目信息与封面推到播放条，用户不必等到下载结束。
         player.beginBuffering(title: title, artist: artist, album: album, artworkURL: artworkURL)
+        syncBufferingProgress()
 
         task = Task { [weak self] in
             guard let self else { return }
@@ -175,7 +170,7 @@ final class MusicPlaybackBridge: ObservableObject {
                 }
 
                 // 歌词请求与音源解析并行，互不阻塞。
-                async let lyricsTask = self.fetchSyllableLyrics(songID: songID, url: url)
+                async let lyricsTask = self.fetchPlaybackLyrics(songID: songID, url: url)
 
                 let file = try await self.resolveFile(coreURL: coreURL, url: url, title: title,
                                                       songID: songID, collectionID: collectionID,
@@ -195,11 +190,15 @@ final class MusicPlaybackBridge: ObservableObject {
                     player.setArtwork(image, for: file)
                 }
 
+                player.appleMusicLyricsErrorFile = nil
                 self.originFile = file.standardizedFileURL
                 await player.playAppleMusicFile(file)
                 try Task.checkCancellation()
-                if let animatedArtworkURL, player.files.contains(file.standardizedFileURL) {
-                    player.setAnimatedArtwork(animatedArtworkURL, for: file)
+                guard player.files.contains(file.standardizedFileURL) else {
+                    throw BridgeError.processFailed("音源已缓冲，但播放器无法导入该文件。")
+                }
+                if let motionURL = PlaybackMetadataReader.adjacentAnimatedArtwork(for: file) ?? animatedArtworkURL {
+                    player.setAnimatedArtwork(motionURL, for: file)
                 }
                 self.playingTrackID = id
                 self.preparingID = nil
@@ -214,14 +213,16 @@ final class MusicPlaybackBridge: ObservableObject {
 
                 let lyrics = await lyricsTask
                 try Task.checkCancellation()
-                if let text = lyrics ?? Self.readSiblingLyrics(for: file) {
+                if let text = lyrics.text ?? Self.readSiblingLyrics(for: file) {
                     player.setLyrics(text, for: file)
+                } else if lyrics.gatewayFailed {
+                    player.appleMusicLyricsErrorFile = lyricsFile
                 }
             } catch is CancellationError {
                 return
             } catch {
                 guard !Task.isCancelled else { return }
-                self.failureMessage = error.localizedDescription
+                self.failureMessage = "《\(title)》\(error.localizedDescription)"
             }
         }
     }
@@ -257,6 +258,13 @@ final class MusicPlaybackBridge: ObservableObject {
     private func albumLink(id: String) -> String {
         let storefront = downloader?.configValue("storefront") ?? "us"
         return "https://music.apple.com/\(storefront)/album/\(id)"
+    }
+
+    func dismissFailure() { failureMessage = nil }
+
+    func cleanPlaybackCache() {
+        cancel()
+        try? FileManager.default.removeItem(at: playbackCache)
     }
 
     func cancel() {
@@ -333,16 +341,18 @@ final class MusicPlaybackBridge: ObservableObject {
 
     private enum BridgeError: LocalizedError {
         case noOutput
+        case lyricsGateway
         case processFailed(String)
         var errorDescription: String? {
             switch self {
-            case .noOutput: "解析完成但没有拿到文件路径"
+            case .lyricsGateway: "歌词服务 /lyrics 返回 502，暂时无法加载歌词。"
+            case .noOutput: "未取得可播放的音源文件。"
             case let .processFailed(detail): detail.isEmpty ? "amdl 解析失败" : detail
             }
         }
     }
 
-    /// 解析音源：直接跑 amdl。默认 Atmos，失败自动回退 ALAC，避免全景声缺失的歌播不了。
+    /// 解析音源：直接跑 amdl。按所选音质请求音源。
     private func resolveFile(coreURL: URL, url: String, title: String,
                              songID: String?, collectionID: String?,
                              quality: String) async throws -> URL {
@@ -355,23 +365,13 @@ final class MusicPlaybackBridge: ObservableObject {
         // 专辑链接补上 i= 参数，否则 amdl 会把整张专辑全下下来。
         let target = Self.singleTrackURL(url, songID: songID)
 
-        var modes = quality == "atmos" ? ["atmos", "alac", "aac"] : [quality]
-        if modes.isEmpty { modes = ["atmos", "alac", "aac"] }
-
-        var lastError: Error?
-        for (index, mode) in modes.enumerated() {
-            if Task.isCancelled { throw CancellationError() }
-            // 重试时保留进度而不是退回“请求音源”，否则界面会看起来在反复重来。
-            if index > 0 { stage = .downloading(percent: nil) }
-            do {
-                let file = try await runAmdl(coreURL: coreURL, url: target, quality: mode)
-                rememberResolvedFile(file, key: key)
-                return file
-            } catch {
-                lastError = error
-            }
-        }
-        throw lastError ?? BridgeError.noOutput
+        try Task.checkCancellation()
+        let mode = quality.isEmpty ? "atmos" : quality
+        let format = mode == "atmos" ? "杜比全景声" : mode.uppercased()
+        stage = .downloading(format: format, percent: nil)
+        let file = try await runAmdl(coreURL: coreURL, url: target, quality: mode, format: format)
+        rememberResolvedFile(file, key: key)
+        return file
     }
 
     private func rememberResolvedFile(_ file: URL, key: String) {
@@ -381,8 +381,12 @@ final class MusicPlaybackBridge: ObservableObject {
         resolvedCache[key] = file
     }
 
-    private func runAmdl(coreURL: URL, url: String, quality: String) async throws -> URL {
-        let configPath = try makeRuntimeConfig()
+    private func runAmdl(coreURL: URL, url: String, quality: String, format: String? = nil) async throws -> URL {
+        let directory = playbackCache.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var keepFiles = false
+        defer { if !keepFiles { try? FileManager.default.removeItem(at: directory) } }
+        let configPath = try makeRuntimeConfig(in: directory)
         defer { try? FileManager.default.removeItem(at: configPath) }
         var args = ["--config", configPath.path, "--json"]
         switch quality {
@@ -392,28 +396,36 @@ final class MusicPlaybackBridge: ObservableObject {
         }
         args.append(url)
 
-        let result = try await runProcess(coreURL, args, audioPlayback: quality != "mv")
-        if let path = result.readyPath {
-            let file = resolve(path)
-            if FileManager.default.fileExists(atPath: file.path) { return file }
+        let result = try await runProcess(coreURL, args, directory: directory, format: format)
+        try Task.checkCancellation()
+        let path = result.readyPath ?? Self.parseTrackPath(from: result.stdout)
+        if (result.status != 0 || path == nil),
+           (result.stdout + result.stderr).contains("lite-server /key returned 502") {
+            throw BridgeError.processFailed("无法播放。音源密钥服务 /key 返回 502，请稍后重试。")
         }
         guard result.status == 0 else {
             throw BridgeError.processFailed(Self.lastMeaningfulLine(result.stderr.isEmpty ? result.stdout : result.stderr))
         }
-        guard let path = Self.parseTrackPath(from: result.stdout) else { throw BridgeError.noOutput }
-        let file = resolve(path)
-        guard FileManager.default.fileExists(atPath: file.path) else { throw BridgeError.noOutput }
+        guard let path else { throw BridgeError.noOutput }
+        let file = URL(fileURLWithPath: path, relativeTo: directory).standardizedFileURL
+        guard file.resolvingSymlinksInPath().path.hasPrefix(directory.resolvingSymlinksInPath().path + "/"),
+              FileManager.default.fileExists(atPath: file.path) else { throw BridgeError.noOutput }
+        keepFiles = true
         return file
     }
 
     /// 为「播放」生成运行时配置。
     /// 关键提速点：注入已缓存的 token，amdl 就会跳过抓取 music.apple.com 的两轮网络请求（约 3 秒）。
     /// 只关掉播放确实用不到的步骤；封面与动态封面必须保留，否则曲库和播放条都没有图。
-    private func makeRuntimeConfig() throws -> URL {
+    private func makeRuntimeConfig(in directory: URL) throws -> URL {
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
         let base = (try? String(contentsOf: configURL, encoding: .utf8)) ?? ""
         var values = AMDLConfigCodec.decodeValues(from: base)
         values.exitOnError = true
+        values.pathAlac = directory.appendingPathComponent("ALAC").path
+        values.pathAtmos = directory.appendingPathComponent("Atmos").path
+        values.pathAac = directory.appendingPathComponent("AAC").path
+        values.pathMv = directory.appendingPathComponent("MV").path
         if let token = cachedDevToken(), !token.isEmpty {
             values.authorizationToken = token
         }
@@ -432,8 +444,7 @@ final class MusicPlaybackBridge: ObservableObject {
 
         let source = base.isEmpty ? minimalTemplate() : base
         let encoded = AMDLConfigCodec.encode(values, into: source)
-        let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("amdl-play-\(UUID().uuidString).yaml")
+        let tempURL = directory.appendingPathComponent("playback.yaml")
         try encoded.write(to: tempURL, atomically: true, encoding: .utf8)
         return tempURL
     }
@@ -477,11 +488,6 @@ final class MusicPlaybackBridge: ObservableObject {
         return "general:\n  exit-on-error: true\n"
     }
 
-    private func resolve(_ raw: String) -> URL {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.hasPrefix("/") ? URL(fileURLWithPath: trimmed) : downloadRoot.appendingPathComponent(trimmed)
-    }
-
     private static func parseTrackPath(from stdout: String) -> String? {
         struct Track: Decodable { let path: String? }
         for line in stdout.split(whereSeparator: \.isNewline).reversed() {
@@ -511,7 +517,7 @@ final class MusicPlaybackBridge: ObservableObject {
             URLQueryItem(name: "limit", value: "200"),
         ]
         guard let url = components.url,
-              let (data, _) = try? await URLSession.shared.data(from: url) else { return nil }
+              let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 10)) else { return nil }
         struct Response: Decodable {
             struct Item: Decodable { let wrapperType: String?; let trackId: Int? }
             let results: [Item]
@@ -569,22 +575,33 @@ final class MusicPlaybackBridge: ObservableObject {
     }
 
     private func fetchSyllableLyrics(songID: String?, url: String) async -> String? {
+        await fetchPlaybackLyrics(songID: songID, url: url).text
+    }
+
+    private func fetchPlaybackLyrics(songID: String?, url: String) async -> (text: String?, gatewayFailed: Bool) {
         let linkedID = Self.adamID(from: url)
+        var gatewayFailed = false
         var fallback: (text: String, rank: Int)?
         for adamID in [songID, linkedID == songID ? nil : linkedID].compactMap({ $0 }) {
             for syllable in [true, false] {
-                guard !Task.isCancelled else { return nil }
-                guard let text = try? await Self.requestLyrics(
-                    adamID: adamID, syllable: syllable, language: "zh-Hans",
-                    server: downloader?.configValue("lite-server")
-                ) else { continue }
+                guard !Task.isCancelled else { return (nil, false) }
+                let text: String
+                do {
+                    text = try await Self.requestLyrics(adamID: adamID, syllable: syllable,
+                                                        language: "zh-Hans", server: downloader?.configValue("lite-server"))
+                } catch BridgeError.lyricsGateway {
+                    gatewayFailed = true
+                    continue
+                } catch {
+                    continue
+                }
                 let document = PlaybackLyricsDocument(text)
-                if document.cues.contains(where: { !$0.words.isEmpty }) { return text }
+                if document.cues.contains(where: { !$0.words.isEmpty }) { return (text, false) }
                 let rank = !document.cues.isEmpty ? 2 : (!document.plainLines.isEmpty ? 1 : 0)
                 if rank > (fallback?.rank ?? 0) { fallback = (text, rank) }
             }
         }
-        return fallback?.text
+        return (fallback?.text, gatewayFailed)
     }
 
     nonisolated static func requestLyrics(adamID: String, syllable: Bool, language: String,
@@ -601,7 +618,9 @@ final class MusicPlaybackBridge: ObservableObject {
         guard let url = components.url else { throw BridgeError.noOutput }
 
         let (data, response) = try await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 12))
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw BridgeError.noOutput }
+        let status = (response as? HTTPURLResponse)?.statusCode
+        if status == 502 { throw BridgeError.lyricsGateway }
+        guard status == 200 else { throw BridgeError.noOutput }
 
         struct Envelope: Decodable {
             let code: Int?
@@ -646,18 +665,16 @@ final class MusicPlaybackBridge: ObservableObject {
     }
 
     private func runProcess(_ executable: URL, _ arguments: [String],
-                            audioPlayback: Bool) async throws -> ProcessResult {
+                            directory: URL, format: String?) async throws -> ProcessResult {
         let process = Process()
         process.executableURL = executable
         process.arguments = arguments
-        process.currentDirectoryURL = downloadRoot
+        process.currentDirectoryURL = directory
         var env = ProcessInfo.processInfo.environment
         let bundled = Bundle.main.resourceURL?.appendingPathComponent("AppleMusic", isDirectory: true).path ?? ""
         env["PATH"] = "\(bundled):/opt/homebrew/bin:/usr/local/bin:\(env["PATH"] ?? "/usr/bin:/bin")"
-        env["SPATIAL_AUDIO_PLAYBACK_READY"] = audioPlayback ? "1" : nil
+        env["SPATIAL_AUDIO_PLAYBACK_READY"] = format == nil ? nil : "1"
         process.environment = env
-
-        try FileManager.default.createDirectory(at: downloadRoot, withIntermediateDirectories: true)
 
         let out = Pipe(), err = Pipe()
         process.standardOutput = out
@@ -667,10 +684,12 @@ final class MusicPlaybackBridge: ObservableObject {
         process.standardInput = FileHandle.nullDevice
 
         let box = OutputBox()
-        let workingDirectory = downloadRoot
         return try await withCheckedThrowingContinuation { continuation in
             // terminationHandler 与超时都可能结束这次调用，只允许一个赢家。
             let resumed = OSAllocatedUnfairLock(initialState: false)
+            let progress = OSAllocatedUnfairLock(initialState: (
+                percent: 0, updated: ContinuousClock.now, timeout: Optional<String>.none
+            ))
             @Sendable func finish(_ result: Result<ProcessResult, Error>) {
                 let already = resumed.withLock { done -> Bool in
                     if done { return true }
@@ -694,22 +713,27 @@ final class MusicPlaybackBridge: ObservableObject {
                     return
                 }
                 box.append(data)
-                if let path = box.playbackReadyPath,
-                   FileManager.default.fileExists(atPath: URL(fileURLWithPath: path, relativeTo: workingDirectory).path) {
-                    finish(.success(ProcessResult(status: 0, stdout: "", stderr: "", readyPath: path)))
-                    return
+                if format != nil, let path = box.playbackReadyPath {
+                    let file = URL(fileURLWithPath: path, relativeTo: directory).resolvingSymlinksInPath()
+                    if file.path.hasPrefix(directory.resolvingSymlinksInPath().path + "/"),
+                       FileManager.default.fileExists(atPath: file.path) {
+                        finish(.success(ProcessResult(status: 0, stdout: "", stderr: "", readyPath: path)))
+                        return
+                    }
                 }
-                guard audioPlayback, !resumed.withLock({ $0 }) else { return }
-                if let percent = OutputBox.lastPercent(in: data) {
-                    Task { @MainActor [weak self] in
-                        guard !resumed.withLock({ $0 }) else { return }
-                        if self?.stage?.percent != percent { self?.stage = .downloading(percent: percent) }
+                guard let format, !resumed.withLock({ $0 }),
+                      let percent = OutputBox.lastPercent(in: data) else { return }
+                progress.withLock {
+                    if percent > $0.percent {
+                        $0.percent = percent
+                        $0.updated = .now
                     }
-                } else if OutputBox.mentionsDecrypt(in: data) {
-                    Task { @MainActor [weak self] in
-                        guard !resumed.withLock({ $0 }) else { return }
-                        if self?.stage?.percent == nil { self?.stage = .downloading(percent: nil) }
-                    }
+                }
+                Task { @MainActor [weak self] in
+                    guard !resumed.withLock({ $0 }),
+                          case let .downloading(activeFormat, current) = self?.stage,
+                          activeFormat == format, percent >= (current ?? 0) else { return }
+                    self?.stage = .downloading(format: format, percent: percent)
                 }
             }
             err.fileHandleForReading.readabilityHandler = { handle in
@@ -727,10 +751,23 @@ final class MusicPlaybackBridge: ObservableObject {
                 err.fileHandleForReading.readabilityHandler = nil
             }
 
-            process.terminationHandler = { finished in
+            process.terminationHandler = { [weak self] finished in
                 let status = finished.terminationStatus
                 outputDrained.notify(queue: .global(qos: .utility)) {
-                    finish(.success(ProcessResult(status: status, stdout: box.stdout, stderr: box.stderr)))
+                    if let timeout = progress.withLock({ $0.timeout }) {
+                        finish(.failure(BridgeError.processFailed(timeout)))
+                    } else {
+                        let readyPath = box.playbackReadyPath
+                        finish(.success(ProcessResult(status: status, stdout: box.stdout, stderr: box.stderr, readyPath: readyPath)))
+                        if format != nil, let readyPath {
+                            let file = URL(fileURLWithPath: readyPath, relativeTo: directory).standardizedFileURL
+                            Task { @MainActor [weak self] in
+                                guard let player = self?.player, player.files.contains(file),
+                                      let motionURL = PlaybackMetadataReader.adjacentAnimatedArtwork(for: file) else { return }
+                                player.setAnimatedArtwork(motionURL, for: file)
+                            }
+                        }
+                    }
                 }
             }
             do {
@@ -741,15 +778,29 @@ final class MusicPlaybackBridge: ObservableObject {
                 return
             }
 
-            // 兜底：网络卡住或子进程意外挂死时也要让调用方脱身。
-            let pid = process.processIdentifier
+            let started = ContinuousClock.now
             Task {
-                try? await Task.sleep(for: .seconds(180))
-                guard process.isRunning else { return }
-                kill(pid, SIGTERM)
-                try? await Task.sleep(for: .seconds(5))
-                if process.isRunning { kill(pid, SIGKILL) }
-                finish(.failure(BridgeError.processFailed("解析超时，已终止")))
+                while process.isRunning {
+                    try? await Task.sleep(for: .seconds(1))
+                    let now = ContinuousClock.now
+                    let deadlineReached = now - started >= .seconds(180)
+                    let stop = progress.withLock { state -> Bool in
+                        if deadlineReached {
+                            state.timeout = "音源处理超时（180 秒）。"
+                        } else if let format, !resumed.withLock({ $0 }),
+                                  now - state.updated >= .seconds(25) {
+                            state.timeout = state.percent == 0
+                                ? "\(format) 音源在 25 秒内未返回缓冲进度。"
+                                : "\(format) 缓冲在 \(state.percent)% 停滞超过 25 秒。"
+                        }
+                        return state.timeout != nil
+                    }
+                    guard stop else { continue }
+                    if process.isRunning { process.terminate() }
+                    try? await Task.sleep(for: .seconds(3))
+                    if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+                    break
+                }
             }
         }
     }
@@ -794,10 +845,7 @@ private final class OutputBox: @unchecked Sendable {
         return found
     }
 
-    static func mentionsDecrypt(in data: Data) -> Bool {
-        guard let text = String(data: data, encoding: .utf8) else { return false }
-        return text.contains("Decrypting") || text.contains("Downloading")
-    }
+
 }
 
 /// 把拿到的逐字歌词挂到音频文件上，供歌词面板读取。

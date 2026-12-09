@@ -113,9 +113,16 @@ enum ADMVisualizationEngine: String, CaseIterable, Identifiable, Sendable {
     case cavern = "Cavernize"
     case openJOC = "OpenJOC"
     case dolby = "Dolby JOC"
+    case macindecodeAC4 = "MacindecodeAC4"
+    case dolbyAJOC = "Dolby A-JOC"
     var id: Self { self }
     var help: String {
-        self == .dolby ? "依据公开 Dolby / ETSI 规范自行实现的 Dolby JOC 实验引擎，非杜比官方 SDK 或认证实现；不调用其他 ADM 引擎。" : rawValue
+        switch self {
+        case .dolby: return "依据公开 Dolby / ETSI 规范自行实现的 Dolby JOC 实验引擎。"
+        case .dolbyAJOC: return "Dolby AC-4 A-JOC 解码引擎；输出完整 ADM BWF 后供播放器读取。"
+        case .macindecodeAC4: return "MacindecodeAC4 分段 AC-4 A-JOC 解码引擎。"
+        default: return rawValue
+        }
     }
 }
 
@@ -380,6 +387,19 @@ final class ADMVisualizationSession: @unchecked Sendable {
                 commit(prepared.timeline)
                 return
             }
+            if ac4AJOC && renderer == .dolbyAJOC {
+                let output = work.appendingPathComponent("ac4-dolby-ajoc.adm.wav")
+                try decodeDolbyAJOC(to: output)
+                guard let input = try ADMBWFInput(url: output) else {
+                    throw NSError(domain: "AC4AJOC", code: -8, userInfo: [NSLocalizedDescriptionKey: "Dolby A-JOC 没有生成有效 ADM BWF。"])
+                }
+                let prepared = try input.preparePlayback()
+                audio.configureDirectSource(rate: prepared.sampleRate, channels: prepared.channels,
+                                             frames: prepared.frameCount, hasLFE: prepared.hasLFE)
+                lock.withLock { directADMPlaybackSource = prepared; bedTracks = prepared.beds }
+                commit(prepared.timeline)
+                return
+            }
             if ac4AJOC {
                 if startSeconds == 0 {
                     try reconstructAC4Windows()
@@ -484,6 +504,31 @@ final class ADMVisualizationSession: @unchecked Sendable {
                 if !cancelled { failure = error.localizedDescription; tracks = []; trackIndices = [:] }
             }
             if task.isRunning { task.waitUntilExit() }
+        }
+    }
+
+    private func decodeDolbyAJOC(to output: URL) throws {
+        let runtime = resources.appendingPathComponent("SpecAC4")
+        let python = resources.appendingPathComponent("ADMOptimizer/run-python")
+        let script = runtime.appendingPathComponent("specac4.py")
+        guard FileManager.default.isExecutableFile(atPath: python.path),
+              FileManager.default.fileExists(atPath: script.path) else {
+            throw NSError(domain: "AC4AJOC", code: -9, userInfo: [NSLocalizedDescriptionKey: "Dolby A-JOC 运行时缺失。"])
+        }
+        let task = Process(); task.executableURL = python
+        task.arguments = [script.path, "decode", file.path, output.path, "--presentation", String(ac4PresentationIndex), "--format", "adm", "--layer", "full"]
+        var environment = ProcessInfo.processInfo.environment
+        environment["SPECAC4_FORGE"] = runtime.appendingPathComponent("forge").path
+        task.environment = environment
+        let log = work.appendingPathComponent("dolby-ajoc.log")
+        FileManager.default.createFile(atPath: log.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: log); defer { try? handle.close() }
+        task.standardOutput = handle; task.standardError = handle
+        try lock.withLock { if cancelled { throw CancellationError() }; try task.run(); process = task }
+        task.waitUntilExit(); lock.withLock { process = nil }
+        guard task.terminationStatus == 0 else {
+            let detail = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
+            throw NSError(domain: "AC4AJOC", code: Int(task.terminationStatus), userInfo: [NSLocalizedDescriptionKey: "Dolby A-JOC 解码失败：\(detail.suffix(1200))"])
         }
     }
 

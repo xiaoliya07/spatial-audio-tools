@@ -1,0 +1,196 @@
+diff --git a/apps/forge/cli/src/commands/decode.cpp b/apps/forge/cli/src/commands/decode.cpp
+index adbd8f4..fdedb9b 100644
+--- a/apps/forge/cli/src/commands/decode.cpp
++++ b/apps/forge/cli/src/commands/decode.cpp
+@@ -8,6 +8,7 @@
+ #include <cstddef>
+ #include <cstdint>
+ #include <cstdio>
++#include <cstdlib>
+ #include <expected>
+ #include <filesystem>
+ #include <fstream>
+@@ -608,6 +609,20 @@ int run_decode_ac4(std::span<const std::byte> stream, std::string_view in_path,
+     forge_cli::AdmMasterInput adm_input;
+     bool adm_input_ready = false;
+     std::uint64_t adm_samples_emitted = 0;
++    std::vector<iclforge::ac4::Speaker> adm_bed;
++    std::size_t adm_objects = 0;
++    std::vector<std::pair<int, int>> adm_sources;
++    double adm_gain = 1.0;
++    const char* headroom = std::getenv("SPECAC4_ADM_HEADROOM_DB");
++    if (!adm_out.empty() && headroom != nullptr) {
++        char* end = nullptr;
++        const double db = std::strtod(headroom, &end);
++        if (end == headroom || *end != '\0' || !std::isfinite(db) || db < 0 || db > 60) {
++            fmt::println(stderr, "error: invalid SpecAC4 ADM headroom");
++            return kExitInput;
++        }
++        adm_gain = std::pow(10.0, -db / 20.0);
++    }
+     const auto append_ac4_objects = [&](const iclforge::ac4::DecodedFrame& pcm) -> bool {
+         if (pcm.objects.empty() || objects_dir.empty()) {
+             return true;
+@@ -643,29 +658,73 @@ int run_decode_ac4(std::span<const std::byte> stream, std::string_view in_path,
+         }
+         return true;
+     };
++    const auto append_adm_track = [&](std::vector<float>& track, const std::vector<float>& samples,
++                                      std::size_t frame_samples) {
++        if (samples.size() != frame_samples) {
++            fmt::println(stderr, "error: AC-4 ADM track has a different frame length");
++            return false;
++        }
++        for (const float sample : samples) {
++            const float adjusted = static_cast<float>(static_cast<double>(sample) * adm_gain);
++            if (!std::isfinite(adjusted) || adjusted < -1.0f || adjusted >= 1.0f) {
++                fmt::println(stderr, "error: ADM 24-bit sample out of range; check --adm-headroom-db");
++                return false;
++            }
++            track.push_back(adjusted);
++        }
++        return true;
++    };
+     const auto accumulate_ac4_adm = [&](const iclforge::ac4::DecodedFrame& pcm) {
+-        if (adm_out.empty() || pcm.objects.empty()) {
+-            return;
++        if (adm_out.empty()) {
++            return true;
+         }
+         if (!adm_input_ready) {
+             adm_input.sample_rate = static_cast<std::uint32_t>(pcm.sample_rate_hz);
+-            adm_input.channels.resize(pcm.objects.size());
+-            for (std::size_t i = 0; i < pcm.objects.size(); ++i) {
+-                adm_input.channels[i].name =
+-                    pcm.objects[i].lfe ? "LFE" : fmt::format("Object {}", i + 1);
+-                if (pcm.objects[i].speaker.has_value()) {
+-                    adm_input.channels[i].bed_label = to_oba_bed_label(*pcm.objects[i].speaker);
++            adm_objects = pcm.objects.size();
++            adm_bed = pcm.speakers;
++            adm_input.channels.resize(adm_objects + adm_bed.size());
++            for (std::size_t i = 0; i < adm_objects; ++i) {
++                auto& track = adm_input.channels[i];
++                const auto& object = pcm.objects[i];
++                adm_sources.emplace_back(object.source_substream, object.source_signal);
++                track.name = object.lfe ? "LFE" : fmt::format("Object {}", i + 1);
++                if (pcm.objects[i].speaker) {
++                    track.bed_label = to_oba_bed_label(*pcm.objects[i].speaker);
++                }
++            }
++            for (std::size_t i = 0; i < adm_bed.size(); ++i) {
++                auto& track = adm_input.channels[adm_objects + i];
++                track.name = iclforge::ac4::describe(adm_bed[i]);
++                track.bed_label = to_oba_bed_label(adm_bed[i]);
++                if (!track.bed_label) {
++                    fmt::println(stderr, "error: unsupported AC-4 ADM bed speaker {}", track.name);
++                    return false;
+                 }
+             }
+             adm_input_ready = true;
+         }
+-        if (pcm.objects.size() != adm_input.channels.size()) {
+-            return;  // a mid-stream shape change: skipped, same convention as above
++        if (pcm.objects.size() != adm_objects || pcm.speakers != adm_bed ||
++            pcm.channels.size() != adm_bed.size()) {
++            fmt::println(stderr, "error: AC-4 ADM layout changes mid-stream");
++            return false;
++        }
++        for (std::size_t i = 0; i < pcm.channels.size(); ++i) {
++            if (!append_adm_track(adm_input.channels[adm_objects + i].pcm, pcm.channels[i], pcm.samples)) {
++                return false;
++            }
+         }
+         for (std::size_t i = 0; i < pcm.objects.size(); ++i) {
+-            const iclforge::ac4::DecodedObject& object = pcm.objects[i];
++            const auto& object = pcm.objects[i];
+             auto& channel = adm_input.channels[i];
+-            channel.pcm.insert(channel.pcm.end(), object.samples.begin(), object.samples.end());
++            const auto label = object.speaker ? to_oba_bed_label(*object.speaker) : std::nullopt;
++            if (adm_sources[i] != std::pair{object.source_substream, object.source_signal} ||
++                (object.speaker && !label) || channel.bed_label != label) {
++                fmt::println(stderr, "error: AC-4 ADM object changes or uses an unsupported speaker assignment");
++                return false;
++            }
++            if (!append_adm_track(channel.pcm, object.samples, pcm.samples)) {
++                return false;
++            }
+             // The properties in force at the frame's first sample are a zero-ramp update of their
+             // own, so an object that sends no ObjectUpdate this frame still lands on the timeline
+             // (ObjectUpdate::sample is into ITS OWN frame - decoder.hpp's own doc comment - hence
+@@ -682,6 +741,7 @@ int run_decode_ac4(std::span<const std::byte> stream, std::string_view in_path,
+             }
+         }
+         adm_samples_emitted += pcm.samples;
++        return true;
+     };
+     Progress progress;
+     progress.start("decoding", scan.frames.size());
+@@ -706,6 +766,12 @@ int run_decode_ac4(std::span<const std::byte> stream, std::string_view in_path,
+             continue;
+         }
+         const iclforge::ac4::DecodedFrame& pcm = **decoded;
++        if (meta.ac4_presentation && pcm.presentation != *meta.ac4_presentation) {
++            fmt::println(stderr, "error: {}: frame {}: requested AC-4 presentation {} is unavailable",
++                         in_path, frames_done, *meta.ac4_presentation);
++            sink.abort();
++            return kExitInput;
++        }
+         if (pcm.concealed.has_value()) {
+             ++concealed_frames;
+             ++loss.concealed;
+@@ -760,7 +826,10 @@ int run_decode_ac4(std::span<const std::byte> stream, std::string_view in_path,
+             sink.abort();
+             return kExitOutput;
+         }
+-        accumulate_ac4_adm(pcm);
++        if (!accumulate_ac4_adm(pcm)) {
++            sink.abort();
++            return kExitOutput;
++        }
+         const std::vector<std::vector<float>>& channels = objects ? rendered : pcm.channels;
+         std::vector<std::span<const float>> views;
+         views.reserve(channels.size());
+@@ -814,6 +883,16 @@ int run_decode_ac4(std::span<const std::byte> stream, std::string_view in_path,
+             }
+             status_println(status, "  wrote ADM master ({} objects) to {}",
+                            adm_input.channels.size(), adm_out);
++            if (headroom != nullptr) {
++                status_println(status, "SpecAC4: verified ADM sample range");
++                std::size_t object_number = 0;
++                for (std::size_t i = 0; i < adm_sources.size(); ++i) {
++                    if (!adm_input.channels[i].bed_label) {
++                        status_println(status, "SpecAC4: object {} source {} {}", ++object_number,
++                                       adm_sources[i].first, adm_sources[i].second);
++                    }
++                }
++            }
+         }
+     }
+     // The channels in the order the file holds them.
+diff --git a/libs/ac4/include/iclforge/ac4/decoder/frame.hpp b/libs/ac4/include/iclforge/ac4/decoder/frame.hpp
+index 240f9c7..c7cf851 100644
+--- a/libs/ac4/include/iclforge/ac4/decoder/frame.hpp
++++ b/libs/ac4/include/iclforge/ac4/decoder/frame.hpp
+@@ -115,6 +115,9 @@ struct ObjectUpdate {
+ };
+ 
+ struct DecodedObject {
++    // Coded audio substream and zero-based signal ordinal before ISF rendering.
++    int source_substream = -1;
++    int source_signal = -1;
+     // ac4/ac4.hpp: a bed object or a dynamic object (an intermediate spatial
+     // format's objects are rendered, not listed).
+     ObjectKind kind = ObjectKind::kDyn;
+diff --git a/libs/ac4/src/decoder/decoder.cpp b/libs/ac4/src/decoder/decoder.cpp
+index e76bf8d..0e1f27e 100644
+--- a/libs/ac4/src/decoder/decoder.cpp
++++ b/libs/ac4/src/decoder/decoder.cpp
+@@ -1783,6 +1783,8 @@ detail::ParseResult Decoder::Impl::decode_objects(const CapturedAudio& member,
+             slot.samples.swap(samples);
+             continue;
+         }
++        object->source_substream = member.state_key;
++        object->source_signal = k;
+         object->kind = e.kind;
+         object->lfe = e.lfe;
+         object->speaker = e.speaker ? detail::speaker_of_index(*e.speaker) : std::nullopt;

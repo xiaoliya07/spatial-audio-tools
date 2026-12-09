@@ -4,6 +4,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct ContentView: View {
+    @ObservedObject private var musicPlayback = MusicPlaybackBridge.shared
     @ObservedObject var model: ConversionModel
     @ObservedObject var windowState: WindowState
     var registerShutdown: (UUID, @escaping () -> Void) -> Void = { _, _ in }
@@ -15,7 +16,9 @@ struct ContentView: View {
     @StateObject private var navigation = WorkspaceNavigation()
     @StateObject private var raDecoder = RADecoderModel()
     @StateObject private var vividDecoder = RADecoderModel(format: .audioVivid)
+    @StateObject private var specAC4 = SpecAC4Session()
     @StateObject private var admEncoder = ADMEncodingModel()
+    @StateObject private var admOptimization = RecoverySession()
     // 下载器状态提升到这里：切换页面时视图会被销毁重建，模型必须活在更外层，
     // 否则搜索结果与专辑详情会丢失。
     @StateObject private var musicDownload = AppleMusicDownloadModel()
@@ -184,15 +187,19 @@ struct ContentView: View {
                 } else if navigation.page == .admRendering {
                     ADMEncodingView(model: admEncoder, addToPlaylist: { player.addFiles([$0]) })
                         .transition(AppMotion.pageTransition(reduceMotion: reduceMotion))
+                } else if navigation.page == .admOptimization {
+                    ADMOptimizationView()
+                        .environmentObject(admOptimization)
+                        .padding(.bottom, PlaybackTransportView.contentClearance)
+                        .transition(AppMotion.pageTransition(reduceMotion: reduceMotion))
                 } else if navigation.page == .monitorVideoExport {
                     MonitorVideoExportView(player: player, canvasReference: monitorCanvas,
                                            queue: monitorExportQueue)
                         .transition(AppMotion.pageTransition(reduceMotion: reduceMotion))
                 } else if navigation.page == .appleMusicDownload {
                     appleMusicDownloadContent(inspectorWidth: visibleInspectorWidth)
-                } else if navigation.page != .spatialPlayback {
-                    exportContent
-                        .id(navigation.page)
+                } else if navigation.page == .atmosRendering {
+                    decodingContent
                         .transition(AppMotion.pageTransition(reduceMotion: reduceMotion))
                 }
             }
@@ -219,14 +226,26 @@ struct ContentView: View {
             .padding(.horizontal, 24)
             .padding(.bottom, 20)
         }
+        .alert("Apple Music", isPresented: Binding(
+            get: { musicPlayback.failureMessage != nil },
+            set: { if !$0 { musicPlayback.dismissFailure() } }
+        )) {
+            Button("好", role: .cancel) { musicPlayback.dismissFailure() }
+        } message: {
+            Text(musicPlayback.failureMessage ?? "")
+        }
         .onAppear {
-            registerShutdown(shutdownID) { [player, model, raDecoder, vividDecoder, admEncoder] in
+            registerShutdown(shutdownID) { [player, model, raDecoder, vividDecoder, specAC4, admEncoder, admOptimization] in
                 player.stop()
                 player.cancelDecodedSessions()
                 player.cancelObjectSessions()
+                MusicPlaybackBridge.shared.cleanPlaybackCache()
                 raDecoder.cancelBatch()
                 vividDecoder.cancelBatch()
+                specAC4.cancel()
                 admEncoder.cancel()
+                admOptimization.cancel()
+                admOptimization.stopAudio()
                 if model.isBusy || model.canCancelRender { model.cancel() }
             }
             configurePage(navigation.page)
@@ -297,6 +316,7 @@ struct ContentView: View {
 
     private func configurePage(_ page: WorkspacePage) {
         navigation.objectMonitorFullscreen = false
+        if page != .admOptimization { admOptimization.stopAudio() }
         guard !model.canCancelRender else { return }
         switch page {
         case .atmosRendering:
@@ -326,6 +346,7 @@ struct ContentView: View {
         model.outputMonoFiles = false
         model.outputADM = false
         model.addInputURLs([url])
+        model.ac4ADMEngine = .macindecodeAC4
         navigation.atmosOutputMode = .speakerLayout
         navigation.page = .atmosRendering
     }
@@ -340,7 +361,7 @@ struct ContentView: View {
                 sidebarSection("播放器", pages: [.spatialPlayback])
                 sidebarSection("解码", pages: [.atmosRendering, .decode360RA, .decodeAudioVivid])
                 sidebarSection("渲染", pages: [.admRendering])
-                sidebarSection("其他", pages: [.monitorVideoExport, .speakerLayout])
+                sidebarSection("其他", pages: [.admOptimization, .monitorVideoExport, .speakerLayout])
             }
             Spacer()
             ScrollView {
@@ -437,10 +458,20 @@ struct ContentView: View {
         }
     }
 
+    private var decodingSettings: some View {
+        AtmosExportSettingsView(model: model, chooseOutputFolder: chooseOutputFolder)
+    }
+
+    private var decodingContent: some View { exportContent }
+
     private var exportContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                AtmosExportSettingsView(model: model, chooseOutputFolder: chooseOutputFolder)
+                decodingSettings
+
+                if model.ac4ADMEngine == .dolbyAJOC {
+                    SpecAC4View(session: specAC4, player: player, queueSources: model.queueItems.filter(\.isAC4Candidate).map(\.url), preferredQueueSource: model.inputURL)
+                }
 
                 GroupBox {
                     VStack(alignment: .leading, spacing: 8) {
@@ -679,10 +710,10 @@ struct ContentView: View {
         case .speakerLayout: return navigation.page.title
         case .spatialPlayback: return "空间音频播放器"
         case .atmosRendering:
-            return "Dolby Atmos 解码"
+            return navigation.page.title
         case .admRendering: return "Dolby Atmos 渲染器"
         case .decode360RA, .decodeAudioVivid: return navigation.page.title
-        case .monitorVideoExport: return navigation.page.title
+        case .monitorVideoExport, .admOptimization: return navigation.page.title
         }
     }
 

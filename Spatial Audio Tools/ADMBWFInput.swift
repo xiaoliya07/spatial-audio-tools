@@ -141,6 +141,7 @@ struct ADMBWFInput {
         let entries = Int(Self.u16(assignments, 2))
         guard entries > 0, assignments.count == 4 + entries * 40 else { throw Self.invalid("CHNA 轨道绑定不完整") }
         var channels: [Channel] = [], used: Set<Int> = []
+        var objectOrdinal = 0
         for i in 0..<entries {
             let start = 4 + i * 40, index = Int(Self.u16(assignments, start)) - 1
             let reference = Self.ascii(assignments, start + 14, 14)
@@ -150,8 +151,17 @@ struct ADMBWFInput {
                   var track = all.tracks.first(where: { $0.id == channelID }) else {
                 throw Self.invalid("无法绑定第 \(index + 1) 条 ADM 音频轨道（\(reference)）")
             }
-            if binding.objects.contains(channelID), let name = binding.names[uid] {
-                track = ADMObjectTrack(id: track.id, name: name, blocks: track.blocks)
+            if binding.objects.contains(channelID) {
+                objectOrdinal += 1
+                let sourceName = binding.names[uid] ?? track.name
+                let normalizedName: String
+                let lower = sourceName.lowercased()
+                if lower.contains("ac-4") || lower.contains("full object") || lower == "object" {
+                    normalizedName = "Object \(objectOrdinal)"
+                } else {
+                    normalizedName = sourceName
+                }
+                track = ADMObjectTrack(id: track.id, name: normalizedName, blocks: track.blocks)
             }
             for block in track.blocks.indices where !track.blocks[block].duration.isFinite {
                 let end = block + 1 < track.blocks.count ? track.blocks[block + 1].start : seconds

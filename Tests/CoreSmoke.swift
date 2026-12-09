@@ -100,8 +100,8 @@ struct CoreSmoke {
                     == [.cavernRenderer, .openJOC, .dolbyJOC, .dolbyJOC, .ac4AJOC],
                     "ADM reconstruction choices changed")
         try require(RenderEngine.dolbyJOC.title == "Dolby JOC"
-                    && RenderEngine.ac4AJOC.title == "Dolby A-JOC"
-                    && RenderEngine.dolbyAC4IMS.title == "Dolby AC-4 IMS"
+                    && RenderEngine.ac4AJOC.title == "MacindecodeAC4"
+                    && RenderEngine.dolbyAC4IMS.title == "MacindecodeAC4"
                     && ADMVisualizationEngine.dolby.rawValue == "Dolby JOC"
                     && ADMVisualizationEngine.cavern.rawValue == "Cavernize"
                     && routeModel.availableADMEngines.map(\.title) == ["Dolby JOC", "Cavernize", "OpenJOC"],
@@ -134,7 +134,7 @@ struct CoreSmoke {
                     && routeModel.outputMode == .speakerLayout
                     && routeModel.availableSpeakerEngines.isEmpty
                     && routeModel.availableADMEngines == [.ac4AJOC]
-                    && routeModel.availableADMMenuOptions == [.dolbyAJOC] && routeModel.outputMultichannel
+                    && routeModel.availableADMMenuOptions == [.macindecodeAC4, .dolbyAJOC] && routeModel.outputMultichannel
                     && routeModel.canRender,
                     "AC-4 L3 was not constrained to Dolby A-JOC ADM BWF")
         routeModel.setOutputMode(.speakerLayout)
@@ -148,7 +148,7 @@ struct CoreSmoke {
         try require(routeModel.isAC4AJOCInput && routeModel.engine == .dolbyReferencePlayer
                     && routeModel.outputMode == .speakerLayout
                     && routeModel.availableADMEngines == [.ac4AJOC]
-                    && routeModel.availableADMMenuOptions == [.dolbyAJOC] && routeModel.canRender,
+                    && routeModel.availableADMMenuOptions == [.macindecodeAC4, .dolbyAJOC] && routeModel.canRender,
                     "AC-4 L4 was not constrained to Dolby A-JOC ADM BWF")
         routeModel.queueItems = []
         routeModel.inputURL = input

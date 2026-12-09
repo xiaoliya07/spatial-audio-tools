@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+ADM_RUNTIME_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+export PYTHONHOME="$ADM_RUNTIME_DIR/Python"
+export PYTHONPATH="$ADM_RUNTIME_DIR"
+export PYTHONDONTWRITEBYTECODE=1
+export PYTHONNOUSERSITE=1
+export OPENBLAS_NUM_THREADS=1
+export OMP_NUM_THREADS=1
+ADM_CACHE_ROOT="${TMPDIR:-/tmp}/spatial-audio-adm-optimizer"
+mkdir -p "$ADM_CACHE_ROOT/numba"
+export NUMBA_CACHE_DIR="$ADM_CACHE_ROOT/numba"
+exec "$ADM_RUNTIME_DIR/Python/bin/python3" "$@"

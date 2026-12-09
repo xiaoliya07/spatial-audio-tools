@@ -41,6 +41,8 @@ struct SpeakerObjectMonitorView: View {
     var sharedOrbit: SpeakerMonitorOrbitState? = nil
     var sceneOnly = false
     var fixedViewpoint: SpeakerMonitorViewpoint.Orbit? = nil
+    var onObjectClick: ((String) -> Void)? = nil
+    var soloObjectIDs: (() -> Set<String>)? = nil
     var onCanvasReady: ((SpeakerRoomSceneCanvas) -> Void)? = nil
     @State private var localOrbit = SpeakerMonitorOrbitState()
     @Namespace private var viewpointSelectionNamespace
@@ -146,6 +148,7 @@ struct SpeakerObjectMonitorView: View {
                                  onZoom: allowsZoom ? { factor in setZoom(zoom * factor) } : nil,
                                  onInteractionBegan: stopViewTransition, cameraInteractionEnabled: fixedViewpoint == nil && sceneInteractionEnabled,
                                  onSpeakerHover: onSpeakerHover, sceneInteractionEnabled: sceneInteractionEnabled,
+                                 onObjectClick: onObjectClick, soloObjectIDs: soloObjectIDs,
                                  onCanvasReady: onCanvasReady)
                 .contentShape(Rectangle())
                 .focusable(fixedViewpoint == nil)

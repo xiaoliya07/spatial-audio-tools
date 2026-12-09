@@ -263,10 +263,7 @@ struct PlaybackTransportView: View {
         return player.file.map { player.title(for: $0) } ?? "未选择歌曲"
     }
 
-    private var bufferingLabel: String {
-        guard let progress = player.bufferingProgress else { return "正在缓冲…" }
-        return "缓冲 \(Int((progress * 100).rounded(.down)))%"
-    }
+    private var bufferingLabel: String { player.bufferingMessage ?? "正在缓冲…" }
 
     private var seekTrack: some View {
         Group {

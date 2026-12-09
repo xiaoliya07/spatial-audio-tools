@@ -39,8 +39,16 @@ private struct PlaybackMetersView: View {
     private var fixedAC4Engine: RenderEngine? {
         if player.isAC4IMS { return .dolbyAC4IMS }
         if player.isAC4ChannelBased { return .dolbyReferencePlayer }
-        if player.isAC4AJOC { return .ac4AJOC }
+        if player.isAC4AJOC { return nil }
         return nil
+    }
+
+    private var ac4AJOCSelection: Binding<ADMEngineMenuOption> {
+        Binding(get: {
+            player.objectRenderer == .macindecodeAC4 ? .macindecodeAC4 : .dolbyAJOC
+        }, set: { choice in
+            player.objectRenderer = choice == .macindecodeAC4 ? .macindecodeAC4 : .dolbyAJOC
+        })
     }
 
     private var ac4LayoutOptions: [RenderLayout] {
@@ -110,11 +118,11 @@ private struct PlaybackMetersView: View {
             Text("电平引擎").fixedSize()
             if player.isAC4 {
                 if player.isAC4AJOC {
-                    TrailingMenuPicker(title: "AC-4 ADM 解码引擎", selection: .constant(.dolbyAJOC),
+                    TrailingMenuPicker(title: "AC-4 ADM 解码引擎", selection: ac4AJOCSelection,
                                        items: ADMEngineMenuOption.allCases.map { ($0, $0.rawValue) },
-                                       disabledValues: Set(ADMEngineMenuOption.allCases.filter { $0 != .dolbyAJOC }))
+                                       disabledValues: Set(ADMEngineMenuOption.allCases.filter { !$0.isAC4Engine }))
                         .fixedSize()
-                        .help("AC-4 L3/L4 仅支持 Dolby A-JOC。")
+                        .help("选择 AC-4 A-JOC 解码引擎。")
                 } else if let fixedAC4Engine {
                     TrailingMenuPicker(title: "AC-4 解码引擎", selection: .constant(fixedAC4Engine),
                                        items: [fixedAC4Engine].map { ($0, $0.title) },

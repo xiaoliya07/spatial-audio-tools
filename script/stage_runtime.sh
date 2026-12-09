@@ -14,6 +14,13 @@ for relative in DRPCore/Contents/Frameworks/GStreamer.framework OpenJOC/lib AppI
     fi
 done
 /usr/bin/ditto "$RUNTIME" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
+ADM_OPTIMIZER="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/ADMOptimizer"
+if [ ! -x "$ADM_OPTIMIZER/run-python" ]; then
+    echo "error: Missing ADM optimization runtime; run script/prepare_adm_optimizer_runtime.py" >&2
+    exit 1
+fi
+/usr/bin/rsync -a --delete --delete-excluded --exclude '__pycache__' --exclude '*.pyc' \
+    "$SRCROOT/EngineSources/Sources/ADMOptimizer/jotr/" "$ADM_OPTIMIZER/jotr/"
 # Bundle the existing amdl core when its source checkout is available. The
 # SwiftUI page invokes this binary directly and uses amdl's shared user config.
 AMDL_SOURCE_ROOT="${AMDL_SOURCE_ROOT:-$HOME/Downloads/amdl}"
@@ -70,6 +77,21 @@ AC4_RESOURCES="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/MacinDecodeA
 /bin/cp "$AC4_BUILD/macinac4" "$AC4_RESOURCES/macinac4"
 /bin/cp "$AC4_BUILD/LICENSE" "$AC4_RESOURCES/LICENSE"
 /bin/cp "$AC4_BUILD/UPSTREAM.md" "$AC4_RESOURCES/UPSTREAM.md"
+
+SPEC_AC4_BUILD="${SPECAC4_BUILD_DIR:-$SRCROOT/build/specac4}"
+SPEC_AC4_SOURCE="$SRCROOT/EngineSources/Sources/SpecAC4"
+SPEC_AC4_RESOURCES="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/SpecAC4"
+if [ -x "$SPEC_AC4_BUILD/forge-build/bin/forge" ] && [ -f "$SPEC_AC4_BUILD/iclforge/LICENSE" ]; then
+    /bin/mkdir -p "$SPEC_AC4_RESOURCES"
+    /bin/cp "$SPEC_AC4_BUILD/forge-build/bin/forge" "$SPEC_AC4_RESOURCES/forge"
+    /bin/cp "$SPEC_AC4_BUILD/iclforge/LICENSE" "$SPEC_AC4_RESOURCES/LICENSE"
+    /bin/cp "$SPEC_AC4_SOURCE"/specac4.py "$SPEC_AC4_SOURCE"/decode.py \
+        "$SPEC_AC4_SOURCE"/wave_adm.py "$SPEC_AC4_SOURCE"/adm_master.py "$SPEC_AC4_SOURCE"/checkpoint.py \
+        "$SPEC_AC4_SOURCE"/synthesis.py "$SPEC_AC4_SOURCE"/README.md \
+        "$SPEC_AC4_SOURCE"/forge-adm.patch "$SPEC_AC4_RESOURCES/"
+else
+    echo "warning: SpecAC4 runtime is absent. Run EngineSources/Sources/SpecAC4/build_backend.sh to enable AC-4 decoding."
+fi
 MPEGH_BUILD="$DERIVED_FILE_DIR/MPEGH"
 /bin/bash "$SRCROOT/script/build_mpegh.sh" "$MPEGH_BUILD"
 MPEGH_RESOURCES="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/MPEGH"

@@ -143,7 +143,7 @@ final class PlaybackModel: ObservableObject {
     }
     private var playbackEngineTitle: String {
         if isAC4IMS { return "Dolby AC-4 IMS" }
-        if isAC4AJOC { return "Dolby A-JOC" }
+        if isAC4AJOC { return objectRenderer == .macindecodeAC4 ? "MacindecodeAC4" : "Dolby A-JOC" }
         return isADMBWF ? "ADM BWF" : decoder.title
     }
     let outputLog = DecoderOutputLog()
@@ -707,6 +707,8 @@ final class PlaybackModel: ObservableObject {
     @Published private(set) var bufferingAlbum: String?
     /// 0...1；nil 表示进度未知，用不确定态展示。
     @Published private(set) var bufferingProgress: Double?
+    @Published private(set) var bufferingMessage: String?
+    @Published var appleMusicLyricsErrorFile: URL?
     /// 缓冲期间播放条要展示的封面。独立字段，不依赖 artwork 字典的键。
     @Published private(set) var bufferingArtwork: NSImage?
     var isBufferingTrack: Bool { bufferingTitle != nil }
@@ -732,11 +734,9 @@ final class PlaybackModel: ObservableObject {
         }
     }
 
-    func updateBufferingProgress(_ value: Double?) {
+    func updateBufferingProgress(_ value: Double?, message: String?) {
         bufferingProgress = value.map { min(max($0, 0), 1) }
-        if let value {
-            status = "正在获取音源 \(Int((min(max(value, 0), 1) * 100).rounded(.down)))%"
-        }
+        bufferingMessage = message
     }
 
     func endBuffering() {
@@ -747,6 +747,7 @@ final class PlaybackModel: ObservableObject {
         bufferingAlbum = nil
         bufferingProgress = nil
         bufferingArtwork = nil
+        bufferingMessage = nil
     }
 
     /// Prepare only the decoder state required by monitor-video export.
@@ -1101,12 +1102,18 @@ final class PlaybackModel: ObservableObject {
     }
 
     private func objectSession(for url: URL, at seconds: Double = 0) -> ADMVisualizationSession? {
+        let ac4Level = url == file ? ac4MinimalCompatibilityLevel : metadata[url]?.ac4MinimalCompatibilityLevel
+        let ac4AJOC = ac4Level.map { AC4PresentationRoute(minimalCompatibilityLevel: $0).supportsAJOCAudio } ?? false
+        // AC-4 A-JOC uses the new Dolby path by default. The legacy
+        // MacindecodeAC4 path remains available only when explicitly selected.
+        let selectedRenderer: ADMVisualizationEngine =
+            ac4AJOC && objectRenderer == .dolby ? .dolbyAJOC : objectRenderer
         if let cached = objectSessions.first(where: {
-            guard $0.file == url, $0.renderer == objectRenderer,
+            guard $0.file == url, $0.renderer == selectedRenderer,
                   !$0.isCancelled, $0.snapshot(at: seconds).error == nil else { return false }
             let audio = $0.audio.snapshot
             let continuousInput = isADMObjectInput && !$0.ac4AJOC
-            return abs($0.startSeconds - seconds) < 0.1 || objectRenderer != .dolby || continuousInput ||
+            return abs($0.startSeconds - seconds) < 0.1 || selectedRenderer != .dolby || continuousInput ||
                 (audio.rate > 0 && Double(audio.origin) / audio.rate <= seconds && Double(audio.frames) / audio.rate > seconds + 0.1)
         }) {
             // Keep one continuous reconstruction alive across seeks. Restarting
@@ -1120,16 +1127,14 @@ final class PlaybackModel: ObservableObject {
             let index = objectSessions.firstIndex { $0.file != file } ?? 0
             objectSessions.remove(at: index).cancel()
         }
-        let ac4Level = url == file ? ac4MinimalCompatibilityLevel : metadata[url]?.ac4MinimalCompatibilityLevel
-        let ac4AJOC = ac4Level.map { AC4PresentationRoute(minimalCompatibilityLevel: $0).supportsAJOCAudio } ?? false
         let priorityDuration = ac4AJOC
             ? ADMVisualizationSession.ac4AJOCPriorityDuration
             : ADMVisualizationSession.priorityDuration
-        let session = ADMVisualizationSession(file: url, renderer: objectRenderer, resources: resources,
+        let session = ADMVisualizationSession(file: url, renderer: selectedRenderer, resources: resources,
                                              priorityUntil: priorityDuration,
                                              sourceDuration: metadata[url]?.duration ?? (file == url ? duration : 0),
                                              researchCompatibility: dolbyResearchCompatibility,
-                                             startSeconds: objectRenderer == .dolby && (!isADMObjectInput || ac4AJOC) ? seconds : 0,
+                                             startSeconds: selectedRenderer == .dolby && (!isADMObjectInput || ac4AJOC) ? seconds : 0,
                                              ac4AJOC: ac4AJOC,
                                              ac4PresentationIndex: ac4AJOC && url == file ? activeAC4PresentationIndex : 0)
         let lookahead = ac4AJOC ? ADMVisualizationSession.ac4AJOCPlaybackLookahead : 20
@@ -1688,7 +1693,10 @@ final class PlaybackModel: ObservableObject {
             while !state.lock.withLock({ state.stopped }) {
                 let adm = admSession.snapshot(at: start)
                 let objectAudio = admSession.audio.snapshot
-                let directADMSource = sourceIsADMBWF ? admSession.admBWFPlaybackSource : nil
+                // AC-4 Dolby A-JOC decodes to an ADM BWF inside its object
+                // session, so its interleaved bed/object PCM must be read from
+                // that generated source just like a user-provided ADM BWF.
+                let directADMSource = admSession.admBWFPlaybackSource
                 let snapshot = session?.snapshot ?? PlaybackDecodeSession.Snapshot(rate: objectAudio.rate, frames: objectAudio.frames,
                                                                                    finished: adm.finished, error: adm.error)
                 // Delivery into the playback rings is progress too. Decoder

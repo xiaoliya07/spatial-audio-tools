@@ -94,7 +94,7 @@ struct AMDLConfigFormSection: View {
                 ConfigPickerRow(label: "ALAC 采样率上限", selection: bind(\.alacMax),
                                options: [(192000, "192 kHz"), (96000, "96 kHz"), (48000, "48 kHz"), (44100, "44.1 kHz")])
                 ConfigPickerRow(label: "全景声码率上限", selection: bind(\.atmosMax),
-                               options: [(2768, "2768 kbps"), (2448, "2448 kbps")])
+                               options: [(2768, "768 kbps"), (2448, "448 kbps")])
                 ConfigPickerRow(label: "高品质流规格", selection: bind(\.aacType),
                                options: [("aac-lc", "高品质（LC）"), ("aac", "高品质"), ("aac-binaural", "双耳"), ("aac-downmix", "下混")])
             } trailing: {

@@ -8,7 +8,6 @@ enum DecoderSettingsPanelMetrics {
   static let contentHeight = settingRowHeight * 3 + rowSpacing * 2 + contentPadding * 2
 }
 
-/// Speaker rendering and object-based ADM reconstruction share one export plan.
 struct AtmosExportSettingsView: View {
   @ObservedObject var model: ConversionModel
   let chooseOutputFolder: () -> Void
@@ -32,12 +31,13 @@ struct AtmosExportSettingsView: View {
   }
   private var admMenuSelection: Binding<ADMEngineMenuOption> {
     Binding(get: {
-      if model.isAC4AJOCInput { return .dolbyAJOC }
+      if model.isAC4Input { return model.ac4ADMEngine }
       if admEngine.wrappedValue == .dolbyJOC && model.dolbyResearchCompatibility {
         return .dolbyJOCCompatibility
       }
-      return ADMEngineMenuOption.allCases.first(where: { $0.renderEngine == admEngine.wrappedValue }) ?? .dolbyJOC
+      return ADMEngineMenuOption.allCases.first(where: { !$0.isAC4Engine && $0.renderEngine == admEngine.wrappedValue }) ?? .dolbyJOC
     }, set: { choice in
+      if choice.isAC4Engine { model.ac4ADMEngine = choice; return }
       admEngine.wrappedValue = choice.renderEngine
       if choice == .dolbyJOC { model.dolbyResearchCompatibility = false }
       if choice == .dolbyJOCCompatibility { model.dolbyResearchCompatibility = true }
@@ -117,43 +117,43 @@ struct AtmosExportSettingsView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
-      HStack(alignment: .top, spacing: 20) {
-        decodingSettings
-          .frame(maxWidth: .infinity, alignment: .topLeading)
-        destinationSettings
+        HStack(alignment: .top, spacing: 20) {
+          decodingSettings
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+          destinationSettings
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+        }
+        exportSettings
           .frame(maxWidth: .infinity, alignment: .topLeading)
       }
-      exportSettings
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-    }
     .frame(maxWidth: .infinity, alignment: .topLeading)
   }
 
   private var decodingSettings: some View {
     GroupBox {
       VStack(alignment: .leading, spacing: DecoderSettingsPanelMetrics.rowSpacing) {
-        HStack(spacing: 12) {
-          Text("扬声器布局")
-          Spacer(minLength: 0)
-          TrailingMenuPicker(title: "扬声器布局", selection: layoutSelection,
-                             items: layoutOptions.map { ($0, "\($0.name)（\($0.channels) 声道）") },
-                             disabledValues: Set(layoutOptions.filter { !selectableLayoutNames.contains($0.name) }) )
-            .fixedSize()
-        }
-        .frame(height: DecoderSettingsPanelMetrics.settingRowHeight)
-        .protectsWorkspaceLogoPattern()
-        HStack(spacing: 12) {
-          Text("扬声器渲染引擎")
-          Spacer(minLength: 0)
-          TrailingMenuPicker(title: "扬声器渲染引擎", selection: speakerEngine,
-                             items: speakerEngineOptions.map { ($0, $0.title) },
-                             disabledValues: Set(speakerEngineOptions.filter {
-                               !speakerMode || !model.availableSpeakerEngines.contains($0)
-                             }))
-            .fixedSize()
-        }
-        .frame(height: DecoderSettingsPanelMetrics.settingRowHeight)
-        .protectsWorkspaceLogoPattern()
+          HStack(spacing: 12) {
+            Text("扬声器布局")
+            Spacer(minLength: 0)
+            TrailingMenuPicker(title: "扬声器布局", selection: layoutSelection,
+                               items: layoutOptions.map { ($0, "\($0.name)（\($0.channels) 声道）") },
+                               disabledValues: Set(layoutOptions.filter { !selectableLayoutNames.contains($0.name) }) )
+              .fixedSize()
+          }
+          .frame(height: DecoderSettingsPanelMetrics.settingRowHeight)
+          .protectsWorkspaceLogoPattern()
+          HStack(spacing: 12) {
+            Text("扬声器渲染引擎")
+            Spacer(minLength: 0)
+            TrailingMenuPicker(title: "扬声器渲染引擎", selection: speakerEngine,
+                               items: speakerEngineOptions.map { ($0, $0.title) },
+                               disabledValues: Set(speakerEngineOptions.filter {
+                                 !speakerMode || !model.availableSpeakerEngines.contains($0)
+                               }))
+              .fixedSize()
+          }
+          .frame(height: DecoderSettingsPanelMetrics.settingRowHeight)
+          .protectsWorkspaceLogoPattern()
         HStack(spacing: 12) {
           Text("ADM BWF 重构引擎")
           Spacer(minLength: 0)
@@ -178,12 +178,12 @@ struct AtmosExportSettingsView: View {
     GroupBox {
       VStack(alignment: .leading, spacing: 14) {
         if model.isAC4IMSInput {
-          Label("AC-4 IMS 仅支持 Dolby AC-4 IMS 解码，输出固定为 2.0 扬声器布局。",
+          Label("MacindecodeAC4 将 AC-4 IMS 解码为 2.0 扬声器布局。",
                 systemImage: "info.circle")
             .font(.footnote).foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
         } else if model.isAC4AJOCInput {
-          Label("AC-4 L3/L4 仅支持 Dolby A-JOC 的 ADM BWF 解码。",
+          Label("MacindecodeAC4 将 AC-4 L3/L4 解码为 ADM BWF。",
                 systemImage: "info.circle")
             .font(.footnote).foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
