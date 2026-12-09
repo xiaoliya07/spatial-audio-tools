@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import AVFoundation
 
 @MainActor
 final class SpecAC4Session: ObservableObject {
@@ -232,6 +233,12 @@ final class SpecAC4Session: ObservableObject {
         task.arguments = [runtime.appendingPathComponent("specac4.py").path] + args
         var environment = ProcessInfo.processInfo.environment
         environment["SPECAC4_FORGE"] = runtime.appendingPathComponent("forge").path
+        if args.first == "decode" || args.first == "decode-all" {
+            environment["SPECAC4_APP_VERSION"] = ADMExportMetadata.applicationVersion
+            let source = URL(fileURLWithPath: args[1])
+            environment["SPECAC4_VIDEO_FPS"] = String(await ADMExportMetadata.videoFrameRate(at: source))
+        }
+        if cancelled { throw CancellationError() }
         task.environment = environment
 
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("SpecAC4-\(UUID())")

@@ -399,6 +399,7 @@ final class RecoverySession: ObservableObject {
             return
         }
         start("正在保存 ADM BWF")
+        let rateSource = source ?? master ?? rendered
         Task {
             let result = await Task.detached(priority: .userInitiated) { () -> Result<Void, Error> in
                 let temporary = destination.deletingLastPathComponent().appendingPathComponent(".jotr-\(UUID().uuidString).tmp")
@@ -406,6 +407,7 @@ final class RecoverySession: ObservableObject {
                 defer { try? manager.removeItem(at: temporary) }
                 do {
                     try manager.copyItem(at: rendered, to: temporary)
+                    try await ADMExportMetadata.finalize(temporary, source: rateSource)
                     if manager.fileExists(atPath: destination.path) {
                         _ = try manager.replaceItemAt(destination, withItemAt: temporary)
                     } else {

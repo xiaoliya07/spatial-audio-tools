@@ -229,6 +229,48 @@ def copy_audio(source, out, info, slots):
         remaining -= count
 
 
+def dolby_metadata(channels, lfe_tracks, version, rate_code, existing=None):
+    if not 1 <= channels <= 128:
+        raise ValueError('Dolby ADM metadata supports 1–128 tracks')
+    # Generate the compatibility segments per export, using the layout
+    # documented by the bundled MacinDecode AC-4 dbmd writer (MIT).
+    ddplus = bytearray(96)
+    for offset, value in ((1, 0x47), (5, 0x60), (8, 0x24), (9, 0x24), (14, 2), (15, 2)):
+        ddplus[offset] = value
+    atmos = bytearray(248)
+    name = b'Spatial Audio Tools'
+    atmos[32:32 + len(name)] = name
+    atmos[96:99] = bytes(int(part) for part in (version.split(".") + ['0', '0'])[:3])
+    for offset, value in ((111, 0x20 | rate_code), (118, 0x10), (134, 0xf0),
+                          (135, 8), (139, 0x10), (152, 0x83), (168, 0xf0),
+                          (170, 8), (184, 0xf0), (186, 8), (200, 0xf0), (202, 8)):
+        atmos[offset] = value
+    # Automatic trim for all nine configurations.
+    supplemental = struct.pack('<4sHB', bytes.fromhex('bd6f72f8'), channels, 0)
+    supplemental += (b'\x01' + bytes(14)) * 9 + bytes(channels)
+    supplemental += bytes(0x40 if index in lfe_tracks else 0x44 for index in range(1, channels + 1))
+    header, segments = existing or (bytes.fromhex('06000001'), {})
+    old = segments.get(9)
+    if old is not None and len(old) >= 168:
+        old[32:99] = atmos[32:99]
+        old[111] = (old[111] & 0xf0) | rate_code
+        old[139] = (old[139] & 0x8c) | (atmos[139] & 0x73)
+        old[152] = (old[152] & 0xf8) | (atmos[152] & 7)
+        atmos = old
+    segments[9] = atmos
+    segments.setdefault(7, ddplus)
+    segments.setdefault(10, supplemental)
+    payload = bytearray(header)
+    for kind, body in sorted(segments.items()):
+        payload.extend(struct.pack('<BH', kind, len(body)))
+        payload.extend(body)
+        payload.append((-len(body) - sum(body)) & 0xff)
+    payload.append(0)
+    if len(payload) & 1:
+        payload.append(0)
+    return payload
+
+
 def write_adm_master(staged, destination):
     info = read_wave(staged)
     if (info.encoding, info.bit_depth) != (1, 24):

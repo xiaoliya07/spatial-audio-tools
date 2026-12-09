@@ -81,12 +81,13 @@ AC4_RESOURCES="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/MacinDecodeA
 SPEC_AC4_BUILD="${SPECAC4_BUILD_DIR:-$SRCROOT/build/specac4}"
 SPEC_AC4_SOURCE="$SRCROOT/EngineSources/Sources/SpecAC4"
 SPEC_AC4_RESOURCES="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/SpecAC4"
+/bin/mkdir -p "$SPEC_AC4_RESOURCES"
+/bin/cp "$SPEC_AC4_SOURCE"/adm_export_metadata.py "$SPEC_AC4_SOURCE"/adm_master.py "$SPEC_AC4_SOURCE"/wave_adm.py "$SPEC_AC4_RESOURCES/"
 if [ -x "$SPEC_AC4_BUILD/forge-build/bin/forge" ] && [ -f "$SPEC_AC4_BUILD/iclforge/LICENSE" ]; then
-    /bin/mkdir -p "$SPEC_AC4_RESOURCES"
     /bin/cp "$SPEC_AC4_BUILD/forge-build/bin/forge" "$SPEC_AC4_RESOURCES/forge"
     /bin/cp "$SPEC_AC4_BUILD/iclforge/LICENSE" "$SPEC_AC4_RESOURCES/LICENSE"
     /bin/cp "$SPEC_AC4_SOURCE"/specac4.py "$SPEC_AC4_SOURCE"/decode.py \
-        "$SPEC_AC4_SOURCE"/wave_adm.py "$SPEC_AC4_SOURCE"/adm_master.py "$SPEC_AC4_SOURCE"/checkpoint.py \
+        "$SPEC_AC4_SOURCE"/checkpoint.py \
         "$SPEC_AC4_SOURCE"/synthesis.py "$SPEC_AC4_SOURCE"/README.md \
         "$SPEC_AC4_SOURCE"/forge-adm.patch "$SPEC_AC4_RESOURCES/"
 else

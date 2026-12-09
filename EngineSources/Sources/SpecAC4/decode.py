@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 
+from adm_export_metadata import finalize
 from adm_master import write_adm_master
 from wave_adm import read_wave, write_bed_adm
 
@@ -137,6 +138,8 @@ def decode(source, destination, *, output_format, presentation, layout, output_l
         if output_format == 'adm':
             master = temp / 'master.wav'
             write_adm_master(product, master)
+            if version := os.environ.get('SPECAC4_APP_VERSION'):
+                finalize(master, source, version, float(os.environ.get('SPECAC4_VIDEO_FPS', '0')))
             product = master
         info = read_wave(product)
         if output_format == 'adm' and not {b'axml', b'chna'} <= info.chunks.keys():

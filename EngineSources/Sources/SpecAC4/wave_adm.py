@@ -38,7 +38,7 @@ def read_wave(path):
                 _, data64 = struct.unpack('<QQ', file.read(16))
             if tag == b'data' and size == 0xffffffff and data64 is not None:
                 size = data64
-            if tag in chunks or start + size > length:
+            if (tag in chunks and tag not in (b'JUNK', b'PAD ')) or start + size > length:
                 raise ValueError('invalid WAVE chunk extent or duplicate chunk')
             chunks[tag] = (start, size)
             file.seek(start + size + (size & 1))

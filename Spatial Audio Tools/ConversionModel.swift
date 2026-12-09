@@ -1245,12 +1245,23 @@ final class ConversionModel: ObservableObject {
                 }
                 // ADM metadata is appended only when the renderer closes its
                 // writer. Parse it off the UI executor before accepting output.
-                let shouldValidateADM = (requiresADMMetadata || isSpecADM || isAC4ADM)
+                let shouldValidateADM = outputMode == .admBWFAtmos
                     && process.terminationStatus == 0
                     && FileManager.default.fileExists(atPath: stagedOutputURL.path)
-                let admMetadataIssue = shouldValidateADM
-                    ? ADMOutputValidator.validationIssue(at: stagedOutputURL, requiresDolbyMetadata: !isSpecADM)
-                    : nil
+                let admMetadataIssue: String?
+                if shouldValidateADM {
+                    do {
+                        if requiresADMMetadata {
+                            try ADMOutputValidator.normalizeRIFFChunkPadding(at: stagedOutputURL)
+                        }
+                        try await ADMExportMetadata.finalize(stagedOutputURL, source: inputURL)
+                        admMetadataIssue = ADMOutputValidator.validationIssue(at: stagedOutputURL, requiresDolbyMetadata: true)
+                    } catch {
+                        admMetadataIssue = error.localizedDescription
+                    }
+                } else {
+                    admMetadataIssue = nil
+                }
                 let specDurationIssue = isSpecADM && process.terminationStatus == 0
                     ? Self.validateADMPCM(at: stagedOutputURL, duration: speakerDuration) : nil
                 let openJOCValidationIssue: String?
@@ -1382,7 +1393,7 @@ final class ConversionModel: ObservableObject {
                         let engineDetails = engineLog.isEmpty ? "引擎未提供更多错误信息。" : engineLog
                         let engineName = self.renderEngine.title
                         details = "错误代码：OUTPUT_FILE_MISSING（\(engineName)，进程退出码 \(process.terminationStatus)，退出原因：\(self.terminationReasonText(process.terminationReason))）。渲染进程没有生成输出文件。\n\(engineDetails)"
-                    } else if requiresADMMetadata, let admMetadataIssue {
+                    } else if let admMetadataIssue {
                         details = "错误代码：ADM_METADATA_INCOMPLETE（\(admMetadataIssue)）。渲染进程退出码 \(process.terminationStatus)，退出原因：\(self.terminationReasonText(process.terminationReason))。已丢弃未完成文件。"
                     } else if self.renderEngine == .openJOC, let openJOCValidationIssue {
                         details = "错误代码：OPENJOC_ADM_INVALID（OpenJOC validate-adm 未通过：\(openJOCValidationIssue)）。已丢弃未通过结构校验的文件。"
@@ -1566,7 +1577,6 @@ final class ConversionModel: ObservableObject {
         }
         if renderOutputMode == .admBWFAtmos {
             if engine == .cavernRenderer {
-                try ADMOutputValidator.normalizeRIFFChunkPadding(at: stagedURL)
                 try validateAudioSignal(at: stagedURL)
             }
             try? FileManager.default.removeItem(at: stagedURL.appendingPathExtension("report.json"))
