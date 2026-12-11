@@ -136,7 +136,7 @@ struct RAPlaybackMonitorView: View {
         scene
             .overlay(alignment: .bottom) { viewpointControls.padding(.bottom, 12) }
             .clipShape(RoundedRectangle(cornerRadius: 16))
-            .frame(height: 420)
+            .frame(height: fullscreen ? nil : 420)
     }
 
     var workspaceSettings: some View {

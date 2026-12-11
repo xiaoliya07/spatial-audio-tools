@@ -15,8 +15,9 @@ struct PlaybackView: View {
     @State private var outputLogExpanded = false
     @State private var outputSettingsExpanded = true
     @State private var objectMonitorExpanded = true
+    @State private var monitorFullscreen = false
 
-    @AppStorage("playbackModuleOrder") private var savedOrder = "monitor,settings,tracks"
+    @AppStorage("playbackModuleOrder") private var savedOrder = "monitor,settings,tracks,log"
     @State private var moduleFrames: [PlayerModule: CGRect] = [:]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @GestureState private var dragTranslation: CGFloat = 0
@@ -46,12 +47,16 @@ struct PlaybackView: View {
     }
     private var moduleOrder: [PlayerModule] {
         let order = savedOrder.split(separator: ",").compactMap { PlayerModule(rawValue: String($0)) }
-        return order.count == 3 && Set(order).count == 3 ? order : PlayerModule.allCases
+        if order.count == 3 && Set(order).count == 3 && !order.contains(.log) {
+            return order + [.log]
+        }
+        return order.count == PlayerModule.allCases.count && Set(order).count == order.count
+            ? order : PlayerModule.allCases
     }
 
     @ViewBuilder private func moduleView(_ module: PlayerModule) -> some View {
         switch module {
-        case .monitor: monitorSection
+        case .monitor: monitorSection(fullscreen: false)
         case .settings: settingsSection
         case .tracks:
             PlaybackWaveforms(file: player.file, channelNames: player.channelAudioInfo?.names ?? [],
@@ -61,11 +66,54 @@ struct PlaybackView: View {
                                       decodedSource: player.waveformObjectSession, duration: player.duration,
                                       active: active, playbackRunning: player.playing && !player.paused,
                                       clock: player.clock, seek: player.seek(to:), meters: renderMeters,
-                                      coreMeters: coreMeters, meterOnly: player.isTrueHDInput || player.isMPEGH || player.isAC4IMS || player.isAC4ChannelBased)
+                                      coreMeters: coreMeters, meterOnly: player.isTrueHDInput || player.isMPEGH || player.isAC4IMS || player.isAC4ChannelBased,
+                                      reorderGesture: reorderGesture(for: .tracks))
+        case .log:
+            PlaybackSection(title: "输出日志", expanded: $outputLogExpanded,
+                            reorderGesture: reorderGesture(for: .log), moduleVerticalInset: 12) {
+                if outputLogExpanded {
+                    DecoderOutputLogView(log: player.outputLog, showsTitle: false)
+                }
+            }
+            .modifier(PlaybackModuleSurface())
         }
     }
 
     var body: some View {
+        modules
+            .opacity(monitorFullscreen ? 0 : 1)
+            .allowsHitTesting(!monitorFullscreen)
+            .accessibilityHidden(monitorFullscreen)
+            .overlay {
+                if monitorFullscreen {
+                    monitorSection(fullscreen: true)
+                        .padding(.bottom, PlaybackTransportView.contentClearance)
+                }
+            }
+        .task(id: RenderWaveformTaskID(session: player.meterWaveformSession.map(ObjectIdentifier.init),
+                                       duration: player.duration, names: player.meterNames(for360RA: player.isMPEGH)),
+              priority: .background) {
+            guard let session = player.meterWaveformSession, player.duration > 0 else { return }
+            await player.renderMeterWaveforms.update(session: session, duration: player.duration,
+                                                      names: player.meterNames(for360RA: player.isMPEGH))
+        }
+        .focusable()
+        .focusEffectDisabled()
+        .focused($playbackFocused)
+        .onAppear { playbackFocused = true }
+    }
+
+    private func reorderGesture(for module: PlayerModule) -> AnyGesture<DragGesture.Value> {
+        AnyGesture(
+            DragGesture(minimumDistance: 4, coordinateSpace: .named("playbackModules"))
+                .updating($dragging) { _, state, _ in state = module }
+                .updating($dragTranslation) { value, state, _ in state = value.translation.height }
+                .updating($dragPoint) { value, state, _ in state = value.location }
+                .onEnded { value in insert(module, at: destination(for: module, at: value.location)) }
+        )
+    }
+
+    private var modules: some View {
         VStack(alignment: .leading, spacing: 12) {
             title.frame(minHeight: 41)
             GeometryReader { viewport in
@@ -73,23 +121,6 @@ struct PlaybackView: View {
                     VStack(alignment: .leading, spacing: 16) {
                         ForEach(moduleOrder, id: \.self) { module in
                             moduleView(module)
-                                .overlay(alignment: .topTrailing) {
-                                    Image(systemName: "line.3.horizontal")
-                                        .foregroundStyle(.secondary)
-                                        .frame(width: 32, height: 26)
-                                        .contentShape(Rectangle())
-                                        .help("拖动调整模块顺序")
-                                        .accessibilityLabel("移动" + module.title)
-                                        .highPriorityGesture(
-                                            DragGesture(minimumDistance: 3, coordinateSpace: .named("playbackModules"))
-                                                .updating($dragging) { _, state, _ in state = module }
-                                                .updating($dragTranslation) { value, state, _ in state = value.translation.height }
-                                                .updating($dragPoint) { value, state, _ in state = value.location }
-                                                .onEnded { value in insert(module, at: destination(for: module, at: value.location)) }
-                                        )
-                                        .padding(.trailing, 8)
-                                        .padding(.top, 5)
-                                }
                                 .opacity(dragging == module ? 0.94 : 1)
                                 .offset(y: neighborOffset(module))
                                 .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: neighborOffset(module))
@@ -102,13 +133,6 @@ struct PlaybackView: View {
                                     } action: { moduleFrames[module] = $0 }
                                 }
                         }
-                        PlaybackSection(title: "输出日志", expanded: $outputLogExpanded) {
-                            if outputLogExpanded {
-                                DecoderOutputLogView(log: player.outputLog, showsTitle: false)
-                            }
-                        }
-                        .padding(12)
-                        .modifier(PlaybackModuleSurface())
                     }
                     .coordinateSpace(name: "playbackModules")
                     .frame(minHeight: max(viewport.size.height,
@@ -119,19 +143,8 @@ struct PlaybackView: View {
                 .contentMargins(.bottom, PlaybackTransportView.contentClearance, for: .scrollContent)
             }
         }
-        .task(id: RenderWaveformTaskID(session: player.meterWaveformSession.map(ObjectIdentifier.init),
-                                       duration: player.duration, names: player.meterNames(for360RA: player.isMPEGH)),
-              priority: .background) {
-            guard let session = player.meterWaveformSession, player.duration > 0 else { return }
-            await player.renderMeterWaveforms.update(session: session, duration: player.duration,
-                                                      names: player.meterNames(for360RA: player.isMPEGH))
-        }
-        .focusable()
-        .focusEffectDisabled()
-        .focused($playbackFocused)
-        .onAppear { playbackFocused = true }
-
     }
+
     private struct RenderWaveformTaskID: Hashable {
         let session: ObjectIdentifier?
         let duration: Double
@@ -148,49 +161,57 @@ struct PlaybackView: View {
         }
     }
 
-    @ViewBuilder private var monitorSection: some View {
+    private func monitorSection(fullscreen: Bool) -> some View {
         PlaybackSection(title: usesSpeakerMonitor ? "3D 扬声器监视器" : "3D 对象监视器",
-                        expanded: $objectMonitorExpanded) {
-            if usesSpeakerMonitor {
-                speakerMonitor
+                        expanded: fullscreen ? .constant(true) : $objectMonitorExpanded,
+                        fullscreen: fullscreen,
+                        toggleFullscreen: { monitorFullscreen.toggle() },
+                        reorderGesture: reorderGesture(for: .monitor)) {
+            if fullscreen || !monitorFullscreen {
+                Group {
+                    if usesSpeakerMonitor {
+                        speakerMonitor(fullscreen: fullscreen)
+                    } else {
+                        objectMonitor(fullscreen: fullscreen)
+                    }
+                }
+                .frame(maxHeight: fullscreen ? .infinity : nil)
             } else {
-                objectMonitor
+                Color.clear.frame(height: usesSpeakerMonitor ? 420 : 380)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
         .modifier(PlaybackModuleSurface())
     }
 
-    private var speakerMonitor: RAPlaybackMonitorView {
-        RAPlaybackMonitorView(player: player, fullscreen: false,
-                    active: active && objectMonitorExpanded, sharedOrbit: raOrbit ?? localRAOrbit,
+    private func speakerMonitor(fullscreen: Bool = false) -> RAPlaybackMonitorView {
+        RAPlaybackMonitorView(player: player, fullscreen: fullscreen,
+                    active: active && (fullscreen || objectMonitorExpanded), sharedOrbit: raOrbit ?? localRAOrbit,
                     canvasReference: monitorCanvas, unifiedWorkspace: true)
     }
 
-    private var objectMonitor: PlaybackObjectMonitorView {
+    private func objectMonitor(fullscreen: Bool = false) -> PlaybackObjectMonitorView {
         PlaybackObjectMonitorView(state: player.objectMonitor, renderer: player.isAC4AJOC ? $player.ac4ObjectRenderer : $player.objectRenderer,
                     dolbyResearchCompatibility: $player.dolbyResearchCompatibility,
                     directADM: player.isADMBWF, audioVivid: player.isAudioVivid,
                     ac4AJOC: player.isAC4AJOC,
                     fixedDecoderTitle: player.isAC4IMS ? "Dolby AC-4 IMS" : nil,
                     meterOptions: meterOptions,
-                    active: active && objectMonitorExpanded,
-                    fullscreen: false, sharedOrbit: dolbyOrbit,
+                    active: active && (fullscreen || objectMonitorExpanded),
+                    fullscreen: fullscreen, sharedOrbit: dolbyOrbit,
                     drawsWorkspaceSurface: false, canvasReference: monitorCanvas)
     }
 
     private var settingsSection: some View {
-        PlaybackSection(title: "输出设置", expanded: $outputSettingsExpanded) {
+        PlaybackSection(title: "输出设置", expanded: $outputSettingsExpanded,
+                        reorderGesture: reorderGesture(for: .settings), moduleVerticalInset: 12) {
             Group {
-                if usesSpeakerMonitor { speakerMonitor.workspaceSettings }
-                else { objectMonitor.workspaceSettings }
+                if usesSpeakerMonitor { speakerMonitor().workspaceSettings }
+                else { objectMonitor().workspaceSettings }
             }.padding(.top, 8)
         }
         .font(.callout)
         .controlSize(.small)
         .fixedSize(horizontal: false, vertical: true)
-        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .modifier(PlaybackModuleSurface())
     }
@@ -259,14 +280,5 @@ struct PlaybackTrackModePicker: View {
 }
 
 private enum PlayerModule: String, CaseIterable {
-    case monitor, settings, tracks
-
-    var title: String {
-        switch self {
-        case .monitor: "3D 监视器"
-        case .settings: "输出设置"
-        case .tracks: "通道列表"
-        }
-    }
-
+    case monitor, settings, tracks, log
 }

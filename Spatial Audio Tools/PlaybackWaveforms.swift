@@ -154,6 +154,7 @@ struct PlaybackWaveforms: View {
     let meters: AnyView
     var coreMeters: AnyView?
     var meterOnly = false
+    var reorderGesture: AnyGesture<DragGesture.Value>?
     @State private var expanded = true
     @State private var overviews: [URL: PlaybackWaveformOverview] = [:]
     @State private var unavailableFile: URL?
@@ -181,7 +182,7 @@ struct PlaybackWaveforms: View {
     }
 
     var body: some View {
-        PlaybackSection(title: "通道列表", expanded: $expanded) {
+        PlaybackSection(title: "通道列表", expanded: $expanded, reorderGesture: reorderGesture) {
             ADMObjectListView(groups: pages, state: objectState, monitorStyle: monitorStyle, showsObjectColors: showsObjectColors,
                               hasFile: file != nil, heading: AnyView(panelHeading), meters: AnyView(meterContent),
                               coreMeters: coreMeters, pbdePlayer: pbdePlayer, lfeInObjects: lfeInObjects) { object in
@@ -189,8 +190,6 @@ struct PlaybackWaveforms: View {
             }
             .padding(.top, 8)
         }
-        .padding(.vertical, 10)
-        .padding(.horizontal, 12)
         .modifier(PlaybackModuleSurface())
         .task(id: analysisID, priority: .background) {
             guard let file = analysisFile else { return }
