@@ -63,8 +63,8 @@ private struct PlaybackMetersView: View {
     }
 
     private var ac4SpeakerLayoutControl: some View {
-        MonitorSettingField("扬声器布局") {
-            Picker("扬声器布局", selection: .constant((player.isAC4IMS || player.isAC4ChannelBased) ? meterLayout : player.layout)) {
+        MonitorSettingField("渲染布局") {
+            Picker("渲染布局", selection: .constant((player.isAC4IMS || player.isAC4ChannelBased) ? meterLayout : player.layout)) {
                 ForEach(ac4LayoutOptions, id: \.self) { option in
                     Text(option.name).tag(option).disabled(ac4DisabledLayouts.contains(option))
                 }
@@ -85,10 +85,10 @@ private struct PlaybackMetersView: View {
     }
 
     private var meterEngineControl: some View {
-        MonitorSettingField("电平引擎") {
+        MonitorSettingField("渲染解码") {
             if player.isAC4 {
                 if player.isAC4AJOC {
-                    Picker("电平引擎", selection: ac4AJOCSelection) {
+                    Picker("渲染解码", selection: ac4AJOCSelection) {
                         ForEach(ADMEngineMenuOption.allCases.filter(\.isAC4Engine)) { option in
                             Text(option.rawValue.replacingOccurrences(of: "Dolby", with: "杜比")).tag(option)
                         }
@@ -142,8 +142,8 @@ private struct PlaybackMetersView: View {
 
             if player.isAC4AJOC { ac4SpeakerLayoutControl }
         } else if !player.isAC4 {
-            MonitorSettingField("扬声器布局") {
-                Picker("扬声器布局", selection: Binding(get: { meterLayout }, set: { player.layout = $0 })) {
+            MonitorSettingField("渲染布局") {
+                Picker("渲染布局", selection: Binding(get: { meterLayout }, set: { player.layout = $0 })) {
                 ForEach((player.isADMBWF || player.isAC4AJOC) ? [meterLayout] : player.availableSpeakerLayouts) { Text($0.name).tag($0) }
                 }
                 .labelsHidden()
@@ -159,26 +159,15 @@ private struct PlaybackMetersView: View {
     private var monitor: some View {
         Group {
             if optionsOnly {
-                VStack(alignment: .leading, spacing: 10) {
-                    configurationBar
-                    clearPeaksButton
-                }
-                .pickerStyle(.menu)
-                .font(.callout)
-                .controlSize(.small)
+                configurationBar
+                    .pickerStyle(.menu)
+                    .font(.callout)
+                    .controlSize(.small)
             } else {
                 meterRows
                 .font(.callout.weight(.medium))
             }
         }
-    }
-
-    private var clearPeaksButton: some View {
-        Button(action: { player.clearMeterPeaks(for360RA: mode360RA) }) {
-            Label("清除峰值", systemImage: "arrow.counterclockwise")
-        }
-        .controlSize(.small)
-        .fixedSize()
     }
 
     private var meterRows: some View {
@@ -235,7 +224,7 @@ struct PlaybackOutputOptions: View {
         .frame(width: 300, height: 28)
     }
 
-    private static let outputs: [PlaybackAudioOutput] = [.atmosPassthrough, .speakerLayout, .admBWF]
+    static let outputs: [PlaybackAudioOutput] = [.atmosPassthrough, .speakerLayout, .admBWF]
 
     @ViewBuilder private var ac4PresentationControl: some View {
         Group {

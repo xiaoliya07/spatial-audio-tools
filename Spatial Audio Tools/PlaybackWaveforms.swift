@@ -156,6 +156,8 @@ struct PlaybackWaveforms: View {
     var meterOnly = false
     var reorderGesture: AnyGesture<DragGesture.Value>?
     @State private var expanded = true
+    @State private var group = PlaybackTrackPage.object
+    private var visibleGroup: PlaybackTrackPage { pages.contains(group) ? group : pages.first ?? .meters }
     @State private var overviews: [URL: PlaybackWaveformOverview] = [:]
     @State private var unavailableFile: URL?
     private var overview: PlaybackWaveformOverview? { file.flatMap { overviews[$0] } }
@@ -182,15 +184,21 @@ struct PlaybackWaveforms: View {
     }
 
     var body: some View {
-        PlaybackSection(title: "通道列表", expanded: $expanded, reorderGesture: reorderGesture) {
-            ADMObjectListView(groups: pages, state: objectState, monitorStyle: monitorStyle, showsObjectColors: showsObjectColors,
+        PlaybackSection(title: "通道列表", expanded: $expanded, reorderGesture: reorderGesture,
+                        headerAccessory: expanded ? AnyView(trackModePicker) : nil) {
+            ADMObjectListView(group: visibleGroup, state: objectState, monitorStyle: monitorStyle, showsObjectColors: showsObjectColors,
                               hasFile: file != nil, heading: AnyView(panelHeading), meters: AnyView(meterContent),
                               coreMeters: coreMeters, pbdePlayer: pbdePlayer, lfeInObjects: lfeInObjects) { object in
                 AnyView(trackPlot(overview?.objectIDs.firstIndex(of: object.id)))
             }
-            .padding(.top, 8)
         }
         .modifier(PlaybackModuleSurface())
+        .onChange(of: lfeInObjects) { _, objectOnly in
+            if objectOnly && group == .bed { group = .object }
+        }
+        .onChange(of: coreMeters != nil) { _, hasCore in
+            if !hasCore && group == .core { group = .object }
+        }
         .task(id: analysisID, priority: .background) {
             guard let file = analysisFile else { return }
             if decodedSource == nil, overviews[file] != nil || unavailableFile == file { return }
@@ -216,6 +224,14 @@ struct PlaybackWaveforms: View {
             overviews[file] = result
             unavailableFile = result == nil ? file : nil
         }
+    }
+
+    private var trackModePicker: some View {
+        PlaybackTrackModePicker(selection: Binding(
+            get: { pages.firstIndex(of: visibleGroup) ?? 0 },
+            set: { if pages.indices.contains($0) { group = pages[$0] } }),
+            labels: pages.map(\.rawValue))
+            .fixedSize()
     }
 
     private var meterContent: some View {

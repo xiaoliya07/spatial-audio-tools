@@ -86,20 +86,18 @@ struct PlaybackObjectMonitorView: View {
                                              onCanvasReady: { resolvedCanvas.canvas = $0 })
             .frame(maxWidth: .infinity)
             .frame(height: fullscreen ? nil : 380)
-            .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 
-    var workspaceSettings: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .top, spacing: 24) {
-                decoderSettings
-                monitorSettings
-                playbackSettings
-            }
-            VStack(alignment: .leading, spacing: 14) {
-                decoderSettings
-                monitorSettings
-                playbackSettings
+    func workspaceSettings<Output: View>(@ViewBuilder defaultOutput: () -> Output) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            decoderSettings
+            Divider()
+            monitorSettings
+            Divider()
+            settingsGroup("播放选项") {
+                defaultOutput()
+                ObjectBedMuteToggle(state: state)
+                    .toggleStyle(.switch)
             }
         }
     }
@@ -118,25 +116,17 @@ struct PlaybackObjectMonitorView: View {
         }
     }
 
-    private var playbackSettings: some View {
-        settingsGroup("播放选项") {
-            ObjectBedMuteToggle(state: state)
-                .toggleStyle(.checkbox)
-        }
-    }
-
     private func settingsGroup<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title).font(.callout.weight(.medium)).foregroundStyle(.secondary)
             content()
         }
-        .fixedSize(horizontal: true, vertical: false)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder private var objectEngineControl: some View {
         if !audioVivid {
-            MonitorSettingField("对象引擎") {
+            MonitorSettingField("对象解码") {
                 if fixedDecoderTitle == "Dolby AC-4 IMS" {
                     Text("Dolby AC-4 IMS").foregroundStyle(.secondary)
                         .help("AC-4 IMS 仅支持 Dolby AC-4 IMS 扬声器解码。")
@@ -226,13 +216,11 @@ struct PlaybackObjectMonitorView: View {
 
     private var displayOptions: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 14) {
-                Toggle("按对象着色", isOn: $showsObjectColors)
-                Toggle("显示对象编号", isOn: $showsObjectNumbers)
-            }
+            Toggle("按对象着色", isOn: $showsObjectColors)
+            Toggle("显示对象编号", isOn: $showsObjectNumbers)
             Toggle("平滑对象运动", isOn: $smoothsObjectMotion)
         }
-        .toggleStyle(.checkbox)
+        .toggleStyle(.switch)
     }
 
 }

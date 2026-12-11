@@ -8,11 +8,13 @@ struct PlaybackSection<Content: View>: View {
     var toggleFullscreen: (() -> Void)?
     var reorderGesture: AnyGesture<DragGesture.Value>?
     var moduleVerticalInset: CGFloat = 10
+    var headerAccessory: AnyView?
+    var contentTopOverflow: CGFloat = 0
     @ViewBuilder var content: () -> Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header
+            header.zIndex(1)
             // Keep the native SceneKit host mounted while collapsing. Reusing
             // the same NSView avoids a Metal drawable teardown flash each time
             // the disclosure is toggled.
@@ -21,7 +23,9 @@ struct PlaybackSection<Content: View>: View {
                 .padding(.bottom, reorderGesture == nil ? 0 : moduleVerticalInset)
                 .opacity(expanded ? 1 : 0)
                 .frame(height: expanded ? nil : 0, alignment: .top)
-                .clipped()
+                .mask {
+                    Rectangle().padding(.top, expanded ? -contentTopOverflow : 0)
+                }
                 .allowsHitTesting(expanded)
                 .accessibilityHidden(!expanded)
         }
@@ -41,16 +45,14 @@ struct PlaybackSection<Content: View>: View {
                 Text(title).font(.callout.weight(.medium))
                 Spacer(minLength: toggleFullscreen == nil ? 0 : 36)
                 if reorderGesture != nil {
-                    Image(systemName: "line.3.horizontal")
-                        .foregroundStyle(.secondary)
-                        .frame(width: 24)
+                    headerIcon("line.3.horizontal")
                         .opacity(fullscreen ? 0.35 : 1)
                 }
             }
-            .frame(minHeight: reorderGesture == nil ? nil : 18)
+            .frame(minHeight: headerAccessory != nil ? 28 : (reorderGesture == nil ? nil : 18))
             .padding(.horizontal, reorderGesture == nil ? 0 : 12)
             .padding(.top, reorderGesture == nil ? 0 : moduleVerticalInset)
-            .padding(.bottom, reorderGesture == nil ? 0 : (expanded ? 4 : moduleVerticalInset))
+            .padding(.bottom, reorderGesture == nil ? 0 : moduleVerticalInset)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -58,12 +60,16 @@ struct PlaybackSection<Content: View>: View {
                              including: fullscreen || reorderGesture == nil ? .none : .all)
         .accessibilityLabel(title)
         .accessibilityValue(fullscreen || expanded ? "已展开" : "已折叠")
+        .overlay {
+            if let headerAccessory {
+                headerAccessory
+            }
+        }
         .overlay(alignment: .trailing) {
             if let toggleFullscreen {
                 let label = fullscreen ? "退出全屏 3D 监视器" : "全屏 3D 监视器"
                 Button(action: toggleFullscreen) {
-                    Image(systemName: fullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                        .frame(width: 28, height: 24)
+                    headerIcon(fullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -73,5 +79,38 @@ struct PlaybackSection<Content: View>: View {
                 .padding(.trailing, reorderGesture == nil ? 0 : 40)
             }
         }
+    }
+
+    private func headerIcon(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.secondary)
+            .frame(width: 24, height: 18)
+    }
+}
+
+struct PlaybackMonitorEdgeFade: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .mask {
+                GeometryReader { geometry in
+                    let fade = min(0.25, 18 / max(1, geometry.size.width))
+                    LinearGradient(stops: [
+                        .init(color: .clear, location: 0),
+                        .init(color: .black, location: fade),
+                        .init(color: .black, location: 1 - fade),
+                        .init(color: .clear, location: 1)
+                    ], startPoint: .leading, endPoint: .trailing)
+                }
+            }
+            .mask {
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 18)
+                    Color.black
+                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 18)
+                }
+            }
     }
 }

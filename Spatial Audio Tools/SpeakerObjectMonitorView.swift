@@ -94,9 +94,12 @@ struct SpeakerObjectMonitorView: View {
                     positionButtons
                 }, controlsHorizontalOffset: monitorStyle.usesRendererRoom ? -10 : 0)
             } else if bottomGlassControls {
-                sceneViewport.overlay(alignment: .bottom) {
-                    positionButtons.padding(.horizontal, 8).padding(.bottom, 12)
-                }
+                sceneViewport
+                    .modifier(PlaybackMonitorEdgeFade())
+                    .offset(y: -27.5)
+                    .overlay(alignment: .bottom) {
+                        positionButtons.padding(.horizontal, 8).padding(.bottom, 12)
+                    }
             } else if verticalControls {
                 HStack(spacing: 0) {
                     VStack(spacing: 6) { standardPositionButtons }
@@ -141,7 +144,7 @@ struct SpeakerObjectMonitorView: View {
         SpeakerRoomSceneView(yaw: fixedViewpoint?.yaw ?? yaw, pitch: fixedViewpoint?.pitch ?? pitch,
                                  zoom: fixedViewpoint?.zoom ?? (allowsZoom ? zoom : 1), speakers: speakers,
                                  highlightedSpeaker: highlightedSpeaker, showsSpeakers: showsSpeakers,
-                                 objects: objects, transparentBackground: sceneOnly || (followsPlaybackBackground && !reduceTransparency), roundsBottomCorners: verticalControls,
+                                 objects: objects, transparentBackground: sceneOnly || bottomGlassControls || (followsPlaybackBackground && !reduceTransparency), roundsBottomCorners: verticalControls,
                                  objectFrameProvider: objectFrameProvider, objectsAnimating: objectsAnimating,
                                  smoothsObjectMotion: smoothsObjectMotion,
                                  monitorStyle: monitorStyle, logicScale: logicScale,

@@ -3,7 +3,7 @@ import SwiftUI
 enum PlaybackTrackPage: String { case bed = "声床", object = "音频对象", meters = "渲染电平表", core = "基础层电平表" }
 
 struct ADMObjectListView: View {
-    let groups: [PlaybackTrackPage]
+    let group: PlaybackTrackPage
     @ObservedObject var state: ADMMonitorState
     var monitorStyle: ObjectMonitorStyle = .logicPro
     var showsObjectColors = false
@@ -17,10 +17,8 @@ struct ADMObjectListView: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var sharedExpanded = true
     @State private var independentExpanded = true
-    private var isPBDEObjectPage: Bool { pbdePlayer != nil && visibleGroup == .object }
-    private var isBedPage: Bool { visibleGroup == .bed }
-    @State private var group = PlaybackTrackPage.object
-    private var visibleGroup: PlaybackTrackPage { groups.contains(group) ? group : groups.first ?? .meters }
+    private var isPBDEObjectPage: Bool { pbdePlayer != nil && group == .object }
+    private var isBedPage: Bool { group == .bed }
     private var rows: [ADMObjectPosition] {
         if isBedPage { return state.bedRows }
         return state.positions + (lfeInObjects ? state.lfe.map { [$0] } ?? [] : [])
@@ -28,18 +26,15 @@ struct ADMObjectListView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            VStack(spacing: 4) {
-                PlaybackTrackModePicker(selection: Binding(
-                    get: { groups.firstIndex(of: visibleGroup) ?? 0 },
-                    set: { if groups.indices.contains($0) { group = groups[$0] } }), labels: groups.map(\.rawValue))
-                if hasFile, visibleGroup == .object, !isPBDEObjectPage, rows.isEmpty, let heading { heading }
-            }.frame(maxWidth: .infinity)
+            if hasFile, group == .object, !isPBDEObjectPage, rows.isEmpty, let heading {
+                heading.frame(maxWidth: .infinity)
+            }
             if !hasFile {
                 Text("请选择音频文件").font(.callout).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if visibleGroup == .meters, let meters {
+            } else if group == .meters, let meters {
                 meters
-            } else if visibleGroup == .core, let coreMeters {
+            } else if group == .core, let coreMeters {
                 coreMeters
             } else if let pbdePlayer, isPBDEObjectPage {
                 PBDEStreamList(player: pbdePlayer, state: state, sharedExpanded: $sharedExpanded,
@@ -74,12 +69,6 @@ struct ADMObjectListView: View {
             }
         }
 
-        .onChange(of: lfeInObjects) { _, objectOnly in
-            if objectOnly && group == .bed { group = .object }
-        }
-        .onChange(of: coreMeters != nil) { _, hasCore in
-            if !hasCore && group == .core { group = .object }
-        }
         .modifier(PlaybackTrackControlSweep())
         .padding(waveform == nil ? 12 : 0)
     }

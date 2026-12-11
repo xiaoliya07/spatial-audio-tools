@@ -134,8 +134,9 @@ struct RAPlaybackMonitorView: View {
 
     private var workspaceMonitor: some View {
         scene
+            .modifier(PlaybackMonitorEdgeFade())
+            .offset(y: -27.5)
             .overlay(alignment: .bottom) { viewpointControls.padding(.bottom, 12) }
-            .clipShape(RoundedRectangle(cornerRadius: 16))
             .frame(height: fullscreen ? nil : 420)
     }
 
@@ -158,7 +159,7 @@ struct RAPlaybackMonitorView: View {
                         Toggle("显示中层扬声器", isOn: middle)
                         Toggle("显示下层扬声器", isOn: lower)
         }
-        .toggleStyle(.checkbox)
+        .toggleStyle(.switch)
     }
 
     private var monitor: some View {

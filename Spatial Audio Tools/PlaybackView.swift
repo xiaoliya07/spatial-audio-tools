@@ -16,6 +16,8 @@ struct PlaybackView: View {
     @State private var outputSettingsExpanded = true
     @State private var objectMonitorExpanded = true
     @State private var monitorFullscreen = false
+    @State private var topFadeProgress = 0.0
+    private let topFadeHeight: CGFloat = 22
 
     @AppStorage("playbackModuleOrder") private var savedOrder = "monitor,settings,tracks,log"
     @State private var moduleFrames: [PlayerModule: CGRect] = [:]
@@ -32,7 +34,11 @@ struct PlaybackView: View {
     private func insert(_ module: PlayerModule, at index: Int) {
         var order = moduleOrder.filter { $0 != module }
         order.insert(module, at: index)
-        if order != moduleOrder { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { savedOrder = order.map(\.rawValue).joined(separator: ",") } }
+        guard order != moduleOrder else { return }
+        let savedModules = order.flatMap { $0 == .monitor ? [PlayerModule.monitor, .settings] : [$0] }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+            savedOrder = savedModules.map(\.rawValue).joined(separator: ",")
+        }
     }
     private func neighborOffset(_ module: PlayerModule) -> CGFloat {
         guard let dragging, dragging != module, let dragPoint,
@@ -46,18 +52,32 @@ struct PlaybackView: View {
         return 0
     }
     private var moduleOrder: [PlayerModule] {
-        let order = savedOrder.split(separator: ",").compactMap { PlayerModule(rawValue: String($0)) }
+        var order = savedOrder.split(separator: ",").compactMap { PlayerModule(rawValue: String($0)) }
         if order.count == 3 && Set(order).count == 3 && !order.contains(.log) {
-            return order + [.log]
+            order.append(.log)
         }
-        return order.count == PlayerModule.allCases.count && Set(order).count == order.count
-            ? order : PlayerModule.allCases
+        if order.count != PlayerModule.allCases.count || Set(order).count != order.count {
+            order = PlayerModule.allCases
+        }
+        // Keep the paired row at the earlier of the two saved positions.
+        if let first = order.firstIndex(where: { $0 == .monitor || $0 == .settings }),
+           let second = order.lastIndex(where: { $0 == .monitor || $0 == .settings }) {
+            order[first] = .monitor
+            order.remove(at: second)
+        }
+        return order
     }
+
+    private var matchExpandedHeights: Bool { objectMonitorExpanded && outputSettingsExpanded }
 
     @ViewBuilder private func moduleView(_ module: PlayerModule) -> some View {
         switch module {
-        case .monitor: monitorSection(fullscreen: false)
-        case .settings: settingsSection
+        case .monitor:
+            PlaybackMonitorSettingsLayout(matchHeights: matchExpandedHeights) {
+                monitorSection(fullscreen: false)
+                settingsSection
+            }
+        case .settings: EmptyView()
         case .tracks:
             PlaybackWaveforms(file: player.file, channelNames: player.channelAudioInfo?.names ?? [],
                                       objectState: player.objectMonitor, pages: player.trackPages,
@@ -81,15 +101,6 @@ struct PlaybackView: View {
 
     var body: some View {
         modules
-            .opacity(monitorFullscreen ? 0 : 1)
-            .allowsHitTesting(!monitorFullscreen)
-            .accessibilityHidden(monitorFullscreen)
-            .overlay {
-                if monitorFullscreen {
-                    monitorSection(fullscreen: true)
-                        .padding(.bottom, PlaybackTransportView.contentClearance)
-                }
-            }
         .task(id: RenderWaveformTaskID(session: player.meterWaveformSession.map(ObjectIdentifier.init),
                                        duration: player.duration, names: player.meterNames(for360RA: player.isMPEGH)),
               priority: .background) {
@@ -139,8 +150,34 @@ struct PlaybackView: View {
                                           (moduleFrames[.tracks]?.minY ?? 0) + viewport.size.height),
                            alignment: .topLeading)
                     .padding(.trailing, 2)
+                    .onGeometryChange(for: Double.self) { geometry in
+                        let offset = -geometry.frame(in: .named("playbackViewport")).minY
+                        return min(1, max(0, offset / topFadeHeight))
+                    } action: { progress in
+                        topFadeProgress = progress
+                    }
                 }
                 .contentMargins(.bottom, PlaybackTransportView.contentClearance, for: .scrollContent)
+                .modifier(WorkspaceScrollEdgeVisibility(edges: .top))
+                .coordinateSpace(name: "playbackViewport")
+                .mask(alignment: .top) {
+                    VStack(spacing: 0) {
+                        LinearGradient(colors: [.black.opacity(1 - topFadeProgress), .black],
+                                       startPoint: .top, endPoint: .bottom)
+                            .frame(height: topFadeHeight)
+                        Color.black
+                    }
+                }
+                .opacity(monitorFullscreen ? 0 : 1)
+                .allowsHitTesting(!monitorFullscreen)
+                .accessibilityHidden(monitorFullscreen)
+                .overlay(alignment: .topLeading) {
+                    if monitorFullscreen {
+                        monitorSection(fullscreen: true)
+                            .padding(.trailing, 2)
+                            .padding(.bottom, PlaybackTransportView.contentClearance + 6)
+                    }
+                }
             }
         }
     }
@@ -166,7 +203,7 @@ struct PlaybackView: View {
                         expanded: fullscreen ? .constant(true) : $objectMonitorExpanded,
                         fullscreen: fullscreen,
                         toggleFullscreen: { monitorFullscreen.toggle() },
-                        reorderGesture: reorderGesture(for: .monitor)) {
+                        reorderGesture: reorderGesture(for: .monitor), contentTopOverflow: 30) {
             if fullscreen || !monitorFullscreen {
                 Group {
                     if usesSpeakerMonitor {
@@ -180,6 +217,7 @@ struct PlaybackView: View {
                 Color.clear.frame(height: usesSpeakerMonitor ? 420 : 380)
             }
         }
+        .frame(maxHeight: !fullscreen && matchExpandedHeights ? .infinity : nil, alignment: .top)
         .modifier(PlaybackModuleSurface())
     }
 
@@ -203,17 +241,39 @@ struct PlaybackView: View {
 
     private var settingsSection: some View {
         PlaybackSection(title: "输出设置", expanded: $outputSettingsExpanded,
-                        reorderGesture: reorderGesture(for: .settings), moduleVerticalInset: 12) {
-            Group {
-                if usesSpeakerMonitor { speakerMonitor().workspaceSettings }
-                else { objectMonitor().workspaceSettings }
-            }.padding(.top, 8)
+                        reorderGesture: reorderGesture(for: .monitor)) {
+            VStack(alignment: .leading, spacing: 14) {
+                if usesSpeakerMonitor {
+                    let monitor = speakerMonitor()
+                    Text("监视器选项").font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                    monitor.workspaceSettings
+                    Divider()
+                    Text("播放选项").font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                    defaultOutputSetting
+                } else {
+                    objectMonitor().workspaceSettings { defaultOutputSetting }
+                }
+            }
+            .padding(.top, 8)
         }
         .font(.callout)
         .controlSize(.small)
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxHeight: matchExpandedHeights ? .infinity : nil, alignment: .top)
         .modifier(PlaybackModuleSurface())
+    }
+
+    private var defaultOutputSetting: some View {
+        MonitorSettingField("默认输出") {
+            Picker("默认输出", selection: $player.defaultAudioOutput) {
+                ForEach(PlaybackOutputOptions.outputs, id: \.self) { output in
+                    Text(output.title).tag(output)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+        }
     }
 
     private var coreMeters: AnyView? {
@@ -252,6 +312,29 @@ struct PlaybackView: View {
         } else {
             DolbyPlaybackMetersView(player: player)
         }
+    }
+}
+
+private struct PlaybackMonitorSettingsLayout: Layout {
+    var matchHeights: Bool
+    private let spacing: CGFloat = 16
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? (subviews[0].sizeThatFits(.unspecified).width
+                                      + spacing + subviews[1].sizeThatFits(.unspecified).width)
+        let column = max(0, width - spacing) / 3
+        let monitor = subviews[0].sizeThatFits(ProposedViewSize(width: column * 2, height: nil))
+        let settings = subviews[1].sizeThatFits(ProposedViewSize(width: column, height: nil))
+        return CGSize(width: width, height: max(monitor.height, settings.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let column = max(0, bounds.width - spacing) / 3
+        let height = matchHeights ? bounds.height : nil
+        subviews[0].place(at: bounds.origin, anchor: .topLeading,
+                          proposal: ProposedViewSize(width: column * 2, height: height))
+        subviews[1].place(at: CGPoint(x: bounds.minX + column * 2 + spacing, y: bounds.minY),
+                          anchor: .topLeading, proposal: ProposedViewSize(width: column, height: height))
     }
 }
 

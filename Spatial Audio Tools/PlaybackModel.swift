@@ -296,12 +296,31 @@ final class PlaybackModel: ObservableObject {
         supportsAtmosPassthrough && audioOutput == .atmosPassthrough
     }
 
-    @Published private var preferredAudioOutput: PlaybackAudioOutput = .atmosPassthrough
+    @Published private var preferredAudioOutput = UserDefaults.standard
+        .string(forKey: "playbackDefaultAudioOutput")
+        .flatMap(PlaybackAudioOutput.init(rawValue:)) ?? .atmosPassthrough {
+        didSet { UserDefaults.standard.set(preferredAudioOutput.rawValue, forKey: "playbackDefaultAudioOutput") }
+    }
+
+    @Published private var currentOutputOverride: PlaybackAudioOutput?
+
+    var defaultAudioOutput: PlaybackAudioOutput {
+        get { preferredAudioOutput }
+        set {
+            guard preferredAudioOutput != newValue else { return }
+            let previousOutput = audioOutput
+            preferredAudioOutput = newValue
+            currentOutputOverride = nil
+            if audioOutput != previousOutput { reconcileOutputPath(audioOutput) }
+        }
+    }
     var audioOutput: PlaybackAudioOutput {
         get {
             if isADMBWF { return .admBWF }
-            if preferredAudioOutput == .atmosPassthrough && !supportsAtmosPassthrough { return .speakerLayout }
-            return preferredAudioOutput
+            let requestedOutput = currentOutputOverride ?? preferredAudioOutput
+            if requestedOutput == .atmosPassthrough && !supportsAtmosPassthrough { return .speakerLayout }
+            if requestedOutput == .admBWF && (isChannelAudio || isMPEGH) { return .speakerLayout }
+            return requestedOutput
         }
         set {
             if audioOutput != newValue { switchOutput(to: newValue) }
@@ -566,7 +585,9 @@ final class PlaybackModel: ObservableObject {
     }
 
     func select(_ url: URL, autoplay: Bool = true, initiallyPaused: Bool = false) {
-        stop(); mpegHSignalKind = .channels; file = url; elapsed = 0; duration = 0; muted = []; solo = []; outputMuted = []; outputSolo = []
+        stop()
+        currentOutputOverride = nil
+        mpegHSignalKind = .channels; file = url; elapsed = 0; duration = 0; muted = []; solo = []; outputMuted = []; outputSolo = []
         isADMBWF = ADMBWFInput.containsADM(url)
         isAudioVivid = !isADMBWF && (metadata[url]?.audioFormat == "Audio Vivid" || AudioVividDecoder.isCandidate(url))
         isMPEGH = !isADMBWF && !isAudioVivid && (metadata[url]?.audioFormat == "MPEG-H 3D" || PlaybackMetadataReader.hasMHASSync(url))
@@ -2175,7 +2196,7 @@ final class PlaybackModel: ObservableObject {
         guard !isADMBWF || mode == .admBWF,
               mode != .atmosPassthrough || supportsAtmosPassthrough else { return }
         logPlayback("切换输出 · \(mode.title)")
-        if !isADMBWF { preferredAudioOutput = mode }
+        if !isADMBWF { currentOutputOverride = mode }
         reconcileOutputPath(mode)
     }
 
