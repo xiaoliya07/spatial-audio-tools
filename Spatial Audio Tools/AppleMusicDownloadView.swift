@@ -2209,6 +2209,18 @@ final class AppleMusicDownloadModel: ObservableObject {
         }
     }
 
+    func albumForPlayback(id: String, title: String, artist: String?, artworkURL: URL?) async -> MusicAlbumDetail? {
+        let storefront = configValue("storefront") ?? "us"
+        if let openedAlbum, openedAlbum.id == id { return openedAlbum }
+        if let cached = albumDetails.object(forKey: "\(storefront):\(id)" as NSString) { return cached.detail }
+        if let token = catalogToken(),
+           let album = await fetchAlbumViaAPI(collectionID: id, storefront: storefront, token: token) {
+            return album
+        }
+        guard !Task.isCancelled else { return nil }
+        return await fetchAlbumViaLookup(collectionID: id, name: title, artist: artist, artworkURL: artworkURL)
+    }
+
     private func fetchAlbumViaAPI(collectionID: String, storefront: String, token: String) async -> MusicAlbumDetail? {
         var components = URLComponents(string: "https://amp-api.music.apple.com/v1/catalog/\(storefront)/albums/\(collectionID)")!
         components.queryItems = [
@@ -4806,7 +4818,13 @@ struct AppleMusicDownloadView: View {
                     trackID: track.trackId.map(String.init),
                     collectionID: track.albumID,
                     audioTraits: track.audioTraits,
-                    animatedArtworkURL: track.animatedArtworkURL ?? playlistArtwork?.animatedArtwork)
+                    animatedArtworkURL: track.animatedArtworkURL ?? playlistArtwork?.animatedArtwork,
+                    queue: playlist?.tracks.filter { $0.isPlayable && $0.kind?.hasSuffix("Video") != true }.map {
+                        MusicPlaybackBridge.QueueTrack(id: $0.trackId.map(String.init) ?? $0.id, url: $0.url,
+                                                       title: $0.title, artist: $0.artistName, collectionID: $0.albumID,
+                                                       artworkURL: $0.playbackArtworkURL ?? $0.artworkURL,
+                                                       animatedArtworkURL: $0.animatedArtworkURL)
+                    })
     }
 
     // MARK: - 艺人页
@@ -5442,7 +5460,7 @@ struct AppleMusicDownloadView: View {
                     album: song.collectionName,
                     artworkURL: song.artworkURL,
                     trackID: song.trackId.map(String.init),
-                    collectionID: nil,
+                    collectionID: song.albumID,
                     audioTraits: song.audioTraits)
     }
 
@@ -5560,7 +5578,8 @@ struct AppleMusicDownloadView: View {
         bridge.play(id: track.id, url: track.url, title: track.title, artist: track.artist,
                     album: album.name, artworkURL: album.artworkURL, trackID: track.id,
                     collectionID: album.id, audioTraits: track.audioTraits,
-                    animatedArtworkURL: album.animatedVideoURL ?? album.animatedTallURL)
+                    animatedArtworkURL: album.animatedVideoURL ?? album.animatedTallURL,
+                    queue: MusicPlaybackBridge.albumQueue(album))
     }
 
     @State private var showRelatedAlbumGrid = false

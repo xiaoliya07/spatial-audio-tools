@@ -55,6 +55,28 @@ final class MusicPlaybackBridge: ObservableObject {
     private weak var downloader: AppleMusicDownloadModel?
     private var task: Task<Void, Never>?
 
+    private var queueTask: Task<Void, Never>?
+    private var selectionObserver: AnyCancellable?
+    private var queuedOrigins: [URL: PlaybackOrigin] = [:]
+
+    struct QueueTrack {
+        let id: String
+        let url: String
+        let title: String
+        let artist: String?
+        let collectionID: String?
+        let artworkURL: URL?
+        let animatedArtworkURL: URL?
+    }
+
+    static func albumQueue(_ album: MusicAlbumDetail) -> [QueueTrack] {
+        album.tracks.filter { $0.isPlayable && !$0.isVideo }.map {
+            QueueTrack(id: $0.id, url: $0.url, title: $0.title, artist: $0.artist,
+                       collectionID: album.id, artworkURL: album.artworkURL,
+                       animatedArtworkURL: album.animatedVideoURL ?? album.animatedTallURL)
+        }
+    }
+
     /// 最近一次播放的来源，供全屏页的三点菜单使用（前往专辑 / 各项下载）。
     struct PlaybackOrigin: Equatable {
         var trackID: String?
@@ -101,6 +123,13 @@ final class MusicPlaybackBridge: ObservableObject {
                 downloader: AppleMusicDownloadModel? = nil) {
         self.player = player
         self.navigation = navigation
+        selectionObserver = player.$file.removeDuplicates().sink { [weak self] file in
+            guard let self, let file = file?.standardizedFileURL,
+                  let source = self.queuedOrigins[file] else { return }
+            self.originFile = file
+            self.origin = source
+            self.playingTrackID = source.trackID
+        }
         if let downloader { self.downloader = downloader }
     }
 
@@ -119,7 +148,8 @@ final class MusicPlaybackBridge: ObservableObject {
               collectionID: String?,
               audioTraits: [String] = [],
               quality: String = "atmos",
-              animatedArtworkURL: URL? = nil) {
+              animatedArtworkURL: URL? = nil,
+              queue: [QueueTrack]? = nil) {
         guard let player, let navigation else {
             failureMessage = "播放器尚未就绪"
             return
@@ -134,6 +164,7 @@ final class MusicPlaybackBridge: ObservableObject {
         }
 
         task?.cancel()
+        queueTask?.cancel()
         preparingID = id
         stage = .locating
         failureMessage = nil
@@ -172,7 +203,7 @@ final class MusicPlaybackBridge: ObservableObject {
                 // 歌词请求与音源解析并行，互不阻塞。
                 async let lyricsTask = self.fetchPlaybackLyrics(songID: songID, url: url)
 
-                let file = try await self.resolveFile(coreURL: coreURL, url: url, title: title,
+                let file = try await self.resolveFile(coreURL: coreURL, url: url,
                                                       songID: songID, collectionID: collectionID,
                                                       quality: quality)
                 try Task.checkCancellation()
@@ -204,6 +235,10 @@ final class MusicPlaybackBridge: ObservableObject {
                 self.preparingID = nil
                 self.stage = nil
                 player.endBuffering()
+                self.cacheQueue(queue, startingAt: songID ?? id, anchor: lyricsFile,
+                                collectionID: resolvedCollection, album: album ?? title,
+                                artist: artist, artworkURL: artworkURL, quality: quality,
+                                coreURL: coreURL, player: player)
 
                 if let artworkURL, player.artwork[file.standardizedFileURL] == nil,
                    let image = await AlbumArtworkCache.load(artworkURL), !Task.isCancelled,
@@ -223,6 +258,61 @@ final class MusicPlaybackBridge: ObservableObject {
             } catch {
                 guard !Task.isCancelled else { return }
                 self.failureMessage = "《\(title)》\(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func cacheQueue(_ supplied: [QueueTrack]?, startingAt id: String, anchor: URL,
+                            collectionID: String?, album: String, artist: String?, artworkURL: URL?,
+                            quality: String, coreURL: URL, player: PlaybackModel) {
+        queueTask = Task { [weak self, weak player] in
+            guard let self, let player else { return }
+            let tracks: [QueueTrack]
+            if let supplied {
+                tracks = supplied
+            } else if let collectionID,
+                      let detail = await downloader?.albumForPlayback(id: collectionID, title: album,
+                                                                     artist: artist, artworkURL: artworkURL) {
+                tracks = Self.albumQueue(detail)
+            } else {
+                return
+            }
+            guard !Task.isCancelled, let index = tracks.firstIndex(where: { $0.id == id }) else { return }
+            var tail = anchor
+            // Buffer the songs the listener will hear next before filling in earlier tracks.
+            let order = Array(tracks.indices.dropFirst(index + 1)) + Array(tracks.indices.prefix(index).reversed())
+            var head = anchor
+            var seen: Set<String> = [id]
+            for position in order {
+                guard !Task.isCancelled, player.files.contains(anchor) else { return }
+                let track = tracks[position]
+                guard seen.insert(track.id).inserted else { continue }
+                do {
+                    let file = try await resolveFile(coreURL: coreURL, url: track.url,
+                                                     songID: track.id, collectionID: nil,
+                                                     quality: quality, background: true)
+                    try Task.checkCancellation()
+                    let after = position > index
+                    guard await player.appendCachedAppleMusicTrack(file, relativeTo: after ? tail : head,
+                                                                  after: after) else { return }
+                    let key = file.standardizedFileURL
+                    if after { tail = key } else { head = key }
+                    queuedOrigins[key] = PlaybackOrigin(trackID: track.id, collectionID: track.collectionID,
+                                                        trackURL: track.url, albumURL: track.url,
+                                                        title: track.title, artist: track.artist,
+                                                        artworkURL: track.artworkURL, audioTraits: [])
+                    if let artwork = track.artworkURL, player.artwork[key] == nil,
+                       let image = await AlbumArtworkCache.load(artwork), !Task.isCancelled {
+                        player.setArtwork(image, for: key)
+                    }
+                    if let motion = PlaybackMetadataReader.adjacentAnimatedArtwork(for: file) ?? track.animatedArtworkURL {
+                        player.setAnimatedArtwork(motion, for: file)
+                    }
+                } catch is CancellationError {
+                    return
+                } catch {
+                    continue
+                }
             }
         }
     }
@@ -264,10 +354,14 @@ final class MusicPlaybackBridge: ObservableObject {
 
     func cleanPlaybackCache() {
         cancel()
+        queuedOrigins.removeAll()
+        resolvedCache.removeAll()
         try? FileManager.default.removeItem(at: playbackCache)
     }
 
     func cancel() {
+        queueTask?.cancel()
+        queueTask = nil
         task?.cancel()
         task = nil
         preparingID = nil
@@ -353,9 +447,9 @@ final class MusicPlaybackBridge: ObservableObject {
     }
 
     /// 解析音源：直接跑 amdl。按所选音质请求音源。
-    private func resolveFile(coreURL: URL, url: String, title: String,
+    private func resolveFile(coreURL: URL, url: String,
                              songID: String?, collectionID: String?,
-                             quality: String) async throws -> URL {
+                             quality: String, background: Bool = false) async throws -> URL {
         let key = "\(songID ?? collectionID ?? url)|\(quality)"
         // 同一首重复点击直接复用上次解析结果，避免重复跑进程。
         if let cached = resolvedCache[key], FileManager.default.fileExists(atPath: cached.path) {
@@ -368,8 +462,9 @@ final class MusicPlaybackBridge: ObservableObject {
         try Task.checkCancellation()
         let mode = quality.isEmpty ? "atmos" : quality
         let format = mode == "atmos" ? "杜比全景声" : mode.uppercased()
-        stage = .downloading(format: format, percent: nil)
-        let file = try await runAmdl(coreURL: coreURL, url: target, quality: mode, format: format)
+        if !background { stage = .downloading(format: format, percent: nil) }
+        let file = try await runAmdl(coreURL: coreURL, url: target, quality: mode,
+                                     format: background ? nil : format)
         rememberResolvedFile(file, key: key)
         return file
     }

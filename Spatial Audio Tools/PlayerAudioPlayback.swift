@@ -2,16 +2,17 @@ import AVFoundation
 
 @MainActor
 final class PlayerAudioPlayback {
-    private let item: AVPlayerItem
-    private let player: AVPlayer
+    private let player: AVQueuePlayer
+    private var queuedItem: AVPlayerItem?
+    private var queuedFile: URL?
     let channelCount: UInt32?
 
     init(asset: AVURLAsset, channelCount: UInt32?, start: Double) {
         self.channelCount = channelCount
-        item = AVPlayerItem(asset: asset)
+        let item = AVPlayerItem(asset: asset)
         item.allowedAudioSpatializationFormats = .multichannel
-        player = AVPlayer(playerItem: item)
-        player.actionAtItemEnd = .pause
+        player = AVQueuePlayer(items: [item])
+        player.actionAtItemEnd = .advance
         if start > 0 {
             player.seek(to: CMTime(seconds: start, preferredTimescale: 48_000),
                         toleranceBefore: .zero, toleranceAfter: .zero)
@@ -20,8 +21,32 @@ final class PlayerAudioPlayback {
 
     var currentTime: CMTime { player.currentTime() }
     var finished: Bool {
-        player.rate == 0 && item.duration.isNumeric && item.duration > .zero &&
-            (item.duration - currentTime).seconds <= 0.05
+        player.currentItem == nil ||
+            (player.rate == 0 && player.currentItem.map {
+                $0.duration.isNumeric && $0.duration > .zero && ($0.duration - currentTime).seconds <= 0.05
+            } == true && queuedItem == nil)
+    }
+
+    func queueNext(_ file: URL?) {
+        guard file != queuedFile, player.currentItem !== queuedItem else { return }
+        if let queuedItem { player.remove(queuedItem) }
+        queuedItem = nil
+        queuedFile = nil
+        guard let file, let current = player.currentItem else { return }
+        let item = AVPlayerItem(url: file)
+        item.allowedAudioSpatializationFormats = .multichannel
+        guard player.canInsert(item, after: current) else { return }
+        player.insert(item, after: current)
+        queuedItem = item
+        queuedFile = file
+    }
+
+    func takeAdvancedFile() -> URL? {
+        guard let queuedItem, player.currentItem === queuedItem else { return nil }
+        let file = queuedFile
+        self.queuedItem = nil
+        queuedFile = nil
+        return file
     }
 
     func setVolume(_ volume: Float) { player.volume = min(volume, 1) }
@@ -29,11 +54,11 @@ final class PlayerAudioPlayback {
     func pause() { player.pause() }
     func stop() {
         pause()
-        player.replaceCurrentItem(with: nil)
+        player.removeAllItems()
     }
 
     var failure: Error? {
-        guard item.status == .failed else { return nil }
+        guard let item = player.currentItem, item.status == .failed else { return nil }
         return item.error ?? Failure.rendering
     }
 

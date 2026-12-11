@@ -505,6 +505,31 @@ final class PlaybackModel: ObservableObject {
         }
     }
 
+    func appendCachedAppleMusicTrack(_ url: URL, relativeTo anchor: URL, after: Bool) async -> Bool {
+        let url = url.standardizedFileURL
+        guard files.contains(anchor) else { return false }
+        if url == anchor { return true }
+        if metadata[url] == nil {
+            let info = await PlaybackMetadataReader.read(url, resources: resources)
+            guard !Task.isCancelled, files.contains(anchor) else { return false }
+            metadata[url] = info
+            if artwork[url] == nil, let data = info.artworkData { artwork[url] = NSImage(data: data) }
+        }
+        guard !Task.isCancelled, let index = files.firstIndex(of: anchor) else { return false }
+        if files.contains(url) {
+            movePlaylistFile(url, to: anchor, afterTarget: after)
+        } else {
+            files.insert(url, at: index + (after ? 1 : 0))
+            filesImported.send()
+        }
+        if let passthroughRenderer {
+            queueNextPassthroughTrack(on: passthroughRenderer)
+        } else {
+            prepareNextTrack()
+        }
+        return true
+    }
+
     @discardableResult
     private func importFiles(_ urls: [URL], playingAppleMusic: URL? = nil) -> Task<Void, Never> {
         let importGeneration = playlistGeneration
@@ -1319,9 +1344,10 @@ final class PlaybackModel: ObservableObject {
     }
 
     private func prepareNextTrack() {
-        guard !paused, duration > 0, duration - elapsed <= 12,
-              let file, let index = files.firstIndex(of: file), index + 1 < files.count else { return }
+        guard !paused, let file, let index = files.firstIndex(of: file), index + 1 < files.count else { return }
         let next = files[index + 1]
+        let cachedMusic = next.pathComponents.contains { $0.hasPrefix("SpatialAudioTools-Playback-") }
+        guard cachedMusic || (duration > 0 && duration - elapsed <= 12) else { return }
         if metadata[next]?.audioFormat == "Audio Vivid" || AudioVividDecoder.isCandidate(next) {
             if metadata[next]?.audioVividInfo != nil,
                !decodedSessions.contains(where: { $0.file == next && $0.isAudioVivid }) { _ = decodedSession(for: next) }
@@ -2273,14 +2299,6 @@ final class PlaybackModel: ObservableObject {
     /// 直通模式的全部驱动：系统播放器出声，ADM 可视化会话供电平与对象位置。
     /// 不启动 AVAudioEngine，避免引擎的 frames 比实际出声跑得快。
     private func attachPassthroughTimers(file: URL, start: Double) {
-        configureDolbyMeterSession(for: file, at: start)
-        // 直通不跑引擎，但电平与对象位置仍然依赖可视化会话。
-        // 会话原本在 startAudio 里建立，而直通已提前返回，必须在这里补建，
-        // 否则 objectSession 为 nil，电平表拿到空数组、读数不跳动。
-        if let admSession = objectSession(for: file, at: start) {
-            beginObjectVisualization(using: admSession)
-            admSession.requestPlayback(until: start + playbackLookahead)
-        }
         if passthroughSourceURL(file) {
             startPassthroughAudio(file: file, start: start, initiallyPaused: paused)
             return
@@ -2350,6 +2368,42 @@ final class PlaybackModel: ObservableObject {
         }
     }
 
+    private func preparePassthroughVisuals(file: URL, at start: Double) {
+        configureDolbyMeterSession(for: file, at: start)
+        // 直通不跑引擎，但电平与对象位置仍然依赖可视化会话。
+        // 会话原本在 startAudio 里建立，而直通已提前返回，必须在这里补建，
+        // 否则 objectSession 为 nil，电平表拿到空数组、读数不跳动。
+        if let admSession = objectSession(for: file, at: start) {
+            beginObjectVisualization(using: admSession)
+            admSession.requestPlayback(until: start + playbackLookahead)
+        }
+    }
+
+    private func queueNextPassthroughTrack(on renderer: PlayerAudioPlayback) {
+        let next: URL?
+        if preferredAudioOutput == .atmosPassthrough,
+           let file, let index = files.firstIndex(of: file), index + 1 < files.count,
+           let candidate = files.dropFirst(index + 1).first,
+           metadata[candidate]?.audioFormat == "E-AC-3 JOC", passthroughSourceURL(candidate) {
+            next = candidate
+        } else {
+            next = nil
+        }
+        renderer.queueNext(next)
+    }
+
+    private func adoptQueuedPassthroughTrack(_ file: URL, renderer: PlayerAudioPlayback) {
+        let wasPaused = paused
+        // Transfer the active queue before select tears down the old track's bookkeeping.
+        passthroughRenderer = nil
+        select(file, autoplay: false)
+        paused = wasPaused
+        playing = true
+        let seconds = renderer.currentTime.seconds
+        let start = seconds.isFinite ? max(0, seconds) : 0
+        activatePassthroughRenderer(renderer, start: start)
+    }
+
     private func startPassthroughAudio(file: URL, start: Double, initiallyPaused: Bool) {
         isPreparingPassthrough = true
         paused = initiallyPaused
@@ -2366,7 +2420,6 @@ final class PlaybackModel: ObservableObject {
                     CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee.mChannelsPerFrame
                 }
                 guard let self, self.generation == id, !Task.isCancelled else { return }
-                setSystemFilmRoom(self.supportsFilmRoomSelection ? self.filmRoomPreset.roomID : -2)
                 let renderer = PlayerAudioPlayback(asset: asset, channelCount: channels, start: start)
                 self.passthroughPreparation = nil
                 self.isPreparingPassthrough = false
@@ -2380,6 +2433,7 @@ final class PlaybackModel: ObservableObject {
     }
 
     private func activatePassthroughRenderer(_ renderer: PlayerAudioPlayback, start: Double) {
+        setSystemFilmRoom(supportsFilmRoomSelection ? filmRoomPreset.roomID : -2)
         renderer.setVolume(Float(volume))
         passthroughRenderer = renderer
         seeking = false
@@ -2390,10 +2444,25 @@ final class PlaybackModel: ObservableObject {
         passthroughClock = start
         elapsed = start
         if !paused { renderer.play() }
+        queueNextPassthroughTrack(on: renderer)
+        if let file {
+            let id = generation
+            Task { [weak self, weak renderer] in
+                try? await Task.sleep(for: .milliseconds(180))
+                guard let self, let renderer, self.generation == id,
+                      self.passthroughRenderer === renderer else { return }
+                self.preparePassthroughVisuals(file: file, at: self.elapsed)
+            }
+        }
 
         let passthroughTimer = Timer(timeInterval: SpatialAudioRefresh.interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, let current = self.passthroughRenderer else { return }
+                if let file = current.takeAdvancedFile() {
+                    self.adoptQueuedPassthroughTrack(file, renderer: current)
+                    return
+                }
+                self.queueNextPassthroughTrack(on: current)
                 if let error = current.failure {
                     self.stop()
                     self.status = "杜比全景声直通失败：" + error.localizedDescription
@@ -2403,6 +2472,12 @@ final class PlaybackModel: ObservableObject {
                    let result = FilmRoomResult(rawValue: systemFilmRoomResult()),
                    result != self.filmRoomResult {
                     self.filmRoomResult = result
+                }
+                if current.finished, !self.paused {
+                    self.passthroughTimer?.invalidate(); self.passthroughTimer = nil
+                    if self.canPlayNext { self.nextTrack() }
+                    else { self.stop(); self.status = "播放结束" }
+                    return
                 }
                 let seconds = current.currentTime.seconds
                 guard seconds.isFinite, seconds >= 0 else { return }
@@ -2415,11 +2490,6 @@ final class PlaybackModel: ObservableObject {
                 // 没有引擎就不再有 render 回调更新 peaks，电平在这里直接按
                 // 播放位置从可视化会话取，并推动对象位置。
                 self.refreshPassthroughVisuals(at: seconds)
-                if current.finished, !self.paused {
-                    self.passthroughTimer?.invalidate(); self.passthroughTimer = nil
-                    if self.canPlayNext { self.nextTrack() }
-                    else { self.stop(); self.status = "播放结束" }
-                }
             }
         }
         self.passthroughTimer?.invalidate()
