@@ -13,7 +13,6 @@ struct PlaybackView: View {
     var monitorCanvas: MonitorCanvasReference? = nil
     @FocusState private var playbackFocused: Bool
     @State private var outputLogExpanded = false
-    @State private var outputSettingsExpanded = true
     @State private var objectMonitorExpanded = true
     @State private var monitorFullscreen = false
     @State private var topFadeProgress = 0.0
@@ -68,12 +67,10 @@ struct PlaybackView: View {
         return order
     }
 
-    private var matchExpandedHeights: Bool { objectMonitorExpanded && outputSettingsExpanded }
-
     @ViewBuilder private func moduleView(_ module: PlayerModule) -> some View {
         switch module {
         case .monitor:
-            PlaybackMonitorSettingsLayout(matchHeights: matchExpandedHeights) {
+            PlaybackMonitorSettingsLayout {
                 monitorSection(fullscreen: false)
                 settingsSection
             }
@@ -217,7 +214,6 @@ struct PlaybackView: View {
                 Color.clear.frame(height: usesSpeakerMonitor ? 420 : 380)
             }
         }
-        .frame(maxHeight: !fullscreen && matchExpandedHeights ? .infinity : nil, alignment: .top)
         .modifier(PlaybackModuleSurface())
     }
 
@@ -240,27 +236,28 @@ struct PlaybackView: View {
     }
 
     private var settingsSection: some View {
-        PlaybackSection(title: "输出设置", expanded: $outputSettingsExpanded,
+        PlaybackSection(title: "输出设置", expanded: $objectMonitorExpanded,
                         reorderGesture: reorderGesture(for: .monitor)) {
-            VStack(alignment: .leading, spacing: 14) {
-                if usesSpeakerMonitor {
-                    let monitor = speakerMonitor()
-                    Text("监视器选项").font(.callout.weight(.medium)).foregroundStyle(.secondary)
-                    monitor.workspaceSettings
-                    Divider()
-                    Text("播放选项").font(.callout.weight(.medium)).foregroundStyle(.secondary)
-                    defaultOutputSetting
-                } else {
-                    objectMonitor().workspaceSettings { defaultOutputSetting }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if usesSpeakerMonitor {
+                        let monitor = speakerMonitor()
+                        Text("监视器选项").font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                        monitor.workspaceSettings
+                        Divider()
+                        Text("播放选项").font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                        defaultOutputSetting
+                    } else {
+                        objectMonitor().workspaceSettings { defaultOutputSetting }
+                    }
                 }
+                .padding(.top, 8)
             }
-            .padding(.top, 8)
+            .defaultScrollAnchor(.top)
         }
         .font(.callout)
         .controlSize(.small)
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(maxHeight: matchExpandedHeights ? .infinity : nil, alignment: .top)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .modifier(PlaybackModuleSurface())
     }
 
@@ -316,7 +313,6 @@ struct PlaybackView: View {
 }
 
 private struct PlaybackMonitorSettingsLayout: Layout {
-    var matchHeights: Bool
     private let spacing: CGFloat = 16
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -324,17 +320,15 @@ private struct PlaybackMonitorSettingsLayout: Layout {
                                       + spacing + subviews[1].sizeThatFits(.unspecified).width)
         let column = max(0, width - spacing) / 3
         let monitor = subviews[0].sizeThatFits(ProposedViewSize(width: column * 2, height: nil))
-        let settings = subviews[1].sizeThatFits(ProposedViewSize(width: column, height: nil))
-        return CGSize(width: width, height: max(monitor.height, settings.height))
+        return CGSize(width: width, height: monitor.height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         let column = max(0, bounds.width - spacing) / 3
-        let height = matchHeights ? bounds.height : nil
         subviews[0].place(at: bounds.origin, anchor: .topLeading,
-                          proposal: ProposedViewSize(width: column * 2, height: height))
+                          proposal: ProposedViewSize(width: column * 2, height: nil))
         subviews[1].place(at: CGPoint(x: bounds.minX + column * 2 + spacing, y: bounds.minY),
-                          anchor: .topLeading, proposal: ProposedViewSize(width: column, height: height))
+                          anchor: .topLeading, proposal: ProposedViewSize(width: column, height: bounds.height))
     }
 }
 

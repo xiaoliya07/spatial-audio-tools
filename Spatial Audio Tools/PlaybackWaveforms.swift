@@ -185,12 +185,15 @@ struct PlaybackWaveforms: View {
 
     var body: some View {
         PlaybackSection(title: "通道列表", expanded: $expanded, reorderGesture: reorderGesture,
-                        headerAccessory: expanded ? AnyView(trackModePicker) : nil) {
-            ADMObjectListView(group: visibleGroup, state: objectState, monitorStyle: monitorStyle, showsObjectColors: showsObjectColors,
-                              hasFile: file != nil, heading: AnyView(panelHeading), meters: AnyView(meterContent),
-                              coreMeters: coreMeters, pbdePlayer: pbdePlayer, lfeInObjects: lfeInObjects) { object in
-                AnyView(trackPlot(overview?.objectIDs.firstIndex(of: object.id)))
+                        headerAccessory: AnyView(trackModePicker)) {
+            ScrollView {
+                ADMObjectListView(group: visibleGroup, state: objectState, monitorStyle: monitorStyle, showsObjectColors: showsObjectColors,
+                                  hasFile: file != nil, heading: AnyView(panelHeading), meters: AnyView(meterContent),
+                                  coreMeters: coreMeters, pbdePlayer: pbdePlayer, lfeInObjects: lfeInObjects) { object in
+                    AnyView(trackPlot(overview?.objectIDs.firstIndex(of: object.id)))
+                }
             }
+            .frame(height: 212)
         }
         .modifier(PlaybackModuleSurface())
         .onChange(of: lfeInObjects) { _, objectOnly in

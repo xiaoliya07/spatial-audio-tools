@@ -49,7 +49,7 @@ struct PlaybackSection<Content: View>: View {
                         .opacity(fullscreen ? 0.35 : 1)
                 }
             }
-            .frame(minHeight: headerAccessory != nil ? 28 : (reorderGesture == nil ? nil : 18))
+            .frame(minHeight: expanded && headerAccessory != nil ? 28 : (reorderGesture == nil ? nil : 18))
             .padding(.horizontal, reorderGesture == nil ? 0 : 12)
             .padding(.top, reorderGesture == nil ? 0 : moduleVerticalInset)
             .padding(.bottom, reorderGesture == nil ? 0 : moduleVerticalInset)
@@ -61,7 +61,7 @@ struct PlaybackSection<Content: View>: View {
         .accessibilityLabel(title)
         .accessibilityValue(fullscreen || expanded ? "已展开" : "已折叠")
         .overlay {
-            if let headerAccessory {
+            if expanded, let headerAccessory {
                 headerAccessory
             }
         }
