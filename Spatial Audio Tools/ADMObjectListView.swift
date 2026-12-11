@@ -1,91 +1,87 @@
 import SwiftUI
 
-private struct ObjectControlKey: Hashable {
-    let id: String
-    let solo: Bool
-}
-private struct ObjectControlFrames: PreferenceKey {
-    static let defaultValue: [ObjectControlKey: CGRect] = [:]
-    static func reduce(value: inout [ObjectControlKey: CGRect], nextValue: () -> [ObjectControlKey: CGRect]) {
-        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
-    }
-}
+enum PlaybackTrackPage: String { case bed = "声床", object = "音频对象", meters = "渲染电平表", core = "基础层电平表" }
 
 struct ADMObjectListView: View {
-    private enum Group: String, CaseIterable { case bed = "声床", object = "对象" }
+    let groups: [PlaybackTrackPage]
     @ObservedObject var state: ADMMonitorState
     var monitorStyle: ObjectMonitorStyle = .logicPro
     var showsObjectColors = false
+    var hasFile = true
+    var heading: AnyView?
+    var meters: AnyView?
+    var coreMeters: AnyView?
+    var pbdePlayer: PlaybackModel?
+    var lfeInObjects = false
+    var waveform: ((ADMObjectPosition) -> AnyView)?
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var frames: [ObjectControlKey: CGRect] = [:]
-    @State private var dragValue: Bool?
-    @State private var dragSolo = false
-    @State private var visited: Set<String> = []
-    @State private var group = Group.object
-    private var rows: [ADMObjectPosition] { group == .bed ? state.bedRows : state.positions }
+    @State private var sharedExpanded = true
+    @State private var independentExpanded = true
+    private var isPBDEObjectPage: Bool { pbdePlayer != nil && visibleGroup == .object }
+    private var isBedPage: Bool { visibleGroup == .bed }
+    @State private var group = PlaybackTrackPage.object
+    private var visibleGroup: PlaybackTrackPage { groups.contains(group) ? group : groups.first ?? .meters }
+    private var rows: [ADMObjectPosition] {
+        if isBedPage { return state.bedRows }
+        return state.positions + (lfeInObjects ? state.lfe.map { [$0] } ?? [] : [])
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Spacer(minLength: 0)
-                HStack(spacing: 0) {
-                    ForEach(Group.allCases, id: \.self) { item in
-                        Button { group = item } label: {
-                            Text(item.rawValue)
-                                .frame(maxWidth: .infinity, minHeight: 24)
-                                .foregroundStyle(group == item ? Color.white : Color.primary)
-                                .background(group == item ? Color.accentColor : .clear,
-                                            in: RoundedRectangle(cornerRadius: 6))
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(item.rawValue)
-                        .accessibilityValue(group == item ? "已选择" : "未选择")
-                    }
-                }
-                .padding(2)
-                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
-                .frame(width: 180)
-                Spacer(minLength: 0)
-            }
-            ScrollView {
+            VStack(spacing: 4) {
+                PlaybackTrackModePicker(selection: Binding(
+                    get: { groups.firstIndex(of: visibleGroup) ?? 0 },
+                    set: { if groups.indices.contains($0) { group = groups[$0] } }), labels: groups.map(\.rawValue))
+                if hasFile, visibleGroup == .object, !isPBDEObjectPage, rows.isEmpty, let heading { heading }
+            }.frame(maxWidth: .infinity)
+            if !hasFile {
+                Text("请选择音频文件").font(.callout).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if visibleGroup == .meters, let meters {
+                meters
+            } else if visibleGroup == .core, let coreMeters {
+                coreMeters
+            } else if let pbdePlayer, isPBDEObjectPage {
+                PBDEStreamList(player: pbdePlayer, state: state, sharedExpanded: $sharedExpanded,
+                               independentExpanded: $independentExpanded, waveform: waveform)
+            } else {
                 LazyVStack(spacing: 3) {
+                    if rows.isEmpty {
+                        Text(isBedPage ? "没有声床轨道" : "解码后显示对象")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     ForEach(Array(rows.enumerated()), id: \.element.id) { index, object in
-                        HStack(spacing: 6) {
-                            Text("\(group == .bed ? index + 1 : object.ordinal)").font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary).frame(width: 20, alignment: .trailing)
-                            objectMeter(state.displayLevels[object.id] ?? 0)
-                            Text(displayName(object.name)).font(.system(size: 11)).lineLimit(1)
-                                .frame(maxWidth: .infinity, alignment: .leading).help(object.name)
-                            if group == .object {
-                                ADMObjectXYView(object: object, color: Color(nsColor:
-                                    ADMObjectColors.monitorColor(object.ordinal,
-                                        rendererRoom: monitorStyle.usesRendererRoom, rainbow: showsObjectColors,
-                                        level: state.displayLevels[object.id] ?? object.level,
-                                        muted: object.bedMuted, dark: colorScheme == .dark)))
-                            } else {
-                                Color.clear.frame(width: 24, height: 24)
+                        let coreLFE = lfeInObjects && object.id == ADMObjectPosition.lfeID
+                        PlaybackTrackGridRow(number: coreLFE ? "" : String(isBedPage ? index + 1 : object.ordinal),
+                                             name: displayName(object.name),
+                                             projection: !isBedPage && !coreLFE ? AnyView(
+                                                ADMObjectXYView(object: object, color: Color(nsColor:
+                                                    ADMObjectColors.monitorColor(object.ordinal,
+                                                        rendererRoom: monitorStyle.usesRendererRoom, rainbow: showsObjectColors,
+                                                        level: state.displayLevels[object.id] ?? object.level,
+                                                        muted: object.bedMuted, dark: colorScheme == .dark)))
+                                             ) : nil, level: state.displayLevels[object.id] ?? 0) {
+                            control(object, solo: false, core: coreLFE)
+                            control(object, solo: true, core: coreLFE)
+                        } plot: {
+                            if let waveform {
+                                waveform(object)
                             }
-                            control(object, solo: false)
-                            control(object, solo: true)
                         }
-                        .frame(height: 27)
-                        .accessibilityElement(children: .contain)
                     }
                 }
-                .padding(.trailing, 3)
-            }
-            .id(group)
-            .coordinateSpace(name: "objectControls")
-            .onPreferenceChange(ObjectControlFrames.self) { frames = $0 }
-            .overlay {
-                if rows.isEmpty {
-                    Text(group == .bed ? "没有声床轨道" : "解码后显示对象").font(.caption).foregroundStyle(.secondary)
-                }
+                .id(group)
             }
         }
-        .padding(12)
+
+        .onChange(of: lfeInObjects) { _, objectOnly in
+            if objectOnly && group == .bed { group = .object }
+        }
+        .onChange(of: coreMeters != nil) { _, hasCore in
+            if !hasCore && group == .core { group = .object }
+        }
+        .modifier(PlaybackTrackControlSweep())
+        .padding(waveform == nil ? 12 : 0)
     }
 
     private func displayName(_ name: String) -> String {
@@ -95,55 +91,165 @@ struct ADMObjectListView: View {
             .replacingOccurrences(of: "OpenJOC Reconstructed Signal ", with: "Signal ")
     }
 
-    private func objectMeter(_ value: Float) -> some View {
-        let db = value > 0 ? max(-60, 20 * log10(value)) : -60
-        return GeometryReader { geometry in
-            ZStack(alignment: .bottom) {
-                Color.primary.opacity(0.09)
-                Rectangle().fill(db >= -6 ? Color.red : db >= -20 ? .yellow : .green)
-                    .frame(height: CGFloat((db + 60) / 60) * geometry.size.height)
-            }
+    private func control(_ object: ADMObjectPosition, solo: Bool, core: Bool = false) -> some View {
+        let active = core
+            ? (solo ? state.coreSolo.contains(object.id) : state.coreMuted.contains(object.id))
+            : state.controlIsActive(object.id, soloMode: solo)
+        return playbackTrackControl(solo ? "S" : "M", id: object.id, active: active,
+                                    color: solo ? .yellow : .red, disabled: !core && state.isAutomaticallyMuted(object.id)) {
+            if core {
+                if solo {
+                    if active { state.coreSolo.remove(object.id) } else { state.coreSolo.insert(object.id); state.coreMuted.remove(object.id) }
+                } else {
+                    if active { state.coreMuted.remove(object.id) } else { state.coreMuted.insert(object.id); state.coreSolo.remove(object.id) }
+                }
+            } else { state.setObject(object.id, soloMode: solo, enabled: !active) }
         }
-        .frame(width: 5, height: 24)
-        .clipShape(RoundedRectangle(cornerRadius: 1))
-        .accessibilityLabel("对象电平 \(Int(db)) dBFS")
+        .accessibilityLabel(object.name + (solo ? " 独奏" : " 静音"))
+    }
+}
+
+private struct PBDEStreamList: View {
+    @ObservedObject var player: PlaybackModel
+    @ObservedObject var state: ADMMonitorState
+    @State private var retainedBeds: [ADMObjectPosition] = []
+
+    private struct AnalysisInput: Equatable {
+        let file: URL?
+        let duration: Double
+    }
+    @Binding var sharedExpanded: Bool
+    @Binding var independentExpanded: Bool
+    let waveform: ((ADMObjectPosition) -> AnyView)?
+
+    var body: some View {
+        Group {
+            VStack(alignment: .leading, spacing: 12) {
+                if let catalogue = player.pbdeCatalogue {
+                    let presentations = catalogue.presentations
+                    let members = presentations.flatMap(\.members)
+                    var seen = Set<String>()
+                    let streams = members.filter { seen.insert($0.id).inserted }
+                    let shared = streams.filter { stream in
+                        presentations.allSatisfy { $0.members.contains { $0.id == stream.id } }
+                    }
+                    let independent = streams.filter { !shared.contains($0) }
+                    PlaybackSection(title: "共用流", expanded: $sharedExpanded) {
+                        streamRows(shared, presentations: presentations, shared: true)
+                    }
+                    PlaybackSection(title: "独立流", expanded: $independentExpanded) {
+                        streamRows(independent, presentations: presentations, shared: false)
+                    }
+                } else {
+                    Text("正在读取形式的流信息…").foregroundStyle(.secondary)
+                }
+            }
+            .padding(.trailing, 4)
+        }
+        .onChange(of: state.bedRows, initial: true) { _, beds in
+            if !beds.isEmpty, retainedBeds.map({ $0.name }) != beds.map({ $0.name }) { retainedBeds = beds }
+        }
+        .task(id: player.file) {
+            retainedBeds = state.bedRows
+            if let file = player.file { await player.loadPBDECatalogue(for: file) }
+        }
+        .task(id: AnalysisInput(file: player.file, duration: player.duration), priority: .background) {
+            guard let file = player.file, player.duration > 0 else { return }
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            await player.analyzePBDEStreams(file: file, duration: player.duration)
+        }
     }
 
-    private func control(_ object: ADMObjectPosition, solo: Bool) -> some View {
-        let active = state.controlIsActive(object.id, soloMode: solo)
-        return Button {
-            state.setObject(object.id, soloMode: solo, enabled: !active)
-        } label: {
-            Text(solo ? "S" : "M").font(.system(size: 12, weight: .medium))
-                .foregroundStyle(active ? Color.black : Color.secondary)
-                .frame(width: 22, height: 22)
-                .background(active ? (solo ? Color.yellow : Color.red) : Color.primary.opacity(0.08),
-                            in: RoundedRectangle(cornerRadius: 4))
-        }
-        .buttonStyle(.plain)
-        .disabled(state.isAutomaticallyMuted(object.id))
-        .accessibilityLabel("\(object.name) \(solo ? "独奏" : "静音")")
-        .accessibilityValue(active ? "已启用" : "未启用")
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: active)
-        .background(GeometryReader { geometry in
-            Color.clear.preference(key: ObjectControlFrames.self,
-                                   value: [ObjectControlKey(id: object.id, solo: solo): geometry.frame(in: .named("objectControls"))])
-        })
-        .simultaneousGesture(DragGesture(minimumDistance: 4, coordinateSpace: .named("objectControls"))
-            .onChanged { value in
-                if dragValue == nil {
-                    dragSolo = solo; dragValue = !active; visited = []
-                }
-                guard let dragValue else { return }
-                let y0 = min(value.startLocation.y, value.location.y), y1 = max(value.startLocation.y, value.location.y)
-                for item in rows {
-                    guard let frame = frames[ObjectControlKey(id: item.id, solo: dragSolo)],
-                          frame.maxY >= y0, frame.minY <= y1,
-                          !visited.contains(item.id) else { continue }
-                    state.setObject(item.id, soloMode: dragSolo, enabled: dragValue)
-                    visited.insert(item.id)
+    private func streamRows(_ streams: [PBDEStream], presentations: [PBDECatalogue.Presentation], shared: Bool) -> some View {
+        LazyVStack(alignment: .leading, spacing: 3) {
+            ForEach(Array(streams.enumerated()), id: \.element.id) { index, stream in
+                let owners = presentations.filter { $0.members.contains { $0.id == stream.id } }
+                let current = owners.contains { $0.index == player.activeAC4PresentationIndex }
+                let rows = stream.role == "music_and_effects" && shared ? retainedBeds :
+                    current ? state.positions.filter { $0.sourceStream == stream.label } : []
+                let title = shared ? "音乐与音效" : owners.map { "形式 #\($0.index + 1)" }.joined(separator: "、")
+                if stream.role == "music_and_effects", !rows.isEmpty {
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { rowIndex, row in
+                        streamRow(stream, number: rowIndex + 1, name: row.name, row: row,
+                                  selectable: owners.contains(where: \.selectable),
+                                  current: current, bedChannel: true)
+                    }
+                } else {
+                    streamRow(stream, number: index + 1, name: title, row: rows.first,
+                              selectable: owners.contains(where: \.selectable), current: current,
+                              target: shared ? nil : owners.first(where: \.selectable)?.index)
                 }
             }
-            .onEnded { _ in dragValue = nil; visited = [] })
+        }
+        .padding(.top, 6)
+    }
+
+    private func streamRow(_ stream: PBDEStream, number: Int, name: String, row: ADMObjectPosition?,
+                           selectable: Bool, current: Bool, target: Int? = nil, bedChannel: Bool = false) -> some View {
+        let key = bedChannel ? stream.id + "/" + name : stream.id
+        let muted = player.pbdeMuted.contains(key)
+        let solo = bedChannel ? player.pbdeBedSolo.contains(key) : player.pbdeSolo?.id == stream.id
+        return PBDEMeterRow(clock: player.clock, seek: player.seek(to:), number: number,
+                            name: name, selectName: target.map { index in
+                                { player.selectPBDEPresentation(index) }
+                            }, stream: stream, controlID: key, row: row,
+                            waveform: waveform, cached: player.pbdeWaveforms[stream.id],
+                            liveLevel: row.flatMap { row in
+                                state.bedRows.first(where: { $0.name == row.name }).flatMap { state.displayLevels[$0.id] }
+                                    ?? state.displayLevels[row.id]
+                            }, muted: muted,
+                            solo: solo, enabled: !muted && ((player.pbdeSolo == nil && player.pbdeBedSolo.isEmpty) || solo),
+                            selectable: selectable, current: current) { solo in
+            if bedChannel { player.togglePBDEBed(key, solo: solo) }
+            else { player.togglePBDEStream(stream, solo: solo) }
+        }
+    }
+}
+
+private struct PBDEMeterRow: View {
+    @ObservedObject var clock: PlaybackClockState
+    let seek: (Double) -> Void
+    let number: Int
+    let name: String
+    let selectName: (() -> Void)?
+    let stream: PBDEStream
+    let controlID: String
+    let row: ADMObjectPosition?
+    let waveform: ((ADMObjectPosition) -> AnyView)?
+    let cached: PlaybackWaveformOverview?
+    let liveLevel: Float?
+    let muted: Bool
+    let solo: Bool
+    let enabled: Bool
+    let selectable: Bool
+    let current: Bool
+    let toggle: (Bool) -> Void
+
+    private var cachedLevel: Float {
+        guard let cached, let peaks = cached.peaks.first, !peaks.isEmpty,
+              clock.elapsed.isFinite, clock.elapsed >= 0, clock.elapsed < cached.duration else { return 0 }
+        let index = min(peaks.count - 1, Int(clock.elapsed / cached.duration * Double(peaks.count)))
+        return peaks[index]
+    }
+
+    var body: some View {
+        PlaybackTrackGridRow(number: String(number), name: name, subtitle: stream.label, selectName: selectName,
+                                    level: muted ? 0 : liveLevel ?? cachedLevel, enabled: enabled) {
+            playbackTrackControl("M", id: controlID, active: muted, color: .red, disabled: false) {
+                toggle(false)
+            }
+            playbackTrackControl("S", id: controlID, active: solo, color: .yellow, disabled: !selectable) {
+                toggle(true)
+            }
+        } plot: {
+            if let cached {
+                PlaybackWaveformTrackView(overview: cached, index: 0, clock: clock, active: true, seek: seek)
+            } else if let row, let waveform {
+                waveform(row)
+            } else {
+                RoundedRectangle(cornerRadius: 4).fill(.primary.opacity(0.055))
+            }
+        }
+        .opacity(current && enabled ? 1 : 0.5)
     }
 }

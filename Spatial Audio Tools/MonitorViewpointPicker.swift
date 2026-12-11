@@ -62,6 +62,9 @@ struct FullWindowMonitorStage<Scene: View, Controls: View>: View {
 struct MonitorViewpointPicker: NSViewRepresentable {
     let titles: [String]
     let selection: String?
+    var accessibilityTitle = "空间视图角度"
+    var identifier = "monitorViewpointPicker"
+    var tip: (String) -> String = { "切换到\($0)视角" }
     let select: (String) -> Void
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -83,8 +86,8 @@ struct MonitorViewpointPicker: NSViewRepresentable {
         if #available(macOS 27.0, *) {
             control.role = .tabs
         }
-        control.setAccessibilityLabel("空间视图角度")
-        control.setAccessibilityIdentifier("monitorViewpointPicker")
+        control.setAccessibilityLabel(accessibilityTitle)
+        control.setAccessibilityIdentifier(identifier)
         return control
     }
 
@@ -99,7 +102,7 @@ struct MonitorViewpointPicker: NSViewRepresentable {
             if control.label(forSegment: index) != title {
                 control.setLabel(title, forSegment: index)
             }
-            let help = "切换到\(title)视角"
+            let help = tip(title)
             if control.toolTip(forSegment: index) != help {
                 control.setToolTip(help, forSegment: index)
             }

@@ -9,6 +9,14 @@ enum PlaybackAudioOutput: String, CaseIterable, Identifiable {
     case speakerLayout = "跟随扬声器布局"
     case admBWF = "跟随ADM BWF"
 
+    var title: String {
+        switch self {
+        case .atmosPassthrough: rawValue
+        case .speakerLayout: "跟随通道列表"
+        case .admBWF: "跟随监视器"
+        }
+    }
+
     // 输出补偿：每种模式只有「一个」变量，单位 dB，直接换算成线性增益。
     //
     // 过去扬声器布局是 speakerLayoutGain × speakerLayoutCompensation 两个
@@ -89,6 +97,13 @@ final class ADMObjectAudio: @unchecked Sendable {
     init(url: URL) { self.url = url }
     var snapshot: Snapshot {
         lock.withLock { Snapshot(rate: rate, origin: origin, channels: channels, frames: origin + frames, hasLFE: hasLFE) }
+    }
+
+    func waveformWindows() -> (origin: Int64, framesPerWindow: Int, rate: Double, peaks: [[Float]]) {
+        let (origin, frames, rate, complete, pending) = lock.withLock {
+            (self.origin, windowFrames, self.rate, windows, self.frames % Int64(windowFrames) == 0 ? [] : pendingPeaks)
+        }
+        return (origin, frames, rate, pending.isEmpty ? complete : complete + [pending])
     }
 
     func setOrigin(_ sample: Int64) throws {

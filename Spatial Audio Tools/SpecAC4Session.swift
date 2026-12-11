@@ -46,7 +46,7 @@ final class SpecAC4Session: ObservableObject {
             return [language, name, type].compactMap { $0 }.filter { !$0.isEmpty }
                 .joined(separator: " · ")
         }
-        var label: String { details.isEmpty ? "呈现 \(index)" : "呈现 \(index) · \(details)" }
+        var label: String { details.isEmpty ? "形式 \(index)" : "形式 \(index) · \(details)" }
     }
 
     struct ObjectReference: Decodable, Identifiable {
@@ -107,6 +107,7 @@ final class SpecAC4Session: ObservableObject {
     @Published private(set) var batchDirectory: URL?
     @Published private(set) var batchFailures: [String] = []
 
+    let outputLog = DecoderOutputLog()
     private var process: Process?
     private var cancelled = false
 
@@ -134,13 +135,13 @@ final class SpecAC4Session: ObservableObject {
         batchFailures = []
         sharedObjects = []
         hasMP4Edits = false
-        perform("正在扫描 AC-4 呈现…") {
+        perform("正在扫描 AC-4 形式…") {
             let catalogue = try await self.run(["presentations", url.path], as: Catalogue.self)
             self.presentations = catalogue.presentations.filter(\.selectable)
             self.presentationIndex = self.presentations.first { $0.index == catalogue.defaultPresentation }?.index
                 ?? self.presentations.first?.index
             self.hasMP4Edits = (catalogue.container?.mp4?.edits ?? 0) > 0
-            self.status = self.presentations.isEmpty ? "此文件没有可解码的 AC-4 呈现。" : nil
+            self.status = self.presentations.isEmpty ? "此文件没有可解码的 AC-4 形式。" : nil
         }
     }
 
@@ -179,7 +180,7 @@ final class SpecAC4Session: ObservableObject {
         var args = ["decode-all", source.path, destination.path, "--format", "both",
                     "--adm-headroom-db", String(headroom)]
         if normalizeLevel { args.append("--output-level=-31") }
-        perform("正在导出所有可解码呈现和基础层…") {
+        perform("正在导出所有可解码形式和基础层…") {
             defer {
                 if FileManager.default.fileExists(atPath: destination.path) { self.batchDirectory = destination }
             }
@@ -208,17 +209,21 @@ final class SpecAC4Session: ObservableObject {
     private func perform(_ message: String, operation: @escaping @MainActor () async throws -> Void) {
         error = nil
         status = message
+        outputLog.append(message, module: "AC-4 解码 · \(source?.lastPathComponent ?? "未选择文件")")
         busy = true
         cancelled = false
         Task {
             defer { busy = false; process = nil }
             do {
                 try await operation()
+                outputLog.append(status ?? "操作完成", module: "AC-4 解码")
             } catch is CancellationError {
                 status = "已取消"
+                outputLog.append("操作取消", module: "AC-4 解码", level: .warning)
             } catch {
                 status = nil
                 self.error = error.localizedDescription
+                outputLog.append(error.localizedDescription, module: "AC-4 解码", level: .error)
             }
         }
     }
@@ -255,11 +260,15 @@ final class SpecAC4Session: ObservableObject {
         task.standardOutput = resultHandle
         task.standardError = errorHandle
         process = task
+        outputLog.append("启动 Forge · \(args.joined(separator: " "))", module: "AC-4 解码", level: .debug)
         let code: Int32 = try await withCheckedThrowingContinuation { continuation in
             task.terminationHandler = { completed in continuation.resume(returning: completed.terminationStatus) }
             do { try task.run() }
             catch { continuation.resume(throwing: error) }
         }
+        let details = (try? String(contentsOf: stderr, encoding: .utf8)) ?? ""
+        outputLog.append(details, module: "AC-4 解码", level: code == 0 ? .debug : .error)
+        outputLog.append("进程退出，退出码 \(code)", module: "AC-4 解码", level: cancelled ? .warning : code == 0 ? .info : .error)
         if cancelled && code != 0 { throw CancellationError() }
         guard code == 0 else {
             let detail = (try? String(contentsOf: stderr, encoding: .utf8)) ?? ""

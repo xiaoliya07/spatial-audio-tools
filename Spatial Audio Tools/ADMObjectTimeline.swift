@@ -14,6 +14,7 @@ struct ADMObjectPosition: Identifiable, Equatable, Sendable {
     var signalLevel: Float?
     var visibility: Float?
     var ordinal: Int = 0
+    var sourceStream: String?
     var bedMuted = false
     /// Speaker matrices can span the full room, including below the listener
     /// in Person style. Atmos objects retain their existing upper-half mapping.
@@ -48,7 +49,8 @@ struct ADMObjectPosition: Identifiable, Equatable, Sendable {
                        "SideLeft": "Ls", "SideRight": "Rs", "RearLeft": "Lrs", "RearRight": "Rrs",
                        "TopFrontLeft": "Ltf", "TopFrontRight": "Rtf", "TopSideLeft": "Ltm", "TopSideRight": "Rtm",
                        "TopRearLeft": "Ltr", "TopRearRight": "Rtr", "WideLeft": "Lw", "WideRight": "Rw",
-                       "Lss": "Ls", "Rss": "Rs", "Lts": "Ltm", "Rts": "Rtm"]
+                       "Lss": "Ls", "Rss": "Rs", "Lts": "Ltm", "Rts": "Rtm",
+                       "Tfl": "Ltf", "Tfr": "Rtf", "Tbl": "Ltr", "Tbr": "Rtr"]
         return aliases[short] ?? short
     }
 
@@ -171,13 +173,15 @@ private final class ADMXMLReader: NSObject, XMLParserDelegate {
         return hours * 3600 + minutes * 60 + seconds
     }
 
+    private var isDirectSpeaker = false
+
     func parser(_ parser: XMLParser, didStartElement element: String, namespaceURI: String?,
                 qualifiedName: String?, attributes: [String: String]) {
         let element = localElementName(element)
         observer?.parser?(parser, didStartElement: element, namespaceURI: namespaceURI,
                           qualifiedName: qualifiedName, attributes: attributes)
         text = ""
-        capturesText = inBlock && ["position", "jumpPosition", "width", "depth", "height"].contains(element)
+        capturesText = inBlock && ["position", "jumpPosition", "width", "depth", "height", "speakerLabel"].contains(element)
         switch element {
         case "audioFormatExtended":
             if let value = attributes["availableUntil"], let time = Self.time(value) { availableUntil = time }
@@ -185,6 +189,7 @@ private final class ADMXMLReader: NSObject, XMLParserDelegate {
             if let value = attributes["end"], let time = Self.time(value) { availableUntil = max(availableUntil, time) }
         case "audioChannelFormat":
             let kind = attributes["typeDefinition"] ?? attributes["typeString"] ?? ""
+            isDirectSpeaker = kind == "DirectSpeakers" || attributes["typeLabel"] == "0001"
             trackID = kind == "Objects" || attributes["typeLabel"] == "0003" ||
                 (includingSpeakers && (kind == "DirectSpeakers" || attributes["typeLabel"] == "0001"))
                 ? attributes["audioChannelFormatID"] : nil
@@ -215,6 +220,8 @@ private final class ADMXMLReader: NSObject, XMLParserDelegate {
         observer?.parser?(parser, didEndElement: element, namespaceURI: namespaceURI, qualifiedName: qualifiedName)
         let value = capturesText ? text.trimmingCharacters(in: .whitespacesAndNewlines) : ""
         switch element {
+        case "speakerLabel" where inBlock && isDirectSpeaker && !value.isEmpty:
+            trackName = value
         case "position" where inBlock:
             if let coordinate, let number = Double(value), number.isFinite { coordinates[coordinate] = number }
             coordinate = nil

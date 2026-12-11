@@ -26,7 +26,9 @@ struct SpeakerObjectMonitorView: View {
     var objectsAnimating = false
     var smoothsObjectMotion = true
     var zoomEnabled = true
+    var showsZoomButtons = true
     var verticalControls = false
+    var bottomGlassControls = false
     var showsOverheadPreset = true
     var monitorStyle: ObjectMonitorStyle = .logicPro
     var logicScale = SpeakerMonitorViewpoint.logicDefaultScale
@@ -91,6 +93,10 @@ struct SpeakerObjectMonitorView: View {
                 }, controls: {
                     positionButtons
                 }, controlsHorizontalOffset: monitorStyle.usesRendererRoom ? -10 : 0)
+            } else if bottomGlassControls {
+                sceneViewport.overlay(alignment: .bottom) {
+                    positionButtons.padding(.horizontal, 8).padding(.bottom, 12)
+                }
             } else if verticalControls {
                 HStack(spacing: 0) {
                     VStack(spacing: 6) { standardPositionButtons }
@@ -119,14 +125,14 @@ struct SpeakerObjectMonitorView: View {
                 .allowsHitTesting(false)
         }
         .overlay(alignment: .top) {
-            if !sceneOnly {
-            HStack(alignment: .top) {
-                angleInformation
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 14)
-            .padding(.top, 12)
-            .allowsHitTesting(false)
+            if !sceneOnly && !bottomGlassControls {
+                HStack(alignment: .top) {
+                    angleInformation
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 12)
+                .allowsHitTesting(false)
             }
         }
     }
@@ -172,7 +178,7 @@ struct SpeakerObjectMonitorView: View {
                                 .help("监视器样式")
                                 .accessibilityIdentifier("speakerLayoutMonitorStyle")
                             }
-                            MonitorZoomButtons(value: Binding(get: { zoom }, set: setZoom))
+                            if showsZoomButtons { MonitorZoomButtons(value: Binding(get: { zoom }, set: setZoom)) }
                         }
                         .padding(12)
                     }

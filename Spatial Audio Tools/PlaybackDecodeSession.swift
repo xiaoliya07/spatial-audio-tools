@@ -181,7 +181,55 @@ final class PlaybackDecodeSession: @unchecked Sendable {
     let isAudioVivid: Bool
     let rawAudioVividSource: Bool
     let isAC4IMS: Bool
+    // Forge streams float32 WAVE. Consume its container before copying the PCM.
+    private static func readForgeWaveHeader(_ reader: FileHandle) throws -> Data {
+        func read(_ count: Int) throws -> Data {
+            var data = Data()
+            while data.count < count {
+                guard let block = try reader.read(upToCount: count - data.count), !block.isEmpty else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                data.append(block)
+            }
+            return data
+        }
+        let riff = try read(12)
+        guard riff.prefix(4) == Data("RIFF".utf8), riff.suffix(4) == Data("WAVE".utf8) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        var pcmHeader: Data?
+        while true {
+            let chunk = try read(8)
+            let kind = String(decoding: chunk.prefix(4), as: UTF8.self)
+            if kind == "data", let pcmHeader { return pcmHeader }
+            let size = Int(chunk.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: 4, as: UInt32.self)) })
+            guard size <= 1_048_576, kind != "data" else { throw CocoaError(.fileReadCorruptFile) }
+            let body = try read(size + size % 2)
+            if kind == "fmt ", size >= 16 {
+                let fields = body.withUnsafeBytes { bytes in
+                    (UInt16(littleEndian: bytes.loadUnaligned(as: UInt16.self)),
+                     UInt16(littleEndian: bytes.loadUnaligned(fromByteOffset: 2, as: UInt16.self)),
+                     UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: 4, as: UInt32.self)),
+                     UInt16(littleEndian: bytes.loadUnaligned(fromByteOffset: 14, as: UInt16.self)),
+                     size >= 40 ? UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: 24, as: UInt32.self)) : 0)
+                }
+                guard fields.3 == 32, fields.0 == 3 || (fields.0 == 0xfffe && fields.4 == 3) else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                var header = Data()
+                for value in [fields.2, UInt32(fields.1)] {
+                    var word = value.littleEndian
+                    withUnsafeBytes(of: &word) { header.append(contentsOf: $0) }
+                }
+                pcmHeader = header
+            }
+        }
+    }
+
     let ac4OutputConfig: String?
+    private var usesForgeAC4PCM: Bool {
+        ac4OutputConfig == "5.1.4" || ac4OutputConfig == "7.1.4"
+    }
     let ac4PresentationIndex: Int
     let channelAudioInfo: ChannelAudioInfo?
     let vividTimeline: AudioVividPlaybackTimeline?
@@ -351,6 +399,10 @@ final class PlaybackDecodeSession: @unchecked Sendable {
                 task.arguments = ["stream-ims-pcm", file.path]
                 if ac4PresentationIndex != 0 { task.arguments?.insert(contentsOf: ["--presentation", String(ac4PresentationIndex)], at: 1) }
                 onLog?("AC-4 IMS 双声道解码 · Dolby AC-4 IMS · \(file.lastPathComponent)", .info)
+            } else if usesForgeAC4PCM {
+                task.executableURL = resources.appendingPathComponent("SpecAC4/forge")
+                task.arguments = ["decode", file.path, "-", "presentation=\(ac4PresentationIndex)"]
+                onLog?("AC-4 声道型解码 · Forge · \(layout.name)", .info)
             } else if let ac4OutputConfig {
                 task.executableURL = resources.appendingPathComponent("MacinDecodeAC4/macinac4")
                 task.arguments = ["stream-ims-pcm", "--out-ch-config", ac4OutputConfig,
@@ -444,7 +496,9 @@ final class PlaybackDecodeSession: @unchecked Sendable {
             }
             let reader = output.fileHandleForReading
             var header = Data()
-            if let channelAudioInfo, !isAC4IMS, ac4OutputConfig == nil {
+            if usesForgeAC4PCM {
+                header = try Self.readForgeWaveHeader(reader)
+            } else if let channelAudioInfo, !isAC4IMS, ac4OutputConfig == nil {
                 // FFmpeg emits raw float PCM, with the input's channel count,
                 // rate and order. No -ac, pan, upmix or target layout is applied.
                 for value in [Int32(channelAudioInfo.sampleRate), Int32(channelAudioInfo.channels)] {
@@ -540,6 +594,8 @@ final class MPEGHObjectTimeline: @unchecked Sendable {
     private let lock = NSLock()
     private var offset: UInt64 = 0
     private var rate = 0.0
+    private var containsBed = false
+    var hasBed: Bool { lock.withLock { containsBed } }
     private var tracks: [[Keyframe]] = []
 
     init(url: URL) { self.url = url }
@@ -602,6 +658,7 @@ final class MPEGHObjectTimeline: @unchecked Sendable {
                 offset += UInt64(length)
                 for line in String(decoding: bytes.prefix(length), as: UTF8.self).split(separator: "\n") {
                     let fields = line.split(separator: ",")
+                    if fields.first == "BED", fields.count == 2 { containsBed = (Int(fields[1]) ?? 0) > 0; continue }
                     if rate == 0 {
                         guard fields.count == 4, fields[0] == "MPEGH-OAM", fields[1] == "1",
                               let rate = Double(fields[2]), rate.isFinite, rate > 0,

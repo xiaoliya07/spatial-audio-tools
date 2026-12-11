@@ -43,6 +43,7 @@ struct RAPlaybackMonitorView: View {
     @AppStorage("raSpatialMonitorStyle") private var monitorStyle = RASpatialMonitorStyle.walkMix
     @State private var localMonitorCanvas = MonitorCanvasReference()
     var canvasReference: MonitorCanvasReference? = nil
+    var unifiedWorkspace = false
     private var showsMPEGHObjects: Bool {
         player.isMPEGH && !player.mpegHObjectPositions(history: false).isEmpty
     }
@@ -75,7 +76,7 @@ struct RAPlaybackMonitorView: View {
 
     init(player: PlaybackModel, fullscreen: Bool = false, active: Bool = true, sharedOrbit: RAMonitorOrbitState? = nil,
          sceneOnly: Bool = false, fixedViewpoint: SpeakerMonitorViewpoint.Orbit? = nil,
-         canvasReference: MonitorCanvasReference? = nil) {
+         canvasReference: MonitorCanvasReference? = nil, unifiedWorkspace: Bool = false) {
         self.player = player
         self.fullscreen = fullscreen
         self.active = active
@@ -83,6 +84,7 @@ struct RAPlaybackMonitorView: View {
         self.sceneOnly = sceneOnly
         self.fixedViewpoint = fixedViewpoint
         self.canvasReference = canvasReference
+        self.unifiedWorkspace = unifiedWorkspace
     }
 
     var body: some View {
@@ -95,6 +97,8 @@ struct RAPlaybackMonitorView: View {
               } controls: {
                   viewpointControls
               }
+          } else if unifiedWorkspace {
+              workspaceMonitor
           } else {
           VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
@@ -109,7 +113,7 @@ struct RAPlaybackMonitorView: View {
                     .foregroundStyle(.secondary)
             }.font(.callout).controlSize(.small)
             monitor
-            .frame(height: fullscreen ? nil : 340)
+            .frame(height: fullscreen ? nil : 420)
             .background(WorkspacePanelSurface(fallback: monitorBackground, cornerRadius: 14))
             .clipShape(RoundedRectangle(cornerRadius: 14))
             .shadow(color: .black.opacity(MonitorSurfaceShadowStyle.opacity),
@@ -128,10 +132,38 @@ struct RAPlaybackMonitorView: View {
         canvasReference ?? localMonitorCanvas
     }
 
+    private var workspaceMonitor: some View {
+        scene
+            .overlay(alignment: .bottom) { viewpointControls.padding(.bottom, 12) }
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .frame(height: 420)
+    }
+
+    var workspaceSettings: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), alignment: .topLeading)], alignment: .leading, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("监视器样式")
+                            if showsMPEGHObjects {
+                                Picker("监视器样式", selection: $monitorStyle) {
+                                    ForEach(RASpatialMonitorStyle.allCases) { Text($0.displayName).tag($0) }
+                                }
+                                .labelsHidden()
+                            } else {
+                                Text(style.displayName).foregroundStyle(.secondary)
+                            }
+                        }
+                        Text(player.isMPEGH ? "CICP \(player.mpegHLayout.cicp) · \(player.mpegHLayout.title)" : player.meterLayout.name)
+                            .foregroundStyle(.secondary)
+                        Toggle("显示上层扬声器", isOn: upper)
+                        Toggle("显示中层扬声器", isOn: middle)
+                        Toggle("显示下层扬声器", isOn: lower)
+        }
+        .toggleStyle(.checkbox)
+    }
+
     private var monitor: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                viewpointControls
                 Spacer(minLength: 0)
                 layerButton("上层", isOn: upper)
                 layerButton("中层", isOn: middle)
@@ -142,9 +174,8 @@ struct RAPlaybackMonitorView: View {
             .foregroundStyle(colorScheme == .light ? Color.primary : Color.white.opacity(0.8))
             .padding(.horizontal, 12).frame(height: 34)
             scene
-                .overlay(alignment: .topTrailing) {
-                    if !fullscreen { zoomButtons.padding(12) }
-                }
+                .overlay(alignment: .bottom) { viewpointControls.padding(.bottom, 12) }
+
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(transparentSurface ? .clear : monitorBackground)
@@ -234,10 +265,6 @@ struct RAPlaybackMonitorView: View {
             viewTransition = nil
             self.yaw = yaw; self.pitch = pitch; orbitRevision += 1
         }
-    }
-
-    private var zoomButtons: some View {
-        MonitorZoomButtons(value: Binding(get: { zoom }, set: setZoom))
     }
 
     private func setZoom(_ value: Double) {

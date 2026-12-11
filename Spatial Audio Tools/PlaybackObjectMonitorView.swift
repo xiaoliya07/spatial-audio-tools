@@ -9,6 +9,7 @@ struct PlaybackObjectMonitorView: View {
     var audioVivid = false
     var ac4AJOC = false
     var fixedDecoderTitle: String? = nil
+    var meterOptions: AnyView? = nil
     var active = true
     var fullscreen = false
     var sharedOrbit: SpeakerMonitorOrbitState? = nil
@@ -19,6 +20,7 @@ struct PlaybackObjectMonitorView: View {
     @State private var objectSeekRevision = 0
     @State private var objectsPreparingSeek = false
     @State private var localMonitorCanvas = MonitorCanvasReference()
+    var drawsWorkspaceSurface = true
     var canvasReference: MonitorCanvasReference? = nil
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("playbackObjectMonitorStyle") private var monitorStyle: ObjectMonitorStyle = .dolbyAtmosRenderer
@@ -71,26 +73,10 @@ struct PlaybackObjectMonitorView: View {
     }
 
     private var workspaceMonitor: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) {
-                    monitorOptions
-                    Spacer(minLength: 12)
-                    displayOptions
-                }
-                VStack(alignment: .leading, spacing: 6) {
-                    monitorOptions
-                    displayOptions
-                }
-            }
-            .controlSize(.small)
-            .font(.callout)
-            GeometryReader { viewport in
-                HStack(alignment: .top, spacing: 0) {
                     SpeakerObjectMonitorView(speakers: SpeakerMonitorLayout(), showsSpeakers: false,
                                              objectFrameProvider: frameProvider, objectsAnimating: isPlaying && active,
                                              smoothsObjectMotion: smoothsObjectMotion,
-                                             zoomEnabled: !fullscreen, verticalControls: true, monitorStyle: monitorStyle,
+                                             zoomEnabled: !fullscreen, showsZoomButtons: false, bottomGlassControls: true, monitorStyle: monitorStyle,
                                              drawsChrome: false, showsObjectNumbers: showsObjectNumbers,
                                              showsObjectColors: showsObjectColors,
                                              objectSeekRevision: objectSeekRevision, objectsPreparingSeek: objectsPreparingSeek,
@@ -98,39 +84,59 @@ struct PlaybackObjectMonitorView: View {
                                              onObjectClick: { toggleObjectSolo($0) },
                                              soloObjectIDs: { state.solo },
                                              onCanvasReady: { resolvedCanvas.canvas = $0 })
-                        .frame(width: viewport.size.width - min(248, viewport.size.width * 0.32) - 1)
-                        .frame(maxHeight: .infinity)
-                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        .shadow(color: .black.opacity(MonitorSurfaceShadowStyle.opacity),
-                                radius: MonitorSurfaceShadowStyle.radius,
-                                x: 0, y: MonitorSurfaceShadowStyle.verticalOffset)
-                    Divider().padding(.vertical, 12).accessibilityHidden(true)
-                    ADMObjectListView(state: state, monitorStyle: monitorStyle, showsObjectColors: showsObjectColors)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                  }
-                .background(WorkspacePanelSurface(
-                    fallback: Color(nsColor: SpeakerRoomSceneCanvas.surfaceColor(for: colorScheme, style: monitorStyle)),
-                    cornerRadius: 16))
-                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
-                    .allowsHitTesting(false))
-              }
-            .frame(height: fullscreen ? nil : 320)
-        }
-        .padding(.top, 8)
+            .frame(maxWidth: .infinity)
+            .frame(height: fullscreen ? nil : 380)
+            .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 
-    private var monitorOptions: some View {
+    var workspaceSettings: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) { objectEngineControl; monitorStyleControl }
-            VStack(alignment: .leading, spacing: 6) { objectEngineControl; monitorStyleControl }
+            HStack(alignment: .top, spacing: 24) {
+                decoderSettings
+                monitorSettings
+                playbackSettings
+            }
+            VStack(alignment: .leading, spacing: 14) {
+                decoderSettings
+                monitorSettings
+                playbackSettings
+            }
         }
+    }
+
+    private var decoderSettings: some View {
+        settingsGroup("解码选项") {
+            objectEngineControl
+            if let meterOptions { meterOptions }
+        }
+    }
+
+    private var monitorSettings: some View {
+        settingsGroup("监视器选项") {
+            monitorStyleControl
+            displayOptions
+        }
+    }
+
+    private var playbackSettings: some View {
+        settingsGroup("播放选项") {
+            ObjectBedMuteToggle(state: state)
+                .toggleStyle(.checkbox)
+        }
+    }
+
+    private func settingsGroup<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.callout.weight(.medium)).foregroundStyle(.secondary)
+            content()
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder private var objectEngineControl: some View {
         if !audioVivid {
-            HStack(spacing: 8) {
-                Text("对象引擎").fixedSize()
+            MonitorSettingField("对象引擎") {
                 if fixedDecoderTitle == "Dolby AC-4 IMS" {
                     Text("Dolby AC-4 IMS").foregroundStyle(.secondary)
                         .help("AC-4 IMS 仅支持 Dolby AC-4 IMS 扬声器解码。")
@@ -142,7 +148,6 @@ struct PlaybackObjectMonitorView: View {
                     }
                         .pickerStyle(.menu)
                         .labelsHidden()
-                        .fixedSize()
                         .help("选择 AC-4 L3/L4 的解码引擎。")
                 } else if let fixedDecoderTitle {
                     Text(fixedDecoderTitle).foregroundStyle(.secondary)
@@ -154,7 +159,6 @@ struct PlaybackObjectMonitorView: View {
                     }
                     .pickerStyle(.menu)
                     .labelsHidden()
-                    .fixedSize()
                         .disabled(directADM)
                         .help(renderer.help)
                 }
@@ -166,8 +170,7 @@ struct PlaybackObjectMonitorView: View {
     }
 
     private var monitorStyleControl: some View {
-        HStack(spacing: 8) {
-            Text("监视器样式").fixedSize()
+        MonitorSettingField("监视器样式") {
             Picker("监视器样式", selection: $monitorStyle) {
                 ForEach(ObjectMonitorStyle.allCases) { style in
                     let title = switch style {
@@ -180,7 +183,6 @@ struct PlaybackObjectMonitorView: View {
             }
             .pickerStyle(.menu)
             .labelsHidden()
-            .fixedSize()
         }
     }
 
@@ -223,16 +225,14 @@ struct PlaybackObjectMonitorView: View {
     }
 
     private var displayOptions: some View {
-        Menu {
-            Toggle("按对象着色", isOn: $showsObjectColors)
-            Toggle("显示对象编号", isOn: $showsObjectNumbers)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 14) {
+                Toggle("按对象着色", isOn: $showsObjectColors)
+                Toggle("显示对象编号", isOn: $showsObjectNumbers)
+            }
             Toggle("平滑对象运动", isOn: $smoothsObjectMotion)
-            Divider()
-            ObjectBedMuteToggle(state: state)
-        } label: {
-            Label("显示选项", systemImage: "slider.horizontal.3")
         }
-        .fixedSize()
+        .toggleStyle(.checkbox)
     }
 
 }
@@ -253,5 +253,21 @@ private struct ObjectBedMuteToggle: View {
     @ObservedObject var state: ADMMonitorState
     var body: some View {
         Toggle("静音位于声床位置的对象", isOn: $state.muteBedObjects)
+    }
+}
+
+struct MonitorSettingField<Content: View>: View {
+    let title: String
+    @ViewBuilder let content: () -> Content
+    init(_ title: String, @ViewBuilder content: @escaping () -> Content) {
+        self.title = title
+        self.content = content
+    }
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

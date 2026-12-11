@@ -4,10 +4,11 @@ import SwiftUI
 struct DecoderOutputLogView: View {
     @ObservedObject var log: DecoderOutputLog
     var modulePage: WorkspacePage? = nil
+    var showsTitle = true
 
     var body: some View {
         DecoderOutputLogPanel(text: log.text, minimumLevel: $log.minimumLevel,
-                              hasEntries: log.hasEntries, clear: log.clear, modulePage: modulePage)
+                              hasEntries: log.hasEntries, clear: log.clear, modulePage: modulePage, showsTitle: showsTitle)
     }
 }
 
@@ -18,6 +19,7 @@ struct DecoderOutputLogPanel: View {
     let hasEntries: Bool
     let clear: () -> Void
     var modulePage: WorkspacePage? = nil
+    var showsTitle = true
     @State private var followsOutput = true
     @AppStorage(WorkspacePlaybackBackground.storageKey) private var followsPlaybackBackground = false
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -25,7 +27,7 @@ struct DecoderOutputLogPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("输出日志").font(.callout.weight(.medium))
+                if showsTitle { Text("输出日志").font(.callout.weight(.medium)) }
                 Spacer()
                 Toggle("自动滚动", isOn: $followsOutput).toggleStyle(.checkbox)
                 Picker("最低日志等级", selection: $minimumLevel) {

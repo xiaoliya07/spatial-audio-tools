@@ -24,6 +24,8 @@ struct WorkspaceModePicker: NSViewRepresentable {
     let toolTips: [String]
     let accessibilityLabel: String
     let identifier: String
+    var enabledSegments: [Bool]? = nil
+    var compact = false
     @Environment(\.isEnabled) private var isEnabled
 
     func makeCoordinator() -> Coordinator { Coordinator(selection: $selection) }
@@ -35,11 +37,12 @@ struct WorkspaceModePicker: NSViewRepresentable {
         control.segmentStyle = .rounded
         control.segmentDistribution = .fillEqually
         control.isContinuous = true
+        control.fixedControlSize = compact ? .regular : .large
         if #available(macOS 26.0, *) {
-            control.fixedControlSize = .extraLarge
+            if !compact { control.fixedControlSize = .extraLarge }
             control.borderShape = .capsule
         }
-        control.font = .systemFont(ofSize: 15, weight: .medium)
+        control.font = .systemFont(ofSize: compact ? 12 : 15, weight: .medium)
         if #available(macOS 27.0, *) {
             control.role = .tabs
         }
@@ -53,16 +56,33 @@ struct WorkspaceModePicker: NSViewRepresentable {
 
     func updateNSView(_ control: StableSegmentedControl, context: Context) {
         context.coordinator.selection = $selection
-        let segment = selection
-        if control.selectedSegment != segment {
-            control.selectedSegment = segment
+        if control.segmentCount != labels.count {
+            control.segmentCount = labels.count
         }
-        control.isEnabled = isEnabled
+        for (index, label) in labels.enumerated() {
+            if control.label(forSegment: index) != label {
+                control.setLabel(label, forSegment: index)
+            }
+            let tip = toolTips.indices.contains(index) ? toolTips[index] : nil
+            if control.toolTip(forSegment: index) != tip {
+                control.setToolTip(tip, forSegment: index)
+            }
+        }
+        for index in labels.indices {
+            let enabled = enabledSegments?[index] ?? true
+            if control.isEnabled(forSegment: index) != enabled {
+                control.setEnabled(enabled, forSegment: index)
+            }
+        }
+        if control.selectedSegment != selection {
+            control.selectedSegment = selection
+        }
+        if control.isEnabled != isEnabled { control.isEnabled = isEnabled }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: StableSegmentedControl,
                       context: Context) -> CGSize? {
-        CGSize(width: proposal.width ?? 244, height: 36)
+        CGSize(width: proposal.width ?? 244, height: compact ? 30 : 36)
     }
 
     @MainActor final class Coordinator: NSObject {
@@ -73,7 +93,7 @@ struct WorkspaceModePicker: NSViewRepresentable {
         @objc func selectMode(_ sender: NSSegmentedControl) {
             guard sender.isEnabled else { return }
             let mode = sender.selectedSegment
-            guard mode >= 0 && mode < sender.segmentCount else { return }
+            guard mode >= 0 && mode < sender.segmentCount, sender.isEnabled(forSegment: mode) else { return }
             guard selection.wrappedValue != mode else { return }
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
             selection.wrappedValue = mode

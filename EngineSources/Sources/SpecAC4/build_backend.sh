@@ -16,10 +16,11 @@ fi
 if [[ "$(git -C "$work/iclforge" rev-parse --verify HEAD 2>/dev/null || true)" != "$revision" ]]; then
     git -C "$work/iclforge" checkout --detach "$revision"
 fi
-patch="$source_dir/forge-adm.patch"
-if ! git -C "$work/iclforge" apply --reverse --check "$patch" 2>/dev/null; then
-    git -C "$work/iclforge" apply "$patch"
-fi
+for patch in "$source_dir/forge-adm.patch" "$source_dir/forge-presentation-gain.patch"; do
+    if ! git -C "$work/iclforge" apply --reverse --check "$patch" 2>/dev/null; then
+        git -C "$work/iclforge" apply "$patch"
+    fi
+done
 boost=()
 if [[ -n "${BOOST_ROOT:-}" ]]; then
     boost=("-DCMAKE_PREFIX_PATH=$BOOST_ROOT")

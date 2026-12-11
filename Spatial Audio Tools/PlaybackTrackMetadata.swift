@@ -29,9 +29,11 @@ struct PlaybackTrackMetadata: Sendable {
     let duration: Double
     let artworkData: Data?
     let audioFormat: String?
+    var explicit360RA = false
     var ac4MinimalCompatibilityLevel: Int?
     var ac4PresentationLabels: [String] = []
     var ac4DialogueOutput: String?
+    var ac4ChannelLayout: String? = nil
     var productionCredits: [String] = []
     var audioVividInfo: AudioVividDecoder.Info?
     var channelAudioInfo: ChannelAudioInfo?
@@ -102,8 +104,11 @@ enum PlaybackMetadataReader {
             album: text(.commonKeyAlbumName, tag: "album", fallback: ""),
             duration: seconds, artworkData: artwork,
             audioFormat: isADM ? "ADM BWF" : AudioVividDecoder.isCandidate(url) ? "Audio Vivid" : hasMHASSync(url) ? "MPEG-H 3D" : result?.streams?.first?.displayName,
+            explicit360RA: (Array(tags.values) + Array((result?.streams?.first?.tags ?? [:]).values)).contains {
+                ["360ra", "360 reality audio", "sony 360 reality audio"].contains($0.lowercased().trimmingCharacters(in: .whitespaces))
+            },
             ac4MinimalCompatibilityLevel: ac4Level?.level,
-            ac4PresentationLabels: ac4Level?.labels ?? [], ac4DialogueOutput: ac4Level?.dialogueOutput,
+            ac4PresentationLabels: ac4Level?.labels ?? [], ac4DialogueOutput: ac4Level?.dialogueOutput, ac4ChannelLayout: ac4Level?.channelLayout,
             productionCredits: productionCredits(from: tags), audioVividInfo: vivid,
             channelAudioInfo: isADM ? nil : result?.streams?.first?.channelAudioInfo,
             animatedArtworkURL: adjacentAnimatedArtwork(for: url)
@@ -138,6 +143,7 @@ enum PlaybackMetadataReader {
 
     private struct Probe: Decodable, Sendable {
         struct Stream: Decodable, Sendable {
+            let tags: [String:String]?
             let codec_name: String?
             let profile: String?
             let codec_tag_string: String?
@@ -164,6 +170,7 @@ enum PlaybackMetadataReader {
                     let description = profile?.lowercased() ?? ""
                     return description.contains("atmos") || description.contains("joc") ? "E-AC-3 JOC" : "E-AC-3"
                 }
+                if codec == "truehd" { return profile?.localizedCaseInsensitiveContains("atmos") == true ? "Dolby TrueHD with Atmos" : "Dolby TrueHD" }
                 if codec == "ac4" { return "AC-4" }
                 return codec.hasPrefix("pcm_") ? "PCM" : codec.uppercased()
             }
@@ -180,7 +187,7 @@ enum PlaybackMetadataReader {
         let task = Process(), output = Pipe()
         task.executableURL = resources?.appendingPathComponent("OpenJOC/ffprobe")
         task.arguments = ["-v", "error", "-select_streams", "a:0", "-show_entries",
-                          "format=duration:format_tags:stream=codec_name,profile,codec_tag_string,channels,sample_rate,channel_layout", "-of", "json", url.path]
+                          "format=duration:format_tags:stream=codec_name,profile,codec_tag_string,channels,sample_rate,channel_layout:stream_tags", "-of", "json", url.path]
         task.standardOutput = output
         task.standardError = FileHandle.nullDevice
         do {
@@ -194,31 +201,144 @@ enum PlaybackMetadataReader {
 
     /// Fast classification independent of cover artwork and common tags.
     static func audioInput(_ url: URL, ac4PresentationIndex: Int = 0,
-                           resources: URL? = Bundle.main.resourceURL) -> (format: String?, channels: ChannelAudioInfo?, ac4MinimalCompatibilityLevel: Int?, ac4PresentationLabels: [String], ac4DialogueOutput: String?) {
+                           resources: URL? = Bundle.main.resourceURL) -> (format: String?, channels: ChannelAudioInfo?, ac4MinimalCompatibilityLevel: Int?, ac4PresentationLabels: [String], ac4DialogueOutput: String?, ac4ChannelLayout: String?) {
         let stream = probeFile(url, resources: resources)?.streams?.first
         let level = stream?.displayName == "AC-4" ? inspectAC4(url, presentationIndex: ac4PresentationIndex, resources: resources) : nil
-        return (stream?.displayName, stream?.channelAudioInfo, level?.level, level?.labels ?? [], level?.dialogueOutput)
+        return (stream?.displayName, stream?.channelAudioInfo, level?.level, level?.labels ?? [], level?.dialogueOutput, level?.channelLayout)
+    }
+
+    private static func readAC4(_ arguments: [String], url: URL, resources: URL?) -> [String: Any]? {
+        guard let executable = resources?.appendingPathComponent("MacinDecodeAC4/macinac4") else { return nil }
+        let task = Process(), output = Pipe()
+        task.executableURL = executable
+        task.arguments = arguments + [url.path]
+        task.standardOutput = output
+        task.standardError = FileHandle.nullDevice
+        do {
+            try task.run()
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            task.waitUntilExit()
+            guard task.terminationStatus == 0,
+                  let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+            return root["result"] as? [String: Any]
+        } catch { return nil }
+    }
+
+    struct AC4TreeNode: Identifiable, Sendable {
+        let id: Int
+        let title: String
+        var children: [AC4TreeNode]? = nil
+    }
+
+    static func ac4Trees(_ url: URL, resources: URL?) -> [Int: [AC4TreeNode]] {
+        let result = readAC4(["trace"], url: url, resources: resources)
+        let validation = result?["validation"] as? [String: Any]
+        let topology = validation?["topology"] as? [String: Any]
+        let observations = topology?["observations"] as? [String: Any]
+        let frame = observations?["first_frame"] as? [String: Any]
+        let groups = frame?["substream_groups"] as? [[String: Any]] ?? []
+        let presentations = frame?["presentations"] as? [[String: Any]] ?? []
+        var trees: [Int: [AC4TreeNode]] = [:]
+        for presentation in presentations {
+            guard let index = presentation["index"] as? Int,
+                  let references = presentation["group_indices"] as? [Int] else { continue }
+            let config = presentation["config"] as? [String: Any]
+            let hasDialogue = config?["role"] as? String == "music_and_effects+dialogue"
+            trees[index] = references.enumerated().map { position, reference in
+                let group = groups.first { $0["index"] as? Int == reference }
+                let substreams = group?["substreams"] as? [[String: Any]] ?? []
+                let children = substreams.enumerated().map { offset, stream in
+                    let number = stream["substream_index"] as? Int
+                    let kind = stream["kind"] as? String
+                    let details: String?
+                    switch kind {
+                    case "ajoc": details = "A-JOC"
+                    case "direct_object": details = (stream["objects"] as? Int).map { "\($0) 个对象" } ?? "音频对象"
+                    default: details = stream["channel_mode"] as? String
+                    }
+                    let title = number.map { "子流 \($0)" } ?? "子流 #\(offset + 1)"
+                    return AC4TreeNode(id: offset, title: [title, details].compactMap { $0 }.joined(separator: " · "))
+                }
+                let role = hasDialogue ? (position == 0 ? "音乐与音效" : "对白") : nil
+                let title = ["分组 #\(reference + 1)", role].compactMap { $0 }.joined(separator: " · ")
+                return AC4TreeNode(id: position, title: title, children: children.isEmpty ? nil : children)
+            }
+        }
+        return trees
     }
 
     /// mdcompat is presentation syntax; ffprobe's generic AC-4 profile string
     /// does not distinguish the channel-based IMS and A-JOC routes.
     private static func inspectAC4(_ url: URL, presentationIndex: Int = 0, resources: URL?)
-        -> (level: Int?, duration: Double?, labels: [String], dialogueOutput: String?)? {
-        guard let executable = resources?.appendingPathComponent("MacinDecodeAC4/macinac4") else { return nil }
+        -> (level: Int?, duration: Double?, labels: [String], dialogueOutput: String?, channelLayout: String?)? {
         func readResult(_ arguments: [String]) -> [String: Any]? {
+            readAC4(arguments, url: url, resources: resources)
+        }
+
+        // MP4 stores optional authored presentation names in its AC-4 configuration.
+        let containerExtensions = ["mp4", "m4a", "m4v", "mov"]
+        let containerTrace = containerExtensions.contains(url.pathExtension.lowercased()) ? readResult(["trace"]) : nil
+        let source = containerTrace?["source"] as? [String: Any]
+        let configuration = source?["dac4"] as? [String: Any]
+        let namedPresentations = configuration?["presentations"] as? [[String: Any]] ?? []
+
+        func authoredName(at index: Int) -> String? {
+            let entry = namedPresentations.first { $0["index"] as? Int == index }
+            let details = entry?["details"] as? [String: Any]
+            let alternative = details?["alternative"] as? [String: Any]
+            let name = alternative?["presentation_name"] as? [String: Any]
+            let value = (name?["utf8"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return value.flatMap { $0.isEmpty ? nil : $0 }
+        }
+
+        func tocPresentations(in trace: [String: Any]?) -> [[String: Any]]? {
+            let validation = trace?["validation"] as? [String: Any]
+            let topology = validation?["topology"] as? [String: Any]
+            let observations = topology?["observations"] as? [String: Any]
+            let frame = observations?["first_frame"] as? [String: Any]
+            return frame?["presentations"] as? [[String: Any]]
+        }
+
+        func groupLabel(_ entry: [String: Any]?, language: String?) -> String? {
+            let config = entry?["config"] as? [String: Any]
+            if config?["role"] as? String == "music_and_effects+dialogue" {
+                return "音乐与音效 + 对白" + (language.map { "（\($0)）" } ?? "")
+            }
+            guard let groups = entry?["group_indices"] as? [Int], !groups.isEmpty else { return nil }
+            return groups.map { "组 \($0)" }.joined(separator: " + ")
+        }
+
+        func mediaInfoLanguages() -> [Int: String] {
+            guard let path = ["/opt/homebrew/bin/mediainfo", "/usr/local/bin/mediainfo"].first(where: {
+                FileManager.default.isExecutableFile(atPath: $0)
+            }) else { return [:] }
             let task = Process(), output = Pipe()
-            task.executableURL = executable
-            task.arguments = arguments + [url.path]
+            task.executableURL = URL(fileURLWithPath: path)
+            task.arguments = ["--Full", "--Output=JSON", url.path]
             task.standardOutput = output
             task.standardError = FileHandle.nullDevice
-            do {
-                try task.run()
-                let data = output.fileHandleForReading.readDataToEndOfFile()
-                task.waitUntilExit()
-                guard task.terminationStatus == 0,
-                      let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-                return root["result"] as? [String: Any]
-            } catch { return nil }
+            guard (try? task.run()) != nil else { return [:] }
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            task.waitUntilExit()
+            guard task.terminationStatus == 0,
+                  let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let media = root["media"] as? [String: Any],
+                  let tracks = media["track"] as? [[String: Any]],
+                  let audio = tracks.first(where: { $0["@type"] as? String == "Audio" && $0["Format"] as? String == "AC-4" }),
+                  let extra = audio["extra"] as? [String: Any],
+                  let presentations = extra["Presentation"] as? [[String: Any]] else { return [:] }
+            var languages: [Int: String] = [:]
+            for entry in presentations {
+                if let position = entry["Pos"] as? String, let index = Int(position),
+                   let code = entry["Language"] as? String, !code.isEmpty {
+                    languages[index] = code
+                }
+            }
+            return languages
+        }
+
+        func languageName(_ code: String?) -> String? {
+            code.map { Locale(identifier: "zh-Hans").localizedString(forLanguageCode: $0) ?? $0 }
         }
 
         if let inspection = readResult(["inspect", "--format", "json"])?["inspectResult"] as? [String: Any],
@@ -228,19 +348,27 @@ enum PlaybackMetadataReader {
             let summary = (presentation["summary"] as? [String: Any])?["value"] as? String
             let source = inspection["source"] as? [String: Any]
             let seconds = (source?["duration"] as? [String: Any])?["value"] as? Double
+            let traceEntries = presentations.count > 1
+                ? tocPresentations(in: containerTrace ?? readResult(["trace"])) ?? [] : []
+            let languages = traceEntries.isEmpty ? [:] : mediaInfoLanguages()
             let labels = presentations.enumerated().map { index, entry in
+                if let name = authoredName(at: index) { return name }
                 let code = (entry["language"] as? [String: Any])?["value"] as? String
-                let language = code.map { Locale(identifier: "zh-Hans").localizedString(forLanguageCode: $0) ?? $0 }
+                let language = languageName(code ?? languages[index])
                 let type = (entry["presentation_type"] as? [String: Any])?["value"] as? String
                 let category = type == "Main" ? "主音轨" : type
-                return (["呈现 #\(index + 1)"] + [language, category].compactMap { $0 }).joined(separator: " · ")
+                let traceEntry = traceEntries.first { $0["index"] as? Int == index }
+                let group = groupLabel(traceEntry, language: language)
+                if let group, group.hasPrefix("音乐与音效") { return "形式 #\(index + 1) · \(group)" }
+                return (["形式 #\(index + 1)"] + [group, language, category].compactMap { $0 }).joined(separator: " · ")
             }
             return (compatibility?["value"] as? Int, seconds.flatMap { $0.isFinite && $0 > 0 ? $0 : nil },
-                    labels, summary?.contains("music_and_effects+dialogue") == true ? "5.1" : nil)
+                    labels, summary?.contains("music_and_effects+dialogue") == true ? "5.1" : nil,
+                    summary?.split(separator: " ").first.map(String.init))
         }
 
         // Inspect can fail on audio payload syntax even when the TOC is readable.
-        guard let trace = readResult(["trace"]),
+        guard let trace = containerTrace ?? readResult(["trace"]),
               let validation = trace["validation"] as? [String: Any],
               let topology = validation["topology"] as? [String: Any],
               let observations = topology["observations"] as? [String: Any],
@@ -253,7 +381,11 @@ enum PlaybackMetadataReader {
         let bed = groups.first { ($0["index"] as? Int) == bedIndex }
         let substreams = bed?["substreams"] as? [[String: Any]]
         let layout = (substreams?.count == 1 && substreams?.first?["channel_mode"] as? String == "stereo") ? "2.0" : "5.1"
-        return (presentation["md_compat"] as? Int, nil, presentations.indices.map { "呈现 #\($0 + 1)" }, layout)
+        let languages = mediaInfoLanguages()
+        let labels = presentations.enumerated().map { index, entry in
+            authoredName(at: index) ?? ["形式 #\(index + 1)", groupLabel(entry, language: languageName(languages[index]))].compactMap { $0 }.joined(separator: " · ")
+        }
+        return (presentation["md_compat"] as? Int, nil, labels, layout, nil)
     }
 
     static func hasMHASSync(_ url: URL) -> Bool {

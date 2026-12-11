@@ -16,6 +16,7 @@ final class PlaybackPCM: @unchecked Sendable {
     private let baseLeft: [Float]
     private let baseRight: [Float]
     private let lfeIndex: Int?
+    var coreDisabledChannels: Set<Int> = []
     private var leftWeights: [Float]
     private var rightWeights: [Float]
     var peaks: [Float]
@@ -25,6 +26,23 @@ final class PlaybackPCM: @unchecked Sendable {
     var frames: Int64 = 0
     var volume: Float = 1
     var outputGain: Float = 1
+    var fadeInFrames = 0
+    var fadeInRemaining = 0
+
+    // The render callback owns the ramp once the engine starts.
+    func applyPlaybackFade(to buffers: UnsafeMutableAudioBufferListPointer, frames: Int, source: PlaybackPCM) {
+        guard fadeInRemaining > 0, !source.lock.withLock({ source.paused }) else { return }
+        let count = min(frames, fadeInRemaining)
+        let offset = fadeInFrames - fadeInRemaining
+        for buffer in buffers {
+            guard let samples = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
+            for frame in 0..<min(count, Int(buffer.mDataByteSize) / MemoryLayout<Float>.stride) {
+                samples[frame] *= Float(offset + frame) / Float(fadeInFrames)
+            }
+        }
+        fadeInRemaining -= count
+    }
+
     var outputPeaks: [Float] = [0, 0]
     var outputMuted: Set<Int> = []
     var outputSolo: Set<Int> = []
@@ -143,7 +161,7 @@ final class PlaybackPCM: @unchecked Sendable {
             guard let data = buffers[out].mData else { continue }
             let destination = data.assumingMemoryBound(to: Float.self)
             let source = map.indices.contains(out) ? map[out] : -1
-            guard (0..<channels).contains(source), outEnabled[out] else {
+            guard (0..<channels).contains(source), outEnabled[out], !coreDisabledChannels.contains(source) else {
                 vDSP_vclr(destination, 1, vDSP_Length(available))
                 continue
             }
@@ -159,7 +177,7 @@ final class PlaybackPCM: @unchecked Sendable {
                 }
                 scratch.withUnsafeBufferPointer { src in
                     vDSP_vsmul(src.baseAddress!.advanced(by: source),
-                               1, [gain], destination, 1, vDSP_Length(available))
+                               vDSP_Stride(channels), [gain], destination, 1, vDSP_Length(available))
                 }
             } else {
                 // 通道在交错数据里步长为 channels。

@@ -545,7 +545,7 @@ final class ConversionModel: ObservableObject {
         if phase == .inspecting { return "正在读取音轨信息。" }
         if tracks.isEmpty { return "没有找到可读取的音轨。请选择 E-AC-3 JOC、ADM BWF、LAF 或 WAV 文件。" }
         if renderableQueueItems.contains(where: { $0.ac4MinimalCompatibilityLevel != nil }), !canRenderAC4Queue {
-            return "AC-4 文件请按呈现类型分别处理：MacindecodeAC4 对 IMS 导出 2.0 扬声器布局，对 L3/L4 导出 ADM BWF。不同 AC-4 呈现不能混合渲染。"
+            return "AC-4 文件请按形式类型分别处理：MacindecodeAC4 对 IMS 导出 2.0 扬声器布局，对 L3/L4 导出 ADM BWF。不同 AC-4 形式不能混合渲染。"
         }
         for mode in configuredPasses {
             let selectedEngine = engine(for: mode)
@@ -2002,7 +2002,7 @@ private struct QueueAudioInspection: Sendable {
                             duration: seconds.isFinite && seconds > 0 ? seconds : 0,
                             skipReason: preferred != nil || isAJOC || isIMS ? nil : streams.isEmpty ? "未发现音轨"
                                 : ac4Level == 1 || ac4Level == 2 ? "AC-4 声道型（当前未接入此解码路线）"
-                                : streams.contains(where: { $0.codec_name == "ac4" }) ? "AC-4 呈现未识别；无法安全选择 A-JOC 解码路线"
+                                : streams.contains(where: { $0.codec_name == "ac4" }) ? "AC-4 形式未识别；无法安全选择 A-JOC 解码路线"
                                 : streams.contains(where: { $0.codec_name == "truehd" }) ? "\(codec)（暂不支持）"
                                 : "\(codec)（非杜比全景声音频）",
                             tracks: summaries, sampleRate: Int(track?.sample_rate ?? "") ?? 0,

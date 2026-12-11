@@ -2,15 +2,20 @@
 """Independent AC-4 development decoder. See README.md for supported stages."""
 
 import argparse
+from bisect import bisect_left, bisect_right
 import json
+import math
+import os
 import signal
 import struct
+import tempfile
 from collections import Counter
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 
 from checkpoint import read_document, synthesize
-from decode import backend, decode, decode_all, probe
+from decode import backend, decode, decode_all, probe, run
 
 
 class BitReader:
@@ -133,6 +138,94 @@ def inspect(path):
                                 for config, count in sorted(configs.items())])
 
 
+def playback_index(source, cache):
+    # Keep the coded audio timeline, matching full SpecAC4 decode.
+    with source.open('rb') as stream:
+        elementary = stream.read(2) in (b'\xac\x40', b'\xac\x41')
+    if not elementary:
+        raw = cache / 'playback.ac4'
+        if not raw.exists():
+            with tempfile.TemporaryDirectory(dir=cache) as directory:
+                pending = Path(directory) / 'input.ac4'
+                run(backend(), 'demux', source, pending)
+                pending.replace(raw)
+        source = raw
+
+    index = cache / 'playback-index.json'
+    if index.exists():
+        return source, json.loads(index.read_text())
+    offsets, times, sync = [], [], []
+    clock = Fraction(0)
+    # Nominal PCM counts, including fractional counts for 1000/1001 rates.
+    lengths = (2002, 2000, 1920, Fraction(8008, 5), 1600, 1001, 1000,
+               960, Fraction(4004, 5), 800, 480, Fraction(2002, 5), 400, 2048)
+    size = source.stat().st_size
+    with source.open('rb') as stream:
+        while stream.tell() < size:
+            offset = stream.tell()
+            word = read_exact(stream, 2)
+            if word not in (b'\xac\x40', b'\xac\x41'):
+                raise ValueError(f'expected AC-4 sync frame at byte {offset}')
+            length = int.from_bytes(read_exact(stream, 2), 'big')
+            if length == 0xffff:
+                length = int.from_bytes(read_exact(stream, 3), 'big')
+            end = stream.tell() + length + (2 if word == b'\xac\x41' else 0)
+            if end > size:
+                raise ValueError('truncated AC-4 access unit')
+            header = parse_raw_header(read_exact(stream, min(32, length)))
+            if header.global_iframe:
+                sync.append(len(offsets))
+            offsets.append(offset)
+            times.append(float(clock))
+            clock += Fraction(lengths[header.rate_index], header.sample_rate)
+            stream.seek(end)
+        offsets.append(stream.tell())
+    if not sync:
+        raise ValueError('AC-4 has no global I-frame')
+    times.append(float(clock))
+    result = dict(offsets=offsets, times=times, sync=sync)
+    index.write_text(json.dumps(result))
+    return source, result
+
+
+def playback_window(source, destination, *, presentation, start, end, preroll):
+    if not all(math.isfinite(value) for value in (start, end, preroll)) or not 0 <= start < end or preroll < 0:
+        raise ValueError('invalid playback window')
+    raw, index = playback_index(source.resolve(strict=True), destination.parent)
+    offsets, times, sync = (index[key] for key in ('offsets', 'times', 'sync'))
+    if start >= times[-1] - 1e-8:
+        return dict(eof=True)
+    last = max(bisect_left(times, min(end, times[-1])), sync[0] + 1)
+    position = bisect_right(times, max(0, start - preroll)) - 1
+    sync_index = max(0, bisect_right(sync, position) - 1)
+    last_error = None
+    # A global I-frame can still lack the selected presentation's history.
+    for attempt in range(sync_index, max(-1, sync_index - 8), -1):
+        first = sync[attempt]
+        with tempfile.TemporaryDirectory(dir=destination.parent) as directory:
+            section = Path(directory) / 'window.ac4'
+            with raw.open('rb') as stream, section.open('wb') as output:
+                stream.seek(offsets[first])
+                remaining = offsets[last] - offsets[first]
+                while remaining:
+                    data = read_exact(stream, min(remaining, 1 << 20))
+                    output.write(data)
+                    remaining -= len(data)
+            try:
+                result = decode(section, destination, output_format='adm', presentation=presentation,
+                                layout=None, output_level=None, headroom_db=0)
+                rate = result['sample_rate']
+                origin = round(times[last] * rate) - result['frames']
+                if abs(origin - round(times[first] * rate)) > 1:
+                    destination.unlink()
+                    raise ValueError('decoded AC-4 samples do not match the indexed range')
+                return dict(origin_seconds=max(0, origin) / rate, eof=last == len(times) - 1,
+                            tracks=result['objects'])
+            except ValueError as error:
+                last_error = error
+    raise last_error
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     commands = cli.add_subparsers(dest='command', required=True)
@@ -153,6 +246,13 @@ def main():
     decode_command.add_argument('--output-level', type=float, help='optional dialnorm target, -60…0 dBFS')
     decode_command.add_argument('--adm-headroom-db', type=float, default=0,
                                 help='fixed attenuation for 24-bit ADM output')
+    window = commands.add_parser('playback-window', help='decode an I-frame-aligned ADM playback window')
+    window.add_argument('input', type=Path)
+    window.add_argument('output', type=Path)
+    window.add_argument('--presentation', required=True, type=int)
+    window.add_argument('--start', required=True, type=float)
+    window.add_argument('--end', required=True, type=float)
+    window.add_argument('--preroll', required=True, type=float)
     batch = commands.add_parser('decode-all', help='export each selectable presentation and its A-JOC core')
     batch.add_argument('input', type=Path)
     batch.add_argument('output', type=Path, help='new output directory')
@@ -165,6 +265,10 @@ def main():
             result = inspect(args.input)
         elif args.command == 'presentations':
             result = probe(backend(), args.input.resolve(strict=True))
+        elif args.command == 'playback-window':
+            os.environ["SPECAC4_PLAYBACK_OBJECT_GAIN"] = "1"
+            result = playback_window(args.input, args.output, presentation=args.presentation,
+                                     start=args.start, end=args.end, preroll=args.preroll)
         elif args.command in ('decode', 'decode-all'):
             if args.output_level is not None and not -60 <= args.output_level <= 0:
                 raise ValueError('output level must be between -60 and 0 dBFS')

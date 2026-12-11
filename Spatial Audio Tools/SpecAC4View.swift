@@ -9,6 +9,7 @@ struct SpecAC4View: View {
     let preferredQueueSource: URL?
     @State private var playlistSources: [URL] = []
     @State private var currentAC4: URL?
+    @State private var outputLogExpanded = false
 
     private var listedSources: [URL] {
         var seen = Set<URL>()
@@ -45,7 +46,7 @@ struct SpecAC4View: View {
                     .disabled(session.busy || session.runtimeIssue != nil)
                 }
                 if !session.presentations.isEmpty {
-                    Text("呈现关系").font(.headline)
+                    Text("形式关系").font(.headline)
                     PresentationGraph(presentations: session.presentations, selection: $session.presentationIndex)
                         .disabled(session.busy)
                     if session.selectedHasCore {
@@ -85,10 +86,10 @@ struct SpecAC4View: View {
             .disabled(session.busy)
             Section {
                 HStack {
-                    Button("导出全部呈现…", action: selectBatchDestination)
+                    Button("导出全部形式…", action: selectBatchDestination)
                         .buttonStyle(.borderedProminent)
                         .disabled(!session.canExport)
-                    Button("导出所选呈现…", action: selectDestination)
+                    Button("导出所选形式…", action: selectDestination)
                         .disabled(!session.canExport)
                     if session.busy {
                         ProgressView().controlSize(.small)
@@ -128,6 +129,11 @@ struct SpecAC4View: View {
                     }
                 }
             }
+            Section {
+                DisclosureGroup("输出日志", isExpanded: $outputLogExpanded) {
+                    DecoderOutputLogView(log: session.outputLog, showsTitle: false)
+                }
+            }
         }
         .formStyle(.grouped)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -152,7 +158,7 @@ struct SpecAC4View: View {
         panel.canChooseFiles = false
         panel.directoryURL = source.deletingLastPathComponent()
         panel.prompt = "导出"
-        panel.message = "选择保存位置。所有可解码呈现及基础层将分别导出 PCM 和 ADM。"
+        panel.message = "选择保存位置。所有可解码形式及基础层将分别导出 PCM 和 ADM。"
         if panel.runModal() == .OK, let url = panel.url { session.exportAll(to: url) }
     }
 

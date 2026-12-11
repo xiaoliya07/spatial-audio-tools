@@ -151,7 +151,7 @@ struct ContentView: View {
 
     private var detailContent: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if navigation.page != .speakerLayout && navigation.page != .appleMusicDownload {
+            if navigation.page != .speakerLayout && navigation.page != .appleMusicDownload && navigation.page != .spatialPlayback {
                 HStack(alignment: .top) {
                     if navigation.page != .home && navigation.page != .appleMusicDownload {
                         Text(pageTitle)
