@@ -23,6 +23,28 @@ private struct TrueHDElementGrid: View {
     let capture: TrueHDSpatialCapture
     let active: Bool
 
+    private var waveformOverview: PlaybackWaveformOverview {
+        let source = capture.elements
+        let timelineDuration = player.duration > 0
+            ? player.duration
+            : max(15, source.overview.duration)
+        let binCount = 900
+        var peaks = source.names.map { _ in Array(repeating: Float.zero, count: binCount) }
+        for window in source.peaks.indices {
+            let start = Double(window) * source.interval
+            guard start < timelineDuration else { break }
+            let firstBin = min(binCount - 1, Int(start / timelineDuration * Double(binCount)))
+            let end = min(timelineDuration, start + source.interval)
+            let lastBin = min(binCount - 1, Int(end / timelineDuration * Double(binCount)))
+            for channel in source.names.indices where source.peaks[window].indices.contains(channel) {
+                for bin in firstBin...lastBin {
+                    peaks[channel][bin] = max(peaks[channel][bin], source.peaks[window][channel])
+                }
+            }
+        }
+        return PlaybackWaveformOverview(names: source.names, peaks: peaks, duration: timelineDuration)
+    }
+
     var body: some View {
         let samples = capture.elements
         let orderedSlots = samples.names.indices.filter { !capture.lfeSlots.contains($0) }
@@ -51,7 +73,7 @@ private struct TrueHDElementGrid: View {
                     }
                     .accessibilityLabel(displayName + " 独奏")
                 } plot: {
-                    PlaybackWaveformTrackView(overview: samples.overview, index: index, clock: clock, active: active, seek: player.seek(to:))
+                    PlaybackWaveformTrackView(overview: waveformOverview, index: index, clock: clock, active: active, seek: player.seek(to:))
                 }
             }
         }
