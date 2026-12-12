@@ -38,7 +38,8 @@ struct TrueHDSpatialCapture: Sendable {
         let updates: [[Update]]
     }
 
-    static func read(file: URL, track: Int, resources: URL, duration: Double? = nil) throws -> Self {
+    static func read(file: URL, track: Int, resources: URL, duration: Double? = nil,
+                     onProgress: (@Sendable (Self) -> Void)? = nil) throws -> Self {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -61,7 +62,12 @@ struct TrueHDSpatialCapture: Sendable {
         let inputArguments = [file.path, "-", "2.0"]
         do {
             try run(helper, captureArguments + limitedArguments + ["--truehd-object-metadata", metadata.path] + inputArguments,
-                    output: .nullDevice)
+                    output: .nullDevice) {
+                guard let onProgress,
+                      let capture = try? readPartial(pcm, metadata: metadata, resources: resources,
+                                                     folder: folder) else { return }
+                onProgress(capture)
+            }
         } catch {
             try Task.checkCancellation()
             throw error
@@ -76,6 +82,30 @@ struct TrueHDSpatialCapture: Sendable {
         let duration = Double(pcmBytes / UInt64(sourceFrameBytes)) / 48_000
         try run(resources.appendingPathComponent("SpecJOC/specjoc"),
                 ["truehd-positions", metadata.path], output: output)
+        let (tracks, lfeSlots, channelCount) = try readTracks(positions, duration: duration)
+        let elements = try CoreMeterSamples.readTrueHDElements(pcm, channelCount: channelCount)
+        return Self(elements: elements, tracks: tracks, lfeSlots: lfeSlots)
+    }
+
+    private static func readPartial(_ pcm: URL, metadata: URL, resources: URL, folder: URL) throws -> Self {
+        let size = try FileManager.default.attributesOfItem(atPath: pcm.path)[.size] as? NSNumber
+        let frameBytes = 16 * MemoryLayout<Int32>.size
+        guard let size, size.intValue >= frameBytes * 2400,
+              size.intValue.isMultiple(of: frameBytes) else { throw CocoaError(.fileReadUnknown) }
+        let duration = Double(size.intValue / frameBytes) / 48_000
+        let raw = try Data(contentsOf: metadata)
+        guard let lastRecord = raw.lastIndex(of: 10) else { throw CocoaError(.fileReadUnknown) }
+        let completeMetadata = folder.appendingPathComponent("metadata-preview.txt")
+        let positions = folder.appendingPathComponent("positions-preview.ndjson")
+        try Data(raw[...lastRecord]).write(to: completeMetadata, options: .atomic)
+        try? FileManager.default.removeItem(at: positions)
+        guard FileManager.default.createFile(atPath: positions.path, contents: nil) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        let positionOutput = try FileHandle(forWritingTo: positions)
+        defer { try? positionOutput.close() }
+        try run(resources.appendingPathComponent("SpecJOC/specjoc"),
+                ["truehd-positions", completeMetadata.path], output: positionOutput)
         let (tracks, lfeSlots, channelCount) = try readTracks(positions, duration: duration)
         let elements = try CoreMeterSamples.readTrueHDElements(pcm, channelCount: channelCount)
         return Self(elements: elements, tracks: tracks, lfeSlots: lfeSlots)
@@ -127,7 +157,8 @@ struct TrueHDSpatialCapture: Sendable {
         return (tracks, lfeSlots, channelCount)
     }
 
-    private static func run(_ executable: URL, _ arguments: [String], output: FileHandle) throws {
+    private static func run(_ executable: URL, _ arguments: [String], output: FileHandle,
+                            onProgress: (() -> Void)? = nil) throws {
         try Task.checkCancellation()
         let process = Process()
         process.executableURL = executable
@@ -135,8 +166,14 @@ struct TrueHDSpatialCapture: Sendable {
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         try process.run()
+        var lastProgress = Date.timeIntervalSinceReferenceDate
         while process.isRunning {
             if Task.isCancelled { process.terminate(); break }
+            let now = Date.timeIntervalSinceReferenceDate
+            if now - lastProgress >= 0.4 {
+                onProgress?()
+                lastProgress = now
+            }
             Thread.sleep(forTimeInterval: 0.05)
         }
         process.waitUntilExit()

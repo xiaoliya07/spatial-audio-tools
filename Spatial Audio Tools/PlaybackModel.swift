@@ -259,8 +259,11 @@ final class PlaybackModel: ObservableObject {
 
     private func publishTrueHDPreview(_ capture: TrueHDSpatialCapture, file: URL, track: Int, id: UUID) {
         guard trueHDCaptureID == id, self.file == file, classifiedAudioTrackIndex == track else { return }
+        let firstCapture = trueHDSpatialCapture == nil
         trueHDSpatialCapture = capture
-        if objectMonitor.muteBedObjects, playing { play(from: elapsed, initiallyPaused: paused, preservingObjects: true) }
+        if firstCapture, objectMonitor.muteBedObjects, playing {
+            play(from: elapsed, initiallyPaused: paused, preservingObjects: true)
+        }
     }
 
     private func prewarmTrueHDDecoders(for url: URL) {
@@ -289,7 +292,11 @@ final class PlaybackModel: ObservableObject {
             let id = trueHDCaptureID
             worker = Task.detached(priority: .userInitiated) { [weak self] in
                 if let preview = try? TrueHDSpatialCapture.read(file: file, track: track,
-                                                                 resources: resources, duration: 15) {
+                    resources: resources, duration: 15, onProgress: { [weak self] capture in
+                        Task { @MainActor in
+                            self?.publishTrueHDPreview(capture, file: file, track: track, id: id)
+                        }
+                    }) {
                     await self?.publishTrueHDPreview(preview, file: file, track: track, id: id)
                 }
                 return try TrueHDSpatialCapture.read(file: file, track: track, resources: resources)

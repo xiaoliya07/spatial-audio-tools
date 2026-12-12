@@ -862,14 +862,14 @@ int main(int argc, char **argv) {
     }
 
     if (object_pcm) {
-        int length = snprintf(object_pcm_temp, sizeof object_pcm_temp, "%s.partial.XXXXXX", object_pcm);
+        int length = snprintf(object_pcm_temp, sizeof object_pcm_temp, "%s", object_pcm);
         if (length < 0 || (size_t)length >= sizeof object_pcm_temp) {
             fprintf(stderr, "ERROR object PCM path is too long\n");
             stop_demux(8);
         }
         signal(SIGTERM, stop_demux);
         signal(SIGINT, stop_demux);
-        int fd = mkstemp(object_pcm_temp);
+        int fd = open(object_pcm_temp, O_WRONLY | O_CREAT | O_EXCL, 0666);
         if (fd < 0) { perror(object_pcm); stop_demux(8); }
         object_pcm_pending = 1;
         close(fd);
@@ -888,13 +888,14 @@ int main(int argc, char **argv) {
             fprintf(stderr, "ERROR Dolby object metadata interface is unavailable\n");
             stop_demux(8);
         }
-        int length = snprintf(metadata_temp, sizeof metadata_temp, "%s.partial.XXXXXX", object_metadata);
+        int length = snprintf(metadata_temp, sizeof metadata_temp, "%s", object_metadata);
         if (length < 0 || (size_t)length >= sizeof metadata_temp) stop_demux(8);
-        int fd = mkstemp(metadata_temp);
+        int fd = open(metadata_temp, O_WRONLY | O_CREAT | O_EXCL, 0666);
         if (fd < 0) { perror(object_metadata); stop_demux(8); }
         metadata_pending = 1;
         capture.file = fdopen(fd, "w");
         if (!capture.file) { close(fd); stop_demux(8); }
+        setvbuf(capture.file, NULL, _IOLBF, 0);
         if (!connect_signal(probe, "handoff", capture_truehd_metadata, &capture, NULL, 0)) stop_demux(8);
         gst_object_unref(probe);
     }
@@ -1037,23 +1038,14 @@ int main(int argc, char **argv) {
                 rc = 6;
             }
         }
-        if (rc == 0) {
-            unsigned long long size = file_size(object_pcm_temp);
-            if (size == 0 || size % (16 * 4) != 0) {
-                fprintf(stderr, "ERROR incomplete TrueHD object PCM\n");
-                rc = 6;
-            } else if (link(object_pcm_temp, object_pcm) != 0) {
-                perror(object_pcm);
-                rc = 8;
-            } else if (object_metadata && link(metadata_temp, object_metadata) != 0) {
-                perror(object_metadata);
-                unlink(object_pcm);
-                rc = 8;
-            }
+        if (rc == 0 && (file_size(object_pcm_temp) == 0 || file_size(object_pcm_temp) % (16 * 4) != 0)) {
+            fprintf(stderr, "ERROR incomplete TrueHD object PCM\n");
+            rc = 6;
         }
-        if (metadata_pending) unlink(metadata_temp);
+        if (rc != 0 && object_pcm_pending) unlink(object_pcm_temp);
+        if (rc != 0 && metadata_pending) unlink(metadata_temp);
         metadata_pending = 0;
-        unlink(object_pcm_temp);
+        if (rc != 0) unlink(object_pcm_temp);
         object_pcm_pending = 0;
     }
     if (cbi_height_render && !stream_pcm && rc != 0) unlink(output);
