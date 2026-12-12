@@ -138,7 +138,7 @@ final class PlaybackPCM: @unchecked Sendable {
     /// 用 vDSP 逐通道整段拷贝，避免 16×512 的双层逐样本循环
     /// （那是解码变慢、实时回调超时的直接原因）。
     @discardableResult
-    func renderMultichannel(_ count: Int, _ buffers: UnsafeMutableAudioBufferListPointer, map: [Int]) -> Int {
+    func renderMultichannel(_ count: Int, _ buffers: UnsafeMutableAudioBufferListPointer, map: [Int], offset: Int = 0) -> Int {
         lock.lock(); defer { lock.unlock() }
         guard !paused, !stopped else { return 0 }
         let available = min(count, queued / channels)
@@ -159,7 +159,7 @@ final class PlaybackPCM: @unchecked Sendable {
 
         for out in 0..<buffers.count {
             guard let data = buffers[out].mData else { continue }
-            let destination = data.assumingMemoryBound(to: Float.self)
+            let destination = data.assumingMemoryBound(to: Float.self).advanced(by: offset)
             let source = map.indices.contains(out) ? map[out] : -1
             guard (0..<channels).contains(source), outEnabled[out], !coreDisabledChannels.contains(source) else {
                 vDSP_vclr(destination, 1, vDSP_Length(available))
@@ -222,19 +222,23 @@ final class PlaybackPCM: @unchecked Sendable {
         return available
     }
 
-    func render(_ count: Int, _ buffers: UnsafeMutableAudioBufferListPointer) {
+    func render(_ count: Int, _ buffers: UnsafeMutableAudioBufferListPointer, offset: Int = 0) {
         lock.lock(); defer { lock.unlock() }
         guard !paused, !stopped, buffers.count >= 2 else {
-            for buffer in buffers { if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) } }
+            if offset == 0 {
+                for buffer in buffers { if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) } }
+            }
             return
         }
         let available = min(count, queued / channels)
         guard available > 0 else {
-            for buffer in buffers { if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) } }
+            if offset == 0 {
+                for buffer in buffers { if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) } }
+            }
             return
         }
-        let left = buffers[0].mData!.assumingMemoryBound(to: Float.self)
-        let right = buffers[1].mData!.assumingMemoryBound(to: Float.self)
+        let left = buffers[0].mData!.assumingMemoryBound(to: Float.self).advanced(by: offset)
+        let right = buffers[1].mData!.assumingMemoryBound(to: Float.self).advanced(by: offset)
         vDSP_vclr(left, 1, vDSP_Length(available))
         vDSP_vclr(right, 1, vDSP_Length(available))
 

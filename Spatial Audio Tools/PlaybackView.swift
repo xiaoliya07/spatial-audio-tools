@@ -6,7 +6,8 @@ struct PlaybackView: View {
     var exportCurrentFile: (URL) -> Void = { _ in }
     var active = true
     // The classified input selects the visualizer, independently of navigation.
-    private var usesSpeakerMonitor: Bool { player.isMPEGH || player.isChannelAudio }
+    private var usesAC4ChannelSettings: Bool { player.isAC4ChannelBased || player.isAC4IMS }
+    private var usesSpeakerMonitor: Bool { !player.isTrueHDAtmos && (player.isTrueHDInput || player.isMPEGH || player.isChannelAudio || usesAC4ChannelSettings) }
     var dolbyOrbit: SpeakerMonitorOrbitState? = nil
     @State private var localRAOrbit = RAMonitorOrbitState()
     var raOrbit: RAMonitorOrbitState? = nil
@@ -78,12 +79,15 @@ struct PlaybackView: View {
         case .tracks:
             PlaybackWaveforms(file: player.file, channelNames: player.channelAudioInfo?.names ?? [],
                                       objectState: player.objectMonitor, pages: player.trackPages,
-                                      pbdePlayer: player.ac4PresentationRoute == .objectDialoguePresentation && player.ac4PresentationCount > 1 ? player : nil,
+                                      pbdePlayer: player.isAC4MultiPresentation ? player : nil,
+                                      spatialElements: player.isTrueHDAtmos ? AnyView(
+                                        TrueHDElementRows(player: player, active: active)) : nil,
                                       lfeInObjects: player.isAC4AJOC || player.inputFormat == "E-AC-3 JOC",
                                       decodedSource: player.waveformObjectSession, duration: player.duration,
                                       active: active, playbackRunning: player.playing && !player.paused,
                                       clock: player.clock, seek: player.seek(to:), meters: renderMeters,
                                       coreMeters: coreMeters, meterOnly: player.isTrueHDInput || player.isMPEGH || player.isAC4IMS || player.isAC4ChannelBased,
+                                      prefersStereoMeters: usesAC4ChannelSettings && player.meterLayout.channels == 2,
                                       reorderGesture: reorderGesture(for: .tracks))
         case .log:
             PlaybackSection(title: "输出日志", expanded: $outputLogExpanded,
@@ -105,6 +109,21 @@ struct PlaybackView: View {
             await player.renderMeterWaveforms.update(session: session, duration: player.duration,
                                                       names: player.meterNames(for360RA: player.isMPEGH))
         }
+        .task(id: player.isAC4MultiPresentation ? player.file : nil) {
+            guard player.isAC4MultiPresentation, let file = player.file else { return }
+            await player.loadPBDECatalogue(for: file)
+        }
+        .task(id: TrueHDWaveformSource(file: player.isTrueHDInput && active ? player.file : nil,
+                                       track: player.classifiedAudioTrackIndex,
+                                       layout: player.meterLayout, duration: player.duration)) {
+            guard active else { return }
+            await player.prepareTrueHDMeterWaveforms()
+        }
+        .task(id: TrueHDCaptureSource(file: player.isTrueHDAtmos && active ? player.file : nil,
+                                     track: player.classifiedAudioTrackIndex)) {
+            guard active else { return }
+            await player.loadTrueHDSpatialCapture()
+        }
         .focusable()
         .focusEffectDisabled()
         .focused($playbackFocused)
@@ -124,7 +143,7 @@ struct PlaybackView: View {
     private var modules: some View {
         VStack(alignment: .leading, spacing: 12) {
             title.frame(minHeight: 41)
-            GeometryReader { viewport in
+            GeometryReader { _ in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         ForEach(moduleOrder, id: \.self) { module in
@@ -143,9 +162,6 @@ struct PlaybackView: View {
                         }
                     }
                     .coordinateSpace(name: "playbackModules")
-                    .frame(minHeight: max(viewport.size.height,
-                                          (moduleFrames[.tracks]?.minY ?? 0) + viewport.size.height),
-                           alignment: .topLeading)
                     .padding(.trailing, 2)
                     .onGeometryChange(for: Double.self) { geometry in
                         let offset = -geometry.frame(in: .named("playbackViewport")).minY
@@ -177,6 +193,18 @@ struct PlaybackView: View {
                 }
             }
         }
+    }
+
+    private struct TrueHDCaptureSource: Equatable {
+        let file: URL?
+        let track: Int
+    }
+
+    private struct TrueHDWaveformSource: Equatable {
+        let file: URL?
+        let track: Int
+        let layout: RenderLayout
+        let duration: Double
     }
 
     private struct RenderWaveformTaskID: Hashable {
@@ -211,7 +239,7 @@ struct PlaybackView: View {
                 }
                 .frame(maxHeight: fullscreen ? .infinity : nil)
             } else {
-                Color.clear.frame(height: usesSpeakerMonitor ? 420 : 380)
+                Color.clear.frame(height: PlaybackMonitorMetrics.embeddedHeight)
             }
         }
         .modifier(PlaybackModuleSurface())
@@ -228,7 +256,10 @@ struct PlaybackView: View {
                     dolbyResearchCompatibility: $player.dolbyResearchCompatibility,
                     directADM: player.isADMBWF, audioVivid: player.isAudioVivid,
                     ac4AJOC: player.isAC4AJOC,
-                    fixedDecoderTitle: player.isAC4IMS ? "Dolby AC-4 IMS" : nil,
+                    spatialFrameProvider: player.isTrueHDAtmos ? { player.trueHDMonitorFrame() } : nil,
+                    spatialObjectSolo: { player.toggleTrueHDMonitorSolo($0) },
+                    spatialSoloIDs: { player.trueHDMonitorSoloIDs },
+                    fixedDecoderTitle: player.isTrueHDAtmos ? "Dolby TrueHD" : player.isAC4IMS ? "Dolby AC-4 IMS" : nil,
                     meterOptions: meterOptions,
                     active: active && (fullscreen || objectMonitorExpanded),
                     fullscreen: fullscreen, sharedOrbit: dolbyOrbit,
@@ -240,7 +271,7 @@ struct PlaybackView: View {
                         reorderGesture: reorderGesture(for: .monitor)) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    if usesSpeakerMonitor {
+                    if usesSpeakerMonitor && !usesAC4ChannelSettings {
                         let monitor = speakerMonitor()
                         Text("监视器选项").font(.callout.weight(.medium)).foregroundStyle(.secondary)
                         monitor.workspaceSettings
@@ -248,7 +279,11 @@ struct PlaybackView: View {
                         Text("播放选项").font(.callout.weight(.medium)).foregroundStyle(.secondary)
                         defaultOutputSetting
                     } else {
-                        objectMonitor().workspaceSettings { defaultOutputSetting }
+                        objectMonitor().workspaceSettings(channelBased: usesAC4ChannelSettings) {
+                            defaultOutputSetting
+                                .disabled(usesAC4ChannelSettings)
+                                .opacity(usesAC4ChannelSettings ? 0.5 : 1)
+                        }
                     }
                 }
                 .padding(.top, 8)
@@ -275,8 +310,13 @@ struct PlaybackView: View {
 
     private var coreMeters: AnyView? {
         guard player.trackPages.contains(.core), let file = player.file else { return nil }
+        if player.isTrueHDAtmos {
+            return AnyView(PlaybackCoreMeters(player: player, file: file, presentation: nil,
+                                              clock: player.clock, seek: player.seek(to:),
+                                              active: active, objectState: player.objectMonitor))
+        }
         if !player.isAC4AJOC && player.inputFormat != "E-AC-3 JOC" {
-            if player.isTrueHDInput || (player.isAudioVivid && player.meterNames.isEmpty) || (player.isMPEGH && player.trackPages.contains(.object)) {
+            if (player.isAudioVivid && player.meterNames.isEmpty) || (player.isMPEGH && player.trackPages.contains(.object)) {
                 return AnyView(Text("当前解码器未提供基础层 PCM").foregroundStyle(.secondary))
             }
             return AnyView(channelMeterModule)
@@ -299,7 +339,7 @@ struct PlaybackView: View {
     }
 
     private var meterOptions: AnyView? {
-        guard !usesSpeakerMonitor else { return nil }
+        guard !usesSpeakerMonitor || usesAC4ChannelSettings else { return nil }
         return AnyView(DolbyPlaybackMeterOptionsView(player: player))
     }
 
@@ -310,6 +350,10 @@ struct PlaybackView: View {
             DolbyPlaybackMetersView(player: player)
         }
     }
+}
+
+enum PlaybackMonitorMetrics {
+    static let embeddedHeight: CGFloat = 380
 }
 
 private struct PlaybackMonitorSettingsLayout: Layout {

@@ -61,15 +61,17 @@ import Foundation
         let model = ConversionModel()
         model.addInputURLs([folder, folder.appendingPathComponent("a.m4a"), square, tall])
         try await wait(model)
-        try check(model.queueItems.count == 8 && model.renderableQueueItems.count == 2 && model.skippedTaskCount == 6,
+        try check(model.queueItems.count == 8 && model.renderableQueueItems.count == 3 && model.skippedTaskCount == 5,
                   "Mixed imports must retain every unique file: \(model.queueItems)")
-        try check(model.waitingTaskCount == 2 && model.failedTaskCount == 0, "Skipped imports counted as pending or failed")
-        try check(model.renderableQueueItems.allSatisfy { $0.codec == "E-AC-3 JOC" && $0.durationSeconds > 5 && $0.durationSeconds < 7 },
+        try check(model.waitingTaskCount == 3 && model.failedTaskCount == 0, "Skipped imports counted as pending or failed")
+        try check(model.renderableQueueItems.filter { $0.codec != "Dolby TrueHD" }.allSatisfy { $0.codec == "E-AC-3 JOC" && $0.durationSeconds > 5 && $0.durationSeconds < 7 },
                   "Real JOC codec/duration metadata")
         try check(model.queueItems.first { $0.url.lastPathComponent == "pcm.ac4" }?.codec == "PCM",
                   "Codec guessed from extension instead of header")
-        try check(model.queueItems.first { $0.url.lastPathComponent == "lossless.thd" }?.codec == "Dolby TrueHD",
-                  "TrueHD must be identified independently of rendering support")
+        let trueHD = model.queueItems.first { $0.url.lastPathComponent == "lossless.thd" }!
+        try check(trueHD.codec == "Dolby TrueHD" && trueHD.isRenderable &&
+                  trueHD.audioTracks.first?.trueHDDecodeOption == "--truehd",
+                  "TrueHD must be identified and routed to the lossless decoder")
         try check(model.queueItems.first { $0.url.lastPathComponent == "aac.m4a" }?.skipReason?.contains("AAC") == true,
                   "Rejected codec missing from the row reason")
         let alac = model.queueItems.first { $0.url.lastPathComponent == "alac.m4a" }!
@@ -115,14 +117,14 @@ import Foundation
         model.selectQueueItem(skipped.id)
         try check(model.selectedQueueItemID == selected, "Skipped file replaced the eligible render source")
         model.moveQueueItem(b.id, to: a.id)
-        try check(model.renderableQueueItems.map(\.id) == [b.id, a.id] && model.selectedQueueItemID == selected,
+        try check(model.renderableQueueItems.filter { $0.id != trueHD.id }.map(\.id) == [b.id, a.id] && model.selectedQueueItemID == selected,
                   "Queue move changed source selection or lost order")
         model.moveQueueItem(skipped.id, to: b.id)
         try check(model.queueItems.first?.id == skipped.id && model.queueItems.count == 8, "Skipped rows must also reorder")
         model.outputMultichannel = true
         model.outputADM = false
         model.selectAllMonoChannels(false)
-        model.layout = RenderLayout.supported.first { $0.name == "5.1" }!
+        model.layout = RenderLayout.supported.first { $0.name == "2.0" }!
         model.chooseOutputFolder(output)
         try check(model.canRender, model.blockReason ?? model.status)
         let order = model.queueItems.map(\.id)
@@ -131,13 +133,13 @@ import Foundation
         model.clearQueue()
         try check(model.queueItems.map(\.id) == order, "A running batch allowed queue changes")
         try await wait(model)
-        try check(model.phase == .finished && model.completedTaskCount == 2 && model.skippedTaskCount == 6 && model.failedTaskCount == 0,
+        try check(model.phase == .finished && model.completedTaskCount == 3 && model.skippedTaskCount == 5 && model.failedTaskCount == 0,
                   "Mixed queue did not finish only eligible files: \(model.status)\n\(model.outputLog)")
         let files = try FileManager.default.contentsOfDirectory(at: output, includingPropertiesForKeys: nil)
-        try check(files.count == 2, "Skipped input generated an output")
+        try check(files.count == 3, "Skipped input generated an output")
         for file in files {
             let audio = try AVAudioFile(forReading: file)
-            try check(audio.fileFormat.channelCount == 6 && audio.length > 48_000, "Invalid actual export")
+            try check(audio.fileFormat.channelCount == 2 && audio.length > 48_000, "Invalid actual export")
         }
         let first = model.outputLog.range(of: "[准备] b.m4a")
         let second = model.outputLog.range(of: "[准备] a.m4a")
@@ -148,7 +150,7 @@ import Foundation
                       && !model.outputLog.contains("[准备] \(item.url.lastPathComponent)"), "Skipped file reached a renderer")
         }
         model.clearCompletedTasks()
-        try check(model.queueItems.count == 6 && model.renderableQueueItems.isEmpty && !model.canRender && !model.hasInput,
+        try check(model.queueItems.count == 5 && model.renderableQueueItems.isEmpty && !model.canRender && !model.hasInput,
                   "Clearing completed tasks removed skipped rows or kept a stale source")
         model.clearQueue()
         try check(model.queueItems.isEmpty && model.selectedQueueItemID == nil && model.inputURL == nil
@@ -257,10 +259,57 @@ import Foundation
         print("PASS Atmos queue: AC-4 IMS 2.0 Dolby AC-4 IMS export and L3/L4 Dolby A-JOC ADM routing alongside queue regressions")
     }
 
+    @MainActor static func runTrueHD() async throws {
+        let output = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
+        let inputs = CommandLine.arguments.dropFirst(3).map { URL(fileURLWithPath: $0) }
+        try check(inputs.count == 3, "Provide object-based Atmos, CBI and ordinary TrueHD fixtures")
+        for (input, layoutName) in zip(inputs, ["7.1.4", "7.1", "5.1"]) {
+            let plain = layoutName == "5.1"
+            let cbi = layoutName == "7.1"
+            let expectedFormat = plain ? RenderEngine.dolbyTrueHD.title : (cbi ? TrueHDInput.cbiFormat : TrueHDInput.atmosFormat)
+            let model = ConversionModel()
+            let destination = output.appendingPathComponent(layoutName, isDirectory: true)
+            try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+            model.loadInput(input)
+            try await wait(model)
+            try check(model.renderableQueueItems.first?.codec == expectedFormat,
+                      "TrueHD track was misclassified or skipped")
+            try check(model.availableSpeakerEngines == [.dolbyTrueHD] && !model.outputADM,
+                      "TrueHD did not select the Dolby TrueHD speaker route")
+            if cbi {
+                try check(model.availableLayouts == TrueHDInput.cbiLayouts, "CBI export showed unsupported layouts")
+                model.layout = RenderLayout.supported.first { $0.name == "9.1.6" }!
+                try check(!model.canRender, "Unsupported CBI layout could be exported")
+            }
+            model.outputMultichannel = true
+            model.selectAllMonoChannels(cbi)
+            model.layout = RenderLayout.supported.first { $0.name == layoutName }!
+            model.chooseOutputFolder(destination)
+            try check(model.canRender, model.blockReason ?? model.status)
+            model.requestRender()
+            try await wait(model)
+            try check(model.completedTaskCount == 1, "TrueHD export failed: \(model.outputLog)")
+            let files = try FileManager.default.contentsOfDirectory(at: destination, includingPropertiesForKeys: nil)
+            let monoNames = Set(RenderFileNaming.channelFiles(input: input, layout: model.layout).map(\.lastPathComponent))
+            try check(files.count == (cbi ? 9 : 1), "Unexpected number of exported WAVs")
+            guard let multichannel = files.first(where: { !monoNames.contains($0.lastPathComponent) }) else {
+                throw CocoaError(.fileReadNoSuchFile)
+            }
+            let audio = try AVAudioFile(forReading: multichannel)
+            try check(audio.fileFormat.channelCount == model.layout.channels &&
+                      audio.fileFormat.sampleRate == (plain ? 96_000 : 48_000) && audio.length > 0, "Invalid TrueHD WAV")
+        }
+        print("PASS object-based and CBI TrueHD Atmos conversion queue")
+    }
+
     static func main() {
         NSApplication.shared.setActivationPolicy(.prohibited)
         Task { @MainActor in
-            do { try await run(); exit(0) }
+            do {
+                if CommandLine.arguments.dropFirst().first == "--truehd" { try await runTrueHD() }
+                else { try await run() }
+                exit(0)
+            }
             catch { print("FAIL Atmos queue: \(error)"); exit(1) }
         }
         NSApplication.shared.run()

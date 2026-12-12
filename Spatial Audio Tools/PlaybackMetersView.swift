@@ -31,6 +31,8 @@ private struct PlaybackMetersView: View {
     @ObservedObject var player: PlaybackModel
     let mode360RA: Bool
     let optionsOnly: Bool
+    @AppStorage(OtherDecoders.storageKey) private var showsOtherDecoders = false
+
     private var meterNames: [String] { player.meterNames(for360RA: mode360RA) }
     private var meterLayout: RenderLayout { player.meterLayout(for360RA: mode360RA) }
     private var sourceMatches: Bool { player.meterSourceMatches(for360RA: mode360RA) }
@@ -89,7 +91,7 @@ private struct PlaybackMetersView: View {
             if player.isAC4 {
                 if player.isAC4AJOC {
                     Picker("渲染解码", selection: ac4AJOCSelection) {
-                        ForEach(ADMEngineMenuOption.allCases.filter(\.isAC4Engine)) { option in
+                        ForEach(ADMEngineMenuOption.menuOptions(showingOtherDecoders: showsOtherDecoders).filter(\.isAC4Engine)) { option in
                             Text(option.rawValue.replacingOccurrences(of: "Dolby", with: "杜比")).tag(option)
                         }
                     }
@@ -99,20 +101,22 @@ private struct PlaybackMetersView: View {
                 } else {
                     Text(player.ac4PresentationRoute.formatTitle).foregroundStyle(.secondary)
                 }
+            } else if player.isTrueHDInput {
+                Text(RenderEngine.dolbyTrueHD.title).foregroundStyle(.secondary)
             } else if player.isChannelAudio {
                 Text("普通播放 · FFmpeg").foregroundStyle(.secondary)
             } else if player.isAudioVivid {
                 Text("AV3A · AVS3").foregroundStyle(.secondary)
             } else {
                 Picker("渲染引擎", selection: $player.decoder) {
-                    ForEach(RenderEngine.speakerEngines, id: \.self) { engine in
+                    ForEach(RenderEngine.speakerOptions(showingOtherDecoders: showsOtherDecoders), id: \.self) { engine in
                         Text(engine == .dolbyReferencePlayer ? "杜比参考播放器" : engine.title).tag(engine)
                     }
                 }
                 .pickerStyle(.menu)
                 .labelsHidden()
 
-                .help("扬声器渲染引擎：Dolby Reference Player、OpenJOC、Cavernize。")
+                .help("选择用于扬声器布局的解码引擎。")
                 .disabled(player.isADMBWF)
             }
         }
@@ -121,26 +125,18 @@ private struct PlaybackMetersView: View {
     }
 
     @ViewBuilder private var meterLayoutControl: some View {
-        if player.isAC4IMS {
+        if player.isAC4IMS || player.isAC4ChannelBased {
+            ac4SpeakerLayoutControl.disabled(true).opacity(0.5)
+        } else if player.isAC4AJOC {
             ac4SpeakerLayoutControl
-            MonitorSettingField("PCM 输出") {
-                Text("2.0 · Dolby AC-4 IMS").foregroundStyle(.secondary)
-            }
-
-        } else if player.isAC4ChannelBased {
-            ac4SpeakerLayoutControl
-            MonitorSettingField("PCM 输出") {
-                Text("\(player.meterLayout.name) · \(player.meterNames.count) 声道").foregroundStyle(.secondary)
-            }
-        } else if player.audioVividHasObjects || player.isAC4AJOC {
+        } else if player.audioVividHasObjects {
             MonitorSettingField("源声道") {
-                Text(player.isAC4AJOC ? "A-JOC 对象 PCM" : player.layout.name)
+                Text(player.layout.name)
                     .foregroundStyle(.secondary)
 
             }
             .foregroundStyle(player.isADMBWF ? Color.secondary : Color.primary)
 
-            if player.isAC4AJOC { ac4SpeakerLayoutControl }
         } else if !player.isAC4 {
             MonitorSettingField("渲染布局") {
                 Picker("渲染布局", selection: Binding(get: { meterLayout }, set: { player.layout = $0 })) {

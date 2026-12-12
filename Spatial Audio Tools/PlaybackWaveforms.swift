@@ -144,6 +144,7 @@ struct PlaybackWaveforms: View {
     let objectState: ADMMonitorState
     let pages: [PlaybackTrackPage]
     var pbdePlayer: PlaybackModel?
+    var spatialElements: AnyView?
     var lfeInObjects: Bool
     let decodedSource: ADMVisualizationSession?
     let duration: Double
@@ -154,10 +155,15 @@ struct PlaybackWaveforms: View {
     let meters: AnyView
     var coreMeters: AnyView?
     var meterOnly = false
+    var prefersStereoMeters = false
     var reorderGesture: AnyGesture<DragGesture.Value>?
     @State private var expanded = true
+    @State private var showsAllChannels = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var group = PlaybackTrackPage.object
-    private var visibleGroup: PlaybackTrackPage { pages.contains(group) ? group : pages.first ?? .meters }
+    private var visibleGroup: PlaybackTrackPage {
+        pages.contains(group) ? group : (prefersStereoMeters && pages.contains(.core) ? .core : pages.first ?? .meters)
+    }
     @State private var overviews: [URL: PlaybackWaveformOverview] = [:]
     @State private var unavailableFile: URL?
     private var overview: PlaybackWaveformOverview? { file.flatMap { overviews[$0] } }
@@ -185,17 +191,21 @@ struct PlaybackWaveforms: View {
 
     var body: some View {
         PlaybackSection(title: "通道列表", expanded: $expanded, reorderGesture: reorderGesture,
-                        headerAccessory: AnyView(trackModePicker)) {
-            ScrollView {
-                ADMObjectListView(group: visibleGroup, state: objectState, monitorStyle: monitorStyle, showsObjectColors: showsObjectColors,
-                                  hasFile: file != nil, heading: AnyView(panelHeading), meters: AnyView(meterContent),
-                                  coreMeters: coreMeters, pbdePlayer: pbdePlayer, lfeInObjects: lfeInObjects) { object in
-                    AnyView(trackPlot(overview?.objectIDs.firstIndex(of: object.id)))
-                }
+                        headerAccessory: AnyView(trackModePicker), trailingAccessory: AnyView(channelDisclosure)) {
+            if showsAllChannels {
+                channelList
+            } else {
+                ScrollView { channelList }
+                    .frame(height: 212)
             }
-            .frame(height: 212)
         }
         .modifier(PlaybackModuleSurface())
+        .onChange(of: prefersStereoMeters, initial: true) { _, prefersStereo in
+            if prefersStereo { group = .core }
+        }
+        .onChange(of: pbdePlayer != nil) { _, showsPBDE in
+            if showsPBDE && !prefersStereoMeters { group = .object }
+        }
         .onChange(of: lfeInObjects) { _, objectOnly in
             if objectOnly && group == .bed { group = .object }
         }
@@ -227,6 +237,34 @@ struct PlaybackWaveforms: View {
             overviews[file] = result
             unavailableFile = result == nil ? file : nil
         }
+    }
+
+    @ViewBuilder private var channelList: some View {
+        if visibleGroup == .object, let spatialElements {
+            spatialElements
+        } else {
+            ADMObjectListView(group: visibleGroup, state: objectState, monitorStyle: monitorStyle, showsObjectColors: showsObjectColors,
+                              hasFile: file != nil, heading: AnyView(panelHeading), meters: AnyView(meterContent),
+                              coreMeters: coreMeters, pbdePlayer: pbdePlayer, lfeInObjects: lfeInObjects) { object in
+                AnyView(trackPlot(overview?.objectIDs.firstIndex(of: object.id)))
+            }
+        }
+    }
+
+    private var channelDisclosure: some View {
+        let label = showsAllChannels ? "折叠完整列表" : "展开完整列表"
+        return Button {
+            withAnimation(AppMotion.transition(reduceMotion: reduceMotion)) { showsAllChannels.toggle() }
+        } label: {
+            Label(label, systemImage: showsAllChannels ? "chevron.up" : "chevron.down")
+                .font(.caption.weight(.medium))
+                .padding(.horizontal, 8)
+                .frame(height: 24)
+                .background(.quaternary, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(label)
+        .accessibilityIdentifier("playbackExpandAllChannels")
     }
 
     private var trackModePicker: some View {
@@ -398,6 +436,7 @@ final class RenderMeterWaveformCache: ObservableObject {
         let layout: RenderLayout
         let decoder: RenderEngine
         let presentation: Int
+        let audioTrack: Int
         let duration: Double
         let names: [String]
 
@@ -406,6 +445,7 @@ final class RenderMeterWaveformCache: ObservableObject {
             layout = session.layout
             decoder = session.decoder
             presentation = session.ac4PresentationIndex
+            audioTrack = session.audioTrackIndex
             self.duration = duration
             self.names = names
         }
@@ -425,6 +465,7 @@ final class RenderMeterWaveformCache: ObservableObject {
         let currentReader = reader
         while !Task.isCancelled {
             if let result = try? await currentReader.advance(session, duration: duration, names: names) {
+                guard !Task.isCancelled, sessionID == ObjectIdentifier(session), readerSource == key else { return }
                 if let previous = overviews[key], previous.peaks.count == result.peaks.count {
                     let merged = zip(previous.peaks, result.peaks).map { old, new in
                         zip(old, new).map { max($0.0, $0.1) }

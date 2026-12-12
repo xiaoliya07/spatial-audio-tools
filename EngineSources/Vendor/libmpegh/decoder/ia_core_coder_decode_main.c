@@ -2071,7 +2071,7 @@ IA_ERRORCODE ia_core_coder_dec_ext_ele_proc(VOID *temp_handle, WORD32 *num_chann
         (step == 256 || step == 512 || step == 1024))
     {
       mpegh_dec_handle->p_config->object_frame(
-          mpegh_dec_handle->p_config->ui_samp_freq, pstr_dec_data->str_usac_data.ccfl, count, step,
+          mpegh_dec_handle->p_config->ui_samp_freq, pstr_dec_data->str_usac_data.ccfl, count, step, ia_signals_3da->num_ch,
           oam->azimuth_descaled, oam->elevation_descaled, oam->radius_descaled, oam->gain_descaled,
           oam->sub_frame_obj_md_present, &pstr_dec_data->str_usac_data.time_sample_vector[ch_offset][0],
           sizeof(pstr_dec_data->str_usac_data.time_sample_vector[0]) / sizeof(FLOAT32));

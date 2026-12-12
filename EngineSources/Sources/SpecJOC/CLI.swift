@@ -66,6 +66,10 @@ import Foundation
                 print("Written \(output.path)")
                 return
             }
+            if args.count == 3, args[1] == "truehd-positions" {
+                try writeTrueHDPositions(URL(fileURLWithPath: args[2]))
+                return
+            }
             if args.count == 4, args[1] == "positions" {
                 let recording = try SpecOAMDExtraction.extract(SpecEAC3Input(URL(fileURLWithPath: args[2])))
                 let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
@@ -75,7 +79,7 @@ import Foundation
                 print("Decoded \(recording.identities.count) OAMD entities, \(recording.sampleCount) samples; positions only, no PCM/ADM output.")
                 return
             }
-            guard args.count == 3, args[1] == "inspect" else { throw SpecError.unsupported("usage: specjoc inspect <input> | decode-pcm <input> <output.wav> | positions <input> <output.json> | reconstruct <input> <output.wav> [--adm-policy strict|compatibility-sidecar] [--research-allow-missing-codecdata] | monitor <input> <work-directory> <priority-seconds> [--research-allow-missing-codecdata]") }
+            guard args.count == 3, args[1] == "inspect" else { throw SpecError.unsupported("usage: specjoc inspect <input> | decode-pcm <input> <output.wav> | positions <input> <output.json> | truehd-positions <metadata.txt> | reconstruct <input> <output.wav> [--adm-policy strict|compatibility-sidecar] [--research-allow-missing-codecdata] | monitor <input> <work-directory> <priority-seconds> [--research-allow-missing-codecdata]") }
             let result = try SpecInspector.inspect(URL(fileURLWithPath: args[2]))
             FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]))
             print("")
@@ -83,4 +87,42 @@ import Foundation
             FileHandle.standardError.write(Data("\(error)\n".utf8)); exit(1)
         }
     }
+
+    private struct TrueHDPositionRecord: Encodable {
+        let frameSample: Int64
+        let identities: [OAMDIdentity]
+        let updates: [[OAMDUpdate]]
+        let trim: OAMDTrim?
+    }
+
+    private static func writeTrueHDPositions(_ input: URL) throws {
+        var decoder = OAMDStateDecoder(trimPolicy: .monitorPreserveReservedWarp, carrier: .truehd)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        var decoded = false
+        for row in try String(contentsOf: input, encoding: .utf8).split(separator: "\n") {
+            let fields = row.split(whereSeparator: \.isWhitespace)
+            guard fields.count == 3, let frameSample = Int64(fields[0]), let type = UInt32(fields[1]) else {
+                throw SpecError.invalid("TrueHD metadata record")
+            }
+            guard type == 4 else { continue }
+            let hex = Array(fields[2].utf8)
+            guard hex.count.isMultiple(of: 2), !hex.isEmpty else { throw SpecError.invalid("TrueHD metadata hex payload") }
+            var payload = Data(capacity: hex.count / 2)
+            for index in stride(from: 0, to: hex.count, by: 2) {
+                guard let byte = UInt8(String(decoding: hex[index..<(index + 2)], as: UTF8.self), radix: 16) else {
+                    throw SpecError.invalid("TrueHD metadata hex payload")
+                }
+                payload.append(byte)
+            }
+            let state = try decoder.decode(OAMDStructure(payload), frameSample: frameSample)
+            var line = try encoder.encode(TrueHDPositionRecord(frameSample: frameSample, identities: state.identities,
+                                                               updates: state.updates, trim: state.trim))
+            line.append(10)
+            try FileHandle.standardOutput.write(contentsOf: line)
+            decoded = true
+        }
+        guard decoded else { throw SpecError.unsupported("TrueHD metadata contains no type-4 OAMD records") }
+    }
+
 }

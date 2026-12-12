@@ -365,8 +365,10 @@ struct PlaybackTransportView: View {
             let parts = [player.bufferingArtist, player.bufferingAlbum].compactMap { $0 }.filter { !$0.isEmpty }
             return parts.isEmpty ? "正在获取音源…" : parts.joined(separator: " — ")
         }
-        if player.file != nil && player.duration > 0 && (scrubbing || hoveredPosition != nil || progressHovered) {
-            return "\(time(scrubbing ? position : (hoveredPosition ?? clock.elapsed))) / \(time(player.duration))"
+        if player.file != nil && (player.duration > 0 && (scrubbing || hoveredPosition != nil || progressHovered) ||
+                                  player.duration <= 0 && player.playing) {
+            let current = time(scrubbing ? position : (hoveredPosition ?? clock.elapsed))
+            return player.duration > 0 ? "\(current) / \(time(player.duration))" : "\(current) / --:--"
         }
         guard let file = player.file else { return "从播放列表添加音频" }
         guard let info = player.metadata[file] else { return "正在读取曲目信息…" }

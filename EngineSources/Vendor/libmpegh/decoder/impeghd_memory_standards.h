@@ -74,7 +74,7 @@ typedef struct
   WORD32 ei_info_size;  // Element interaction.
   WORD32 sd_info_size;  // Scene displacement.
   WORD32 extrn_rend_flag;
-  VOID (*object_frame)(WORD32 rate, WORD32 samples, WORD32 count, WORD32 step,
+  VOID (*object_frame)(WORD32 rate, WORD32 samples, WORD32 count, WORD32 step, WORD32 bed_channels,
                       const FLOAT32 *azimuth, const FLOAT32 *elevation,
                       const FLOAT32 *radius, const FLOAT32 *gain,
                       const WORD32 *present, const FLOAT32 *pcm, WORD32 stride);

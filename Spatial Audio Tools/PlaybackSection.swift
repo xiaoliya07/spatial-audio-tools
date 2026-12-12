@@ -9,6 +9,7 @@ struct PlaybackSection<Content: View>: View {
     var reorderGesture: AnyGesture<DragGesture.Value>?
     var moduleVerticalInset: CGFloat = 10
     var headerAccessory: AnyView?
+    var trailingAccessory: AnyView?
     var contentTopOverflow: CGFloat = 0
     @ViewBuilder var content: () -> Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -43,7 +44,7 @@ struct PlaybackSection<Content: View>: View {
                     .rotationEffect(.degrees(expanded ? 90 : 0))
                     .opacity(fullscreen ? 0 : 1)
                 Text(title).font(.callout.weight(.medium))
-                Spacer(minLength: toggleFullscreen == nil ? 0 : 36)
+                Spacer(minLength: toggleFullscreen == nil && trailingAccessory == nil ? 0 : 36)
                 if reorderGesture != nil {
                     headerIcon("line.3.horizontal")
                         .opacity(fullscreen ? 0.35 : 1)
@@ -66,6 +67,9 @@ struct PlaybackSection<Content: View>: View {
             }
         }
         .overlay(alignment: .trailing) {
+            if expanded, let trailingAccessory {
+                trailingAccessory.padding(.trailing, reorderGesture == nil ? 0 : 40)
+            }
             if let toggleFullscreen {
                 let label = fullscreen ? "退出全屏 3D 监视器" : "全屏 3D 监视器"
                 Button(action: toggleFullscreen) {

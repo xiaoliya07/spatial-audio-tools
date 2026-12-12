@@ -19,10 +19,21 @@ struct PlaybackCoreMeters: View {
         let file: URL
         let presentation: Int?
         let active: Bool
+        let trueHDLayout: String?
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if player.isTrueHDAtmos {
+                MonitorSettingField("兼容呈现") {
+                    Picker("兼容呈现", selection: Binding(
+                        get: { player.trueHDCompatibilityLayout },
+                        set: { player.trueHDCompatibilityLayout = $0 })) {
+                        ForEach(["2.0", "5.1", "7.1"], id: \.self) { Text($0).tag($0) }
+                    }
+                    .labelsHidden()
+                }
+            }
             if let decoded = decoded ?? player.cachedCore(file: file, presentation: presentation) {
                 VStack(alignment: .leading, spacing: 6) {
                     Group {
@@ -44,7 +55,8 @@ struct PlaybackCoreMeters: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .task(id: Source(file: file, presentation: presentation, active: active), priority: .utility) {
+        .task(id: Source(file: file, presentation: presentation, active: active,
+                         trueHDLayout: player.isTrueHDAtmos ? player.trueHDCompatibilityLayout : nil), priority: .utility) {
             if let cached = player.cachedCore(file: file, presentation: presentation) {
                 decoded = cached
                 update(at: clock.elapsed)
@@ -106,11 +118,16 @@ struct PlaybackCoreMeters: View {
         meters.alarms.formUnion(levels.indices.filter { levels[$0] >= 1 })
     }
 
-    nonisolated static func decode(file: URL, presentation: Int?) async throws -> CoreMeterSamples {
+    nonisolated static func decode(file: URL, presentation: Int?, trueHDTrack: Int? = nil, trueHDLayout: String? = nil) async throws -> CoreMeterSamples {
         guard let resources = Bundle.main.resourceURL else { throw CocoaError(.fileNoSuchFile) }
         let executable: URL
         let arguments: [String]
-        if let presentation {
+        if let trueHDTrack, let trueHDLayout {
+            executable = resources.appendingPathComponent("eac3dec_helper")
+            arguments = ["--truehd", "--stream-pcm", "--format", "F32LE",
+                         "--dolby-root", resources.appendingPathComponent("DRPCore").path,
+                         "--track", String(trueHDTrack), file.path, "-", trueHDLayout]
+        } else if let presentation {
             executable = resources.appendingPathComponent("SpecAC4/forge")
             arguments = ["decode", file.path, "-", "presentation=\(presentation)", "strict", "drcmode=off", "decoding=core"]
         } else {
@@ -134,7 +151,10 @@ struct PlaybackCoreMeters: View {
             }
             do {
                 let result = try await Task.detached(priority: .utility) {
-                    try CoreMeterSamples.readWAV(output.fileHandleForReading)
+                    if let trueHDLayout {
+                        return try CoreMeterSamples.readTrueHDCompatibility(output.fileHandleForReading, layout: trueHDLayout)
+                    }
+                    return try CoreMeterSamples.readWAV(output.fileHandleForReading)
                 }.value
                 process.waitUntilExit()
                 let details = await errorText.value
@@ -220,9 +240,51 @@ struct CoreMeterSamples: Sendable {
         }
     }
 
-    private static func readRaw(_ handle: FileHandle, sampleRate: Int, channels: Int, names: [String], remainingBytes: Int) throws -> Self {
+    static func readTrueHDCompatibility(_ input: FileHandle, layout: String) throws -> Self {
+        let header = try readExactly(input, count: 8)
+        guard header.count == 8,
+              let target = RenderLayout.supported.first(where: { $0.name == layout }) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let rate = Int(header.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(as: UInt32.self)) })
+        let channels = Int(header.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: 4, as: UInt32.self)) })
+        guard rate > 0, channels == target.channels else { throw CocoaError(.fileReadCorruptFile) }
+        // The helper's raw compatibility stream retains TrueHD presentation
+        // order, with side surrounds before rear surrounds in 7.1.
+        let names = layout == "7.1"
+            ? ["L", "R", "C", "LFE", "Ls", "Rs", "Lrs", "Rrs"]
+            : target.channelNames
+        return try readRaw(input, sampleRate: rate, channels: channels, names: names,
+                           remainingBytes: Int.max)
+    }
+
+    static func readTrueHDElements(_ url: URL, channelCount: Int) throws -> Self {
+        let sourceChannels = 16
+        guard (1...sourceChannels).contains(channelCount) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let input = try FileHandle(forReadingFrom: url)
+        defer { try? input.close() }
+        let bytes = try input.seekToEnd()
+        try input.seek(toOffset: 0)
+        guard bytes > 0, bytes.isMultiple(of: UInt64(sourceChannels * MemoryLayout<Int32>.size)) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return try readRaw(input, sampleRate: 48_000, channels: channelCount,
+                           names: (1...channelCount).map { "元素通道 \($0)" },
+                           remainingBytes: Int(bytes), integerPCM: true,
+                           sourceChannels: sourceChannels)
+    }
+
+    private static func readRaw(_ handle: FileHandle, sampleRate: Int, channels: Int, names: [String],
+                                remainingBytes: Int, integerPCM: Bool = false,
+                                sourceChannels: Int? = nil) throws -> Self {
+        let inputChannels = sourceChannels ?? channels
+        guard channels > 0, inputChannels >= channels, names.count == channels else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
         let framesPerWindow = max(1, sampleRate / 50)
-        let bytesPerFrame = channels * MemoryLayout<Float>.size
+        let bytesPerFrame = inputChannels * MemoryLayout<Int32>.size
         let byteFrames = framesPerWindow * bytesPerFrame
         var remaining = remainingBytes
         let pcm = CorePCMFile()
@@ -230,6 +292,7 @@ struct CoreMeterSamples: Sendable {
         let writer = try FileHandle(forWritingTo: pcm.url)
         defer { try? writer.close() }
         var peaks: [[Float]] = []
+        var totalFrames = 0
         while remaining > 0 {
             try Task.checkCancellation()
             let request = min(byteFrames, remaining)
@@ -238,17 +301,50 @@ struct CoreMeterSamples: Sendable {
             remaining -= data.count
             let frames = data.count / bytesPerFrame
             guard frames > 0 else { break }
-            let block = data.prefix(frames * bytesPerFrame)
+            totalFrames += frames
+            var block = data.prefix(frames * bytesPerFrame)
+            if integerPCM {
+                let sourceSampleCount = frames * inputChannels
+                var sourceFloats = [Float](repeating: 0, count: sourceSampleCount)
+                block.withUnsafeBytes { bytes in
+                    let integers = bytes.bindMemory(to: Int32.self)
+                    vDSP_vflt32(integers.baseAddress!, 1, &sourceFloats, 1,
+                                vDSP_Length(sourceSampleCount))
+                }
+                var scale: Float = 1 / 2_147_483_648
+                sourceFloats.withUnsafeMutableBufferPointer { values in
+                    let base = values.baseAddress!
+                    vDSP_vsmul(base, 1, &scale, base, 1, vDSP_Length(sourceSampleCount))
+                }
+                if inputChannels == channels {
+                    block = sourceFloats.withUnsafeBytes { Data($0) }
+                } else {
+                    var retainedFloats = [Float](repeating: 0, count: frames * channels)
+                    for frame in 0..<frames {
+                        let sourceStart = frame * inputChannels
+                        let retainedStart = frame * channels
+                        retainedFloats[retainedStart..<(retainedStart + channels)] =
+                            sourceFloats[sourceStart..<(sourceStart + channels)]
+                    }
+                    block = retainedFloats.withUnsafeBytes { Data($0) }
+                }
+            }
             try writer.write(contentsOf: block)
             peaks.append(block.withUnsafeBytes { bytes in
                 let values = bytes.bindMemory(to: Float.self)
                 return (0..<channels).map { channel in
-                var peak: Float = 0
-                for frame in 0..<frames {
-                    let value = values[frame * channels + channel]
-                    if value.isFinite { peak = max(peak, abs(value)) }
-                }
-                return peak
+                    var peak: Float = 0
+                    if integerPCM {
+                        // Converted Int32 samples are always finite.
+                        vDSP_maxmgv(values.baseAddress!.advanced(by: channel), vDSP_Stride(channels),
+                                    &peak, vDSP_Length(frames))
+                    } else {
+                        for frame in 0..<frames {
+                            let value = values[frame * channels + channel]
+                            if value.isFinite { peak = max(peak, abs(value)) }
+                        }
+                    }
+                    return peak
                 }
             })
         }
@@ -256,7 +352,7 @@ struct CoreMeterSamples: Sendable {
         let interval = Double(framesPerWindow) / Double(sampleRate)
         let overview = PlaybackWaveformOverview(names: names,
             peaks: names.indices.map { channel in peaks.map { $0[channel] } },
-            duration: Double(peaks.count) * interval)
+            duration: Double(totalFrames) / Double(sampleRate))
         return Self(pcm: pcm, sampleRate: Double(sampleRate), names: names, interval: interval,
                     peaks: peaks, overview: overview)
     }

@@ -7,6 +7,11 @@ extension SpeakerMonitorLayout {
         let preset = SpeakerRoomLayout.rendererPreset(for: preset)
         let canonical = Dictionary(uniqueKeysWithValues: Self().configuredSpeakers.map { ($0.name, $0) })
         let speakers = preset.speakers.filter { $0.group != .lfe }.map { speaker in
+            if (preset.ground == 4 || preset.ground == 5),
+               speaker.group == .surround,
+               let rear = canonical[speaker.name == "Ls" ? "Lrs" : "Rrs"] {
+                return Speaker(name: speaker.name, group: .surround, position: rear.position)
+            }
             if let reference = canonical[speaker.name] { return reference }
             let group: Group = switch speaker.group {
             case .front: .front

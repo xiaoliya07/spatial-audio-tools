@@ -24,9 +24,8 @@ struct SpecAC4View: View {
     }
 
     var body: some View {
-        Form {
-            Section { Text("Dolby AC-4").font(.headline) }
-            Section("输入") {
+        VStack(alignment: .leading, spacing: 20) {
+            settingsGroup("Dolby AC-4 输入") {
                 LabeledContent("AC-4 文件") {
                     HStack {
                         if let source = session.source {
@@ -63,7 +62,7 @@ struct SpecAC4View: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            Section("输出") {
+            settingsGroup("Dolby AC-4 输出") {
                 Picker("格式", selection: $session.format) {
                     ForEach(SpecAC4Session.OutputFormat.allCases) { format in
                         Text(format.label).tag(format)
@@ -84,7 +83,7 @@ struct SpecAC4View: View {
                 }
             }
             .disabled(session.busy)
-            Section {
+            settingsGroup("Dolby AC-4 导出") {
                 HStack {
                     Button("导出全部形式…", action: selectBatchDestination)
                         .buttonStyle(.borderedProminent)
@@ -129,14 +128,13 @@ struct SpecAC4View: View {
                     }
                 }
             }
-            Section {
+            settingsGroup("Dolby AC-4 日志") {
                 DisclosureGroup("输出日志", isExpanded: $outputLogExpanded) {
                     DecoderOutputLogView(log: session.outputLog, showsTitle: false)
                 }
             }
         }
-        .formStyle(.grouped)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
         .onReceive(player.$files.combineLatest(player.$metadata, player.$file, player.$isAC4)) { files, metadata, file, isAC4 in
             currentAC4 = isAC4 ? file?.standardizedFileURL : nil
             playlistSources = files.filter { url in
@@ -147,6 +145,16 @@ struct SpecAC4View: View {
         .task(id: preferredSource) {
             guard let source = preferredSource, session.source == nil else { return }
             session.inspect(source)
+        }
+    }
+
+    private func settingsGroup<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 10, content: content)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(4)
+        } label: {
+            Text(title).font(.headline)
         }
     }
 

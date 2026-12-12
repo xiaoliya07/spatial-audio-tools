@@ -487,6 +487,7 @@ final class AppleMusicDownloadModel: ObservableObject {
     @Published var loginStep = ""
     @Published var loginDetail = ""
     @Published var wrapperRunning = false
+    @Published private(set) var wrapperStarting = false
     @Published var loginCached = false
     @Published var ffmpegAvailable = false
     @Published var statusMessage = ""
@@ -3360,15 +3361,51 @@ final class AppleMusicDownloadModel: ObservableObject {
         if output.count > 80_000 { output = String(output.suffix(60_000)) }
     }
 
+    func openDocker(fromLogin: Bool = false) {
+        let message: String
+        if let app = dockerDesktopURL, NSWorkspace.shared.open(app) {
+            message = "已打开 Docker Desktop。引擎就绪后请重试。"
+        } else {
+            message = "无法打开 Docker Desktop，请检查是否已安装。"
+        }
+        if fromLogin { loginStep = message } else { statusMessage = message }
+    }
+
     func startWrapper() {
+        guard !wrapperStarting, !loginInProgress else { return }
         guard loginCached else { loginPresented = true; return }
-        docker(["rm", "-f", "wrapper-lite"], silent: true)
-        docker(wrapperArguments())
-        refresh()
+        guard let dockerURL else { statusMessage = "找不到 Docker 命令，请打开 Docker Desktop。"; return }
+        wrapperStarting = true
+        statusMessage = "正在检查 Docker…"
+        Task {
+            defer { wrapperStarting = false }
+            if let error = await Self.dockerReadinessError(dockerURL) {
+                statusMessage = error
+                return
+            }
+            _ = await Self.runDocker(dockerURL, ["rm", "-f", "wrapper-lite"])
+            let result = await Self.runDocker(dockerURL, wrapperArguments())
+            guard result.status == 0 else {
+                statusMessage = "wrapper-lite 启动失败：" + result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+                return
+            }
+            statusMessage = "正在连接 wrapper-lite…"
+            for _ in 0..<10 {
+                let request = URLRequest(url: wrapperAddress, timeoutInterval: 2)
+                if let (_, response) = try? await URLSession.shared.data(for: request),
+                   let http = response as? HTTPURLResponse, http.statusCode < 500 {
+                    wrapperRunning = true
+                    statusMessage = "wrapper-lite 已连接"
+                    return
+                }
+                try? await Task.sleep(for: .seconds(1))
+            }
+            statusMessage = "wrapper-lite 连接超时，请检查 Docker 容器日志。"
+        }
     }
 
     func login() {
-        guard !loginInProgress else { return }
+        guard !loginInProgress, !wrapperStarting else { return }
         guard !username.isEmpty, !password.isEmpty else { loginStep = "请输入 Apple Music 账号和密码"; return }
         guard let dockerURL else { loginStep = "未找到 Docker。请安装并启动 Docker Desktop 后重试"; return }
         let loginValue = "\(username):\(password)"
@@ -3399,6 +3436,11 @@ final class AppleMusicDownloadModel: ObservableObject {
                 try? FileManager.default.removeItem(at: codeFile)
                 statusMessage = loginStep
             }
+            if let error = await Self.dockerReadinessError(dockerURL) {
+                loginStep = error
+                return
+            }
+            guard !Task.isCancelled else { return }
             _ = await Self.runDocker(dockerURL, ["rm", "-f", "wrapper-lite"])
             let started = await Self.runDocker(dockerURL, arguments)
             guard started.status == 0 else { loginStep = "无法启动登录服务，请检查 Docker"; return }
@@ -3462,7 +3504,7 @@ final class AppleMusicDownloadModel: ObservableObject {
 
     private func wrapperArguments(login: String? = nil) -> [String] {
         var args = ["run", "-d", "--name", "wrapper-lite", "--privileged", "-p", "127.0.0.1:12340:12340",
-                    "-v", "\(wrapperData.path):/app/rootfs/data", "--entrypoint", "/app/wrapper-lite-rootless", "wrapper-lite-app:latest"]
+                    "-v", "\(wrapperData.path):/app/rootfs/data", "--pull=never", "--entrypoint", "/app/wrapper-lite-rootless", Self.wrapperImage]
         if let login { args += ["--login", login, "--code-from-file"] }
         return args + ["--base-dir", "/data", "--host", "0.0.0.0", "--port", "12340"]
     }
@@ -3481,7 +3523,7 @@ final class AppleMusicDownloadModel: ObservableObject {
                 process.waitUntilExit()
                 return (process.terminationStatus, String(decoding: data, as: UTF8.self))
             } catch {
-                return (-1, "")
+                return (-1, error.localizedDescription)
             }
         }.value
     }
@@ -3530,13 +3572,34 @@ final class AppleMusicDownloadModel: ObservableObject {
         }
     }
 
-    private var dockerURL: URL? { ["/opt/homebrew/bin/docker", "/usr/local/bin/docker"].map(URL.init(fileURLWithPath:)).first { FileManager.default.isExecutableFile(atPath: $0.path) } }
-    private func docker(_ args: [String], silent: Bool = false) {
-        guard let dockerURL else { statusMessage = "登录需要 Docker；下载核心已内置"; return }
-        let task = Process(); task.executableURL = dockerURL; task.arguments = args
-        let pipe = Pipe(); task.standardOutput = pipe; task.standardError = pipe
-        do { try task.run(); let data = pipe.fileHandleForReading.readDataToEndOfFile(); task.waitUntilExit(); let result = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""; if !silent { statusMessage = task.terminationStatus == 0 ? "\(result.isEmpty ? "wrapper-lite 启动中" : result)" : result } } catch { statusMessage = error.localizedDescription }
+    private nonisolated static let wrapperImage = "wrapper-lite-app:latest"
+
+    private var dockerDesktopURL: URL? {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.docker.docker")
     }
+
+    private var dockerURL: URL? {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let desktop = dockerDesktopURL?.appendingPathComponent("Contents/Resources/bin/docker")
+        let candidates = [desktop, home.appendingPathComponent(".docker/bin/docker"),
+                          URL(fileURLWithPath: "/opt/homebrew/bin/docker"),
+                          URL(fileURLWithPath: "/usr/local/bin/docker")]
+        return candidates.compactMap { $0 }.first { FileManager.default.isExecutableFile(atPath: $0.path) }
+    }
+
+    private nonisolated static func dockerReadinessError(_ executable: URL) async -> String? {
+        let engine = await runDocker(executable, ["info", "--format", "{{.ServerVersion}}"])
+        guard engine.status == 0 else {
+            let detail = engine.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            return "Docker 引擎未就绪，请打开 Docker Desktop 后重试。\n" + detail
+        }
+        let image = await runDocker(executable, ["image", "inspect", "--format", "{{.Id}}", wrapperImage])
+        guard image.status == 0 else {
+            return "缺少 \(wrapperImage) 镜像，请导入或构建后重试。"
+        }
+        return nil
+    }
+
 }
 
 @MainActor
@@ -4076,7 +4139,8 @@ struct AppleMusicDownloadView: View {
                 statusRow("amdl 核心", value: model.coreURL == nil ? "未找到" : "就绪", good: model.coreURL != nil)
                 statusRow("ffmpeg", value: model.ffmpegAvailable ? "已安装" : "未安装", good: model.ffmpegAvailable)
                 Divider()
-                if model.loginCached { Button("启动 wrapper-lite", systemImage: "play.fill") { model.startWrapper() }.disabled(model.wrapperRunning) }
+                if model.loginCached { Button("启动 wrapper-lite", systemImage: "play.fill") { model.startWrapper() }.disabled(model.wrapperRunning || model.wrapperStarting || model.loginInProgress) }
+                Button("打开 Docker", systemImage: "arrow.up.forward.app") { model.openDocker() }
                 Button(model.loginCached ? "切换 Apple Music 账号…" : "登录 Apple Music…", systemImage: "person.crop.circle") { model.loginPresented = true }
                 if !model.statusMessage.isEmpty { Text(model.statusMessage).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             }
@@ -6240,6 +6304,7 @@ struct AppleMusicDownloadView: View {
             else if !model.statusMessage.isEmpty { Text(model.statusMessage).font(.caption).foregroundStyle(.secondary) }
             if !model.loginDetail.isEmpty { Text(model.loginDetail).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
             HStack {
+                Button("打开 Docker", systemImage: "arrow.up.forward.app") { model.openDocker(fromLogin: true) }
                 Spacer()
                 Button("关闭") {
                     model.loginPresented = false

@@ -37,7 +37,8 @@ struct ADMObjectListView: View {
             } else if group == .core, let coreMeters {
                 coreMeters
             } else if let pbdePlayer, isPBDEObjectPage {
-                PBDEStreamList(player: pbdePlayer, state: state, sharedExpanded: $sharedExpanded,
+                PBDEStreamList(player: pbdePlayer, state: state, meterWaveforms: pbdePlayer.renderMeterWaveforms,
+                               sharedExpanded: $sharedExpanded,
                                independentExpanded: $independentExpanded, waveform: waveform)
             } else {
                 LazyVStack(spacing: 3) {
@@ -101,6 +102,7 @@ struct ADMObjectListView: View {
 private struct PBDEStreamList: View {
     @ObservedObject var player: PlaybackModel
     @ObservedObject var state: ADMMonitorState
+    @ObservedObject var meterWaveforms: RenderMeterWaveformCache
     @State private var retainedBeds: [ADMObjectPosition] = []
 
     private struct AnalysisInput: Equatable {
@@ -157,7 +159,9 @@ private struct PBDEStreamList: View {
                 let rows = stream.role == "music_and_effects" && shared ? retainedBeds :
                     current ? state.positions.filter { $0.sourceStream == stream.label } : []
                 let title = shared ? "音乐与音效" : owners.map { "形式 #\($0.index + 1)" }.joined(separator: "、")
-                if stream.role == "music_and_effects", !rows.isEmpty {
+                if shared && stream.role == "music_and_effects" && (player.isAC4ChannelBased || player.isAC4IMS) {
+                    sharedPCMRows(stream)
+                } else if stream.role == "music_and_effects", !rows.isEmpty {
                     ForEach(Array(rows.enumerated()), id: \.element.id) { rowIndex, row in
                         streamRow(stream, number: rowIndex + 1, name: row.name, row: row,
                                   selectable: owners.contains(where: \.selectable),
@@ -171,6 +175,23 @@ private struct PBDEStreamList: View {
             }
         }
         .padding(.top, 6)
+    }
+
+    private func sharedPCMRows(_ stream: PBDEStream) -> some View {
+        let names = player.meterNames
+        let overview = meterWaveforms.overview(for: player.meterWaveformSession,
+                                               duration: player.duration, names: names)
+        let levels = player.levels
+        return ForEach(Array(names.enumerated()), id: \.offset) { index, name in
+            PBDEMeterRow(clock: player.clock, seek: player.seek(to:), number: index + 1,
+                         name: name, selectName: nil, stream: stream, controlID: stream.id + "/\(index)",
+                         row: nil, waveform: nil, cached: overview, cachedIndex: index,
+                         liveLevel: levels.indices.contains(index) ? levels[index] : 0,
+                         muted: player.muted.contains(index), solo: player.solo.contains(index),
+                         enabled: player.channelEnabled(index), selectable: true, current: true) { solo in
+                player.toggle(index, soloMode: solo)
+            }
+        }
     }
 
     private func streamRow(_ stream: PBDEStream, number: Int, name: String, row: ADMObjectPosition?,
@@ -206,6 +227,7 @@ private struct PBDEMeterRow: View {
     let row: ADMObjectPosition?
     let waveform: ((ADMObjectPosition) -> AnyView)?
     let cached: PlaybackWaveformOverview?
+    var cachedIndex = 0
     let liveLevel: Float?
     let muted: Bool
     let solo: Bool
@@ -215,8 +237,10 @@ private struct PBDEMeterRow: View {
     let toggle: (Bool) -> Void
 
     private var cachedLevel: Float {
-        guard let cached, let peaks = cached.peaks.first, !peaks.isEmpty,
+        guard let cached, cached.peaks.indices.contains(cachedIndex),
               clock.elapsed.isFinite, clock.elapsed >= 0, clock.elapsed < cached.duration else { return 0 }
+        let peaks = cached.peaks[cachedIndex]
+        guard !peaks.isEmpty else { return 0 }
         let index = min(peaks.count - 1, Int(clock.elapsed / cached.duration * Double(peaks.count)))
         return peaks[index]
     }
@@ -231,8 +255,8 @@ private struct PBDEMeterRow: View {
                 toggle(true)
             }
         } plot: {
-            if let cached {
-                PlaybackWaveformTrackView(overview: cached, index: 0, clock: clock, active: true, seek: seek)
+            if let cached, cached.peaks.indices.contains(cachedIndex) {
+                PlaybackWaveformTrackView(overview: cached, index: cachedIndex, clock: clock, active: true, seek: seek)
             } else if let row, let waveform {
                 waveform(row)
             } else {

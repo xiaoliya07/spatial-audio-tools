@@ -2182,7 +2182,7 @@ final class SpeakerRoomSceneCanvas: SCNView {
             }
             guard let label else { continue }
             label.renderingOrder = marker.renderingOrder + 1
-            let text = Self.objectNumber(object.ordinal, style: monitorStyle)
+            let text = object.id.hasPrefix("ac4.channel.") ? object.name : Self.objectNumber(object.ordinal, style: monitorStyle)
             let numberKey = "\(monitorStyle.rawValue):\(displayedColorScheme):\(text)"
             if numberKeys[object.id] != numberKey {
                 label.geometry?.firstMaterial?.diffuse.contents = speakerLabel(text,

@@ -4,6 +4,7 @@ import SwiftUI
 struct ADMObjectXYView: View {
     let object: ADMObjectPosition
     let color: Color
+    var showsPosition = true
 
     static func point(x: Double, y: Double, in size: CGSize) -> CGPoint {
         let inset: CGFloat = 3
@@ -22,6 +23,7 @@ struct ADMObjectXYView: View {
             axes.addLine(to: CGPoint(x: size.width - 1, y: size.height / 2))
             context.stroke(axes, with: .color(.secondary.opacity(0.22)), lineWidth: 0.5)
             // Coordinate projection remains live independently of audio level.
+            guard showsPosition else { return }
             let p = Self.point(x: object.x, y: object.y, in: size)
             context.fill(Path(ellipseIn: CGRect(x: p.x - 2.5, y: p.y - 2.5, width: 5, height: 5)),
                          with: .color(color))
@@ -29,7 +31,8 @@ struct ADMObjectXYView: View {
         .frame(width: 24, height: 24)
         .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 2))
         .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(Color.secondary.opacity(0.35), lineWidth: 0.75))
+        .accessibilityHidden(!showsPosition)
         .accessibilityLabel("Object \(object.ordinal) 平面位置，X \(Int(object.x * 100))，Y \(Int(object.y * 100))")
-        .help("X \(Int(object.x * 100)) · Y \(Int(object.y * 100))")
+        .help(showsPosition ? "X \(Int(object.x * 100)) · Y \(Int(object.y * 100))" : "此 PCM 槽位尚未与 OAMD 对象配对")
     }
 }

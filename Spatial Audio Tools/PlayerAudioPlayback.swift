@@ -27,13 +27,13 @@ final class PlayerAudioPlayback {
             } == true && queuedItem == nil)
     }
 
-    func queueNext(_ file: URL?) {
+    func queueNext(_ file: URL?, playbackURL: URL? = nil) {
         guard file != queuedFile, player.currentItem !== queuedItem else { return }
         if let queuedItem { player.remove(queuedItem) }
         queuedItem = nil
         queuedFile = nil
         guard let file, let current = player.currentItem else { return }
-        let item = AVPlayerItem(url: file)
+        let item = AVPlayerItem(url: playbackURL ?? file)
         item.allowedAudioSpatializationFormats = .multichannel
         guard player.canInsert(item, after: current) else { return }
         player.insert(item, after: current)

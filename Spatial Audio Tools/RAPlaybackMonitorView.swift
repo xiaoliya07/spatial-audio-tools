@@ -47,6 +47,12 @@ struct RAPlaybackMonitorView: View {
     private var showsMPEGHObjects: Bool {
         player.isMPEGH && !player.mpegHObjectPositions(history: false).isEmpty
     }
+    @AppStorage("playbackObjectMonitorStyle") private var channelMonitorStyle: ObjectMonitorStyle = .dolbyAtmosRenderer
+    @AppStorage("playbackObjectMonitorShowsNumbers") private var channelShowsNumbers = true
+    @AppStorage("playbackObjectMonitorShowsColors") private var channelShowsColors = false
+
+    private var usesAC4ChannelAppearance: Bool { player.isAC4ChannelBased || player.isAC4IMS }
+
     private var style: RASpatialMonitorStyle {
         guard player.isMPEGH else { return .dolbyRoom }
         return showsMPEGHObjects ? monitorStyle : .walkMix
@@ -109,7 +115,7 @@ struct RAPlaybackMonitorView: View {
                     }.labelsHidden().fixedSize()
                 } else { Text(style.displayName).foregroundStyle(.secondary) }
                 Spacer(minLength: 0)
-                Text(player.isChannelAudio ? "\(player.isAC4ChannelBased ? "AC-4 PCM" : "源文件") · \(player.meterLayout.name)" : (player.isAudioVivid ? "AV3A · \(player.layout.name)" : "CICP \(player.mpegHLayout.cicp) · \(player.mpegHLayout.title)"))
+                Text(player.isTrueHDInput ? "Dolby TrueHD · \(player.meterLayout.name)" : player.isChannelAudio ? "\(player.isAC4ChannelBased ? "AC-4 PCM" : "源文件") · \(player.meterLayout.name)" : (player.isAudioVivid ? "AV3A · \(player.layout.name)" : "CICP \(player.mpegHLayout.cicp) · \(player.mpegHLayout.title)"))
                     .foregroundStyle(.secondary)
             }.font(.callout).controlSize(.small)
             monitor
@@ -137,7 +143,7 @@ struct RAPlaybackMonitorView: View {
             .modifier(PlaybackMonitorEdgeFade())
             .offset(y: -27.5)
             .overlay(alignment: .bottom) { viewpointControls.padding(.bottom, 12) }
-            .frame(height: fullscreen ? nil : 420)
+            .frame(height: fullscreen ? nil : PlaybackMonitorMetrics.embeddedHeight)
     }
 
     var workspaceSettings: some View {
@@ -183,14 +189,16 @@ struct RAPlaybackMonitorView: View {
     }
 
     @ViewBuilder private var scene: some View {
-        if let roomStyle = style.objectStyle {
+        if let roomStyle = usesAC4ChannelAppearance ? channelMonitorStyle : style.objectStyle {
             SpeakerRoomSceneView(yaw: fixedViewpoint?.yaw ?? yaw, pitch: fixedViewpoint?.pitch ?? pitch,
                 zoom: fixedViewpoint?.zoom ?? (fullscreen ? 1 : zoom),
                 speakers: SpeakerMonitorLayout(),
                 highlightedSpeaker: nil, showsSpeakers: false, transparentBackground: transparentSurface,
-                objectFrameProvider: { positions.map { $0.id.hasPrefix("mpegH.") ? $0 : RASpeakerMatrix.position($0) } },
+                objectFrameProvider: { roomPositions },
                 objectsAnimating: active && player.isSpeakerOnly && player.playing && !player.paused,
-                smoothsObjectMotion: false, monitorStyle: roomStyle, showsObjectNumbers: true,
+                smoothsObjectMotion: false, monitorStyle: roomStyle,
+                showsObjectNumbers: !usesAC4ChannelAppearance || channelShowsNumbers,
+                showsObjectColors: usesAC4ChannelAppearance && channelShowsColors,
                 orbitTransition: viewTransition,
                 onOrbitChanged: { current, finished in
                     yaw = current.yaw; pitch = current.pitch
@@ -281,6 +289,42 @@ struct RAPlaybackMonitorView: View {
         // A newly selected native scene starts at its own canonical viewpoint.
         viewTransition = nil
         yaw = anglePreset.0; pitch = anglePreset.1; orbitRevision += 1
+    }
+
+    private var channelRoomLayout: SpeakerMonitorLayout? {
+        let configuration = player.meterLayout.name.split(separator: "(").first.map(String.init)
+        guard usesAC4ChannelAppearance || player.isChannelAudio,
+              let preset = SpeakerRoomLayout.rendererPresets.first(where: {
+                  $0.configuration == configuration
+              }),
+              usesAC4ChannelAppearance || preset.ground == 5 else { return nil }
+        return .guideRenderer(preset)
+    }
+
+    private var roomPositions: [ADMObjectPosition] {
+        guard let channelRoomLayout else {
+            return positions.map { $0.id.hasPrefix("mpegH.") ? $0 : RASpeakerMatrix.position($0) }
+        }
+
+        let names = player.meterLayout.exportChannelNames
+        return channelRoomLayout.configuredSpeakers.compactMap { speaker in
+            // The renderer reports the single surround pair as rear channels
+            // on some layouts. Match either spelling while keeping the preset label.
+            let alias: String? = switch speaker.name {
+            case "Ls": channelRoomLayout.groundCount <= 5 ? "Lrs" : nil
+            case "Rs": channelRoomLayout.groundCount <= 5 ? "Rrs" : nil
+            default: nil
+            }
+            guard let index = names.firstIndex(of: speaker.name)
+                ?? alias.flatMap({ names.firstIndex(of: $0) }) else { return nil }
+            let p = speaker.position / 100
+            let audible = player.playing && !player.paused && player.channelEnabled(index)
+            let level = audible && player.levels.indices.contains(index) ? player.levels[index] : 0
+            return ADMObjectPosition(id: "ac4.channel.\(index)", name: speaker.name,
+                                     x: p.x, y: p.y, z: p.z,
+                                     level: level, signalLevel: level, visibility: 1,
+                                     ordinal: index + 1)
+        }
     }
 
     private var positions: [ADMObjectPosition] {

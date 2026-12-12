@@ -20,14 +20,18 @@ struct AtmosExportSettingsView: View {
     return speakerMode ? $model.admEngine : $model.engine
   }
   private var speakerEngine: Binding<RenderEngine> {
+    if model.isTrueHDInput { return .constant(.dolbyTrueHD) }
     if model.isAC4IMSInput { return .constant(.dolbyAC4IMS) }
     guard speakerMode, RenderEngine.speakerEngines.contains(model.engine) else {
       return .constant(.dolbyReferencePlayer)
     }
     return $model.engine
   }
+    @AppStorage(OtherDecoders.storageKey) private var showsOtherDecoders = false
+
   private var speakerEngineOptions: [RenderEngine] {
-    model.isAC4IMSInput ? [.dolbyAC4IMS] : RenderEngine.speakerEngines
+    if model.isTrueHDInput || model.isAC4IMSInput { return model.availableSpeakerEngines }
+    return RenderEngine.speakerOptions(showingOtherDecoders: showsOtherDecoders)
   }
   private var admMenuSelection: Binding<ADMEngineMenuOption> {
     Binding(get: {
@@ -77,6 +81,7 @@ struct AtmosExportSettingsView: View {
       .help("将全部 \(model.layout.channels) 个扬声器声道保存到一个多声道文件")
       .protectsWorkspaceLogoPattern()
       Toggle("ADM BWF", isOn: Binding(get: { model.outputADM }, set: { model.setADMOutput($0) }))
+        .disabled(model.isTrueHDInput)
         .help("导出重构对象 PCM 和 ADM 空间元数据；不保证符合 Dolby Atmos Master ADM Profile。兼容导出的原始 OAMD 控制另存，普通 ADM 渲染器不会自动应用。")
         .protectsWorkspaceLogoPattern()
       Toggle("全选", isOn: Binding(
@@ -158,7 +163,7 @@ struct AtmosExportSettingsView: View {
           Text("ADM BWF 重构引擎")
           Spacer(minLength: 0)
           TrailingMenuPicker(title: "ADM BWF 重构引擎", selection: admMenuSelection,
-                             items: ADMEngineMenuOption.allCases.map { ($0, $0.rawValue) },
+                             items: ADMEngineMenuOption.menuOptions(showingOtherDecoders: showsOtherDecoders).map { ($0, $0.rawValue) },
                              disabledValues: disabledADMMenuOptions)
             .fixedSize()
         }
@@ -178,12 +183,14 @@ struct AtmosExportSettingsView: View {
     GroupBox {
       VStack(alignment: .leading, spacing: 14) {
         if model.isAC4IMSInput {
-          Label("MacindecodeAC4 将 AC-4 IMS 解码为 2.0 扬声器布局。",
+          Label("AC-4 IMS 使用 2.0 扬声器布局。",
                 systemImage: "info.circle")
             .font(.footnote).foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
         } else if model.isAC4AJOCInput {
-          Label("MacindecodeAC4 将 AC-4 L3/L4 解码为 ADM BWF。",
+          Label(model.ac4ADMEngine == .dolbyAJOC
+                ? "Dolby A-JOC 支持将 AC-4 L3/L4 导出为 ADM BWF。"
+                : "MacindecodeAC4 将 AC-4 L3/L4 解码为 ADM BWF。",
                 systemImage: "info.circle")
             .font(.footnote).foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)

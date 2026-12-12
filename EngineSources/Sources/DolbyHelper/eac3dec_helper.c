@@ -14,7 +14,8 @@
  *   AC-4 ISO BMFF 输入
  *     filesrc ! qtdemux ! dlbac4parse ! dlbac4dec ...
  *       （保留 sample entry 中的 ac4_dsi 呈现信息）
- *   裸码流输入 (.ec3/.eac3/.ac3/.eb3/.mlp/.thd)
+ *   TrueHD：dlbtruehdparse ! dlbaudiodecbin（按码流启用对象音频渲染）
+ *   裸 E-AC-3/AC-3 输入 (.ec3/.eac3/.ac3/.eb3)
  *     filesrc ! dlbac3parse … （同上，无 qtdemux）
  *
  * `enable-metadata=true` 是关键：缺了它 9.1.x 输出只有 5.1 底床，
@@ -33,15 +34,20 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/socket.h>
 #include <unistd.h>
 #include <mach-o/dyld.h>
 #include <libgen.h>
 #include <time.h>
+#include <math.h>
 #include <signal.h>
 #include <sys/wait.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <dlfcn.h>
+#include <stdatomic.h>
+#include "truehd_cbi.h"
 
 /* ---- glib ABI 最小声明（包内不含头文件） ---- */
 typedef unsigned int guint;
@@ -57,7 +63,12 @@ enum {
 enum { GST_MESSAGE_EOS = 1 << 0, GST_MESSAGE_ERROR = 1 << 1 };
 
 extern void  gst_init(int *argc, char ***argv);
+extern void *gst_bin_get_by_name(void *bin, const gchar *name);
+extern size_t gst_buffer_get_size(void *buffer);
+extern size_t gst_buffer_extract(void *buffer, size_t offset, void *data, size_t size);
+extern void gst_util_set_object_arg(void *object, const gchar *name, const gchar *value);
 extern void *gst_parse_launch(const char *pipeline, GError **err);
+extern void gst_child_proxy_set(void *object, const gchar *first_property, ...);
 extern int   gst_element_set_state(void *elem, int state);
 extern void *gst_element_get_bus(void *elem);
 extern void *gst_bus_timed_pop_filtered(void *bus, unsigned long long timeout_ns, guint types);
@@ -91,6 +102,15 @@ static void usage(const char *prog) {
         "usage: %s [options] <input> <output> <layout>\n"
         "  --dolby-root PATH     手动指定解码内核位置\n"
         "  --ac4                 使用 Dolby AC-4 parser/decoder\n"
+        "  --truehd              使用 Dolby TrueHD 解码\n"
+        "  --truehd-atmos        解码 TrueHD 对象形式并渲染到扬声器\n"
+        "  --truehd-cbi          输出 CBI PCM（布局 native、2.0、3.1、5.1 或 7.1）\n"
+        "  --truehd-cbi-wav      写入 WAV；原生布局需同时保存声道标签 JSON\n"
+        "  --truehd-cbi-layout PATH  保存 CBI PCM 格式及声道标签 JSON\n"
+        "  --truehd-presentation-info  读取所选 TrueHD 音轨起始呈现，输出 cbi 或 other\n"
+        "  --truehd-objects-only     只提取元素和元数据，输出参数使用 -\n"
+        "  --truehd-object-pcm PATH  同时保存渲染前的 16 路 S32LE PCM\n"
+        "  --truehd-object-metadata PATH  保存对象 PCM 帧索引、元数据类型和十六进制载荷\n"
         "  --ac4-pres-index N    AC-4 presentation index (0..512)\n"
         "  --ac4-main-assoc-mode MODE  all / main / associated\n"
         "  --ac4-main-assoc-mix-level N  -32..32\n"
@@ -113,7 +133,19 @@ static int has_suffix(const char *s, const char *suf) {
     return strcasecmp(s + ls - lf, suf) == 0;
 }
 
-static int is_raw_stream(const char *path) {
+/* Peek without consuming the access unit. */
+static int truehd_starts_with_cbi(int fd, int demuxed) {
+    unsigned char header[35];
+    ssize_t count;
+    do {
+        count = demuxed ? recv(fd, header, sizeof header, MSG_PEEK | MSG_WAITALL)
+                        : pread(fd, header, sizeof header, 0);
+    } while (count < 0 && errno == EINTR);
+    return count == sizeof header && truehd_major_sync_has_cbi(header, sizeof header);
+}
+
+static int is_raw_stream(const char *path, int truehd) {
+    if (truehd) return has_suffix(path, ".thd") || has_suffix(path, ".truehd") || has_suffix(path, ".mlp");
     return has_suffix(path, ".ec3") || has_suffix(path, ".eac3") ||
            has_suffix(path, ".ac3") || has_suffix(path, ".eb3") ||
            has_suffix(path, ".mlp") || has_suffix(path, ".thd") || has_suffix(path, ".ac4");
@@ -193,6 +225,96 @@ static void format_decoder_tail(char *buffer, size_t capacity, const char *decod
     }
 }
 
+/* OAR emits GStreamer speaker order. The playback protocol uses Dolby
+ * order, with side surrounds before rear surrounds, wides before heights,
+ * and top middle before top rear. */
+static void truehd_atmos_mix_matrix(char *matrix, int layout, int channels) {
+    int order[16];
+    for (int channel = 0; channel < channels; channel++) order[channel] = channel;
+    if (layout >= 11 && layout != 13 && layout != 14) {
+        order[4] = 6; order[5] = 7; order[6] = 4; order[7] = 5;
+    }
+    int wide = layout == 12 || layout >= 18;
+    if (wide) {
+        order[8] = channels - 2;
+        order[9] = channels - 1;
+        for (int channel = 10; channel < channels; channel++) order[channel] = channel - 2;
+    }
+    if (layout == 17 || layout == 20) {
+        int top = wide ? 10 : 8;
+        order[top + 2] = top + 4 - 2 * wide;
+        order[top + 3] = top + 5 - 2 * wide;
+        order[top + 4] = top + 2 - 2 * wide;
+        order[top + 5] = top + 3 - 2 * wide;
+    }
+    *matrix++ = '<';
+    for (int output = 0; output < channels; output++) {
+        if (output) *matrix++ = ',';
+        *matrix++ = '<';
+        for (int input = 0; input < channels; input++) {
+            if (input) *matrix++ = ',';
+            memcpy(matrix, "(float)", 7);
+            matrix += 7;
+            *matrix++ = order[output] == input ? '1' : '0';
+        }
+        *matrix++ = '>';
+    }
+    *matrix++ = '>';
+    *matrix = '\0';
+}
+
+/* ABI of DlbObjectAudioMeta in the bundled Dolby GStreamer runtime. */
+typedef struct {
+    unsigned int flags;
+    const void *info;
+    const unsigned char *payload;
+    size_t size, offset, type;
+} TrueHDObjectMeta;
+
+typedef struct {
+    FILE *file;
+    const TrueHDObjectMeta *(*iterate)(void *, void **);
+    unsigned long long frame;
+    unsigned long long records;
+    int failed;
+} TrueHDMetadataCapture;
+
+static void capture_truehd_metadata(void *element, void *buffer, void *user_data) {
+    (void)element;
+    TrueHDMetadataCapture *capture = user_data;
+    void *state = NULL;
+    const TrueHDObjectMeta *meta;
+    size_t bytes = gst_buffer_get_size(buffer);
+    size_t frames = bytes / (16 * 4);
+    if (bytes % (16 * 4)) capture->failed = 1;
+    while (!capture->failed && (meta = capture->iterate(buffer, &state))) {
+        if (meta->offset >= frames || !meta->payload || !meta->size ||
+            fprintf(capture->file, "%llu %zu ", capture->frame + meta->offset, meta->type) < 0) {
+            capture->failed = 1;
+            break;
+        }
+        for (size_t index = 0; index < meta->size; index++) {
+            if (fprintf(capture->file, "%02x", meta->payload[index]) < 0) {
+                capture->failed = 1;
+                break;
+            }
+        }
+        if (fputc('\n', capture->file) == EOF) capture->failed = 1;
+        capture->records++;
+    }
+    capture->frame += frames;
+}
+
+static void check_truehd_cbi_access_unit(void *element, void *buffer, void *user_data) {
+    (void)element;
+    atomic_int *changed = user_data;
+    unsigned char header[35];
+    size_t bytes = gst_buffer_extract(buffer, 0, header, sizeof header);
+    if (bytes >= 8 && memcmp(header + 4, "\xf8\x72\x6f\xba", 4) == 0 &&
+        !truehd_major_sync_has_cbi(header, bytes))
+        atomic_store(changed, 1);
+}
+
 static int parse_int(const char *text, int *value) {
     if (!text || !*text) return 0;
     char *end = NULL;
@@ -242,8 +364,14 @@ static int drain_pcm_pipe(int fd, unsigned long long *bytes, int wait_for_eof) {
 /* Non-AC-4 containers are demuxed by the bundled FFmpeg. The legacy qtdemux
  * can generate corrupt PTS after 14.848s in valid E-AC-3 M4A files (see docs). */
 static volatile sig_atomic_t demux_pid = -1;
+static char object_pcm_temp[4096];
+static volatile sig_atomic_t object_pcm_pending = 0;
+static char metadata_temp[4096];
+static volatile sig_atomic_t metadata_pending = 0;
 static void stop_demux(int sig) {
     if (demux_pid > 0) kill((pid_t)demux_pid, SIGTERM);
+    if (object_pcm_pending) unlink(object_pcm_temp);
+    if (metadata_pending) unlink(metadata_temp);
     _exit(128 + sig);
 }
 
@@ -251,12 +379,17 @@ int main(int argc, char **argv) {
     const char *explicit_root = NULL;
     const char *input = NULL, *output = NULL, *layout_name = NULL;
     const char *format = "S32LE";
+    int truehd_cbi = 0, truehd_cbi_wave = 0;
+    const char *cbi_layout_json = NULL;
+    const char *object_pcm = NULL, *object_metadata = NULL;
+    TrueHDMetadataCapture capture = {0};
     int track = 0;
     int stream_pcm = 0;
-    int ac4 = 0;
-    int stdin_eac3 = 0;
+    int ac4 = 0, truehd = 0, truehd_presentation = 0;
+    int stdin_eac3 = 0, objects_only = 0, presentation_info = 0;
     int ac4_pres_index = 0, ac4_mix_level = 0, ac4_de_level = 0;
     int ac4_drc_enabled = 1, ac4_out_ref_level = -31, ac4_front_angle = 10;
+    double truehd_object_duration = 0;
     const char *ac4_main_assoc_mode = "all";
     const char *ac4_ieq_profile = "disabled";
     const char *ac4_dmx_mode = "lo/ro";
@@ -267,6 +400,31 @@ int main(int argc, char **argv) {
             stdin_eac3 = 1;
         } else if (strcmp(argv[i], "--ac4") == 0) {
             ac4 = 1;
+        } else if (strcmp(argv[i], "--truehd") == 0) {
+            truehd = 1;
+        } else if (strcmp(argv[i], "--truehd-atmos") == 0) {
+            truehd = 1;
+            truehd_presentation = 16;
+        } else if (strcmp(argv[i], "--truehd-cbi") == 0) {
+            truehd = truehd_cbi = 1;
+        } else if (strcmp(argv[i], "--truehd-cbi-wav") == 0) {
+            truehd = truehd_cbi = truehd_cbi_wave = 1;
+        } else if (strcmp(argv[i], "--truehd-cbi-layout") == 0 && i + 1 < argc) {
+            cbi_layout_json = argv[++i];
+        } else if (strcmp(argv[i], "--truehd-presentation-info") == 0) {
+            truehd = presentation_info = 1;
+        } else if (strcmp(argv[i], "--truehd-objects-only") == 0) {
+            objects_only = 1;
+        } else if (strcmp(argv[i], "--truehd-object-pcm") == 0 && i + 1 < argc) {
+            object_pcm = argv[++i];
+        } else if (strcmp(argv[i], "--truehd-object-metadata") == 0 && i + 1 < argc) {
+            object_metadata = argv[++i];
+        } else if (strcmp(argv[i], "--truehd-object-duration") == 0 && i + 1 < argc) {
+            char *end = NULL;
+            truehd_object_duration = strtod(argv[++i], &end);
+            if (!end || *end || !isfinite(truehd_object_duration) || truehd_object_duration <= 0) {
+                fprintf(stderr, "ERROR invalid TrueHD object duration\n"); return 2;
+            }
         } else if (strcmp(argv[i], "--ac4-pres-index") == 0 && i + 1 < argc) {
             if (!parse_int(argv[++i], &ac4_pres_index)) { fprintf(stderr, "ERROR invalid AC-4 presentation index\n"); return 2; }
         } else if (strcmp(argv[i], "--ac4-main-assoc-mode") == 0 && i + 1 < argc) {
@@ -305,6 +463,51 @@ int main(int argc, char **argv) {
     }
     if (!input || !output || !layout_name) { usage(argv[0]); return 2; }
 
+    if (truehd_cbi_wave && strcmp(layout_name, "native") == 0 && !cbi_layout_json) {
+        fprintf(stderr, "ERROR native TrueHD CBI WAV requires --truehd-cbi-layout PATH\n");
+        return 2;
+    }
+    if (cbi_layout_json && (!truehd_cbi || !strcmp(cbi_layout_json, "-") ||
+                            !strcmp(cbi_layout_json, input) || !strcmp(cbi_layout_json, output))) {
+        fprintf(stderr, "ERROR --truehd-cbi-layout requires --truehd-cbi and a separate file path\n");
+        return 2;
+    }
+
+    if (truehd_cbi && (truehd_presentation || object_pcm || object_metadata || stream_pcm ||
+                       (strcmp(format, "S32LE") && strcmp(format, "F32LE")))) {
+        fprintf(stderr, "ERROR usage: --truehd-cbi [--format S32LE|F32LE] INPUT OUTPUT|- LAYOUT\n");
+        return 2;
+    }
+
+    if (truehd && (ac4 || stdin_eac3)) {
+        fprintf(stderr, "ERROR --truehd cannot be combined with --ac4 or --stdin-eac3\n");
+        return 2;
+    }
+
+    if (presentation_info && (truehd_cbi || object_pcm || object_metadata || stream_pcm ||
+                              strcmp(output, "-"))) {
+        fprintf(stderr, "ERROR usage: --truehd-presentation-info [--track N] INPUT - 2.0\n");
+        return 2;
+    }
+    if (objects_only && (!object_pcm || truehd_presentation != 16 || stream_pcm || strcmp(output, "-"))) {
+        fprintf(stderr, "ERROR --truehd-objects-only requires --truehd-atmos --truehd-object-pcm PATH INPUT - LAYOUT\n");
+        return 2;
+    }
+    if (truehd_object_duration > 0 && !objects_only) {
+        fprintf(stderr, "ERROR --truehd-object-duration requires --truehd-objects-only\n");
+        return 2;
+    }
+    if (object_pcm && (truehd_presentation != 16 || strcmp(object_pcm, "-") == 0 ||
+                       strcmp(object_pcm, input) == 0 || strcmp(object_pcm, output) == 0)) {
+        fprintf(stderr, "ERROR --truehd-object-pcm requires --truehd-atmos and a separate file path\n");
+        return 2;
+    }
+    if (object_metadata && (!object_pcm || strcmp(object_metadata, "-") == 0 ||
+                            strcmp(object_metadata, object_pcm) == 0 ||
+                            strcmp(object_metadata, input) == 0 || strcmp(object_metadata, output) == 0)) {
+        fprintf(stderr, "ERROR object metadata requires --truehd-object-pcm and a separate file path\n");
+        return 2;
+    }
     /* Do not interpolate caller-provided enum strings into a GStreamer pipeline. */
     if (ac4 && (!in_range(ac4_pres_index, 0, 512) ||
                 !in_range(ac4_mix_level, -32, 32) || !in_range(ac4_de_level, -12, 12) ||
@@ -353,7 +556,14 @@ int main(int argc, char **argv) {
             channels = LAYOUTS[i].ch;
             break;
         }
-    if (eval < 0 && (!ac4 || ac4_cplx_level == 0)) {
+    if (truehd_cbi) {
+        if (strcmp(layout_name, "native") == 0) channels = CBI_CHANNELS;
+        else if (eval != 0 && eval != 3 && eval != 7 && eval != 11) {
+            fprintf(stderr, "ERROR unsupported TrueHD CBI output layout: %s\n", layout_name);
+            return 2;
+        }
+    }
+    if (!truehd_cbi && eval < 0 && (!ac4 || ac4_cplx_level == 0)) {
         fprintf(stderr, "ERROR unknown layout: %s\n", layout_name);
         return 2;
     }
@@ -397,7 +607,9 @@ int main(int argc, char **argv) {
 
     gst_init(&argc, &argv);
 
-    char pipeline[16384];
+    char pipeline[16384], truehd_decoder[4096];
+    if (truehd && !truehd_presentation)
+        truehd_presentation = channels <= 2 ? 2 : channels <= 6 ? 6 : 8;
     const char *decoder = ac4
         ? "dlbac4parse ! dlbac4dec ajoc-core-enabled=true out-cplx-level=%d out-ch-config=%d %s ! "
           "audioconvert ! audio/x-raw,format=%s,channels=%d,rate=48000 ! "
@@ -405,12 +617,43 @@ int main(int argc, char **argv) {
         : "dlbac3parse enable-metadata=true ! dlbaudiodecbin out-ch-config=%d ! "
           "audioconvert ! audio/x-raw,format=%s,channels=%d,rate=48000 ! "
           "wavenc ! filesink location=\"%s\"";
+    if (truehd) {
+        const char *output_chain = stream_pcm
+            ? "audioconvert ! audioresample ! "
+              "audio/x-raw,format=%s,channels=%d,rate=48000,layout=interleaved ! fdsink fd=%d sync=false"
+            : "audioconvert ! audio/x-raw,format=%s,channels=%d ! wavenc ! filesink name=truehd_output";
+        // The decoder consumes individual access units. With the parser's
+        // default major-sync alignment it receives several units per buffer.
+        if (objects_only) {
+            snprintf(truehd_decoder, sizeof truehd_decoder,
+                     "dlbtruehdparse align-major-sync=false enable-metadata=true ! "
+                     "dlbtruehddec presentation=16 out-ch-config=21 ! %sfilesink name=object_pcm sync=false",
+                     object_metadata ? "identity name=metadata_probe signal-handoffs=true ! " : "");
+        } else if (truehd_presentation == 16) {
+            char matrix[16 * (16 * 9 + 3) + 3];
+            truehd_atmos_mix_matrix(matrix, eval, channels);
+            snprintf(truehd_decoder, sizeof truehd_decoder,
+                     "dlbtruehdparse align-major-sync=false enable-metadata=true ! "
+                     "identity name=truehd_access_units signal-handoffs=false ! "
+                     "dlbtruehddec presentation=16 out-ch-config=21 ! %s%sdlboar out-ch-config=%%d ! "
+                     "audioconvert name=truehd_channel_order mix-matrix=\"%s\" ! audio/x-raw,channel-mask=(bitmask)0 ! %s",
+                     object_metadata ? "identity name=metadata_probe signal-handoffs=true ! " : "",
+                     object_pcm ? "tee name=objects ! queue ! filesink name=object_pcm objects. ! queue ! " : "",
+                     matrix, output_chain);
+        } else {
+            snprintf(truehd_decoder, sizeof truehd_decoder,
+                     "dlbtruehdparse align-major-sync=false enable-metadata=true ! "
+                     "dlbaudiodecbin truehddec-presentation=%d out-ch-config=%%d ! %s",
+                     truehd_presentation, output_chain);
+        }
+        decoder = truehd_decoder;
+    }
     int decoder_eval = ac4 ? ac4_cplx_level : eval;
     int pcm_pipe[2] = {-1, -1};
     unsigned long long pcm_bytes = 0;
 
     if (stream_pcm) {
-        decoder = ac4
+        if (!truehd) decoder = ac4
             ? "dlbac4parse ! dlbac4dec ajoc-core-enabled=true out-cplx-level=%d out-ch-config=%d %s ! "
               "audioconvert ! audio/x-raw,format=%s,channels=%d,rate=48000,layout=interleaved ! fdsink fd=%d sync=false"
             : "dlbac3parse enable-metadata=true ! dlbaudiodecbin out-ch-config=%d ! "
@@ -430,24 +673,26 @@ int main(int argc, char **argv) {
             close(pcm_pipe[0]); close(pcm_pipe[1]);
             return 8;
         }
-        int header[2] = {48000, channels};
-        fwrite(header, sizeof(header), 1, stdout);
-        fflush(stdout);
     }
-    int demux_fd = -1;
+    int input_fd = -1;
     if (stdin_eac3) {
         char tail[8192];
         format_decoder_tail(tail, sizeof tail, decoder, ac4, decoder_eval,
                             ac4_output_config, ac4_properties, format, channels, output,
                             stream_pcm, pcm_pipe[1]);
         snprintf(pipeline, sizeof pipeline, "fdsrc fd=0 ! %s", tail);
-    } else if (is_raw_stream(input)) {
+    } else if (is_raw_stream(input, truehd)) {
         char tail[8192];
         format_decoder_tail(tail, sizeof tail, decoder, ac4, decoder_eval,
                             ac4_output_config, ac4_properties, format, channels, output,
                             stream_pcm, pcm_pipe[1]);
-        snprintf(pipeline, sizeof pipeline,
-                 "filesrc location=\"%s\" ! %s", input, tail);
+        if (truehd) {
+            input_fd = open(input, O_RDONLY | O_CLOEXEC);
+            if (input_fd < 0) { perror(input); return 8; }
+            snprintf(pipeline, sizeof pipeline, "fdsrc fd=%d ! %s", input_fd, tail);
+        } else {
+            snprintf(pipeline, sizeof pipeline, "filesrc location=\"%s\" ! %s", input, tail);
+        }
     } else if (ac4) {
         char tail[8192];
         format_decoder_tail(tail, sizeof tail, decoder, ac4, decoder_eval,
@@ -470,7 +715,11 @@ int main(int argc, char **argv) {
             return 8;
         }
         int descriptors[2];
-        if (pipe(descriptors) != 0) { perror("demux pipe"); return 8; }
+        // A stream socket lets the Atmos route inspect the demuxed major sync
+        // while leaving all compressed bytes available to the selected decoder.
+        int peek_truehd = presentation_info || (truehd_presentation == 16 && !object_pcm);
+        int opened = peek_truehd ? socketpair(AF_UNIX, SOCK_STREAM, 0, descriptors) : pipe(descriptors);
+        if (opened != 0) { perror("demux descriptors"); return 8; }
         snprintf(track_map, sizeof track_map, "0:a:%d", track);
         signal(SIGTERM, stop_demux);
         signal(SIGINT, stop_demux);
@@ -478,34 +727,187 @@ int main(int argc, char **argv) {
         if (child == 0) {
             dup2(descriptors[1], STDOUT_FILENO);
             close(descriptors[0]); close(descriptors[1]);
-            execl(ffmpeg, ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error",
-                  "-i", input, "-map", track_map, "-c:a", "copy",
-                  "-f", ac4 ? "ac4" : "eac3", "pipe:1", (char *)NULL);
+            if (presentation_info) {
+                execl(ffmpeg, ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error",
+                      "-i", input, "-map", track_map, "-c:a", "copy", "-frames:a", "1",
+                      "-f", "truehd", "pipe:1", (char *)NULL);
+                _exit(127);
+            }
+            if (truehd_object_duration > 0) {
+                char duration[32];
+                snprintf(duration, sizeof duration, "%.3f", truehd_object_duration);
+                execl(ffmpeg, ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error",
+                      "-i", input, "-map", track_map, "-c:a", "copy", "-t", duration,
+                      "-f", truehd ? "truehd" : ac4 ? "ac4" : "eac3", "pipe:1", (char *)NULL);
+            } else {
+                execl(ffmpeg, ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error",
+                      "-i", input, "-map", track_map, "-c:a", "copy",
+                      "-f", truehd ? "truehd" : ac4 ? "ac4" : "eac3", "pipe:1", (char *)NULL);
+            }
             _exit(127);
         }
         close(descriptors[1]);
         if (child < 0) { close(descriptors[0]); perror("demux fork"); return 8; }
         demux_pid = child;
-        demux_fd = descriptors[0];
+        input_fd = descriptors[0];
         fprintf(stderr, "[INFO] FFmpeg extracting %s without re-encoding; Dolby decoding PCM\n",
-                ac4 ? "AC-4" : "E-AC-3");
+                truehd ? "TrueHD" : ac4 ? "AC-4" : "E-AC-3");
         char tail[8192];
         format_decoder_tail(tail, sizeof tail, decoder, ac4, decoder_eval,
                             ac4_output_config, ac4_properties, format, channels, output,
                             stream_pcm, pcm_pipe[1]);
-        snprintf(pipeline, sizeof pipeline, "fdsrc fd=%d ! %s", demux_fd, tail);
+        snprintf(pipeline, sizeof pipeline, "fdsrc fd=%d ! %s", input_fd, tail);
+    }
+
+    if (presentation_info) {
+        int cbi = truehd_starts_with_cbi(input_fd, demux_pid > 0);
+        if (demux_pid > 0) {
+            // A single access unit fits in the demux socket. Wait for the
+            // selected track to be validated before publishing the result.
+            int status;
+            pid_t waited;
+            do { waited = waitpid((pid_t)demux_pid, &status, 0); } while (waited < 0 && errno == EINTR);
+            close(input_fd);
+            if (waited < 0 || !WIFEXITED(status) || WEXITSTATUS(status)) return 8;
+        } else {
+            close(input_fd);
+        }
+        puts(cbi ? "cbi" : "other");
+        return 0;
+    }
+
+    int auto_cbi = truehd_presentation == 16 && !object_pcm &&
+                   truehd_starts_with_cbi(input_fd, demux_pid > 0);
+    int cbi_height_render = auto_cbi && eval == 16;
+    if (auto_cbi && !cbi_height_render && eval != 0 && eval != 3 && eval != 7 && eval != 11) {
+        fprintf(stderr, "ERROR TrueHD CBI playback supports 2.0, 3.1, 5.1, 7.1 and 7.1.4; select one of these layouts\n");
+        stop_demux(6);
+    }
+    if (auto_cbi && strcmp(format, "S32LE") && strcmp(format, "F32LE")) {
+        fprintf(stderr, "ERROR TrueHD CBI output requires S32LE or F32LE\n");
+        stop_demux(6);
+    }
+    if (truehd_cbi || (auto_cbi && !cbi_height_render)) {
+        if (auto_cbi && stream_pcm) {
+            close(pcm_pipe[0]);
+            close(pcm_pipe[1]);
+        }
+        int wave = truehd_cbi_wave || (auto_cbi && !stream_pcm);
+        if (wave && strcmp(output, "-") == 0) {
+            fprintf(stderr, "ERROR TrueHD CBI WAV output requires a file path\n");
+            stop_demux(2);
+        }
+        FILE *source = fdopen(input_fd, "rb");
+        int to_stdout = strcmp(output, "-") == 0;
+        FILE *sink = to_stdout ? stdout : fopen(output, "wbx");
+        FILE *layout_json = cbi_layout_json ? fopen(cbi_layout_json, "wx") : NULL;
+        int status = 8;
+        if (!source) perror(input);
+        if (!sink) perror(output);
+        if (cbi_layout_json && !layout_json) perror(cbi_layout_json);
+        if (source && sink && (!cbi_layout_json || layout_json))
+            status = write_cbi_pcm(source, sink, dolby_root, channels, strcmp(format, "F32LE") == 0, layout_json, wave);
+        if (source) fclose(source);
+        else close(input_fd);
+        if (demux_pid > 0) {
+            if (status) kill((pid_t)demux_pid, SIGTERM);
+            int child_status;
+            pid_t waited;
+            do { waited = waitpid((pid_t)demux_pid, &child_status, 0); } while (waited < 0 && errno == EINTR);
+            demux_pid = -1;
+            if (waited < 0 || !WIFEXITED(child_status) || WEXITSTATUS(child_status)) status = 8;
+        }
+        int created_layout = layout_json != NULL;
+        int created_pcm = !to_stdout && sink != NULL;
+        if (created_layout && fclose(layout_json)) status = 8;
+        if (created_pcm && fclose(sink)) status = 8;
+        if (status) {
+            if (created_layout) unlink(cbi_layout_json);
+            if (created_pcm) unlink(output);
+        }
+        if (wave) puts(status == 0 ? "DONE" : "ERROR");
+        return status;
+    }
+
+    if (stream_pcm) {
+        const int header[2] = {48000, channels};
+        if (fwrite(header, sizeof header, 1, stdout) != 1 || fflush(stdout)) stop_demux(9);
     }
 
     GError *err = NULL;
     void *pipe = gst_parse_launch(pipeline, &err);
-    if (!pipe) {
+    if (!pipe || err) {
         fprintf(stderr, "ERROR pipeline construction failed: %s\n",
                 err && err->message ? err->message : "unknown");
         stop_demux(3);
     }
 
+    atomic_int cbi_presentation_changed = 0;
+    if (cbi_height_render) {
+        void *access_units = gst_bin_get_by_name(pipe, "truehd_access_units");
+        void *channel_order = gst_bin_get_by_name(pipe, "truehd_channel_order");
+        unsigned long (*connect_signal)(void *, const char *, void (*)(void *, void *, void *),
+                                        void *, void *, unsigned int) = dlsym(RTLD_DEFAULT, "g_signal_connect_data");
+        if (!access_units || !channel_order || !connect_signal ||
+            !connect_signal(access_units, "handoff", check_truehd_cbi_access_unit,
+                            &cbi_presentation_changed, NULL, 0))
+            stop_demux(8);
+        gst_child_proxy_set(pipe, "truehd_access_units::signal-handoffs", 1, NULL);
+        // The CBI renderer already outputs sides before rears in 7.1.4.
+        char matrix[16 * (16 * 9 + 3) + 3];
+        truehd_atmos_mix_matrix(matrix, 0, channels);
+        gst_util_set_object_arg(channel_order, "mix-matrix", matrix);
+        gst_object_unref(access_units);
+        gst_object_unref(channel_order);
+    }
+
+    if (object_pcm) {
+        int length = snprintf(object_pcm_temp, sizeof object_pcm_temp, "%s.partial.XXXXXX", object_pcm);
+        if (length < 0 || (size_t)length >= sizeof object_pcm_temp) {
+            fprintf(stderr, "ERROR object PCM path is too long\n");
+            stop_demux(8);
+        }
+        signal(SIGTERM, stop_demux);
+        signal(SIGINT, stop_demux);
+        int fd = mkstemp(object_pcm_temp);
+        if (fd < 0) { perror(object_pcm); stop_demux(8); }
+        object_pcm_pending = 1;
+        close(fd);
+    }
+    if (truehd && !stream_pcm && !objects_only)
+        gst_child_proxy_set(pipe, "truehd_output::location", output, NULL);
+    if (object_pcm)
+        gst_child_proxy_set(pipe, "object_pcm::location", object_pcm_temp, NULL);
+
+    if (object_metadata) {
+        void *probe = gst_bin_get_by_name(pipe, "metadata_probe");
+        capture.iterate = dlsym(RTLD_DEFAULT, "dlb_audio_object_meta_iterate");
+        unsigned long (*connect_signal)(void *, const char *, void (*)(void *, void *, void *),
+                                        void *, void *, unsigned int) = dlsym(RTLD_DEFAULT, "g_signal_connect_data");
+        if (!probe || !capture.iterate || !connect_signal) {
+            fprintf(stderr, "ERROR Dolby object metadata interface is unavailable\n");
+            stop_demux(8);
+        }
+        int length = snprintf(metadata_temp, sizeof metadata_temp, "%s.partial.XXXXXX", object_metadata);
+        if (length < 0 || (size_t)length >= sizeof metadata_temp) stop_demux(8);
+        int fd = mkstemp(metadata_temp);
+        if (fd < 0) { perror(object_metadata); stop_demux(8); }
+        metadata_pending = 1;
+        capture.file = fdopen(fd, "w");
+        if (!capture.file) { close(fd); stop_demux(8); }
+        if (!connect_signal(probe, "handoff", capture_truehd_metadata, &capture, NULL, 0)) stop_demux(8);
+        gst_object_unref(probe);
+    }
+
+    if (cbi_height_render && !stream_pcm) {
+        int fd = open(output, O_WRONLY | O_CREAT | O_EXCL, 0666);
+        if (fd < 0) { perror(output); stop_demux(8); }
+        close(fd);
+    }
+
     if (gst_element_set_state(pipe, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE) {
         fprintf(stderr, "ERROR could not start pipeline\n");
+        if (cbi_height_render && !stream_pcm) unlink(output);
         gst_object_unref(pipe);
         stop_demux(4);
     }
@@ -517,6 +919,7 @@ int main(int argc, char **argv) {
     int demux_status = 0;
 
     for (;;) {
+        if (atomic_load(&cbi_presentation_changed)) break;
         if (stream_pcm && !drain_pcm_pipe(pcm_pipe[0], &pcm_bytes, 0)) {
             fprintf(stderr, "[ERROR] Could not forward decoded PCM to playback\n");
             rc = 9;
@@ -576,20 +979,23 @@ int main(int argc, char **argv) {
             }
         }
     }
+    if (stream_pcm || cbi_height_render) gst_element_set_state(pipe, GST_STATE_NULL);
+    if (atomic_load(&cbi_presentation_changed)) {
+        fprintf(stderr, "ERROR TrueHD presentation changed from CBI during 7.1.4 rendering\n");
+        rc = 7;
+    }
     if (stream_pcm) {
-        gst_element_set_state(pipe, GST_STATE_NULL);
         close(pcm_pipe[1]);
         pcm_pipe[1] = -1;
-        if (!drain_pcm_pipe(pcm_pipe[0], &pcm_bytes, 1)) {
+        if (rc == 0 && !drain_pcm_pipe(pcm_pipe[0], &pcm_bytes, 1)) {
             fprintf(stderr, "[ERROR] Could not finish forwarding decoded PCM\n");
             rc = 9;
         }
         close(pcm_pipe[0]);
         pcm_pipe[0] = -1;
         if (rc == 0 && pcm_bytes == 0) {
-            fprintf(stderr,
-                    "ERROR AC-4 decoder produced no PCM. The selected presentation "
-                    "or AC-4 profile is unsupported by the bundled Dolby decoder.\n");
+            fprintf(stderr, "ERROR %s decoder produced no PCM\n",
+                    truehd ? "TrueHD" : ac4 ? "AC-4" : "E-AC-3");
             rc = 6;
         }
     }
@@ -605,11 +1011,10 @@ int main(int argc, char **argv) {
             rc = 8;
         }
     }
-    if (demux_fd >= 0) close(demux_fd);
-    if (stream_pcm) _exit(rc);
-    if (rc == 0) {
+    if (input_fd >= 0) close(input_fd);
+    if (!stream_pcm && !objects_only && rc == 0) {
         unsigned long long output_size = file_size(output);
-        if (output_size == 0 || (ac4 && output_size <= 128)) {
+        if (output_size == 0 || ((ac4 || truehd) && output_size <= 128)) {
             if (ac4) {
                 fprintf(stderr,
                         "ERROR AC-4 decoder produced no PCM. The selected presentation "
@@ -617,15 +1022,43 @@ int main(int argc, char **argv) {
             } else {
                 fprintf(stderr,
                         "ERROR no audio decoded. The selected track may not be "
-                        "E-AC-3, or the stream is unsupported.\n");
+                        "%s, or the stream is unsupported.\n", truehd ? "TrueHD" : "E-AC-3");
             }
             rc = 6;
-        } else {
-            printf("DONE\n");
-            fflush(stdout);
         }
-    } else {
-        printf("ERROR\n");
+    }
+    if (object_pcm) {
+        gst_element_set_state(pipe, GST_STATE_NULL);
+        if (object_metadata) {
+            int close_error = fclose(capture.file);
+            if (rc == 0 && (capture.failed || close_error || !capture.records ||
+                            file_size(object_pcm_temp) != capture.frame * (16 * 4))) {
+                fprintf(stderr, "ERROR incomplete TrueHD object metadata\n");
+                rc = 6;
+            }
+        }
+        if (rc == 0) {
+            unsigned long long size = file_size(object_pcm_temp);
+            if (size == 0 || size % (16 * 4) != 0) {
+                fprintf(stderr, "ERROR incomplete TrueHD object PCM\n");
+                rc = 6;
+            } else if (link(object_pcm_temp, object_pcm) != 0) {
+                perror(object_pcm);
+                rc = 8;
+            } else if (object_metadata && link(metadata_temp, object_metadata) != 0) {
+                perror(object_metadata);
+                unlink(object_pcm);
+                rc = 8;
+            }
+        }
+        if (metadata_pending) unlink(metadata_temp);
+        metadata_pending = 0;
+        unlink(object_pcm_temp);
+        object_pcm_pending = 0;
+    }
+    if (cbi_height_render && !stream_pcm && rc != 0) unlink(output);
+    if (!stream_pcm) {
+        puts(rc == 0 ? "DONE" : "ERROR");
         fflush(stdout);
     }
 

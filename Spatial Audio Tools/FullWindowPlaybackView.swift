@@ -109,7 +109,7 @@ struct FullWindowPlaybackView: View {
     }
 
     @ViewBuilder private var monitor: some View {
-        if player.isMPEGH || player.isChannelAudio {
+        if player.isTrueHDCBI || player.isMPEGH || player.isChannelAudio || player.isAC4ChannelBased || player.isAC4IMS {
             RAPlaybackMonitorView(player: player, fullscreen: true, active: active && showsMonitor,
                                   sharedOrbit: raOrbit, sceneOnly: true)
         } else {
@@ -117,7 +117,10 @@ struct FullWindowPlaybackView: View {
                 dolbyResearchCompatibility: $player.dolbyResearchCompatibility,
                 directADM: player.isADMBWF, audioVivid: player.isAudioVivid,
                 ac4AJOC: player.isAC4AJOC,
-                fixedDecoderTitle: player.isAC4IMS ? "Dolby AC-4 IMS" : nil,
+                spatialFrameProvider: player.isTrueHDAtmos ? { player.trueHDMonitorFrame() } : nil,
+                spatialObjectSolo: { player.toggleTrueHDMonitorSolo($0) },
+                spatialSoloIDs: { player.trueHDMonitorSoloIDs },
+                fixedDecoderTitle: player.isTrueHDAtmos ? "Dolby TrueHD" : player.isAC4IMS ? "Dolby AC-4 IMS" : nil,
                 active: active && showsMonitor, fullscreen: true,
                 sharedOrbit: dolbyOrbit, sceneOnly: true)
         }

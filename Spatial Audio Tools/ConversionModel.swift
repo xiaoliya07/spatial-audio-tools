@@ -102,15 +102,81 @@ struct RenderLayout: Identifiable, Hashable {
     }
 }
 
+enum TrueHDInput {
+    static let rawExtensions = ["thd", "mlp", "truehd"]
+    static let cbiFormat = "Dolby TrueHD Atmos CBI"
+    static let atmosFormat = "Dolby TrueHD with Dolby Atmos"
+
+    static let cbiLayouts = RenderLayout.supported.filter {
+        ["2.0", "3.1", "5.1", "7.1", "7.1.4"].contains($0.name)
+    }
+
+    static func isCBI(_ url: URL, track: Int, resources: URL?) -> Bool {
+        guard let resources else { return false }
+        let executable = resources.appendingPathComponent("eac3dec_helper")
+        guard FileManager.default.isExecutableFile(atPath: executable.path) else { return false }
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = executable
+        process.arguments = ["--truehd-presentation-info", "--track", String(track), url.path, "-", "2.0"]
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 15, execute: timeout)
+            defer { timeout.cancel() }
+            let result = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return process.terminationStatus == 0 && result == Data("cbi\n".utf8)
+        } catch {
+            return false
+        }
+    }
+
+    static func formatTitle(profile: String?) -> String {
+        profile?.localizedCaseInsensitiveContains("atmos") == true ? atmosFormat : RenderEngine.dolbyTrueHD.title
+    }
+
+    static func rawDemuxerArguments(for url: URL) -> [String] {
+        let ext = url.pathExtension.lowercased()
+        guard rawExtensions.contains(ext) else { return [] }
+        if ext != "mlp" { return ["-f", "truehd"] }
+        // .mlp can contain either TrueHD (FBA) or DVD-Audio MLP (FBB).
+        guard let file = try? FileHandle(forReadingFrom: url) else { return [] }
+        defer { try? file.close() }
+        guard let bytes = try? file.read(upToCount: 64 * 1024) else { return [] }
+        var offset = 0
+        while offset + 8 <= bytes.count {
+            let size = ((Int(bytes[offset] & 0x0f) << 8) | Int(bytes[offset + 1])) * 2
+            guard size >= 8 else { break }
+            if bytes[offset + 4] == 0xf8, bytes[offset + 5] == 0x72, bytes[offset + 6] == 0x6f {
+                switch bytes[offset + 7] {
+                case 0xba: return ["-f", "truehd"]
+                case 0xbb: return ["-f", "mlp"]
+                default: break
+                }
+            }
+            offset += size
+        }
+        return []
+    }
+}
+
 enum RenderEngine: String, CaseIterable, Identifiable {
     case cavernRenderer
     case dolbyReferencePlayer
+    case dolbyTrueHD
     case openJOC
     case dolbyJOC
     case dolbyAC4IMS
     case ac4AJOC
     case dolbyAC4
-    static var allCases: [RenderEngine] { speakerEngines + [.dolbyJOC, .dolbyAC4, .dolbyAC4IMS, .ac4AJOC] }
+    static var allCases: [RenderEngine] { speakerEngines + [.dolbyTrueHD, .dolbyJOC, .dolbyAC4, .dolbyAC4IMS, .ac4AJOC] }
+    static func speakerOptions(showingOtherDecoders: Bool) -> [Self] {
+        showingOtherDecoders ? speakerEngines : [.dolbyReferencePlayer]
+    }
+
     static let speakerEngines: [RenderEngine] = [.dolbyReferencePlayer, .openJOC, .cavernRenderer]
     static let admEngines: [RenderEngine] = [.dolbyJOC, .cavernRenderer, .openJOC, .ac4AJOC, .dolbyAC4]
     var id: String { rawValue }
@@ -118,9 +184,11 @@ enum RenderEngine: String, CaseIterable, Identifiable {
         switch self {
         case .cavernRenderer: "Cavernize"
         case .dolbyReferencePlayer: "Dolby Reference Player"
+        case .dolbyTrueHD: "Dolby TrueHD"
         case .openJOC: "OpenJOC"
         case .dolbyJOC: "Dolby JOC"
-        case .dolbyAC4IMS, .ac4AJOC: "MacindecodeAC4"
+        case .dolbyAC4IMS: "Dolby AC-4 IMS"
+        case .ac4AJOC: "MacindecodeAC4"
         case .dolbyAC4: "Dolby A-JOC"
         }
     }
@@ -137,6 +205,12 @@ enum ADMEngineMenuOption: String, CaseIterable, Identifiable {
     case dolbyAJOC = "Dolby A-JOC"
 
     var id: Self { self }
+
+    static func menuOptions(showingOtherDecoders: Bool) -> [Self] {
+        showingOtherDecoders ? allCases : allCases.filter { !$0.isExperimental }
+    }
+
+    var isExperimental: Bool { self == .cavern || self == .openJOC || self == .macindecodeAC4 }
 
     var isAC4Engine: Bool { self == .macindecodeAC4 || self == .dolbyAJOC }
 
@@ -167,6 +241,13 @@ struct AudioTrackSummary: Identifiable, Hashable, Sendable {
     let channels: Int
     let codec: String
     var id: Int { index }
+    var trueHDDecodeOption: String? {
+        switch codec {
+        case TrueHDInput.atmosFormat, TrueHDInput.cbiFormat: return "--truehd-atmos"
+        case "Dolby TrueHD": return "--truehd"
+        default: return nil
+        }
+    }
     var title: String { "音轨 \(index + 1) · \(codec) · \(channels) 声道" }
 }
 
@@ -239,11 +320,20 @@ final class ConversionModel: ObservableObject {
     @Published var outputMonoFiles = true
     @Published var outputADM = true { didSet { updateOutputNames() } }
     @Published var admEngine: RenderEngine = .dolbyJOC { didSet { updateOutputNames() } }
-    @Published var ac4ADMEngine: ADMEngineMenuOption = .macindecodeAC4
+    @Published var ac4ADMEngine: ADMEngineMenuOption = .dolbyAJOC
     /// nil means all channels, preserving the existing split-all export API.
     @Published var selectedMonoChannels: Set<String>?
     @Published var progress = 0.0
-    @Published var selectedTrack = 0
+    @Published var selectedTrack = 0 {
+        didSet {
+            guard !isBusy, phase != .inspecting,
+                  tracks.contains(where: { $0.index == selectedTrack }),
+                  tracks.contains(where: { $0.trueHDDecodeOption != nil }),
+                  let item = queueItems.firstIndex(where: { $0.id == selectedQueueItemID }) else { return }
+            queueItems[item].preferredTrack = selectedTrack
+            synchronizeEngineLayout()
+        }
+    }
     @Published var tracks: [AudioTrackSummary] = []
     @Published var queueItems: [AudioQueueItem] = []
     @Published var selectedQueueItemID: UUID?
@@ -323,7 +413,12 @@ final class ConversionModel: ObservableObject {
         synchronizeEngineLayout()
     }
 
+    var isTrueHDInput: Bool {
+        tracks.first { $0.index == selectedTrack }?.trueHDDecodeOption != nil
+    }
+
     var availableSpeakerEngines: [RenderEngine] {
+        if isTrueHDInput { return [.dolbyTrueHD] }
         if isAC4IMSInput { return [.dolbyAC4IMS] }
         if isAC4AJOCInput { return [] }
         return RenderEngine.speakerEngines
@@ -358,7 +453,18 @@ final class ConversionModel: ObservableObject {
         }
         return tracks.contains { $0.codec.localizedCaseInsensitiveContains("AC-4") }
     }
+    private var selectedTrackIsTrueHDCBI: Bool {
+        tracks.first(where: { $0.index == selectedTrack })?.codec == TrueHDInput.cbiFormat
+    }
+
+    private var queueContainsTrueHDCBI: Bool {
+        selectedTrackIsTrueHDCBI || renderableQueueItems.contains { item in
+            item.audioTracks.first(where: { $0.index == item.preferredTrack })?.codec == TrueHDInput.cbiFormat
+        }
+    }
+
     var availableLayouts: [RenderLayout] {
+        if queueContainsTrueHDCBI { return TrueHDInput.cbiLayouts }
         if isAC4IMSInput { return RenderLayout.supported.filter { $0.name == "2.0" } }
         return engine == .openJOC ? RenderLayout.openJOCSupported : RenderLayout.supported
     }
@@ -426,8 +532,9 @@ final class ConversionModel: ObservableObject {
     }
 
     private func engine(for mode: RenderOutputMode) -> RenderEngine {
-        if isAC4Input, ac4ADMEngine == .dolbyAJOC { return .dolbyAC4 }
+        if mode == .speakerLayout, isTrueHDInput { return .dolbyTrueHD }
         if isAC4IMSInput { return .dolbyAC4IMS }
+        if isAC4Input, ac4ADMEngine == .dolbyAJOC { return .dolbyAC4 }
         if isAC4AJOCInput { return .ac4AJOC }
         return mode == .admBWFAtmos && outputMode == .speakerLayout ? admEngine : engine
     }
@@ -440,7 +547,7 @@ final class ConversionModel: ObservableObject {
     }
 
     var speakerOutputExtension: String {
-        if isAC4IMSInput { return "wav" }
+        if isTrueHDInput || isAC4IMSInput { return "wav" }
         return engine == .openJOC && !layout.hasStandardWaveMask && layout.name != "22.2" ? "caf" : "wav"
     }
 
@@ -451,6 +558,7 @@ final class ConversionModel: ObservableObject {
             layout = RenderLayout.supported.first(where: { $0.name == "2.0" })!
         }
         layout = availableLayouts.first(where: { $0.name == layout.name })
+            ?? (queueContainsTrueHDCBI ? TrueHDInput.cbiLayouts.first { $0.name == "7.1.4" } : nil)
             ?? availableLayouts.first
             ?? RenderLayout.supported.first(where: { $0.name == "7.1.4" })!
         updateOutputNames()
@@ -459,12 +567,12 @@ final class ConversionModel: ObservableObject {
     /// 当前选中引擎对应的可执行文件。Dolby 内核缺失时明确报告缺失，
     /// 不把 Dolby 选择静默改成另一套渲染参数。
     var activeEngineURL: URL? {
-        engineURL(for: engine)
+        engineURL(for: isTrueHDInput && outputMode == .speakerLayout ? .dolbyTrueHD : engine)
     }
 
     private func engineURL(for engine: RenderEngine) -> URL? {
         switch engine {
-        case .dolbyReferencePlayer:
+        case .dolbyReferencePlayer, .dolbyTrueHD:
             guard let dolbyEngineURL,
                   FileManager.default.isExecutableFile(atPath: dolbyEngineURL.path) else { return nil }
             return dolbyEngineURL
@@ -503,13 +611,20 @@ final class ConversionModel: ObservableObject {
     var hasInput: Bool { inputURL != nil && !tracks.isEmpty && phase != .inspecting }
     var canRender: Bool {
         hasInput && !renderableQueueItems.isEmpty && outputFolderURL != nil &&
-        !isBusy && !isFilteringInputs && validOutputSelection && canRenderAC4Queue &&
+        !isBusy && !isFilteringInputs && validOutputSelection && canRenderAC4Queue && canRenderTrueHDQueue &&
         configuredPasses.allSatisfy { mode in
             let selectedEngine = engine(for: mode)
             return (mode == .admBWFAtmos ? availableADMEngines : availableSpeakerEngines).contains(selectedEngine)
                 && engineURL(for: selectedEngine).map { FileManager.default.isExecutableFile(atPath: $0.path) } == true
                 && !([RenderEngine.openJOC, .dolbyJOC, .ac4AJOC, .dolbyAC4IMS].contains(selectedEngine) && selectedTrack != 0)
         }
+    }
+    private var canRenderTrueHDQueue: Bool {
+        let hasTrueHD = renderableQueueItems.contains { item in
+            item.audioTracks.first { $0.index == item.preferredTrack }?.trueHDDecodeOption != nil
+        } || tracks.first { $0.index == selectedTrack }?.trueHDDecodeOption != nil
+        guard hasTrueHD else { return true }
+        return configuredPasses == [.speakerLayout] && (!queueContainsTrueHDCBI || TrueHDInput.cbiLayouts.contains(layout))
     }
     var canRenderAC4Queue: Bool {
         let ac4Items = renderableQueueItems.filter { $0.ac4MinimalCompatibilityLevel != nil }
@@ -546,6 +661,12 @@ final class ConversionModel: ObservableObject {
         if tracks.isEmpty { return "没有找到可读取的音轨。请选择 E-AC-3 JOC、ADM BWF、LAF 或 WAV 文件。" }
         if renderableQueueItems.contains(where: { $0.ac4MinimalCompatibilityLevel != nil }), !canRenderAC4Queue {
             return "AC-4 文件请按形式类型分别处理：MacindecodeAC4 对 IMS 导出 2.0 扬声器布局，对 L3/L4 导出 ADM BWF。不同 AC-4 形式不能混合渲染。"
+        }
+        if queueContainsTrueHDCBI, !TrueHDInput.cbiLayouts.contains(layout) {
+            return "TrueHD CBI 请选择 2.0、3.1、5.1、7.1 或 7.1.4 导出。"
+        }
+        if !canRenderTrueHDQueue {
+            return "Dolby TrueHD 音轨请选择扬声器布局导出。"
         }
         for mode in configuredPasses {
             let selectedEngine = engine(for: mode)
@@ -633,6 +754,7 @@ final class ConversionModel: ObservableObject {
                 return item
             }
             queueItems.append(contentsOf: items)
+            if queueContainsTrueHDCBI { synchronizeEngineLayout() }
 
             if let preferredURL, let preferred = renderableQueueItems.first(where: { $0.url.standardizedFileURL == preferredURL }) {
                 selectQueueItem(preferred.id)
@@ -651,7 +773,8 @@ final class ConversionModel: ObservableObject {
     }
 
     private nonisolated static func collectAudioCandidates(from urls: [URL]) -> [URL] {
-        let extensions: Set<String> = ["m4a", "m4b", "mp4", "mov", "wav", "wave", "ec3", "eac3", "ac3", "aiff", "aif", "caf", "flac", "mp3", "aac", "ogg", "opus", "mkv", "mka", "webm", "ts", "m2ts", "truehd", "thd", "mlp", "ac4", "av3a"]
+        let extensions: Set<String> = ["m4a", "m4b", "mp4", "mov", "wav", "wave", "ec3", "eac3", "ac3", "aiff", "aif", "caf", "flac", "mp3", "aac", "ogg", "opus", "mkv", "mka", "webm", "ts", "m2ts", "ac4", "av3a"]
+        let supportedExtensions = extensions.union(TrueHDInput.rawExtensions)
         var candidates: [URL] = []
         for url in urls {
             var isDirectory: ObjCBool = false
@@ -663,7 +786,7 @@ final class ConversionModel: ObservableObject {
                     options: [.skipsHiddenFiles]
                 ) else { continue }
                 for case let file as URL in enumerator {
-                    guard !AudioImportFiles.isArtworkVideo(file), extensions.contains(file.pathExtension.lowercased()),
+                    guard !AudioImportFiles.isArtworkVideo(file), supportedExtensions.contains(file.pathExtension.lowercased()),
                           let values = try? file.resourceValues(forKeys: [.isRegularFileKey]),
                           values.isRegularFile == true else { continue }
                     candidates.append(file)
@@ -785,6 +908,13 @@ final class ConversionModel: ObservableObject {
                 guard currentID == inspectionID else { return }
                 tracks = item.audioTracks
                 selectedTrack = item.preferredTrack
+                if !isBatchRendering, queueContainsTrueHDCBI { synchronizeEngineLayout() }
+                if isTrueHDInput && !isBatchRendering {
+                    outputMode = .speakerLayout
+                    outputADM = false
+                    if !outputMultichannel && selectedMonoIndices.isEmpty { outputMultichannel = true }
+                    synchronizeEngineLayout()
+                }
                 sampleRate = item.sampleRate > 0 ? "\(item.sampleRate / 1000) kHz" : "采样率未知"
                 duration = Self.timeString(item.durationSeconds)
                 durationSeconds = item.durationSeconds
@@ -1039,7 +1169,7 @@ final class ConversionModel: ObservableObject {
             return
         }
 
-        let isDolbyEngine = engine == .dolbyReferencePlayer
+        let isDolbyEngine = (engine == .dolbyReferencePlayer || engine == .dolbyTrueHD)
             && (dolbyEngineURL.map { FileManager.default.isExecutableFile(atPath: $0.path) } ?? false)
 
         var engineInputURL = inputURL
@@ -1083,7 +1213,7 @@ final class ConversionModel: ObservableObject {
             // 单声道文件都保持 32bit，不做位深截断。
             let layoutName = outputMode == .speakerLayout ? layout.name : "7.1.4"
             let expectedBytes = Int64(Double(layout.channels * 48000 * 4) * max(durationSeconds, 0))
-            let args: [String] = [
+            var args: [String] = [
                 "--dolby-root", Bundle.main.resourceURL?.appendingPathComponent("DRPCore").path ?? "",
                 "--track", String(selectedTrack),
                 "--format", "S32LE",
@@ -1092,6 +1222,9 @@ final class ConversionModel: ObservableObject {
                 engineOutputURL.path,
                 layoutName
             ]
+            if let option = tracks.first(where: { $0.index == selectedTrack })?.trueHDDecodeOption {
+                args.insert(option, at: 0)
+            }
             task.arguments = args
         } else if engine == .dolbyAC4IMS {
             appendLog("[启动 MacindecodeAC4 · IMS] 参考解码器输出固定 48 kHz、2.0 浮点 PCM。\n")
@@ -1602,7 +1735,12 @@ final class ConversionModel: ObservableObject {
             if engine == .openJOC {
                 try Self.splitOpenJOCPCM(stagedURL, channels: layout.channels, indices: indices, outputs: temporaryMonoURLs)
             } else {
-                try splitPCMWAV(stagedURL, channels: layout.channels, indices: indices, outputs: temporaryMonoURLs)
+                // CBI's 7.1 WAV carries the standard mask and orders back
+                // surrounds before side surrounds. File names use player order.
+                let pcmIndices = selectedTrackIsTrueHDCBI && layout.name == "7.1"
+                    ? indices.map { $0 < 4 ? $0 : $0 ^ 2 }
+                    : indices
+                try splitPCMWAV(stagedURL, channels: layout.channels, indices: pcmIndices, outputs: temporaryMonoURLs)
             }
         }
         if outputMultichannel { pendingOutputs.append((stagedURL, outputURL)) }
@@ -1946,7 +2084,7 @@ private struct QueueAudioInspection: Sendable {
             func title(ac4Level: Int?) -> String {
                 switch codec_name ?? "" {
                 case "eac3": return profile?.lowercased().contains("atmos") == true ? "E-AC-3 JOC" : "E-AC-3"
-                case "truehd": return "Dolby TrueHD"
+                case "truehd": return TrueHDInput.formatTitle(profile: profile)
                 case "ac4":
                     return AC4PresentationRoute(minimalCompatibilityLevel: ac4Level).formatTitle
                 case "ac3": return "AC-3"
@@ -1972,7 +2110,8 @@ private struct QueueAudioInspection: Sendable {
             let pipe = Pipe()
             process.executableURL = executable
             process.arguments = ["-v", "error", "-select_streams", "a", "-show_entries",
-                                 "stream=codec_name,profile,channels,sample_rate,duration:format=duration", "-of", "json", url.path]
+                                 "stream=codec_name,profile,channels,sample_rate,duration:format=duration", "-of", "json"]
+                + TrueHDInput.rawDemuxerArguments(for: url) + [url.path]
             process.standardOutput = pipe
             process.standardError = FileHandle.nullDevice
             do {
@@ -1986,15 +2125,19 @@ private struct QueueAudioInspection: Sendable {
                       let probe = try? JSONDecoder().decode(Probe.self, from: data) else { return .unreadable }
                 let streams = probe.streams ?? []
                 let preferred = streams.firstIndex { $0.codec_name == "eac3" }
+                    ?? streams.firstIndex { $0.codec_name == "truehd" }
                 let track = streams.isEmpty ? nil : streams[preferred ?? 0]
                 let ac4Level = streams.contains(where: { $0.codec_name == "ac4" }) ? inspectAC4Presentation(url) : nil
                 let seconds = Double(track?.duration ?? "") ?? Double(probe.format?.duration ?? "") ?? 0
-                var seen: Set<String> = []
-                let codec = streams.map { $0.title(ac4Level: ac4Level) }.filter { seen.insert($0).inserted }.joined(separator: " / ")
-                let summaries = streams.enumerated().map {
-                    AudioTrackSummary(index: $0.offset, channels: $0.element.channels ?? 0,
-                                      codec: $0.element.title(ac4Level: ac4Level))
+                let summaries = streams.enumerated().map { index, stream in
+                    let title = stream.title(ac4Level: ac4Level)
+                    let cbi = title == TrueHDInput.atmosFormat &&
+                        TrueHDInput.isCBI(url, track: index, resources: Bundle.main.resourceURL)
+                    return AudioTrackSummary(index: index, channels: stream.channels ?? 0,
+                                             codec: cbi ? TrueHDInput.cbiFormat : title)
                 }
+                var seen: Set<String> = []
+                let codec = summaries.map(\.codec).filter { seen.insert($0).inserted }.joined(separator: " / ")
                 let route = AC4PresentationRoute(minimalCompatibilityLevel: ac4Level)
                 let isAJOC = route.supportsAJOCAudio
                 let isIMS = route == .immersiveStereo
@@ -2003,7 +2146,6 @@ private struct QueueAudioInspection: Sendable {
                             skipReason: preferred != nil || isAJOC || isIMS ? nil : streams.isEmpty ? "未发现音轨"
                                 : ac4Level == 1 || ac4Level == 2 ? "AC-4 声道型（当前未接入此解码路线）"
                                 : streams.contains(where: { $0.codec_name == "ac4" }) ? "AC-4 形式未识别；无法安全选择 A-JOC 解码路线"
-                                : streams.contains(where: { $0.codec_name == "truehd" }) ? "\(codec)（暂不支持）"
                                 : "\(codec)（非杜比全景声音频）",
                             tracks: summaries, sampleRate: Int(track?.sample_rate ?? "") ?? 0,
                             preferredTrack: preferred ?? 0,

@@ -218,3 +218,45 @@ PDF/ZIP documents are fetched and read in memory, not retained. Only published
 numerical tables are generated into Swift by `script/generate_spec_joc_tables.py`
 and `script/generate_spec_eac3_tables.py`; source URLs and SHA-256 hashes are
 recorded in the generated files. No third-party decoder implementation is imported.
+
+### TrueHD Atmos object positions
+
+`eac3dec_helper --truehd-atmos --truehd-object-pcm objects.pcm --truehd-object-metadata objects.txt input.thd rendered.wav 7.1.4`
+exports the decoder's 16 interleaved S32LE slots and metadata records alongside
+the speaker render. Each metadata record contains a PCM frame index, payload
+type and hex payload.
+
+`specjoc truehd-positions objects.txt > positions.ndjson` decodes type-4 records
+to one JSON object per line. Each line carries the metadata frame index, entity
+identities, per-entity position updates with sample indices and ramp lengths,
+and trim data where available. Indices are relative to the start of the
+captured PCM. The identities describe the metadata's entity order. The raw
+PCM slots are exposed in the decoder's own order.
+The object capture preserves presentation output order. A 12-entity TrueHD
+Atmos sample was checked against an independent decoder, with matching signal
+order in slots 0–11 and silent padding in slots 12–15. The player projects
+metadata entities in that order and leaves padding slots without position dots.
+
+### TrueHD channel-based immersive PCM
+
+`eac3dec_helper --truehd-cbi input.thd output.pcm native` exports the
+channel-based Presentation 3 directly through the bundled Dolby core. Use
+`-` as the output path to stream the same bytes to stdout. The stream
+starts with the sample rate and slot count as two little-endian unsigned
+32-bit integers, followed by interleaved PCM. S32LE is the default. Pass
+`--format F32LE` for Float32 output. Select `2.0`, `3.1`, `5.1` or `7.1`
+to request the core's conventional speaker configurations. The decoder
+reports its speaker mask and output slot identifiers on stderr.
+Pass `--truehd-cbi-layout layout.json` to save the PCM format, decoded speaker
+mask and ordered slot labels alongside a native or conventional CBI export.
+
+Use `--truehd-cbi-wav --truehd-cbi-layout layout.json input.thd output.wav native`
+to save the 16 native slots as WAVE_FORMAT_EXTENSIBLE. The WAV channel mask
+is unspecified because the native Dolby labels cannot all be represented by
+the WAV mask. The JSON records the original channel identities in PCM order.
+
+For playback and speaker WAV export, CBI supports the conventional layouts
+listed above. Use native export to preserve immersive slots. CBI height
+mapping to named speaker layouts still needs validation with active height
+channels. If a stream changes from CBI to a different presentation at a
+major sync, the helper reports an error and removes the incomplete WAV.

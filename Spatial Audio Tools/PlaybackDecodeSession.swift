@@ -177,6 +177,8 @@ final class PlaybackDecodeSession: @unchecked Sendable {
     let layout: RenderLayout
     let pcmURL: URL
     let isIntegerPCM: Bool
+    private let trueHDAtmos: Bool
+    let audioTrackIndex: Int
     let mpegHLayout: RASpeakerLayout?
     let isAudioVivid: Bool
     let rawAudioVividSource: Bool
@@ -247,6 +249,7 @@ final class PlaybackDecodeSession: @unchecked Sendable {
     private var rangeProcess: Process?
     private var origin: Int64 = 0
     private var requestedUntil = Double.infinity
+    private var waveformRequestedUntil = 0.0
     private var cancelled = false
     private var rate = 0.0
     private var frames: Int64 = 0
@@ -258,7 +261,9 @@ final class PlaybackDecodeSession: @unchecked Sendable {
 
     var startupTimings: [String: TimeInterval] { lock.withLock { timings } }
 
-    init(file: URL, decoder: RenderEngine, layout: RenderLayout, duration: Double, resources: URL, startSeconds: Double = 0, mpegHLayout: RASpeakerLayout? = nil, isAudioVivid: Bool = false, rawAudioVividSource: Bool = false, isAC4IMS: Bool = false, ac4OutputConfig: String? = nil, ac4PresentationIndex: Int = 0, channelAudioInfo: ChannelAudioInfo? = nil, onLog: (@Sendable (String, OutputLogLevel) -> Void)? = nil) {
+    init(file: URL, decoder: RenderEngine, layout: RenderLayout, duration: Double, resources: URL, startSeconds: Double = 0, mpegHLayout: RASpeakerLayout? = nil, isAudioVivid: Bool = false, rawAudioVividSource: Bool = false, isAC4IMS: Bool = false, ac4OutputConfig: String? = nil, ac4PresentationIndex: Int = 0, channelAudioInfo: ChannelAudioInfo? = nil, trueHDAtmos: Bool = false, audioTrackIndex: Int = 0, onLog: (@Sendable (String, OutputLogLevel) -> Void)? = nil) {
+        self.trueHDAtmos = trueHDAtmos
+        self.audioTrackIndex = audioTrackIndex
         self.onLog = onLog
         self.channelAudioInfo = channelAudioInfo
         self.isAC4IMS = isAC4IMS
@@ -273,7 +278,7 @@ final class PlaybackDecodeSession: @unchecked Sendable {
         self.layout = layout
         self.resources = resources
         expectedDuration = duration
-        isIntegerPCM = channelAudioInfo == nil && !isAudioVivid && !isAC4IMS &&
+        isIntegerPCM = !trueHDAtmos && channelAudioInfo == nil && !isAudioVivid && !isAC4IMS &&
             mpegHLayout == nil && decoder == .dolbyReferencePlayer
         let work = FileManager.default.temporaryDirectory.appendingPathComponent("Playback-\(UUID().uuidString)")
         self.work = work
@@ -350,6 +355,10 @@ final class PlaybackDecodeSession: @unchecked Sendable {
         lock.withLock { requestedUntil = seconds }
     }
 
+    func requestWaveform(until seconds: Double) {
+        lock.withLock { waveformRequestedUntil = seconds }
+    }
+
     func cancel() {
         lock.withLock {
             cancelled = true
@@ -384,7 +393,7 @@ final class PlaybackDecodeSession: @unchecked Sendable {
             }
         }
         do {
-            guard RenderEngine.speakerEngines.contains(decoder) else {
+            guard decoder == .dolbyTrueHD || RenderEngine.speakerEngines.contains(decoder) else {
                 throw NSError(domain: "PlaybackDecodeSession", code: 1,
                               userInfo: [NSLocalizedDescriptionKey: "Dolby JOC 对象引擎用于 ADM 重构，请使用对象音频播放链路。"])
             }
@@ -410,8 +419,9 @@ final class PlaybackDecodeSession: @unchecked Sendable {
                 onLog?("AC-4 声道型解码 · Dolby Reference Player · \(ac4OutputConfig)", .info)
             } else if let channelAudioInfo {
                 task.executableURL = resources.appendingPathComponent("OpenJOC/ffmpeg")
-                task.arguments = ["-hide_banner", "-nostdin", "-v", "info", "-guess_layout_max", "0", "-i", file.path,
-                                  "-map", "0:a:0", "-vn", "-sn", "-dn", "-c:a", "pcm_f32le", "-f", "f32le", "pipe:1"]
+                task.arguments = ["-hide_banner", "-nostdin", "-v", "info", "-guess_layout_max", "0"]
+                    + TrueHDInput.rawDemuxerArguments(for: file)
+                    + ["-i", file.path, "-map", "0:a:\(audioTrackIndex)", "-vn", "-sn", "-dn", "-c:a", "pcm_f32le", "-f", "f32le", "pipe:1"]
                 onLog?("按源声道播放：\(channelAudioInfo.sourceLayout ?? "未声明布局") · \(layout.channelOrder)；\(channelAudioInfo.sampleRate) Hz", .info)
             } else if isAudioVivid {
                 task.executableURL = AudioVividDecoder.executable(in: resources)
@@ -422,17 +432,20 @@ final class PlaybackDecodeSession: @unchecked Sendable {
                 task.executableURL = resources.appendingPathComponent("MPEGH/ia_mpeghd_testbench")
                 task.arguments = ["-ifile:\(file.path)", "-ofile:-", "-pcmsz:24", "-cicp:\(mpegHLayout.cicp)", "-stream:1"]
                 if let mpegHObjectTimeline { task.arguments?.append("-object-timeline:\(mpegHObjectTimeline.url.path)") }
-            } else if isIntegerPCM {
+            } else if isIntegerPCM || trueHDAtmos {
                 let input = work.appendingPathComponent("input.\(file.pathExtension)")
                 // A symlink avoids copying a large source, including across volumes.
                 try FileManager.default.createSymbolicLink(at: input, withDestinationURL: file)
                 task.executableURL = resources.appendingPathComponent("eac3dec_helper")
                 task.arguments = ["--stream-pcm", "--dolby-root", resources.appendingPathComponent("DRPCore").path,
-                                  "--format", "S32LE", input.path, "-", layout.name]
+                                  "--format", trueHDAtmos ? "F32LE" : "S32LE", input.path, "-", layout.name]
+                if trueHDAtmos {
+                    task.arguments?.insert(contentsOf: ["--truehd-atmos", "--track", String(audioTrackIndex)], at: 0)
+                }
                 // Random access needs the indexed syncframe preroll. Starting
                 // at zero can stream raw E-AC-3 directly through the helper;
                 // indexing a multi-gigabyte source first only delays playback.
-                if startSeconds > 0 {
+                if !trueHDAtmos && startSeconds > 0 {
                     let range = Process(), compressed = Pipe()
                     range.executableURL = resources.appendingPathComponent("SpecJOC/specjoc")
                     range.arguments = ["compressed-range", file.path, String(startSeconds), originURL.path]
@@ -536,7 +549,7 @@ final class PlaybackDecodeSession: @unchecked Sendable {
             var pending = Data()
             var committed: Int64 = 0
             while !lock.withLock({ cancelled }) {
-                if lock.withLock({ Double(origin + committed) / Double(sampleRate) >= requestedUntil }) {
+                if lock.withLock({ Double(origin + committed) / Double(sampleRate) >= max(requestedUntil, waveformRequestedUntil) }) {
                     Thread.sleep(forTimeInterval: 0.01); continue
                 }
                 let blockFrames = committed == 0 ? 512 : 4096

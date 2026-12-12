@@ -85,6 +85,7 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
     case admRendering
     case monitorVideoExport
     case admOptimization
+    case settings
 
     var id: Self { self }
 
@@ -100,6 +101,7 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
         case .admRendering: "Dolby Atmos 渲染器"
         case .monitorVideoExport: "导出监视器视频"
         case .admOptimization: "ADM 优化"
+        case .settings: "设置"
         }
     }
 
@@ -115,6 +117,7 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
         case .admRendering: "waveform.path.ecg"
         case .monitorVideoExport: "rectangle.inset.filled.and.person.filled"
         case .admOptimization: "slider.horizontal.3"
+        case .settings: "gearshape"
         }
     }
 

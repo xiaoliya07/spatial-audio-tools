@@ -8,6 +8,9 @@ struct PlaybackObjectMonitorView: View {
     var directADM = false
     var audioVivid = false
     var ac4AJOC = false
+    var spatialFrameProvider: (() -> [ADMObjectPosition])? = nil
+    var spatialObjectSolo: ((String) -> Void)? = nil
+    var spatialSoloIDs: (() -> Set<String>)? = nil
     var fixedDecoderTitle: String? = nil
     var meterOptions: AnyView? = nil
     var active = true
@@ -31,14 +34,15 @@ struct PlaybackObjectMonitorView: View {
 
     private func toggleObjectSolo(_ id: String) {
         guard active, fixedViewpoint == nil else { return }
-        state.setObject(id, soloMode: true, enabled: !state.controlIsActive(id, soloMode: true))
+        if spatialFrameProvider != nil, let spatialObjectSolo { spatialObjectSolo(id) }
+        else { state.setObject(id, soloMode: true, enabled: !state.controlIsActive(id, soloMode: true)) }
     }
 
     var body: some View {
         Group {
             if sceneOnly {
                 SpeakerObjectMonitorView(speakers: SpeakerMonitorLayout(), showsSpeakers: false,
-                    objectFrameProvider: frameProvider, objectsAnimating: isPlaying && active,
+                    objectFrameProvider: spatialFrameProvider ?? frameProvider, objectsAnimating: isPlaying && active,
                     smoothsObjectMotion: smoothsObjectMotion, zoomEnabled: !fullscreen,
                     monitorStyle: monitorStyle,
                     logicScale: fullscreen ? SpeakerMonitorViewpoint.logicFullscreenScale : SpeakerMonitorViewpoint.logicDefaultScale,
@@ -47,7 +51,7 @@ struct PlaybackObjectMonitorView: View {
                     objectSeekRevision: objectSeekRevision, objectsPreparingSeek: objectsPreparingSeek,
                     sharedOrbit: sharedOrbit, sceneOnly: true, fixedViewpoint: fixedViewpoint,
                     onObjectClick: { toggleObjectSolo($0) },
-                    soloObjectIDs: { state.solo },
+                    soloObjectIDs: { spatialFrameProvider == nil ? state.solo : spatialSoloIDs?() ?? [] },
                     onCanvasReady: { resolvedCanvas.canvas = $0 })
             } else {
                 workspaceMonitor
@@ -74,7 +78,7 @@ struct PlaybackObjectMonitorView: View {
 
     private var workspaceMonitor: some View {
                     SpeakerObjectMonitorView(speakers: SpeakerMonitorLayout(), showsSpeakers: false,
-                                             objectFrameProvider: frameProvider, objectsAnimating: isPlaying && active,
+                                             objectFrameProvider: spatialFrameProvider ?? frameProvider, objectsAnimating: isPlaying && active,
                                              smoothsObjectMotion: smoothsObjectMotion,
                                              zoomEnabled: !fullscreen, showsZoomButtons: false, bottomGlassControls: true, monitorStyle: monitorStyle,
                                              drawsChrome: false, showsObjectNumbers: showsObjectNumbers,
@@ -82,37 +86,45 @@ struct PlaybackObjectMonitorView: View {
                                              objectSeekRevision: objectSeekRevision, objectsPreparingSeek: objectsPreparingSeek,
                                              sharedOrbit: sharedOrbit,
                                              onObjectClick: { toggleObjectSolo($0) },
-                                             soloObjectIDs: { state.solo },
+                                             soloObjectIDs: { spatialFrameProvider == nil ? state.solo : spatialSoloIDs?() ?? [] },
                                              onCanvasReady: { resolvedCanvas.canvas = $0 })
             .frame(maxWidth: .infinity)
-            .frame(height: fullscreen ? nil : 380)
+            .frame(height: fullscreen ? nil : PlaybackMonitorMetrics.embeddedHeight)
     }
 
-    func workspaceSettings<Output: View>(@ViewBuilder defaultOutput: () -> Output) -> some View {
+    func workspaceSettings<Output: View>(channelBased: Bool = false, @ViewBuilder defaultOutput: () -> Output) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            decoderSettings
+            settingsGroup("解码选项") {
+                if channelBased {
+                    MonitorSettingField("对象解码") {
+                        Picker("对象解码", selection: .constant(0)) {
+                            Text("不可用").tag(0)
+                        }
+                        .labelsHidden()
+                    }
+                    .disabled(true)
+                    .opacity(0.5)
+                } else {
+                    objectEngineControl
+                }
+                if let meterOptions { meterOptions }
+            }
             Divider()
-            monitorSettings
+            settingsGroup("监视器选项") {
+                monitorStyleControl
+                MonitorSettingSwitch(title: "按对象着色", isOn: $showsObjectColors)
+                MonitorSettingSwitch(title: "显示对象编号", isOn: $showsObjectNumbers)
+                MonitorSettingSwitch(title: "平滑对象运动", isOn: $smoothsObjectMotion)
+                    .disabled(channelBased)
+                    .opacity(channelBased ? 0.5 : 1)
+            }
             Divider()
             settingsGroup("播放选项") {
                 defaultOutput()
                 ObjectBedMuteToggle(state: state)
-                    .toggleStyle(.switch)
+                    .disabled(channelBased)
+                    .opacity(channelBased ? 0.5 : 1)
             }
-        }
-    }
-
-    private var decoderSettings: some View {
-        settingsGroup("解码选项") {
-            objectEngineControl
-            if let meterOptions { meterOptions }
-        }
-    }
-
-    private var monitorSettings: some View {
-        settingsGroup("监视器选项") {
-            monitorStyleControl
-            displayOptions
         }
     }
 
@@ -132,7 +144,7 @@ struct PlaybackObjectMonitorView: View {
                         .help("AC-4 IMS 仅支持 Dolby AC-4 IMS 扬声器解码。")
                 } else if ac4AJOC {
                     Picker("AC-4 ADM 解码引擎", selection: admRendererChoice) {
-                        ForEach([ADMEngineMenuOption.macindecodeAC4, .dolbyAJOC]) {
+                        ForEach(ADMEngineMenuOption.menuOptions(showingOtherDecoders: showsOtherDecoders).filter(\.isAC4Engine)) {
                             Text($0 == .dolbyJOCCompatibility ? "杜比 JOC（兼容模式）" : $0.rawValue.replacingOccurrences(of: "Dolby", with: "杜比")).tag($0).disabled(!$0.isAC4Engine)
                         }
                     }
@@ -143,7 +155,7 @@ struct PlaybackObjectMonitorView: View {
                     Text(fixedDecoderTitle).foregroundStyle(.secondary)
                 } else {
                     Picker("ADM 对象重构引擎", selection: admRendererChoice) {
-                        ForEach(ADMEngineMenuOption.allCases.filter { !$0.isAC4Engine }) {
+                        ForEach(ADMEngineMenuOption.menuOptions(showingOtherDecoders: showsOtherDecoders).filter { !$0.isAC4Engine }) {
                             Text($0 == .dolbyJOCCompatibility ? "杜比 JOC（兼容模式）" : $0.rawValue.replacingOccurrences(of: "Dolby", with: "杜比")).tag($0).disabled($0 == .dolbyAJOC)
                         }
                     }
@@ -214,14 +226,8 @@ struct PlaybackObjectMonitorView: View {
         })
     }
 
-    private var displayOptions: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Toggle("按对象着色", isOn: $showsObjectColors)
-            Toggle("显示对象编号", isOn: $showsObjectNumbers)
-            Toggle("平滑对象运动", isOn: $smoothsObjectMotion)
-        }
-        .toggleStyle(.switch)
-    }
+    @AppStorage(OtherDecoders.storageKey) private var showsOtherDecoders = false
+
 
 }
 
@@ -240,7 +246,20 @@ private struct DolbyMonitorStatus: View {
 private struct ObjectBedMuteToggle: View {
     @ObservedObject var state: ADMMonitorState
     var body: some View {
-        Toggle("静音位于声床位置的对象", isOn: $state.muteBedObjects)
+        MonitorSettingSwitch(title: "静音位于声床位置的对象", isOn: $state.muteBedObjects)
+    }
+}
+
+private struct MonitorSettingSwitch: View {
+    let title: String
+    @Binding var isOn: Bool
+
+    var body: some View {
+        MonitorSettingField(title) {
+            Toggle(title, isOn: $isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+        }
     }
 }
 
@@ -254,8 +273,10 @@ struct MonitorSettingField<Content: View>: View {
     var body: some View {
         HStack(spacing: 8) {
             Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
             content()
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(minHeight: 22)
     }
 }

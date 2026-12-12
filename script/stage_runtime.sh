@@ -46,7 +46,7 @@ HELPER_BUILD="$DERIVED_FILE_DIR/DolbyHelper"
 /bin/mkdir -p "$HELPER_BUILD"
 HELPER="$HELPER_BUILD/eac3dec_helper"
 HELPER_SOURCE="$SRCROOT/EngineSources/Sources/DolbyHelper/eac3dec_helper.c"
-if [ ! -x "$HELPER" ] || [ "$HELPER_SOURCE" -nt "$HELPER" ]; then
+if [ ! -x "$HELPER" ] || [ "$HELPER_SOURCE" -nt "$HELPER" ] || [ "${HELPER_SOURCE%/*}/truehd_cbi.h" -nt "$HELPER" ]; then
     GST_RESOURCES="$RUNTIME/DRPCore/Contents/Frameworks/GStreamer.framework/Versions/1_16/Resources"
     xcrun clang -arch x86_64 -O2 -Wall "$HELPER_SOURCE" -o "$HELPER" \
         -L"$GST_RESOURCES/lib" -lgstreamer-1.0.0 -mmacosx-version-min=14.0 \

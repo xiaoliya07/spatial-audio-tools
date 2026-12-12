@@ -197,10 +197,263 @@ import AVFoundation
         }
     }
 
+    @MainActor static func runTrueHD() async throws {
+        let root = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
+        let resources = Bundle.main.resourceURL!
+        for (name, layoutName, track) in [("objects.m2ts", "7.1.4", 1), ("objects.mlp", "7.1.4", 0), ("cbi.thd", "7.1", 0)] {
+            let file = root.appendingPathComponent(name)
+            let metadata = await PlaybackMetadataReader.read(file, resources: resources)
+            let expectedFormat = name == "cbi.thd" ? TrueHDInput.cbiFormat : TrueHDInput.atmosFormat
+            try require(metadata.audioFormat == expectedFormat && metadata.audioTrackIndex == track &&
+                        metadata.channelAudioInfo == nil, "Incorrect TrueHD Atmos classification for \(name)")
+            let layout = RenderLayout.supported.first { $0.name == layoutName }!
+            let session = PlaybackDecodeSession(file: file, decoder: .dolbyTrueHD, layout: layout,
+                duration: metadata.duration, resources: resources, trueHDAtmos: true, audioTrackIndex: metadata.audioTrackIndex)
+            defer { session.cancel() }
+            session.requestPlayback(until: .infinity)
+            try await wait("TrueHD playback decode timeout: \(name)") { session.snapshot.finished }
+            try require(session.snapshot.error == nil && !session.isIntegerPCM && session.snapshot.rate == 48_000,
+                        "Playback did not decode Float32 TrueHD Atmos: \(session.snapshot.error ?? name)")
+            let pcm = try Data(contentsOf: session.pcmURL)
+            let reference = try Data(contentsOf: file.appendingPathExtension("pcm"))
+            try require(!pcm.isEmpty && pcm.count == Int(session.snapshot.frames) * layout.channels * 4 &&
+                        pcm == reference.dropFirst(8), "Playback PCM differs from the direct decode: \(name)")
+            let bytesPerFrame = layout.channels * MemoryLayout<Float>.size
+            let frameCount = Int(session.snapshot.frames)
+            let seekFrame = frameCount / 2
+            let windowFrames = min(256, frameCount - seekFrame)
+            try require(seekFrame > 0 && windowFrames > 0, "TrueHD seek fixture is too short")
+            let start = Double(seekFrame) / session.snapshot.rate
+            let seekSession = PlaybackDecodeSession(file: file, decoder: .dolbyTrueHD, layout: layout,
+                duration: metadata.duration, resources: resources, startSeconds: start, trueHDAtmos: true,
+                audioTrackIndex: metadata.audioTrackIndex)
+            defer { seekSession.cancel() }
+            // TrueHD retains decoder history from the beginning. The player
+            // requests a decoded window and reads at the target PCM offset.
+            seekSession.requestPlayback(until: Double(seekFrame + windowFrames + 1) / session.snapshot.rate)
+            try await wait("TrueHD seek window timeout: \(name)") {
+                let state = seekSession.snapshot
+                return state.finished || state.frames >= Int64(seekFrame + windowFrames)
+            }
+            let seekState = seekSession.snapshot
+            try require(seekState.error == nil && seekState.origin == 0 &&
+                        seekState.frames >= Int64(seekFrame + windowFrames), "TrueHD seek PCM window unavailable")
+            let seekReader = try FileHandle(forReadingFrom: seekSession.pcmURL)
+            defer { try? seekReader.close() }
+            let offset = seekFrame * bytesPerFrame
+            let bytes = windowFrames * bytesPerFrame
+            try seekReader.seek(toOffset: UInt64(offset))
+            let seekPCM = try seekReader.read(upToCount: bytes)
+            try require(seekPCM == pcm.subdata(in: offset..<(offset + bytes)), "TrueHD seek window differs: \(name)")
+        }
+        let dvdAudio = root.appendingPathComponent("dvd-audio.mlp")
+        let dvdAudioMetadata = await PlaybackMetadataReader.read(dvdAudio, resources: resources)
+        try require(dvdAudioMetadata.audioFormat == "MLP", "DVD-Audio MLP was mistaken for TrueHD")
+        let plainFile = root.appendingPathComponent("plain.mlp")
+        let plainMetadata = await PlaybackMetadataReader.read(plainFile, resources: resources)
+        guard let source = plainMetadata.channelAudioInfo else { throw CocoaError(.fileReadCorruptFile) }
+        try require(plainMetadata.audioFormat == "Dolby TrueHD" && source.sampleRate == 96_000 &&
+                    source.channels == 2, "Ordinary TrueHD lost its source format")
+        let plain = PlaybackDecodeSession(file: plainFile, decoder: .dolbyTrueHD, layout: source.layout,
+            duration: plainMetadata.duration, resources: resources, channelAudioInfo: source,
+            audioTrackIndex: plainMetadata.audioTrackIndex)
+        defer { plain.cancel() }
+        plain.requestPlayback(until: .infinity)
+        try await wait("Ordinary TrueHD playback decode timeout") { plain.snapshot.finished }
+        let pcm = try Data(contentsOf: plain.pcmURL)
+        let reference = try Data(contentsOf: root.appendingPathComponent("plain.pcm"))
+        try require(plain.snapshot.error == nil && plain.snapshot.rate == 96_000 &&
+                    !pcm.isEmpty && pcm == reference, "Ordinary TrueHD playback PCM differs from source decode")
+        let player = PlaybackModel()
+        player.volume = 0
+        defer { player.clearPlaylist() }
+        let rawAtmos = root.appendingPathComponent("objects.mlp")
+        player.addFiles([rawAtmos])
+        try await wait("TrueHD MLP drop import timed out") { !player.isImporting && !player.isClassifyingInput }
+        try require(player.files == [rawAtmos.standardizedFileURL] && player.isTrueHDInput,
+                    "TrueHD MLP drop was rejected or misclassified")
+        player.addFiles([root])
+        try await wait("TrueHD directory import timed out") { !player.isImporting }
+        try require(player.files.contains(root.appendingPathComponent("cbi.thd").standardizedFileURL) &&
+                    player.files.contains(plainFile.standardizedFileURL),
+                    "Directory import skipped TrueHD raw streams")
+        let cbi = root.appendingPathComponent("cbi.thd").standardizedFileURL
+        player.select(cbi, autoplay: false)
+        try await wait("TrueHD CBI classification timed out") { !player.isClassifyingInput }
+        try require(player.isTrueHDCBI && player.trackPages == [.meters] && player.layout.name == "7.1",
+                    "TrueHD CBI did not select the speaker monitor and default 7.1")
+        for (layout, count) in [("7.1", 8), ("5.1", 6), ("3.1", 4), ("2.0", 2), ("7.1.4", 12)] {
+            guard let selected = player.availableSpeakerLayouts.first(where: { $0.name == layout }) else {
+                throw CocoaError(.featureUnsupported)
+            }
+            player.stop()
+            player.layout = selected
+            player.play(from: 0)
+            try await wait("TrueHD CBI playback did not advance for \(layout)") {
+                player.playing && player.clock.elapsed > 0.05 &&
+                player.levels.count == count && player.levels.contains { $0 > 0 }
+            }
+        }
+        print("PASS TrueHD CBI speaker routing, default 7.1 and all five playback layouts")
+        print("PASS direct drop and directory import of TrueHD raw streams")
+        print("PASS ordinary TrueHD playback preserves 96 kHz stereo PCM")
+        print("PASS TrueHD Atmos playback sessions, track selection and sample-exact Float32 seek windows")
+    }
+
+    @MainActor static func runTrueHDMonitoring() async throws {
+        let file = URL(fileURLWithPath: CommandLine.arguments[2]).standardizedFileURL
+        let player = PlaybackModel()
+        player.volume = 0
+        defer { player.clearPlaylist() }
+        player.addFiles([file])
+        try await wait("TrueHD monitoring import timed out") {
+            player.file == file && !player.isImporting && !player.isClassifyingInput
+        }
+        try require(player.isTrueHDAtmos, "Monitoring fixture is not TrueHD Atmos")
+        await player.prepareTrueHDMeterWaveforms()
+        let captureStart = ProcessInfo.processInfo.systemUptime
+        await player.loadTrueHDSpatialCapture()
+        let captureTime = ProcessInfo.processInfo.systemUptime - captureStart
+        guard let capture = player.trueHDSpatialCapture, let session = player.meterWaveformSession else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        try require(player.duration > 0 && capture.elements.names.count == capture.tracks.count &&
+                    capture.elements.names.count == 12,
+                    "TrueHD element rows must follow this fixture's 12 OAMD identities")
+        let preview = try TrueHDSpatialCapture.read(file: file, track: player.classifiedAudioTrackIndex,
+                                                     resources: Bundle.main.resourceURL!, duration: 15)
+        try require(preview.elements.overview.duration > 0 && preview.elements.overview.duration <= 15 &&
+                    preview.elements.names.count == capture.elements.names.count,
+                    "TrueHD object preview exceeded its 15-second priority window or lost the file's OAMD count")
+        let paddedPCM = CorePCMFile()
+        let sourceSamples = (1...32).map { Int32($0 * 16_777_216) }
+        try sourceSamples.withUnsafeBytes { try Data($0).write(to: paddedPCM.url) }
+        let thirteenChannels = try CoreMeterSamples.readTrueHDElements(paddedPCM.url, channelCount: 13)
+        let compactedPCM = try Data(contentsOf: thirteenChannels.pcm.url)
+        let compactedSamples = compactedPCM.withUnsafeBytes { $0.bindMemory(to: Float.self) }
+        try require(thirteenChannels.names.count == 13 && compactedSamples.count == 26 &&
+                    abs(compactedSamples[12] - Float(13 * 16_777_216) / 2_147_483_648) < 0.000001 &&
+                    abs(compactedSamples[13] - Float(17 * 16_777_216) / 2_147_483_648) < 0.000001,
+                    "TrueHD element PCM was not compacted to the metadata channel count")
+        try require(capture.tracks.contains { !$0.blocks.isEmpty } &&
+                    capture.elements.peaks.contains { $0.contains { $0 > 0 } },
+                    "TrueHD projections or element levels missing")
+        let headphoneFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString).appendingPathExtension("caf")
+        defer { try? FileManager.default.removeItem(at: headphoneFile) }
+        try TrueHDHeadphoneRenderer.render(capture, to: headphoneFile)
+        let headphones = try AVAudioFile(forReading: headphoneFile)
+        try require(headphones.processingFormat.channelCount == 2 &&
+                    abs(Double(headphones.length) / capture.elements.sampleRate - capture.elements.overview.duration) < 0.02,
+                    "TrueHD headphone render lost channels or frames")
+        let stereo = AVAudioPCMBuffer(pcmFormat: headphones.processingFormat, frameCapacity: 4096)!
+        try headphones.read(into: stereo)
+        let channels = stereo.floatChannelData!
+        try require((0..<Int(stereo.frameLength)).contains { abs(channels[0][$0] - channels[1][$0]) > 0.00001 },
+                    "TrueHD headphone render has no spatial stereo signal")
+        let lfe = 0
+        try require(capture.lfeSlots == [lfe],
+                    "The TrueHD object fixture must identify element channel 1 as LFE")
+        try require(capture.elementName(at: lfe) == "LFE" &&
+                    capture.position(at: 0, slot: lfe) == nil,
+                    "TrueHD LFE must have a track label and no projection")
+        let bassPCM = CorePCMFile()
+        var bassFrames = Array(repeating: Float(0), count: 1024 * capture.elements.names.count)
+        for frame in 0..<1024 { bassFrames[frame * capture.elements.names.count + lfe] = 0.125 }
+        try bassFrames.withUnsafeBytes { try Data($0).write(to: bassPCM.url) }
+        let bassSamples = CoreMeterSamples(pcm: bassPCM, sampleRate: capture.elements.sampleRate,
+            names: capture.elements.names, interval: capture.elements.interval, peaks: [],
+            overview: capture.elements.overview)
+        let bassCapture = TrueHDSpatialCapture(elements: bassSamples, tracks: capture.tracks,
+                                               lfeSlots: capture.lfeSlots)
+        let bassFile = headphoneFile.deletingPathExtension().appendingPathExtension("bass.caf")
+        defer { try? FileManager.default.removeItem(at: bassFile) }
+        try TrueHDHeadphoneRenderer.render(bassCapture, to: bassFile)
+        let bass = try AVAudioFile(forReading: bassFile)
+        try bass.read(into: stereo)
+        try require(stereo.frameLength == 1024 && (0..<1024).allSatisfy {
+            channels[0][$0] == 0.0625 && channels[1][$0] == 0.0625
+        }, "TrueHD headphone LFE was missing, unbalanced or shifted")
+        let names = player.meterNames(for360RA: false)
+        let reader = MeterPCMReader()
+        guard let waveform = try await reader.advance(session, duration: player.duration, names: names) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        try require(waveform.peaks.count == names.count && waveform.peaks.contains { $0.contains { $0 > 0 } },
+                    "TrueHD speaker waveform missing")
+        for (layout, names) in [
+            ("2.0", ["L", "R"]),
+            ("5.1", ["L", "R", "C", "LFE", "Ls", "Rs"]),
+            ("7.1", ["L", "R", "C", "LFE", "Ls", "Rs", "Lrs", "Rrs"])
+        ] {
+            player.trueHDCompatibilityLayout = layout
+            let compatibility = try await player.loadCore(file: file, presentation: nil)
+            try require(compatibility.names == names && compatibility.overview.duration > 0 &&
+                        compatibility.peaks.contains { $0.contains { $0 > 0 } },
+                        "TrueHD compatibility presentation missing or mislabeled: \(layout)")
+        }
+        let objectID = capture.tracks[1].id
+        player.toggleTrueHDMonitorSolo(objectID)
+        try require(player.trueHDElementSolo == [1] && player.trueHDMonitorSoloIDs == [objectID],
+                    "TrueHD monitor solo did not select the element")
+        let monitorFrame = player.trueHDMonitorFrame()
+        try require(monitorFrame.contains { $0.id == objectID && !$0.bedMuted } &&
+                    monitorFrame.filter { $0.id != objectID }.allSatisfy { $0.bedMuted && $0.level == 0 },
+                    "TrueHD monitor did not reflect the element solo mask")
+        try require(monitorFrame.allSatisfy { !capture.lfeSlots.contains($0.ordinal - 1) },
+                    "TrueHD monitor displayed an LFE position")
+        player.toggleTrueHDElement(1, solo: false)
+        try require(player.trueHDElementMuted == [1] && player.trueHDElementSolo.isEmpty,
+                    "TrueHD mute did not select the element")
+        player.seek(to: min(0.2, player.duration / 2))
+        try require(player.clock.elapsed > 0 && !player.trueHDMonitorFrame().isEmpty,
+                    "TrueHD playhead or object timeline did not follow seek")
+        let start = player.clock.elapsed
+        if !player.playing { player.play(from: start, preservingObjects: true) }
+        try await wait("TrueHD element monitoring did not advance the playhead") {
+            player.playing && player.clock.elapsed > start + 0.05
+        }
+        player.toggleTrueHDElement(1, solo: false)
+        player.stop(preservingObjects: true)
+        player.trueHDHeadphoneOutput = true
+        let headphoneStart = ProcessInfo.processInfo.systemUptime
+        player.play(from: 0)
+        try await wait("TrueHD headphone playback did not advance") {
+            player.playing && !player.isDecoding && player.clock.elapsed > 0.05
+        }
+        let startupTime = ProcessInfo.processInfo.systemUptime - headphoneStart
+        let playbackWindow = min(2, player.duration / 2)
+        let playbackCheckStart = ProcessInfo.processInfo.systemUptime
+        try await wait("TrueHD headphone stream stalled") {
+            player.playing && player.clock.elapsed >= playbackWindow
+        }
+        try require(ProcessInfo.processInfo.systemUptime - playbackCheckStart < playbackWindow + 0.35,
+                    "TrueHD headphone playhead advanced slower than real time")
+        player.pause()
+        let seekTarget = player.duration * 0.8
+        player.seek(to: seekTarget)
+        try await wait("TrueHD headphone paused seek did not render") {
+            player.playing && player.paused && !player.isDecoding
+        }
+        try require(abs(player.clock.elapsed - seekTarget) < 0.03, "TrueHD headphone seek moved the paused playhead")
+        player.pause()
+        try await wait("TrueHD headphone playback did not resume after seek") {
+            player.playing && player.clock.elapsed > seekTarget + 0.05
+        }
+        print(String(format: "TrueHD %.2f s: element capture %.3f s, warm headphone playback %.3f s to 50 ms playhead",
+                     player.duration, captureTime, startupTime))
+        print("PASS TrueHD bare-stream duration, elements, OAMD positions, M/S, speaker waveform and streaming headphone playback")
+    }
+
     static func main() {
         NSApplication.shared.setActivationPolicy(.prohibited)
         Task { @MainActor in
-            do { try await run(); exit(0) }
+            do {
+                if CommandLine.arguments.dropFirst().first == "--truehd" { try await runTrueHD() }
+                else if CommandLine.arguments.dropFirst().first == "--truehd-monitoring" { try await runTrueHDMonitoring() }
+                else { try await run() }
+                exit(0)
+            }
             catch { print("FAIL \(error.localizedDescription)"); exit(1) }
         }
         NSApplication.shared.run()

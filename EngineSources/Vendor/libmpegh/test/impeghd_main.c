@@ -74,7 +74,7 @@ static WORD32 g_object_count;
 static WORD32 g_object_rate;
 static WORD32 g_object_error;
 
-static VOID write_object_frame(WORD32 rate, WORD32 samples, WORD32 count, WORD32 step,
+static VOID write_object_frame(WORD32 rate, WORD32 samples, WORD32 count, WORD32 step, WORD32 bed_channels,
                                const FLOAT32 *azimuth, const FLOAT32 *elevation,
                                const FLOAT32 *radius, const FLOAT32 *gain,
                                const WORD32 *present, const FLOAT32 *pcm, WORD32 stride)
@@ -83,6 +83,7 @@ static VOID write_object_frame(WORD32 rate, WORD32 samples, WORD32 count, WORD32
   {
     g_object_count = count;
     g_object_rate = rate;
+    fprintf(g_object_timeline, "BED,%d\n", bed_channels);
     fprintf(g_object_timeline, "MPEGH-OAM,1,%d,%d\n", rate, count);
   }
   if (count != g_object_count || rate != g_object_rate)

@@ -143,9 +143,14 @@ struct OAMDTrim: Codable, Equatable {
 /// Stateful bounded parser. A rejected frame leaves all previous state intact.
 struct OAMDStateDecoder {
     enum TrimPolicy { case strict, monitorPreserveReservedWarp }
+    enum Carrier { case eac3, truehd }
     private let trimPolicy: TrimPolicy
+    private let carrier: Carrier
 
-    init(trimPolicy: TrimPolicy = .strict) { self.trimPolicy = trimPolicy }
+    init(trimPolicy: TrimPolicy = .strict, carrier: Carrier = .eac3) {
+        self.trimPolicy = trimPolicy
+        self.carrier = carrier
+    }
 
     private struct Coded {
         var properties = OAMDProperties()
@@ -160,7 +165,7 @@ struct OAMDStateDecoder {
     }
     private var previous: [Coded] = []
     private var identities: [OAMDIdentity] = []
-    private var nextFrameSample: Int64?
+    private var previousFrameSample: Int64?
     private var previousTrim: OAMDTrim?
 
     mutating func decode(_ structure: OAMDStructure, frameSample: Int64) throws -> OAMDFrameState {
@@ -172,7 +177,13 @@ struct OAMDStateDecoder {
 
     private mutating func parse(_ structure: OAMDStructure, frameSample: Int64) throws -> OAMDFrameState {
         guard frameSample >= 0, frameSample <= Int64.max - 4096 else { throw SpecError.invalid("OAMD frame timestamp") }
-        if let nextFrameSample, frameSample != nextFrameSample { throw SpecError.invalid("OAMD frame discontinuity; reset and preroll before seeking") }
+        if let previousFrameSample {
+            let continuous = switch carrier {
+            case .eac3: frameSample == previousFrameSample + 1536
+            case .truehd: frameSample > previousFrameSample
+            }
+            guard continuous else { throw SpecError.invalid("OAMD frame discontinuity; reset and preroll before seeking") }
+        }
         let newIdentities = structure.bedLabels.enumerated().flatMap { instance, labels in
             labels.map { OAMDIdentity.bed(instance: instance, label: $0) }
         } + (0..<structure.intermediateObjectCount).map { OAMDIdentity.intermediate(index: $0) }
@@ -256,7 +267,7 @@ struct OAMDStateDecoder {
             for object in coded.indices { for block in coded[object].indices { coded[object][block].properties.divergence = 0 } }
         }
         previous = coded.map { $0.last! }
-        nextFrameSample = frameSample + 1536
+        previousFrameSample = frameSample
         return OAMDFrameState(identities: identities, updates: coded.map { values in
             values.enumerated().map { block, state in OAMDUpdate(sample: timing[block].0, rampSamples: timing[block].1, target: state.properties) }
         }, trim: previousTrim, requiresPreviousDivergence: requiresPreviousDivergence)

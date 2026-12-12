@@ -9,7 +9,7 @@ enum PlaybackFormatLogo {
         case "flac", "alac", "applelossless":
             return ("SidebarLossless", "无损 · \(format)")
         case "eac3", "eac3joc", "dolbyatmos", "truehd", "dolbytruehd",
-             "truehdwithdolbyatmos", "dolbytruehdwithdolbyatmos", "admbwf",
+             "dolbytruehdatmoscbi", "truehdwithdolbyatmos", "dolbytruehdwithdolbyatmos", "admbwf",
              "ac4", "ac4ims", "ac4l3", "ac4l4":
             return ("SidebarAtmos", "Dolby · \(format)")
         case "mpegh3d":
@@ -38,6 +38,7 @@ struct PlaybackTrackMetadata: Sendable {
     var audioVividInfo: AudioVividDecoder.Info?
     var channelAudioInfo: ChannelAudioInfo?
     var animatedArtworkURL: URL?
+    var audioTrackIndex = 0
 
     var lyricCredits: [String] {
         var names: [String] = []
@@ -61,8 +62,8 @@ enum PlaybackMetadataReader {
     static func read(_ url: URL, resources: URL? = Bundle.main.resourceURL) async -> PlaybackTrackMetadata {
         async let probe = Task.detached(priority: .utility) {
             let result = probeFile(url, resources: resources)
-            let level = result?.streams?.first?.displayName == "AC-4" ? inspectAC4(url, resources: resources) : nil
-            return (result, ADMBWFInput.containsADM(url), level)
+            let level = result?.preferredAudioStream?.displayName == "AC-4" ? inspectAC4(url, resources: resources) : nil
+            return (result, ADMBWFInput.containsADM(url), level, playbackFormat(result, url: url, resources: resources))
         }.value
         let asset = AVURLAsset(url: url)
         let common = (try? await asset.load(.commonMetadata)) ?? []
@@ -77,13 +78,16 @@ enum PlaybackMetadataReader {
                 strings[key] = value
             }
         }
-        let (result, isADM, ac4Level) = await probe
+        let (result, isADM, ac4Level, detectedFormat) = await probe
         let vivid = await Task.detached(priority: .utility) {
             AudioVividDecoder.isCandidate(url) ? AudioVividDecoder.probe(url) : nil
         }.value
         let seconds: Double
         if let vivid {
             seconds = vivid.duration
+        } else if let stream = result?.preferredAudioStream, stream.codec_name == "truehd",
+                  let value = stream.duration.flatMap(Double.init), value.isFinite, value > 0 {
+            seconds = value
         } else if let value = result?.format?.duration.flatMap(Double.init), value.isFinite, value > 0 {
             seconds = value
         } else if let value = ac4Level?.duration {
@@ -103,15 +107,16 @@ enum PlaybackMetadataReader {
             artist: text(.commonKeyArtist, tag: "artist", fallback: "未知歌手"),
             album: text(.commonKeyAlbumName, tag: "album", fallback: ""),
             duration: seconds, artworkData: artwork,
-            audioFormat: isADM ? "ADM BWF" : AudioVividDecoder.isCandidate(url) ? "Audio Vivid" : hasMHASSync(url) ? "MPEG-H 3D" : result?.streams?.first?.displayName,
-            explicit360RA: (Array(tags.values) + Array((result?.streams?.first?.tags ?? [:]).values)).contains {
+            audioFormat: isADM ? "ADM BWF" : AudioVividDecoder.isCandidate(url) ? "Audio Vivid" : hasMHASSync(url) ? "MPEG-H 3D" : detectedFormat,
+            explicit360RA: (Array(tags.values) + Array((result?.preferredAudioStream?.tags ?? [:]).values)).contains {
                 ["360ra", "360 reality audio", "sony 360 reality audio"].contains($0.lowercased().trimmingCharacters(in: .whitespaces))
             },
             ac4MinimalCompatibilityLevel: ac4Level?.level,
             ac4PresentationLabels: ac4Level?.labels ?? [], ac4DialogueOutput: ac4Level?.dialogueOutput, ac4ChannelLayout: ac4Level?.channelLayout,
             productionCredits: productionCredits(from: tags), audioVividInfo: vivid,
-            channelAudioInfo: isADM ? nil : result?.streams?.first?.channelAudioInfo,
-            animatedArtworkURL: adjacentAnimatedArtwork(for: url)
+            channelAudioInfo: isADM ? nil : result?.preferredAudioStream?.channelAudioInfo,
+            animatedArtworkURL: adjacentAnimatedArtwork(for: url),
+            audioTrackIndex: result?.preferredAudioTrackIndex ?? 0
         )
     }
 
@@ -149,6 +154,7 @@ enum PlaybackMetadataReader {
             let codec_tag_string: String?
             let channels: Int?
             let sample_rate: String?
+            let duration: String?
             let channel_layout: String?
 
             var channelAudioInfo: ChannelAudioInfo? {
@@ -170,7 +176,7 @@ enum PlaybackMetadataReader {
                     let description = profile?.lowercased() ?? ""
                     return description.contains("atmos") || description.contains("joc") ? "E-AC-3 JOC" : "E-AC-3"
                 }
-                if codec == "truehd" { return profile?.localizedCaseInsensitiveContains("atmos") == true ? "Dolby TrueHD with Atmos" : "Dolby TrueHD" }
+                if codec == "truehd" { return TrueHDInput.formatTitle(profile: profile) }
                 if codec == "ac4" { return "AC-4" }
                 return codec.hasPrefix("pcm_") ? "PCM" : codec.uppercased()
             }
@@ -181,13 +187,23 @@ enum PlaybackMetadataReader {
         }
         let format: Format?
         let streams: [Stream]?
+
+        var preferredAudioTrackIndex: Int {
+            guard let streams, streams.first?.codec_name == "ac3" else { return 0 }
+            // Blu-ray containers can expose the AC-3 compatibility track first.
+            return streams.firstIndex { $0.codec_name == "truehd" } ?? 0
+        }
+
+        var preferredAudioStream: Stream? {
+            streams?.dropFirst(preferredAudioTrackIndex).first
+        }
     }
 
     private static func probeFile(_ url: URL, resources: URL?) -> Probe? {
         let task = Process(), output = Pipe()
         task.executableURL = resources?.appendingPathComponent("OpenJOC/ffprobe")
-        task.arguments = ["-v", "error", "-select_streams", "a:0", "-show_entries",
-                          "format=duration:format_tags:stream=codec_name,profile,codec_tag_string,channels,sample_rate,channel_layout:stream_tags", "-of", "json", url.path]
+        task.arguments = ["-v", "error", "-select_streams", "a", "-show_entries",
+                          "format=duration:format_tags:stream=codec_name,profile,codec_tag_string,channels,sample_rate,channel_layout,duration:stream_tags", "-of", "json"] + TrueHDInput.rawDemuxerArguments(for: url) + [url.path]
         task.standardOutput = output
         task.standardError = FileHandle.nullDevice
         do {
@@ -201,10 +217,20 @@ enum PlaybackMetadataReader {
 
     /// Fast classification independent of cover artwork and common tags.
     static func audioInput(_ url: URL, ac4PresentationIndex: Int = 0,
-                           resources: URL? = Bundle.main.resourceURL) -> (format: String?, channels: ChannelAudioInfo?, ac4MinimalCompatibilityLevel: Int?, ac4PresentationLabels: [String], ac4DialogueOutput: String?, ac4ChannelLayout: String?) {
-        let stream = probeFile(url, resources: resources)?.streams?.first
+                           resources: URL? = Bundle.main.resourceURL) -> (format: String?, channels: ChannelAudioInfo?, ac4MinimalCompatibilityLevel: Int?, ac4PresentationLabels: [String], ac4DialogueOutput: String?, ac4ChannelLayout: String?, audioTrackIndex: Int) {
+        let probe = probeFile(url, resources: resources)
+        let stream = probe?.preferredAudioStream
         let level = stream?.displayName == "AC-4" ? inspectAC4(url, presentationIndex: ac4PresentationIndex, resources: resources) : nil
-        return (stream?.displayName, stream?.channelAudioInfo, level?.level, level?.labels ?? [], level?.dialogueOutput, level?.channelLayout)
+        return (playbackFormat(probe, url: url, resources: resources), stream?.channelAudioInfo, level?.level, level?.labels ?? [], level?.dialogueOutput, level?.channelLayout, probe?.preferredAudioTrackIndex ?? 0)
+    }
+
+    private static func playbackFormat(_ probe: Probe?, url: URL, resources: URL?) -> String? {
+        let format = probe?.preferredAudioStream?.displayName
+        if format == TrueHDInput.atmosFormat,
+           TrueHDInput.isCBI(url, track: probe?.preferredAudioTrackIndex ?? 0, resources: resources) {
+            return TrueHDInput.cbiFormat
+        }
+        return format
     }
 
     private static func readAC4(_ arguments: [String], url: URL, resources: URL?) -> [String: Any]? {

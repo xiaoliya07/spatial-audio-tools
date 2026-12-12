@@ -28,6 +28,7 @@ struct ContentView: View {
     @State private var speakerLayoutState = SpeakerLayoutWorkspaceState()
     @State private var monitorCanvas = MonitorCanvasReference()
     @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(OtherDecoders.storageKey) private var showsOtherDecoders = false
     @AppStorage(AppAppearance.storageKey) private var appAppearance = AppAppearance.system
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -46,8 +47,29 @@ struct ContentView: View {
             .modifier(WorkspacePlaybackBackground(player: player))
             .background(PlaybackKeyboardBridge(player: player).frame(width: 0, height: 0))
             .background(MainWindowControls().frame(width: 0, height: 0))
+            .onChange(of: showsOtherDecoders, initial: true) { _, enabled in
+                guard !enabled else { return }
+                restoreStandardDecoders()
+            }
             .accessibilityHidden(navigation.objectMonitorFullscreen)
             .modifier(AppThemeModifier())
+    }
+
+    private func restoreStandardDecoders() {
+        if model.engine == .cavernRenderer || model.engine == .openJOC {
+            model.engine = .dolbyReferencePlayer
+        }
+        if model.admEngine == .cavernRenderer || model.admEngine == .openJOC {
+            model.admEngine = .dolbyJOC
+        }
+        if model.ac4ADMEngine.isExperimental { model.ac4ADMEngine = .dolbyAJOC }
+        if player.decoder == .cavernRenderer || player.decoder == .openJOC {
+            player.decoder = .dolbyReferencePlayer
+        }
+        if player.objectRenderer == .cavern || player.objectRenderer == .openJOC {
+            player.objectRenderer = .dolby
+        }
+        if player.ac4ObjectRenderer == .macindecodeAC4 { player.ac4ObjectRenderer = .dolbyAJOC }
     }
 
     private func playbackInspector(selected: WorkspaceNavigation.Inspector) -> some View {
@@ -173,7 +195,10 @@ struct ContentView: View {
                     .allowsHitTesting(navigation.page == .spatialPlayback)
                     .accessibilityHidden(navigation.page != .spatialPlayback)
                 if navigation.page == .home {
-                    WorkspaceHomeView()
+                    WorkspaceHomeView { navigation.page = $0 }
+                        .transition(AppMotion.pageTransition(reduceMotion: reduceMotion))
+                } else if navigation.page == .settings {
+                    WorkspaceSettingsView()
                         .transition(AppMotion.pageTransition(reduceMotion: reduceMotion))
                 } else if navigation.page == .speakerLayout {
                     SpeakerLayoutWorkspaceView(state: speakerLayoutState)
@@ -254,14 +279,14 @@ struct ContentView: View {
             let pending = PendingOpenFiles.shared.drain()
             if !pending.isEmpty {
                 player.addFiles(pending)
-                navigation.page = .speakerLayout
+                navigation.page = .spatialPlayback
             }
         }
         // 访达 / open 命令传来的文件：加入播放列表并切到播放器页。
         .onReceive(NotificationCenter.default.publisher(for: .playbackOpenFiles)) { note in
             guard let urls = note.userInfo?["urls"] as? [URL], !urls.isEmpty else { return }
             player.addFiles(urls)
-            navigation.page = .speakerLayout
+            navigation.page = .spatialPlayback
         }
         .onChange(of: navigation.page) { _, page in configurePage(page) }
         .onChange(of: model.outputMode) { _, _ in model.updateOutputNames() }
@@ -346,7 +371,7 @@ struct ContentView: View {
         model.outputMonoFiles = false
         model.outputADM = false
         model.addInputURLs([url])
-        model.ac4ADMEngine = .macindecodeAC4
+        model.ac4ADMEngine = .dolbyAJOC
         navigation.atmosOutputMode = .speakerLayout
         navigation.page = .atmosRendering
     }
@@ -361,7 +386,7 @@ struct ContentView: View {
                 sidebarSection("播放器", pages: [.spatialPlayback])
                 sidebarSection("解码", pages: [.atmosRendering, .decode360RA, .decodeAudioVivid])
                 sidebarSection("渲染", pages: [.admRendering])
-                sidebarSection("其他", pages: [.admOptimization, .monitorVideoExport, .speakerLayout])
+                sidebarSection("其他", pages: [.admOptimization, .monitorVideoExport, .speakerLayout, .settings])
             }
             Spacer()
             ScrollView {
@@ -469,7 +494,7 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 20) {
                 decodingSettings
 
-                if model.ac4ADMEngine == .dolbyAJOC {
+                if model.isAC4Input && model.ac4ADMEngine == .dolbyAJOC {
                     SpecAC4View(session: specAC4, player: player, queueSources: model.queueItems.filter(\.isAC4Candidate).map(\.url), preferredQueueSource: model.inputURL)
                 }
 
@@ -713,7 +738,7 @@ struct ContentView: View {
             return navigation.page.title
         case .admRendering: return "Dolby Atmos 渲染器"
         case .decode360RA, .decodeAudioVivid: return navigation.page.title
-        case .monitorVideoExport, .admOptimization: return navigation.page.title
+        case .monitorVideoExport, .admOptimization, .settings: return navigation.page.title
         }
     }
 
@@ -746,7 +771,9 @@ struct ContentView: View {
     }
 
     private func chooseInputFiles() {
-        let panel = NSOpenPanel(); panel.allowedContentTypes = [.audio, .mpeg4Audio, .mpeg4Movie, .movie]
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.audio, .mpeg4Audio, .mpeg4Movie, .movie]
+            + TrueHDInput.rawExtensions.compactMap { UTType(filenameExtension: $0, conformingTo: .audio) }
         panel.allowsOtherFileTypes = true
         panel.allowsMultipleSelection = true; panel.canChooseFiles = true; panel.canChooseDirectories = true
         panel.prompt = "添加"
