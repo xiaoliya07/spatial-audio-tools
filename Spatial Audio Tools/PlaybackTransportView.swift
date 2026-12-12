@@ -365,7 +365,7 @@ struct PlaybackTransportView: View {
             let parts = [player.bufferingArtist, player.bufferingAlbum].compactMap { $0 }.filter { !$0.isEmpty }
             return parts.isEmpty ? "正在获取音源…" : parts.joined(separator: " — ")
         }
-        if player.file != nil && (player.duration > 0 && (scrubbing || hoveredPosition != nil || progressHovered) ||
+        if player.file != nil && (player.duration > 0 && (player.isTrueHDAtmos || scrubbing || hoveredPosition != nil || progressHovered) ||
                                   player.duration <= 0 && player.playing) {
             let current = time(scrubbing ? position : (hoveredPosition ?? clock.elapsed))
             return player.duration > 0 ? "\(current) / \(time(player.duration))" : "\(current) / --:--"

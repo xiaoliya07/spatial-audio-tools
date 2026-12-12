@@ -182,6 +182,8 @@ final class PlaybackModel: ObservableObject {
     }
     private var trueHDHeadphoneTask: Task<Void, Never>?
     private var trueHDCaptureTask: Task<TrueHDSpatialCapture, Error>?
+    private let trueHDMonitorLevels = ADMMonitorState()
+    private var trueHDCompleteCapture: TrueHDSpatialCapture?
     private var trueHDCaptureTrack: Int?
     private var trueHDCaptureID = UUID()
 
@@ -192,7 +194,8 @@ final class PlaybackModel: ObservableObject {
     @Published private(set) var trueHDElementSolo: Set<Int> = []
 
     func toggleTrueHDElement(_ index: Int, solo: Bool) {
-        guard let capture = trueHDSpatialCapture, capture.elements.names.indices.contains(index) else { return }
+        guard let capture = trueHDSpatialCapture, capture.elements.names.indices.contains(index),
+              !trueHDObjectAutomaticallyMuted(index, at: elapsed) else { return }
         if solo {
             if trueHDElementSolo.remove(index) == nil {
                 trueHDElementSolo.insert(index)
@@ -202,32 +205,56 @@ final class PlaybackModel: ObservableObject {
             trueHDElementMuted.insert(index)
             trueHDElementSolo.remove(index)
         }
-        let filtered = !trueHDElementMuted.isEmpty || !trueHDElementSolo.isEmpty
-        if monitoringTrueHDElements, filtered, let pcm {
-            pcm.lock.withLock { pcm.setChannels(muted: effectiveTrueHDElementMute, solo: trueHDElementSolo) }
-        } else if playing {
-            play(from: elapsed, initiallyPaused: paused, preservingObjects: true)
-        }
+        updateTrueHDListeningControls()
+    }
+
+    func trueHDObjectAutomaticallyMuted(_ slot: Int, at time: Double) -> Bool {
+        objectMonitor.muteBedObjects &&
+            trueHDSpatialCapture?.position(at: time, slot: slot)?.matchesSpeakerBed == true
     }
 
     private var effectiveTrueHDElementMute: Set<Int> {
         guard objectMonitor.muteBedObjects, let capture = trueHDSpatialCapture else { return trueHDElementMuted }
-        let bedObjects = Set(capture.tracks.indices.filter {
-            capture.position(at: clock.elapsed, slot: $0)?.matchesSpeakerBed == true
+        return trueHDElementMuted.union(capture.tracks.indices.filter {
+            trueHDObjectAutomaticallyMuted($0, at: elapsed)
         })
-        return trueHDElementMuted.union(bedObjects)
+    }
+
+    private var usesTrueHDElementListening: Bool {
+        objectMonitor.muteBedObjects || !trueHDElementMuted.isEmpty || !trueHDElementSolo.isEmpty
+    }
+
+    private func updateTrueHDListeningControls() {
+        guard playing, trueHDCompleteCapture != nil else { return }
+        if monitoringTrueHDElements && usesTrueHDElementListening, let pcm {
+            let muted = effectiveTrueHDElementMute
+            let solo = trueHDElementSolo
+            pcm.lock.withLock { pcm.setChannels(muted: muted, solo: solo) }
+        } else if monitoringTrueHDElements != usesTrueHDElementListening {
+            play(from: elapsed, initiallyPaused: paused, preservingObjects: true)
+        }
     }
 
     func trueHDMonitorFrame() -> [ADMObjectPosition] {
         guard let capture = trueHDSpatialCapture else { return [] }
         let time = clock.elapsed
-        return capture.tracks.indices.compactMap { index in
+        let muted = effectiveTrueHDElementMute
+        var ordinal = 0
+        let positions = capture.tracks.indices.compactMap { index -> ADMObjectPosition? in
+            guard !capture.lfeSlots.contains(index) else { return nil }
+            ordinal += 1
             guard var position = capture.position(at: time, slot: index) else { return nil }
-            let audible = !effectiveTrueHDElementMute.contains(index) &&
-                (trueHDElementSolo.isEmpty || trueHDElementSolo.contains(index))
-            position.ordinal = index + 1
-            position.bedMuted = !audible
-            position.level = audible ? capture.level(at: time, slot: index) : 0
+            position.ordinal = ordinal
+            position.level = muted.contains(index) ||
+                (!trueHDElementSolo.isEmpty && !trueHDElementSolo.contains(index))
+                ? 0 : capture.level(at: time, slot: index)
+            position.bedMuted = trueHDObjectAutomaticallyMuted(index, at: time)
+            return position
+        }
+        trueHDMonitorLevels.updateLevels(positions)
+        return zip(positions, trueHDMonitorLevels.applyingControls(positions)).map { original, smoothed in
+            var position = smoothed
+            position.bedMuted = original.bedMuted
             return position
         }
     }
@@ -250,6 +277,8 @@ final class PlaybackModel: ObservableObject {
         trueHDElementMuted = []
         trueHDElementSolo = []
         trueHDSpatialCapture = nil
+        trueHDCompleteCapture = nil
+        trueHDMonitorLevels.clear()
         trueHDSpatialCaptureFailed = false
     }
 
@@ -259,11 +288,8 @@ final class PlaybackModel: ObservableObject {
 
     private func publishTrueHDPreview(_ capture: TrueHDSpatialCapture, file: URL, track: Int, id: UUID) {
         guard trueHDCaptureID == id, self.file == file, classifiedAudioTrackIndex == track else { return }
-        let firstCapture = trueHDSpatialCapture == nil
+        guard trueHDCompleteCapture == nil else { return }
         trueHDSpatialCapture = capture
-        if firstCapture, objectMonitor.muteBedObjects, playing {
-            play(from: elapsed, initiallyPaused: paused, preservingObjects: true)
-        }
     }
 
     private func prewarmTrueHDDecoders(for url: URL) {
@@ -283,7 +309,7 @@ final class PlaybackModel: ObservableObject {
         let worker: Task<TrueHDSpatialCapture, Error>
         if let pending = trueHDCaptureTask {
             worker = pending
-        } else if let capture = trueHDSpatialCapture {
+        } else if let capture = trueHDCompleteCapture {
             return capture
         } else {
             trueHDCaptureTrack = track
@@ -309,7 +335,12 @@ final class PlaybackModel: ObservableObject {
             throw CancellationError()
         }
         trueHDCaptureTask = nil
-        if let completeCapture = try? result.get() { trueHDSpatialCapture = completeCapture }
+        if trueHDCompleteCapture == nil, let completeCapture = try? result.get() {
+            trueHDCompleteCapture = completeCapture
+            trueHDSpatialCapture = completeCapture
+            if duration <= 0 { duration = completeCapture.elements.overview.duration }
+            updateTrueHDListeningControls()
+        }
         trueHDSpatialCaptureFailed = trueHDSpatialCapture == nil
         try Task.checkCancellation()
         return try result.get()
@@ -666,7 +697,8 @@ final class PlaybackModel: ObservableObject {
         objectMonitor.onControlsChanged = { [weak self] in
             guard let self else { return }
             if self.isTrueHDAtmos {
-                if self.playing { self.play(from: self.elapsed, initiallyPaused: self.paused, preservingObjects: true) }
+                self.objectWillChange.send()
+                self.updateTrueHDListeningControls()
                 return
             }
             if self.audioOutput != .admBWF { self.audioOutput = .admBWF }
@@ -783,7 +815,7 @@ final class PlaybackModel: ObservableObject {
                             metadata[url] = info
                             metadataRequests[url] = nil
                             if artwork[url] == nil, let data = info.artworkData { artwork[url] = NSImage(data: data) }
-                            if file == url { duration = info.duration }
+                            if file == url, info.duration > 0 { duration = info.duration }
                         }
                         if next < requests.count {
                             let (url, id) = requests[next]; next += 1
@@ -850,10 +882,18 @@ final class PlaybackModel: ObservableObject {
                 metadataRequests[url] = nil
                 metadata[url] = info
                 if artwork[url] == nil, let data = info.artworkData { artwork[url] = NSImage(data: data) }
-                if file == url { duration = info.duration }
+                if file == url, info.duration > 0 { duration = info.duration }
             }
         }
         // Resolve the format and Audio Vivid source speakers before decoding.
+        if duration <= 0, TrueHDInput.rawExtensions.contains(url.pathExtension.lowercased()) {
+            Task {
+                let seconds = await Task.detached(priority: .userInitiated) {
+                    TrueHDInput.rawDuration(url)
+                }.value
+                if file == url, let seconds { duration = seconds }
+            }
+        }
         // The first-frame check runs independently from artwork/tag loading.
         classificationID = UUID()
         let request = classificationID
@@ -2255,8 +2295,7 @@ final class PlaybackModel: ObservableObject {
         startupTimings = ["requested": Date.timeIntervalSinceReferenceDate]
         logPlayback(String(format: "请求播放 · 起点 %.2f 秒 · %@", start, audioOutput.title))
         if isAC4 { logPlayback("AC-4 形式 #\(activeAC4PresentationIndex + 1)") }
-        if isTrueHDAtmos, let capture = trueHDSpatialCapture,
-           !effectiveTrueHDElementMute.isEmpty || !trueHDElementSolo.isEmpty {
+        if isTrueHDAtmos, let capture = trueHDCompleteCapture, usesTrueHDElementListening {
             startCorePlayback(capture.elements, at: start, paused: initiallyPaused, elementMonitoring: true)
             return
         }
@@ -3476,6 +3515,11 @@ final class PlaybackModel: ObservableObject {
                 let elapsed = start + Double(frames) / rate
                 let uiTime = self.duration > 0 ? min(elapsed, self.duration) : elapsed
                 self.elapsed = uiTime
+                if self.monitoringTrueHDElements && self.objectMonitor.muteBedObjects {
+                    let muted = self.effectiveTrueHDElementMute
+                    let solo = self.trueHDElementSolo
+                    state.lock.withLock { state.setChannels(muted: muted, solo: solo) }
+                }
                 if self.isMPEGH, let timeline = session?.mpegHObjectTimeline {
                     let positions = timeline.positions(at: uiTime)
                     if !positions.isEmpty {
@@ -3536,7 +3580,7 @@ final class PlaybackModel: ObservableObject {
                 let progress = decoded.finished && decoded.error == nil ? 1 :
                     (self.duration > 0 ? min(1, Double(decoded.frames) / rate / self.duration) : 0)
                 if self.decodeProgress != progress { self.decodeProgress = progress }
-                if self.isSpeakerOnly && decoded.finished && decoded.error == nil {
+                if self.isSpeakerOnly && decoded.finished && decoded.error == nil && (!self.isTrueHDInput || self.duration <= 0) {
                     let duration = Double(decoded.frames) / rate
                     if self.duration != duration { self.duration = duration }
                 }

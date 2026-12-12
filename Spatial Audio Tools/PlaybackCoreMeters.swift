@@ -25,14 +25,15 @@ struct PlaybackCoreMeters: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if player.isTrueHDAtmos {
-                MonitorSettingField("兼容呈现") {
-                    Picker("兼容呈现", selection: Binding(
-                        get: { player.trueHDCompatibilityLayout },
-                        set: { player.trueHDCompatibilityLayout = $0 })) {
-                        ForEach(["2.0", "5.1", "7.1"], id: \.self) { Text($0).tag($0) }
-                    }
-                    .labelsHidden()
+                Picker("兼容呈现", selection: Binding(
+                    get: { player.trueHDCompatibilityLayout },
+                    set: { player.trueHDCompatibilityLayout = $0 }
+                )) {
+                    ForEach(["2.0", "5.1", "7.1"], id: \.self) { Text($0).tag($0) }
                 }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .fixedSize()
             }
             if let decoded = decoded ?? player.cachedCore(file: file, presentation: presentation) {
                 VStack(alignment: .leading, spacing: 6) {

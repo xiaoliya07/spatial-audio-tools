@@ -138,6 +138,33 @@ enum TrueHDInput {
         profile?.localizedCaseInsensitiveContains("atmos") == true ? atmosFormat : RenderEngine.dolbyTrueHD.title
     }
 
+    static func rawDuration(_ url: URL) -> Double? {
+        guard rawExtensions.contains(url.pathExtension.lowercased()),
+              let data = try? Data(contentsOf: url, options: .alwaysMapped) else { return nil }
+        return data.withUnsafeBytes { bytes -> Double? in
+            guard let start = (0..<max(0, min(bytes.count - 8, 64 * 1024))).first(where: {
+                bytes[$0 + 4] == 0xf8 && bytes[$0 + 5] == 0x72
+                    && bytes[$0 + 6] == 0x6f && bytes[$0 + 7] == 0xba
+            }) else { return nil }
+            var offset = start
+            var frameDuration: Double?
+            var duration = 0.0
+            while offset + 8 <= bytes.count {
+                let size = ((Int(bytes[offset] & 15) << 8) | Int(bytes[offset + 1])) * 2
+                if bytes[offset + 4] == 0xf8, bytes[offset + 5] == 0x72,
+                   bytes[offset + 6] == 0x6f, bytes[offset + 7] == 0xba, offset + 8 < bytes.count {
+                    let rate = bytes[offset + 8] >> 4
+                    guard [0, 1, 2, 8, 9, 10].contains(rate) else { return nil }
+                    frameDuration = 40 / (rate < 8 ? 48_000.0 : 44_100.0)
+                }
+                guard size >= 8, size <= bytes.count - offset else { return nil }
+                if let frameDuration { duration += frameDuration }
+                offset += size
+            }
+            return offset == bytes.count && duration > 0 ? duration : nil
+        }
+    }
+
     static func rawDemuxerArguments(for url: URL) -> [String] {
         let ext = url.pathExtension.lowercased()
         guard rawExtensions.contains(ext) else { return [] }

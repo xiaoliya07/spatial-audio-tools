@@ -65,8 +65,15 @@ enum PlaybackMetadataReader {
             let level = result?.preferredAudioStream?.displayName == "AC-4" ? inspectAC4(url, resources: resources) : nil
             return (result, ADMBWFInput.containsADM(url), level, playbackFormat(result, url: url, resources: resources))
         }.value
+        async let durationScan = Task.detached(priority: .userInitiated) {
+            TrueHDInput.rawDuration(url)
+        }.value
+        let (result, isADM, ac4Level, detectedFormat) = await probe
+        let rawTrueHD = result?.preferredAudioStream?.codec_name == "truehd"
+            && TrueHDInput.rawExtensions.contains(url.pathExtension.lowercased())
+        let rawDuration = await durationScan
         let asset = AVURLAsset(url: url)
-        let common = (try? await asset.load(.commonMetadata)) ?? []
+        let common = rawTrueHD ? [] : (try? await asset.load(.commonMetadata)) ?? []
         var strings: [AVMetadataKey: String] = [:]
         var artwork: Data?
         for item in common {
@@ -78,13 +85,14 @@ enum PlaybackMetadataReader {
                 strings[key] = value
             }
         }
-        let (result, isADM, ac4Level, detectedFormat) = await probe
         let vivid = await Task.detached(priority: .utility) {
             AudioVividDecoder.isCandidate(url) ? AudioVividDecoder.probe(url) : nil
         }.value
         let seconds: Double
         if let vivid {
             seconds = vivid.duration
+        } else if let rawDuration {
+            seconds = rawDuration
         } else if let stream = result?.preferredAudioStream, stream.codec_name == "truehd",
                   let value = stream.duration.flatMap(Double.init), value.isFinite, value > 0 {
             seconds = value

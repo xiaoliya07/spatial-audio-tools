@@ -23,11 +23,10 @@ private struct TrueHDElementGrid: View {
     let capture: TrueHDSpatialCapture
     let active: Bool
 
-    private var waveformOverview: PlaybackWaveformOverview {
+    private func makeWaveformOverview() -> PlaybackWaveformOverview? {
         let source = capture.elements
-        let timelineDuration = player.duration > 0
-            ? player.duration
-            : max(15, source.overview.duration)
+        let timelineDuration = player.duration
+        guard timelineDuration.isFinite, timelineDuration > 0 else { return nil }
         let binCount = 900
         var peaks = source.names.map { _ in Array(repeating: Float.zero, count: binCount) }
         for window in source.peaks.indices {
@@ -45,6 +44,8 @@ private struct TrueHDElementGrid: View {
         return PlaybackWaveformOverview(names: source.names, peaks: peaks, duration: timelineDuration)
     }
 
+    @State private var waveformOverview: PlaybackWaveformOverview?
+
     var body: some View {
         let samples = capture.elements
         let orderedSlots = samples.names.indices.filter { !capture.lfeSlots.contains($0) }
@@ -53,22 +54,23 @@ private struct TrueHDElementGrid: View {
             ForEach(Array(orderedSlots.enumerated()), id: \.element) { objectOrdinal, index in
                 let isLFE = capture.lfeSlots.contains(index)
                 let displayName = isLFE ? "LFE" : String(format: "Object %02d", objectOrdinal + 1)
-                let muted = player.trueHDElementMuted.contains(index)
-                let solo = player.trueHDElementSolo.contains(index)
+                let automaticMute = player.trueHDObjectAutomaticallyMuted(index, at: clock.elapsed)
+                let muted = automaticMute || player.trueHDElementMuted.contains(index)
+                let solo = !automaticMute && player.trueHDElementSolo.contains(index)
                 let enabled = !muted && (player.trueHDElementSolo.isEmpty || solo)
                 let level = enabled ? capture.level(at: clock.elapsed, slot: index) : 0
                 let position = capture.position(at: clock.elapsed, slot: index)
                 let color = Color(nsColor: ADMObjectColors.monitorColor(objectOrdinal + 1,
                     rendererRoom: monitorStyle.usesRendererRoom, rainbow: showsObjectColors,
                     level: level, muted: !enabled, dark: colorScheme == .dark))
-                PlaybackTrackGridRow(number: isLFE ? "" : String(format: "%02d", objectOrdinal + 1), name: displayName,
+                PlaybackTrackGridRow(number: isLFE ? "" : String(objectOrdinal + 1), name: displayName,
                                      projection: position.map { AnyView(ADMObjectXYView(object: $0, color: color)) },
                                      level: level, enabled: enabled) {
-                    playbackTrackControl("M", id: "truehd-m-\(index)", active: muted, color: .red, disabled: false) {
+                    playbackTrackControl("M", id: "truehd-m-\(index)", active: muted, color: .red, disabled: automaticMute) {
                         player.toggleTrueHDElement(index, solo: false)
                     }
                     .accessibilityLabel(displayName + " 静音")
-                    playbackTrackControl("S", id: "truehd-s-\(index)", active: solo, color: .yellow, disabled: false) {
+                    playbackTrackControl("S", id: "truehd-s-\(index)", active: solo, color: .yellow, disabled: automaticMute) {
                         player.toggleTrueHDElement(index, solo: true)
                     }
                     .accessibilityLabel(displayName + " 独奏")
@@ -78,5 +80,8 @@ private struct TrueHDElementGrid: View {
             }
         }
         .modifier(PlaybackTrackControlSweep())
+        .onChange(of: samples.pcm.url, initial: true) { waveformOverview = makeWaveformOverview() }
+        .onChange(of: samples.peaks.count) { waveformOverview = makeWaveformOverview() }
+        .onChange(of: player.duration) { waveformOverview = makeWaveformOverview() }
     }
 }
