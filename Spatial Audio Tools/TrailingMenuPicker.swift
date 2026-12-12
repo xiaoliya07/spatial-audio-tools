@@ -7,6 +7,7 @@ struct TrailingMenuPicker<Value: Hashable>: NSViewRepresentable {
     @Binding var selection: Value
     let items: [(value: Value, title: String)]
     var disabledValues: Set<Value> = []
+    var controlSize: NSControl.ControlSize = .regular
     @Environment(\.isEnabled) private var isEnabled
     @AppStorage(AppThemeAccent.storageKey) private var accent = AppThemeAccent.system
 
@@ -16,7 +17,8 @@ struct TrailingMenuPicker<Value: Hashable>: NSViewRepresentable {
         let button = NSPopUpButton(frame: .zero, pullsDown: false)
         button.target = context.coordinator
         button.action = #selector(Coordinator.selectItem(_:))
-        button.font = .systemFont(ofSize: NSFont.systemFontSize)
+        button.controlSize = controlSize
+        button.font = .systemFont(ofSize: NSFont.systemFontSize(for: controlSize))
         button.setContentHuggingPriority(.required, for: .horizontal)
         button.setContentCompressionResistancePriority(.required, for: .horizontal)
         return button
@@ -51,7 +53,9 @@ struct TrailingMenuPicker<Value: Hashable>: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSPopUpButton, context: Context) -> CGSize? {
-        nsView.intrinsicContentSize
+        let intrinsicSize = nsView.intrinsicContentSize
+        guard controlSize == .small, let width = proposal.width else { return intrinsicSize }
+        return CGSize(width: min(width, intrinsicSize.width), height: intrinsicSize.height)
     }
 
     @MainActor final class Coordinator: NSObject {

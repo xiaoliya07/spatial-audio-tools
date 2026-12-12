@@ -19,7 +19,7 @@ struct AtmosExportSettingsView: View {
     if model.isAC4AJOCInput { return .constant(.ac4AJOC) }
     return speakerMode ? $model.admEngine : $model.engine
   }
-  private var speakerEngine: Binding<RenderEngine> {
+  var speakerEngine: Binding<RenderEngine> {
     if model.isTrueHDInput { return .constant(.dolbyTrueHD) }
     if model.isAC4IMSInput { return .constant(.dolbyAC4IMS) }
     guard speakerMode, RenderEngine.speakerEngines.contains(model.engine) else {
@@ -29,11 +29,11 @@ struct AtmosExportSettingsView: View {
   }
     @AppStorage(OtherDecoders.storageKey) private var showsOtherDecoders = false
 
-  private var speakerEngineOptions: [RenderEngine] {
+  var speakerEngineOptions: [RenderEngine] {
     if model.isTrueHDInput || model.isAC4IMSInput { return model.availableSpeakerEngines }
     return RenderEngine.speakerOptions(showingOtherDecoders: showsOtherDecoders)
   }
-  private var admMenuSelection: Binding<ADMEngineMenuOption> {
+  var admMenuSelection: Binding<ADMEngineMenuOption> {
     Binding(get: {
       if model.isAC4Input { return model.ac4ADMEngine }
       if admEngine.wrappedValue == .dolbyJOC && model.dolbyResearchCompatibility {
@@ -47,7 +47,7 @@ struct AtmosExportSettingsView: View {
       if choice == .dolbyJOCCompatibility { model.dolbyResearchCompatibility = true }
     })
   }
-  private var disabledADMMenuOptions: Set<ADMEngineMenuOption> {
+  var disabledADMMenuOptions: Set<ADMEngineMenuOption> {
     Set(ADMEngineMenuOption.allCases).subtracting(model.availableADMMenuOptions)
   }
   private var selectableLayoutNames: Set<String> {
@@ -60,7 +60,7 @@ struct AtmosExportSettingsView: View {
           model.availableLayouts.first(where: { $0.name == option.name }) ?? option
         }
   }
-  private var layoutSelection: Binding<RenderLayout> {
+  var layoutSelection: Binding<RenderLayout> {
     Binding(get: { model.layout }, set: { selected in
       guard selectableLayoutNames.contains(selected.name),
             let supported = model.availableLayouts.first(where: { $0.name == selected.name }) else { return }
@@ -123,8 +123,6 @@ struct AtmosExportSettingsView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
         HStack(alignment: .top, spacing: 20) {
-          decodingSettings
-            .frame(maxWidth: .infinity, alignment: .topLeading)
           destinationSettings
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
