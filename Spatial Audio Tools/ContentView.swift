@@ -489,6 +489,8 @@ struct ContentView: View {
 
     private var decodingContent: some View { exportContent }
 
+    @State private var showsDecoderFormatGuide = false
+
     private var exportContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
@@ -599,6 +601,12 @@ struct ContentView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             HStack(alignment: .center, spacing: 16) {
                 Spacer()
+                Button("这些格式都是什么东东") {
+                    showsDecoderFormatGuide.toggle()
+                }
+                .popover(isPresented: $showsDecoderFormatGuide, arrowEdge: .bottom) {
+                    DolbyDecoderGuideView()
+                }
                 if model.failedTaskCount > 0 {
                     Button("仅重试失败项（\(model.failedTaskCount)）", action: model.retryFailedTasks)
                         .disabled(!model.canRender)

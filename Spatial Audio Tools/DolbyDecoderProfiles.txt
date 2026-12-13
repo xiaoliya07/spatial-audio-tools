@@ -1,0 +1,170 @@
+  - 模块ID: ac3_channel_based
+    编码家族: AC-3
+    名称对照:
+      汉语常用: 杜比数字
+      常用名: AC-3
+      格式名: AC-3
+      传播名: Dolby Digital
+      完整全称: Dolby Digital (Audio Codec 3)
+    码流架构:
+      压缩方式: 有损压缩（MDCT）
+      典型码率: 192 - 640 kbps
+      扩展名: [.ac3]
+      基础层结构: 1.0 / 2.0 / 5.1 平面固定物理声道
+      空间元数据: 无
+    解码与重构能力:
+      可解码布局: [2.0, 5.1]
+      可重构为ADM: 否
+      技术限制: 固定平面声道映射，不支持天空高度渲染或音频对象提取。
+
+  - 模块ID: eac3_channel_based
+    编码家族: E-AC-3
+    名称对照:
+      汉语常用: 杜比数字+
+      常用名: E-AC-3
+      格式名: E-AC-3
+      传播名: Dolby Digital Plus
+      完整全称: Dolby Digital Plus (Enhanced Audio Codec 3)
+    码流架构:
+      压缩方式: 有损压缩（增强型 MDCT / 混合变换）
+      典型码率: 192 - 1024 kbps
+      扩展名: [.ec3, .eac3]
+      基础层结构: 5.1 独立核心子流 + 扩展子流（最高 7.1 平面）
+      空间元数据: 无
+    解码与重构能力:
+      可解码布局: [2.0, 5.1, 7.1]
+      可重构为ADM: 否
+      技术限制: 仅支持平面环绕声扩展，不包含 JOC 空间对象元数据。
+
+  - 模块ID: eac3_joc
+    编码家族: E-AC-3
+    名称对照:
+      汉语常用: 有损杜比全景声
+      常用名: E-AC-3 JOC
+      格式名: E-AC-3 JOC
+      传播名: Dolby Digital Plus with Dolby Atmos
+      完整全称: Enhanced AC-3 with Joint Object Coding
+    码流架构:
+      压缩方式: 有损压缩（MDCT + 联合对象编码 JOC）
+      典型码率: 448 - 768 kbps
+      扩展名: [.ec3, .eac3]
+      基础层结构: 5.1 / 7.1 向后兼容下混核心声道
+      空间元数据: JOC 联合对象编码参数\n对象音频元数据（OAMD，描述最高 15.1 通道空间定位）
+    解码与重构能力:
+      可解码布局: 最低至 2.0，最高至 9.1.6
+      可重构为ADM: 是（可由 JOC 重构最多 15.1 空间元素及对象轨迹为 ADM，\n音频为有损精度）
+      技术限制: 可逆向还原动态对象轨迹为 ADM BWF，但音频波形本身仍为有损精度。
+
+  - 模块ID: truehd_channel_based
+    编码家族: TrueHD
+    名称对照:
+      汉语常用: 杜比无损
+      常用名: TrueHD
+      格式名: MLP FBA
+      传播名: Dolby TrueHD
+      完整全称: Dolby TrueHD (Meridian Lossless Packing Full Bandwidth Audio)
+    码流架构:
+      压缩方式: 无损压缩（MLP）
+      典型码率: 1.5 - 6.0 Mbps
+      扩展名: [.thd, .mlp]
+      基础层结构: 2.0 / 5.1 / 7.1 无损平面固定声道（第 0–2 子流，无第 4 子流）
+      空间元数据: 无
+    解码与重构能力:
+      可解码布局: [2.0, 5.1, 7.1]
+      可重构为ADM: 否
+      技术限制: 因缺少第 4 子流，消费级规范严格限制为 8 声道以内（最高 7.1），不支持高度输出。
+
+  - 模块ID: truehd_atmos
+    编码家族: TrueHD
+    名称对照:
+      汉语常用: 无损杜比全景声
+      常用名: TrueHD with Atmos
+      格式名: MLP FBA 16-ch
+      传播名: Dolby TrueHD with Dolby Atmos
+      完整全称: Dolby TrueHD with Dolby Atmos (MLP FBA 16-ch)
+    码流架构:
+      压缩方式: 无损压缩（MLP）
+      典型码率: 3.0 - 8.0 Mbps (峰值最高 18.0 Mbps)
+      扩展名: [.thd, .mlp]
+      基础层结构: 5.1 / 7.1 向后兼容无损核心\n第 4 子流扩展
+      空间元数据: 无损对象空间元素（12 / 14 / 16 通道）\n对象音频元数据（OAMD）
+    解码与重构能力:
+      可解码布局: 最低至 2.0，最高至 9.1.6
+      可重构为ADM: 是
+      技术限制: 唯一可实现母带级无损 PCM 音质与完整动态对象轨迹重构的格式。
+
+  - 模块ID: ac4_ajoc
+    编码家族: AC-4
+    名称对照:
+      汉语常用: AC-4 全景声
+      常用名: AC-4 L3/L4
+      格式名: AC-4 L3/L4 (A-JOC)
+      传播名: Dolby AC-4 L3/L4
+      完整全称: Dolby AC-4 Level 3/4 with Advanced Joint Object Coding
+    码流架构:
+      压缩方式: 高效率有损压缩（MDCT + QMF 空间子带 + A-JOC）
+      典型码率: 256 - 512 kbps
+      扩展名: [.ac4]
+      基础层结构: L3：5.1 或 7.1 核心（依码率而定）\nL4：5.1 / 7.1 / 9.1 / 11.1 核心（依码率而定）
+      空间元数据: A-JOC 参数化侧链信息\n对象音频元数据（OAMD，还原最高 15.1 / 20.1 空间对象）
+    解码与重构能力:
+      可解码布局: 最低至 2.0，最高至 9.1.6
+      可重构为ADM: 是
+      技术限制: 可通过 A-JOC 还原空间对象轨迹为 ADM BWF，音频波形仍为有损精度。
+
+  - 模块ID: ac4_ims
+    编码家族: AC-4
+    名称对照:
+      汉语常用: AC-4 沉浸式立体声
+      常用名: AC-4 IMS
+      格式名: AC-4 Immersive Stereo
+      传播名: Dolby AC-4 Immersive Stereo
+      完整全称: Dolby AC-4 Immersive Stereo (双耳虚拟化 2.0)
+    码流架构:
+      压缩方式: 高效率有损压缩（MDCT + QMF 双耳虚拟化）
+      典型码率: 64 - 192 kbps
+      扩展名: [.ac4]
+      基础层结构: 2.0 离散双声道 + IMS 虚拟化渲染层
+      空间元数据: 预渲染双耳虚拟化空间参数（已烘焙进 2.0，不可分离独立对象）
+    解码与重构能力:
+      可解码布局: [2.0]
+      可重构为ADM: 否
+      技术限制: 空间声场已预渲染烘焙进双耳立体声信号中，强制仅输出 2.0，无法提取多声道对象。
+
+  - 模块ID: ac4_channel_based
+    编码家族: AC-4
+    名称对照:
+      汉语常用: AC-4 声道型
+      常用名: AC-4 声道型
+      格式名: AC-4 Channel-based
+      传播名: Dolby AC-4 Channel-Based
+      完整全称: Dolby AC-4 Channel-based Audio Stream
+    码流架构:
+      压缩方式: 高效率有损压缩（MDCT + QMF + A-CPL / A-JCC）
+      典型码率: 64 - 384 kbps
+      扩展名: [.ac4]
+      基础层结构: 2.0 / 5.1 / 7.1 或 5.1.4 / 7.1.4 固定物理声道
+      空间元数据: 无
+    解码与重构能力:
+      可解码布局: [2.0, 5.1, 7.1, 5.1.4, 7.1.4]
+      可重构为ADM: 否（若为 5.1.4 / 7.1.4 固定沉浸式声道，可导出声床 ADM）
+      技术限制: 不包含动态音频对象，按固定物理声道顺序直接解码。
+
+  - 模块ID: ac4_presentation_based
+    编码家族: AC-4
+    名称对照:
+      汉语常用: AC-4 多呈现
+      常用名: AC-4 多呈现
+      格式名: AC-4 Presentation-Based Dolby Encode
+      传播名: Dolby AC-4 Presentation-Based Dolby Encode
+      完整全称: Dolby AC-4 Multi-Presentation Audio Stream (PBDE)
+    码流架构:
+      压缩方式: 高效率有损压缩（MDCT + 多子流动态拓扑）
+      典型码率: 动态复合码率（视包含的语言音轨与对象数量而定）
+      扩展名: [.ac4]
+      基础层结构: 独立解耦子流（音床、多语言对白、对象）+ 呈现目录（TOC）
+      空间元数据: 取决于所选呈现（A-JOC 参数侧链与 OAMD / 双耳 IMS / 无）
+    解码与重构能力:
+      可解码布局: 最低至 2.0，最高至 9.1.6
+      可重构为ADM: 视呈现而定\n含 A-JOC 空间对象时为“是”，纯声道呈现为“否”。
+      技术限制: 需在解码或重构前先指定目标呈现编号（Presentation ID），支持多语言切换与对白增强。
