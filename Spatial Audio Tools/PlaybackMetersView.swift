@@ -203,7 +203,7 @@ struct PlaybackOutputOptions: View {
             get: { Self.outputs.firstIndex(of: player.audioOutput) ?? 1 },
             set: { player.audioOutput = Self.outputs[$0] }
         )
-        let enabled = [player.supportsAtmosPassthrough, !player.isADMBWF,
+        let enabled = [player.supportsAtmosPassthrough, player.supportsSpeakerLayoutPlayback,
                        !player.isChannelAudio && !player.isMPEGH]
         let help = ["仅 E-AC-3 JOC 支持直通。", Self.outputs[1].helpText, Self.outputs[2].helpText]
         return Group {

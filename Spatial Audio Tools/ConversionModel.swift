@@ -112,6 +112,12 @@ enum TrueHDInput {
         ["2.0", "3.1", "5.1", "7.1", "7.1.4"].contains($0.name)
     }
 
+    static func baseChannelNames(_ layout: RenderLayout) -> [String] {
+        layout.name == "7.1"
+            ? ["L", "R", "C", "LFE", "Ls", "Rs", "Lrs", "Rrs"]
+            : layout.exportChannelNames
+    }
+
     static func isCBI(_ url: URL, track: Int, resources: URL?) -> Bool {
         guard let resources else { return false }
         let executable = resources.appendingPathComponent(decoderExecutableName)
@@ -2420,7 +2426,7 @@ final class ConversionModel: ObservableObject {
 }
 
 /// Codec identity comes from the stream header, independently of current rendering support.
-private struct QueueAudioInspection: Sendable {
+struct QueueAudioInspection: Sendable {
     let codec: String
     let duration: Double
     let skipReason: String?
@@ -2623,8 +2629,8 @@ private struct QueueAudioInspection: Sendable {
         } catch { return inspectAC4Catalogue(url) }
     }
 
-    private static func inspectAC4Catalogue(_ url: URL) -> (presentations: [Int?], duration: Double?, layouts: [String?]) {
-        guard let resources = Bundle.main.resourceURL else { return ([], nil, []) }
+    static func inspectAC4Catalogue(_ url: URL, resources: URL? = Bundle.main.resourceURL) -> (presentations: [Int?], duration: Double?, layouts: [String?]) {
+        guard let resources else { return ([], nil, []) }
         let runtime = resources.appendingPathComponent("SpecAC4")
         let executable = resources.appendingPathComponent("ADMOptimizer/run-python")
         guard FileManager.default.isExecutableFile(atPath: executable.path) else { return ([], nil, []) }

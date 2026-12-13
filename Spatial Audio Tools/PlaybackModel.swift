@@ -145,7 +145,8 @@ final class PlaybackModel: ObservableObject {
     private var appleMusicPlaybackFile: URL?
 
     private var pcmPlaybackLookahead: Double {
-        file != nil && file == appleMusicPlaybackFile ? 15 : 20
+        if isAC4 || (file != nil && file == appleMusicPlaybackFile) { return 15 }
+        return 20
     }
 
     private var playbackLookahead: Double {
@@ -164,7 +165,11 @@ final class PlaybackModel: ObservableObject {
     private var isCorrectingVividLayout = false
     private static let trueHDCBIDefaultLayout = RenderLayout.supported.first { $0.name == "7.1" }!
 
+    var isTrueHDBase: Bool { inputFormat == RenderEngine.dolbyTrueHD.title }
+    private static let trueHDBaseLayouts = RenderLayout.supported.filter { ["2.0", "5.1", "7.1"].contains($0.name) }
+
     var availableSpeakerLayouts: [RenderLayout] {
+        if isTrueHDBase { return Self.trueHDBaseLayouts }
         if isTrueHDCBI { return TrueHDInput.cbiLayouts }
         if let channelAudioInfo { return [channelAudioInfo.layout] }
         guard isAudioVivid else { return RenderLayout.supported }
@@ -350,13 +355,10 @@ final class PlaybackModel: ObservableObject {
     var trackPages: [PlaybackTrackPage] {
         guard file != nil else { return [.bed, .object, .meters, .core] }
         if isADMBWF {
-            var pages: [PlaybackTrackPage] = []
-            if !objectMonitor.bedRows.isEmpty { pages.append(.bed) }
-            if !objectMonitor.positions.isEmpty || waveformObjectSession != nil { pages.append(.object) }
-            return pages + [.meters]
+            return [.bed, .object]
         }
         if isTrueHDAtmos { return [.object, .meters, .core] }
-        if isTrueHDInput { return [.meters] }
+        if isTrueHDBase { return [.core] }
         if inputFormat == "E-AC-3 JOC" { return [.object, .meters, .core] }
         if isAC4MultiPresentation || isAC4AJOC { return [.object, .core, .meters] }
         if ac4PresentationRoute == .dialoguePresentation && isAC4 {
@@ -392,6 +394,11 @@ final class PlaybackModel: ObservableObject {
     @Published var mpegHLayout = RASpeakerLayout.standard22Point2 {
         didSet { if isMPEGH && mpegHLayout != oldValue { reconfigureSpeakerPlayback(resetChannels: true) } }
     }
+    var playbackDisplayFormat: String? {
+        if isAC4MultiPresentation { return "AC-4 PBDE" }
+        if isAC4ChannelBased { return "AC-4 CB" }
+        return PlaybackFormatLogo.displayTitle(inputFormat)
+    }
     var inputFormat: String? {
         guard let file else { return nil }
         return isADMBWF ? "ADM BWF" : (isAudioVivid ? "AV3A" : (isMPEGH ? "MPEG-H 3D" : (isAC4 ? ac4PresentationRoute.formatTitle : classifiedAudioFormat ?? metadata[file]?.audioFormat)))
@@ -403,7 +410,7 @@ final class PlaybackModel: ObservableObject {
     @Published var layout = RenderLayout.supported.first { $0.name == "9.1.6" }! {
         didSet {
             guard !isCorrectingVividLayout else { return }
-            if (isAudioVivid || isTrueHDCBI), !availableSpeakerLayouts.contains(layout) {
+            if (isAudioVivid || isTrueHDCBI || isTrueHDBase), !availableSpeakerLayouts.contains(layout) {
                 isCorrectingVividLayout = true
                 layout = availableSpeakerLayouts.contains(oldValue) ? oldValue : availableSpeakerLayouts.max { $0.channels < $1.channels }!
                 isCorrectingVividLayout = false
@@ -411,7 +418,7 @@ final class PlaybackModel: ObservableObject {
             if !isSpeakerOnly && !isADMObjectInput && RenderLayout.supported.contains(layout) {
                 atmosLayout = layout
             }
-            if !isMPEGH && !isChannelAudio && !isAC4 && !isAC4AJOC && layout != oldValue { reconfigureSpeakerPlayback(resetChannels: true) }
+            if (isTrueHDBase || (!isMPEGH && !isChannelAudio && !isAC4)) && layout != oldValue { reconfigureSpeakerPlayback(resetChannels: true) }
         }
     }
     @Published var playing = false {
@@ -473,6 +480,8 @@ final class PlaybackModel: ObservableObject {
 
     var supportsAtmosPassthrough: Bool { inputFormat == "E-AC-3 JOC" }
 
+    var supportsSpeakerLayoutPlayback: Bool { !isADMBWF && !isAC4AJOC }
+
     var supportsFilmRoomSelection: Bool {
         supportsAtmosPassthrough && audioOutput == .atmosPassthrough
     }
@@ -499,6 +508,9 @@ final class PlaybackModel: ObservableObject {
         get {
             if isADMBWF { return .admBWF }
             let requestedOutput = currentOutputOverride ?? preferredAudioOutput
+            // Effective output fallback: JOC system passthrough, layout PCM, then object PCM.
+            // An explicit supported output still takes precedence over this fallback.
+            if isAC4AJOC { return .admBWF }
             if requestedOutput == .atmosPassthrough && !supportsAtmosPassthrough { return .speakerLayout }
             if requestedOutput == .admBWF && (isChannelAudio || isMPEGH || isTrueHDInput) { return .speakerLayout }
             return requestedOutput
@@ -612,6 +624,7 @@ final class PlaybackModel: ObservableObject {
     /// 直通模式下的系统播放器时间。时钟、监视器、对象位置统一以它为准。
     private var passthroughClock = 0.0
     private var passthroughStatusLabel = ""
+    private var playingWithoutLayoutPCM = false
     private var pcm: PlaybackPCM?
     private var objectPCM: PlaybackPCM?
     private var timer: Timer?
@@ -622,7 +635,10 @@ final class PlaybackModel: ObservableObject {
     private var importsInFlight = 0
     private var metadataRequests: [URL: UUID] = [:]
     private var playlistGeneration = UUID()
-    var names: [String] { channelAudioInfo?.names ?? (isMPEGH ? mpegHLayout.playbackNames : layout.exportChannelNames) }
+    var names: [String] {
+        if isTrueHDBase { return TrueHDInput.baseChannelNames(layout) }
+        return channelAudioInfo?.names ?? (isMPEGH ? mpegHLayout.playbackNames : layout.exportChannelNames)
+    }
     var meterNames: [String] {
         if isADMObjectInput { return admBedChannels.map(\.name) }
         if isMPEGH { return mpegHLayout.channelLabels }
@@ -632,6 +648,7 @@ final class PlaybackModel: ObservableObject {
         return names
     }
     var meterLayout: RenderLayout {
+        if isTrueHDBase { return layout }
         if let channelAudioInfo { return channelAudioInfo.layout }
         if isMPEGH { return mpegHLayout.playbackLayout }
         if isAudioVivid, let info = vividInputInfo { return info.bedLayout }
@@ -754,9 +771,8 @@ final class PlaybackModel: ObservableObject {
         }
         if let passthroughRenderer {
             queueNextPassthroughTrack(on: passthroughRenderer)
-        } else {
-            prepareNextTrack()
         }
+        prepareNextTrack()
         return true
     }
 
@@ -842,6 +858,9 @@ final class PlaybackModel: ObservableObject {
 
     func select(_ url: URL, autoplay: Bool = true, initiallyPaused: Bool = false) {
         stop()
+        if url != file {
+            discardDecodeSessions(keeping: [url])
+        }
         clearTrueHDSpatialCapture()
         currentOutputOverride = nil
         mpegHSignalKind = .channels; file = url; elapsed = 0; duration = 0; muted = []; solo = []; outputMuted = []; outputSolo = []
@@ -859,7 +878,7 @@ final class PlaybackModel: ObservableObject {
             ? ac4ChannelInfo(for: ac4MinimalCompatibilityLevel, dialogueOutput: ac4DialogueOutput, nativeLayout: ac4ChannelLayout)
             : !isADMBWF && !isMPEGH && !isAudioVivid ? metadata[url]?.channelAudioInfo : nil
         vividInputInfo = isAudioVivid ? metadata[url]?.audioVividInfo : nil
-        if isTrueHDCBI {
+        if isTrueHDCBI || isTrueHDBase {
             layout = Self.trueHDCBIDefaultLayout
         } else if isAudioVivid || isAC4 {
             layout = availableSpeakerLayouts.max { $0.channels < $1.channels }!
@@ -931,7 +950,7 @@ final class PlaybackModel: ObservableObject {
                         vividInputInfo = await Task.detached(priority: .userInitiated) { AudioVividDecoder.inspect(url) }.value
                         guard classificationID == request, file == url else { return }
                         layout = availableSpeakerLayouts.max { $0.channels < $1.channels }!
-                    } else if isTrueHDCBI {
+                    } else if isTrueHDCBI || isTrueHDBase {
                         layout = Self.trueHDCBIDefaultLayout
                     } else if isAC4 {
                         layout = availableSpeakerLayouts.max { $0.channels < $1.channels }!
@@ -1455,6 +1474,17 @@ final class PlaybackModel: ObservableObject {
         objectPCM?.lock.withLock { objectPCM?.outputMuted = outputMuted; objectPCM?.outputSolo = outputSolo }
     }
 
+    private func discardDecodeSessions(keeping urls: Set<URL>) {
+        if decodedSessions.contains(where: { !urls.contains($0.file) }) {
+            decodedSessions.filter { !urls.contains($0.file) }.forEach { $0.cancel() }
+            decodedSessions.removeAll { !urls.contains($0.file) }
+        }
+        if objectSessions.contains(where: { !urls.contains($0.file) }) {
+            objectSessions.filter { !urls.contains($0.file) }.forEach { $0.cancel() }
+            objectSessions.removeAll { !urls.contains($0.file) }
+        }
+    }
+
     func cancelDecodedSessions() {
         if let meterDecodeSession,
            !decodedSessions.contains(where: { $0 === meterDecodeSession }) {
@@ -1482,7 +1512,6 @@ final class PlaybackModel: ObservableObject {
 
     private func decodedSession(for url: URL, at seconds: Double = 0,
                                 using requestedDecoder: RenderEngine? = nil,
-                                meterOnly: Bool = false,
                                 preparationSeconds: Double? = nil) -> PlaybackDecodeSession? {
         let format = url == file ? inputFormat : metadata[url]?.audioFormat
         let trueHDCBI = format == TrueHDInput.cbiFormat
@@ -1506,7 +1535,7 @@ final class PlaybackModel: ObservableObject {
         let isJOC = (url == file ? inputFormat : metadata[url]?.audioFormat) == "E-AC-3 JOC"
         let channels = isAC4
             ? ac4ChannelInfo(for: ac4Level, dialogueOutput: dialogueOutput, nativeLayout: nativeLayout)
-            : !isJOC && !isRA && !isVivid && !ADMBWFInput.containsADM(url)
+            : !isJOC && selectedDecoder != .dolbyTrueHD && !isRA && !isVivid && !ADMBWFInput.containsADM(url)
                 ? (url == file ? channelAudioInfo : metadata[url]?.channelAudioInfo) : nil
         let target: RenderLayout
         if isVivid {
@@ -1514,12 +1543,14 @@ final class PlaybackModel: ObservableObject {
             let available: [RenderLayout] = info?.playbackLayouts ?? RenderLayout.supported
             target = available.contains(layout) ? layout : available.max { $0.channels < $1.channels }!
         } else {
-            let spatialLayout = trueHDCBI && url != file
+            let spatialLayout = url != file && (trueHDCBI || (selectedDecoder == .dolbyTrueHD && !trueHDAtmos))
                 ? Self.trueHDCBIDefaultLayout
                 : (url == file ? layout : atmosLayout)
             target = channels?.layout ?? (isRA ? mpegHLayout.playbackLayout : spatialLayout)
         }
-        if !meterOnly, let cached = decodedSessions.first(where: {
+        let supportsRange = !trueHDAtmos && !isRA && !isVivid && channels == nil &&
+            !isAC4 && selectedDecoder == .dolbyReferencePlayer
+        if let cached = decodedSessions.reversed().first(where: {
             guard $0.file == url, (isRA || isVivid || channels != nil || $0.decoder == selectedDecoder), $0.layout == target,
                   $0.isAC4IMS == isAC4IMS,
                   $0.ac4OutputConfig == ac4Output, $0.trueHDAtmos == trueHDAtmos,
@@ -1529,19 +1560,14 @@ final class PlaybackModel: ObservableObject {
                   !$0.isCancelled else { return false }
             let snapshot = $0.snapshot
             guard snapshot.error == nil else { return false }
-            return trueHDAtmos || isRA || isVivid || channels != nil || abs($0.startSeconds - seconds) < 0.1 || selectedDecoder != .dolbyReferencePlayer ||
-                (snapshot.rate > 0 && Double(snapshot.origin) / snapshot.rate <= seconds && Double(snapshot.frames) / snapshot.rate > seconds + 0.1)
+            return !supportsRange || ($0.startSeconds == seconds && !snapshot.finished) ||
+                (snapshot.rate > 0 && Double(snapshot.origin) / snapshot.rate <= seconds &&
+                    Double(snapshot.frames) / snapshot.rate > seconds)
         }) {
             cached.requestPlayback(until: seconds + (preparationSeconds ?? pcmPlaybackLookahead))
             return cached
         }
         guard let resources else { return nil }
-        // Keep only current + one prepared/recent song; evicted decoder processes
-        // are cancelled and temporary PCM files are released with their sessions.
-        if !meterOnly, decodedSessions.count >= 2 {
-            let index = decodedSessions.firstIndex { $0.file != file } ?? 0
-            decodedSessions.remove(at: index).cancel()
-        }
         let onLog: (@Sendable (String, OutputLogLevel) -> Void)?
         let log = outputLog
         let module = isAC4 ? "AC-4 播放" : isVivid ? "Audio Vivid 播放" : channels != nil ? "普通音频播放" : "空间音频播放"
@@ -1552,21 +1578,27 @@ final class PlaybackModel: ObservableObject {
         }
         let session = PlaybackDecodeSession(file: url, decoder: selectedDecoder, layout: target,
                                             duration: metadata[url]?.duration ?? (file == url ? duration : 0), resources: resources,
-                                            startSeconds: !trueHDAtmos && !isRA && !isVivid && channels == nil && selectedDecoder == .dolbyReferencePlayer ? seconds : 0,
+                                            startSeconds: supportsRange ? seconds : 0,
                                             mpegHLayout: isRA ? mpegHLayout : nil, isAudioVivid: isVivid,
                                             rawAudioVividSource: isVivid && ((url == file ? vividInputInfo : metadata[url]?.audioVividInfo)?.objectCount ?? 0) > 0,
                                             isAC4IMS: isAC4IMS,
                                             ac4OutputConfig: ac4Output,
                                             ac4PresentationIndex: presentationIndex,
-                                            channelAudioInfo: channels, trueHDAtmos: trueHDAtmos, audioTrackIndex: audioTrackIndex, onLog: onLog)
+                                            channelAudioInfo: channels, trueHDAtmos: trueHDAtmos, audioTrackIndex: audioTrackIndex,
+                                            qualityOfService: preparationSeconds == nil ? .userInitiated : .utility,
+                                            onLog: onLog)
         session.requestPlayback(until: seconds + (preparationSeconds ?? pcmPlaybackLookahead))
-        if !meterOnly { decodedSessions.append(session) }
+        decodedSessions.append(session)
         return session
     }
 
     func prepareTrueHDMeterWaveforms() async {
         guard isTrueHDInput, let file, let session = decodedSession(for: file, at: elapsed) else { return }
         let track = classifiedAudioTrackIndex
+        if playing {
+            session.requestWaveform(until: duration > 0 ? min(duration, 15) : 15)
+            return
+        }
         if duration > 0 {
             session.requestWaveform(until: duration)
             return
@@ -1628,11 +1660,11 @@ final class PlaybackModel: ObservableObject {
                   Double(current.snapshot.frames) / current.snapshot.rate > seconds {
             session = current
         } else {
-            session = decodedSession(for: url, at: seconds, using: .dolbyReferencePlayer, meterOnly: true)
+            session = decodedSession(for: url, at: seconds, using: .dolbyReferencePlayer)
         }
         releaseMeterDecodeSession(keeping: session)
         meterDecodeSession = session
-        session?.requestPlayback(until: seconds + pcmPlaybackLookahead)
+        session?.requestPlayback(until: seconds + max(15, pcmPlaybackLookahead))
     }
 
     private func decodedDolbyMeterLevels(at seconds: Double) -> [Float] {
@@ -1645,24 +1677,46 @@ final class PlaybackModel: ObservableObject {
         return meterNames.map { levelsByName[$0] ?? 0 }
     }
 
-    private func prepareNextTrack() {
-        guard !paused, let file, let index = files.firstIndex(of: file), index + 1 < files.count else { return }
+    private var nextTrackForPreparation: URL? {
+        guard playing, !paused, !isDecoding, !objectMonitor.isPreparingSeek,
+              let file, let index = files.firstIndex(of: file), index + 1 < files.count else { return nil }
         let next = files[index + 1]
-        let cachedMusic = next.pathComponents.contains { $0.hasPrefix("SpatialAudioTools-Playback-") }
-        guard cachedMusic || (duration > 0 && duration - elapsed <= 12) else { return }
+        let musicCache: (URL) -> Bool = { url in
+            url.pathComponents.contains { $0.hasPrefix("SpatialAudioTools-Playback-") }
+        }
+        guard (musicCache(file) && musicCache(next)) ||
+                (duration > 10 && duration - elapsed <= 10) else { return nil }
+        if let passthroughRenderer {
+            guard passthroughRenderer.isPlaying else { return nil }
+        } else {
+            guard let pcm, sampleRate > 0,
+                  pcm.availableFrames >= Int(sampleRate * 0.5) ||
+                    pcm.lock.withLock({ pcm.ended }) else { return nil }
+        }
+        return next
+    }
+
+    private func prepareNextTrack() {
+        guard let file, let next = nextTrackForPreparation else { return }
+        discardDecodeSessions(keeping: [file, next])
+        let preparationSeconds = 5.0
         if metadata[next]?.audioFormat == "Audio Vivid" || AudioVividDecoder.isCandidate(next) {
             if metadata[next]?.audioVividInfo != nil,
-               !decodedSessions.contains(where: { $0.file == next && $0.isAudioVivid }) { _ = decodedSession(for: next) }
+               !decodedSessions.contains(where: { $0.file == next && $0.isAudioVivid }) { _ = decodedSession(for: next, preparationSeconds: preparationSeconds) }
             return
         }
         if metadata[next]?.audioFormat == "MPEG-H 3D" || PlaybackMetadataReader.hasMHASSync(next) {
-            if !decodedSessions.contains(where: { $0.file == next && $0.mpegHLayout == mpegHLayout }) { _ = decodedSession(for: next) }
+            if !decodedSessions.contains(where: { $0.file == next && $0.mpegHLayout == mpegHLayout }) { _ = decodedSession(for: next, preparationSeconds: preparationSeconds) }
             return
         }
         if metadata[next]?.audioFormat == "AC-4" {
             if AC4PresentationRoute(minimalCompatibilityLevel: metadata[next]?.ac4MinimalCompatibilityLevel,
                                     hasDialogue: metadata[next]?.ac4DialogueOutput != nil).supportsAJOCAudio {
-                _ = objectSession(for: next)
+                if !objectSessions.contains(where: { $0.file == next }) {
+                    _ = objectSession(for: next, preparationSeconds: preparationSeconds)
+                }
+            } else if !decodedSessions.contains(where: { $0.file == next }) {
+                _ = decodedSession(for: next, preparationSeconds: preparationSeconds)
             }
             return
         }
@@ -1687,7 +1741,6 @@ final class PlaybackModel: ObservableObject {
             // Selecting a new track clears the per-track override. Prepare
             // PCM only when the next track will actually use a PCM output.
             guard preferredAudioOutput != .atmosPassthrough else { return }
-            let preparationSeconds = 5.0
             if !decodedSessions.contains(where: { $0.file == next && $0.decoder == decoder && $0.layout == atmosLayout }) {
                 _ = decodedSession(for: next, preparationSeconds: preparationSeconds)
             }
@@ -1697,20 +1750,20 @@ final class PlaybackModel: ObservableObject {
             return
         }
         if metadata[next]?.audioFormat == TrueHDInput.atmosFormat {
-            if !decodedSessions.contains(where: { $0.file == next && $0.layout == atmosLayout }) { _ = decodedSession(for: next) }
+            if !decodedSessions.contains(where: { $0.file == next && $0.layout == atmosLayout }) { _ = decodedSession(for: next, preparationSeconds: preparationSeconds) }
             return
         }
         if metadata[next]?.channelAudioInfo != nil, !ADMBWFInput.containsADM(next) {
-            if !decodedSessions.contains(where: { $0.file == next && $0.channelAudioInfo != nil }) { _ = decodedSession(for: next) }
+            if !decodedSessions.contains(where: { $0.file == next && $0.channelAudioInfo != nil }) { _ = decodedSession(for: next, preparationSeconds: preparationSeconds) }
             return
         }
         if !objectSessions.contains(where: { $0.file == next && $0.renderer == objectRenderer }) {
-            _ = objectSession(for: next)
+            _ = objectSession(for: next, preparationSeconds: preparationSeconds)
         }
         // A failed speculative decode is retried on explicit playback, never on
         // every meter tick. It must not disturb the current song.
         guard !decodedSessions.contains(where: { $0.file == next && $0.decoder == decoder && $0.layout == layout }) else { return }
-        if !ADMBWFInput.containsADM(next) { _ = decodedSession(for: next) }
+        if !ADMBWFInput.containsADM(next) { _ = decodedSession(for: next, preparationSeconds: preparationSeconds) }
     }
 
     private func objectSession(for url: URL, at seconds: Double = 0,
@@ -1725,14 +1778,14 @@ final class PlaybackModel: ObservableObject {
             ? (route != .objectDialoguePresentation && ac4ObjectRenderer == .macindecodeAC4 ? .macindecodeAC4 : .dolbyAJOC)
             : (objectRenderer == .dolbyAJOC || objectRenderer == .macindecodeAC4 ? .dolby : objectRenderer)
         let presentation = ac4AJOC && url == file ? activeAC4PresentationIndex : 0
-        if let cached = objectSessions.first(where: {
+        if let cached = objectSessions.reversed().first(where: {
             guard $0.file == url, $0.renderer == selectedRenderer,
                   $0.ac4PresentationIndex == presentation, !$0.isCancelled else { return false }
             let snapshot = $0.snapshot(at: seconds)
             guard snapshot.error == nil else { return false }
             if !ac4AJOC && (selectedRenderer != .dolby || isADMObjectInput) { return true }
             let audio = $0.audio.snapshot
-            if !snapshot.finished && abs($0.startSeconds - seconds) < 0.1 && audio.rate == 0 { return true }
+            if !snapshot.finished && $0.startSeconds == seconds && audio.rate == 0 { return true }
             return audio.rate > 0 && Double(audio.origin) / audio.rate <= seconds &&
                 Double(audio.frames) / audio.rate > seconds
         }) {
@@ -1740,13 +1793,7 @@ final class PlaybackModel: ObservableObject {
             cached.requestPlayback(until: seconds + (preparationSeconds ?? lookahead))
             return cached
         }
-        objectSessions.filter { $0.file == url }.forEach { $0.cancel() }
-        objectSessions.removeAll { $0.file == url }
         guard let resources else { return nil }
-        if objectSessions.count >= 2 {
-            let index = objectSessions.firstIndex { $0.file != file } ?? 0
-            objectSessions.remove(at: index).cancel()
-        }
         let priorityDuration = selectedRenderer == .macindecodeAC4
             ? ADMVisualizationSession.ac4AJOCPriorityDuration
             : ADMVisualizationSession.priorityDuration
@@ -2181,11 +2228,15 @@ final class PlaybackModel: ObservableObject {
     }
 
     func seek(to seconds: Double) {
-        guard file != nil, duration > 0 else { return }
+        guard file != nil, duration > 0, seconds.isFinite else { return }
         let target = min(max(0, seconds), max(0, duration - 0.05))
         logPlayback(String(format: "定位 %.2f 秒", target))
         objectMonitor.beginSeek()
-        if playing { play(from: target, initiallyPaused: paused, preservingObjects: true) }
+        if playing {
+            decodedSessions.filter { $0.file == file }.forEach { $0.requestPlayback(until: 0) }
+            objectSessions.filter { $0.file == file }.forEach { $0.requestPlayback(until: 0) }
+            play(from: target, initiallyPaused: paused, preservingObjects: true)
+        }
         else {
             elapsed = target; refreshObjects(at: target)
             objectMonitor.isPreparingSeek = false
@@ -2256,6 +2307,7 @@ final class PlaybackModel: ObservableObject {
             passthroughTemporaryDirectory = nil
         }
         timer?.invalidate(); timer = nil; pcm = nil
+        playingWithoutLayoutPCM = false
         preparationTimer?.invalidate(); preparationTimer = nil
         objectSession = nil
         releaseMeterDecodeSession()
@@ -2295,6 +2347,7 @@ final class PlaybackModel: ObservableObject {
             return
         }
         let start = position ?? (duration > 0 && elapsed >= duration - 0.05 ? 0 : elapsed)
+        decodedSessions.filter { $0.file == file }.forEach { $0.requestWaveform(until: 0) }
         stop(preservingObjects: preservingObjects); elapsed = start; clearPeaks(); clearAlarms()
         fadeInNextEngine = fadeIn
         startupTimings = ["requested": Date.timeIntervalSinceReferenceDate]
@@ -2320,23 +2373,22 @@ final class PlaybackModel: ObservableObject {
             attachPassthroughTimers(file: file, start: start)
             return
         }
-        if inputFormat == "E-AC-3 JOC", file.pathExtension.lowercased() == "eb3" {
-            playSpeakerStream(file: file, start: start, initiallyPaused: initiallyPaused,
-                              using: .dolbyReferencePlayer)
-            return
-        }
         if isSpeakerOnly && (!isAC4 || isAC4IMS || isAC4ChannelBased) {
             playSpeakerStream(file: file, start: start, initiallyPaused: initiallyPaused)
             return
         }
-        let directADM = isADMObjectInput
+        let directADM = isADMObjectInput || (supportsAtmosPassthrough && audioOutput == .admBWF)
+        playingWithoutLayoutPCM = directADM && supportsAtmosPassthrough
         let sourceIsADMBWF = isADMBWF
+        let objects = objectSession(for: file, at: start)
         let session = directADM ? nil : decodedSession(for: file, at: start)
-        guard (directADM || session != nil), let admSession = objectSession(for: file, at: start) else {
+        if !directADM, session == nil, objects != nil,
+           fallBackFromSpeakerLayout("无法建立扬声器布局解码会话。") { return }
+        guard (directADM || session != nil), let admSession = objects else {
             objectMonitor.isPreparingSeek = false
             status = "无法读取解码引擎资源。"; return
         }
-        configureDolbyMeterSession(for: file, at: start, reusing: session)
+        if !directADM { configureDolbyMeterSession(for: file, at: start, reusing: session) }
         session?.requestPlayback(until: start + playbackLookahead)
         admSession.requestPlayback(until: start + playbackLookahead)
         isDecoding = true
@@ -2407,12 +2459,16 @@ final class PlaybackModel: ObservableObject {
                 if let error = snapshot.error {
                     Task { @MainActor in
                         guard let self, self.generation == id else { return }
+                        if session != nil, self.fallBackFromSpeakerLayout(error) { return }
                         self.stop(); self.status = error
                     }
                     return
                 }
                 guard snapshot.rate > 0 else { Thread.sleep(forTimeInterval: 0.005); continue }
-                if !positioned { cursor = Int64(start * snapshot.rate); positioned = true }
+                if !positioned, objectAudio.rate > 0 {
+                    cursor = max(Int64(start * snapshot.rate), objectAudio.origin, snapshot.origin)
+                    positioned = true
+                }
                 if !reportedPCM, snapshot.frames > cursor {
                     reportedPCM = true
                     let readyAt = Date.timeIntervalSinceReferenceDate
@@ -2431,12 +2487,14 @@ final class PlaybackModel: ObservableObject {
                     }
                     Thread.sleep(forTimeInterval: 0.005); continue
                 }
+                guard positioned else { continue }
                 if expectsDirectPCM && directADMSource == nil {
                     Thread.sleep(forTimeInterval: 0.005); continue
                 }
                 guard objectAudio.rate == snapshot.rate else {
                     Task { @MainActor in
                         guard let self, self.generation == id else { return }
+                        if self.fallBackFromSpeakerLayout("ADM 与扬声器 PCM 采样率不一致。") { return }
                         self.stop(); self.status = "ADM 与扬声器 PCM 采样率不一致。"
                     }
                     return
@@ -2453,8 +2511,11 @@ final class PlaybackModel: ObservableObject {
                                 guard let self, self.generation == id else { return }
                                 let seconds = Double(min(snapshot.frames, objectAudio.frames)) / snapshot.rate
                                 if self.duration > 0, seconds + 0.25 < self.duration {
+                                    let message = String(format: "解码不完整：源文件 %.3f 秒，PCM 仅 %.3f 秒。", self.duration, seconds)
+                                    if session != nil, snapshot.frames < objectAudio.frames,
+                                       self.fallBackFromSpeakerLayout(message) { return }
                                     self.stop()
-                                    self.status = String(format: "解码不完整：源文件 %.3f 秒，PCM 仅 %.3f 秒。", self.duration, seconds)
+                                    self.status = message
                                 } else { state.lock.withLock { state.ended = true } }
                             }
                         }
@@ -2473,7 +2534,7 @@ final class PlaybackModel: ObservableObject {
                     let values: [Float]
                     if let session {
                         if reader == nil { reader = try FileHandle(forReadingFrom: session.pcmURL) }
-                        try reader?.seek(toOffset: UInt64((cursor - session.snapshot.origin) * Int64(state.channels * 4)))
+                        try reader?.seek(toOffset: UInt64((cursor - snapshot.origin) * Int64(state.channels * 4)))
                         let data = try reader?.read(upToCount: size) ?? Data()
                         guard data.count == size else { throw CocoaError(.fileReadCorruptFile) }
                         values = data.withUnsafeBytes { raw in
@@ -2526,6 +2587,7 @@ final class PlaybackModel: ObservableObject {
                             if let failure {
                                 Task { @MainActor in
                                     guard let self, self.generation == id else { return }
+                                    if session?.snapshot.error != nil, self.fallBackFromSpeakerLayout(failure) { return }
                                     self.failObjectPreparation(failure, requiresCompatibility: adm.requiresResearchCompatibility)
                                 }
                                 return
@@ -2582,6 +2644,7 @@ final class PlaybackModel: ObservableObject {
     /// 表现为「只有第一次点生效，之后再也切不动」。
     func switchOutput(to mode: PlaybackAudioOutput) {
         guard !isADMBWF || mode == .admBWF,
+              mode != .speakerLayout || supportsSpeakerLayoutPlayback,
               mode != .atmosPassthrough || supportsAtmosPassthrough else { return }
         logPlayback("切换输出 · \(mode.title)")
         if !isADMBWF { currentOutputOverride = mode }
@@ -2592,6 +2655,11 @@ final class PlaybackModel: ObservableObject {
     private func reconcileOutputPath(_ mode: PlaybackAudioOutput) {
         let wasPassthrough = passthroughRenderer != nil || isPreparingPassthrough
         let willPassthrough = mode == .atmosPassthrough
+
+        if mode == .speakerLayout, playingWithoutLayoutPCM, playing {
+            play(from: elapsed, initiallyPaused: paused, preservingObjects: true)
+            return
+        }
 
         pcm?.lock.withLock {
             pcm?.followsADM = !isMPEGH && !isChannelAudio &&
@@ -2660,6 +2728,22 @@ final class PlaybackModel: ObservableObject {
     /// 电平与对象可视化由渲染引擎继续供给，两者互不干涉。
     /// 直通模式的全部驱动：系统播放器出声，ADM 可视化会话供电平与对象位置。
     /// 不启动 AVAudioEngine，避免引擎的 frames 比实际出声跑得快。
+    private func fallBackFromPassthrough(_ reason: String) {
+        guard audioOutput == .atmosPassthrough else { return }
+        logPlayback(reason)
+        currentOutputOverride = .speakerLayout
+        play(from: elapsed, initiallyPaused: paused, preservingObjects: true)
+    }
+
+    @discardableResult
+    private func fallBackFromSpeakerLayout(_ reason: String) -> Bool {
+        guard supportsAtmosPassthrough, audioOutput == .speakerLayout else { return false }
+        logPlayback(reason + " · 切换到对象解码")
+        currentOutputOverride = .admBWF
+        play(from: elapsed, initiallyPaused: paused, preservingObjects: true)
+        return true
+    }
+
     private func attachPassthroughTimers(file: URL, start: Double) {
         if passthroughSourceURL(file) {
             startPassthroughAudio(file: file, start: start, initiallyPaused: paused)
@@ -2667,8 +2751,7 @@ final class PlaybackModel: ObservableObject {
         }
         guard ["ec3", "eac3", "eb3"].contains(file.pathExtension.lowercased()),
               let ffmpeg = resources?.appendingPathComponent("OpenJOC/ffmpeg") else {
-            stop()
-            status = "此文件无法使用杜比全景声直通。"
+            fallBackFromPassthrough("此文件无法使用杜比全景声直通。")
             return
         }
 
@@ -2693,8 +2776,7 @@ final class PlaybackModel: ObservableObject {
                 passthroughTemporaryDirectory = url.deletingLastPathComponent()
                 startPassthroughAudio(file: url, start: start, initiallyPaused: paused)
             case .failure(let error):
-                stop()
-                status = "无法封装 E-AC-3 直通音轨：" + error.localizedDescription
+                fallBackFromPassthrough("无法封装 E-AC-3 直通音轨：" + error.localizedDescription)
             }
         }
     }
@@ -2710,7 +2792,15 @@ final class PlaybackModel: ObservableObject {
             let process = Process()
             let diagnostics = Pipe()
             process.executableURL = ffmpeg
-            process.arguments = ["-v", "error", "-nostdin", "-f", "eac3", "-i", file.path,
+            let input: URL
+            if PlaybackMetadataReader.eb3Duration(file) != nil {
+                input = directory.appendingPathComponent("audio.ec3")
+                try EB3Burst.unwrap(file, to: input)
+            } else {
+                input = file
+            }
+            defer { if input != file { try? manager.removeItem(at: input) } }
+            process.arguments = ["-v", "error", "-nostdin", "-f", "eac3", "-i", input.path,
                                  "-map", "0:a:0", "-c:a", "copy", output.path]
             process.standardOutput = FileHandle.nullDevice
             process.standardError = diagnostics
@@ -2731,7 +2821,6 @@ final class PlaybackModel: ObservableObject {
     }
 
     private func preparePassthroughVisuals(file: URL, at start: Double) {
-        configureDolbyMeterSession(for: file, at: start)
         // 直通不跑引擎，但电平与对象位置仍然依赖可视化会话。
         // 会话原本在 startAudio 里建立，而直通已提前返回，必须在这里补建，
         // 否则 objectSession 为 nil，电平表拿到空数组、读数不跳动。
@@ -2739,6 +2828,7 @@ final class PlaybackModel: ObservableObject {
             beginObjectVisualization(using: admSession)
             admSession.requestPlayback(until: start + playbackLookahead)
         }
+        configureDolbyMeterSession(for: file, at: start)
     }
 
     private func clearNextPassthroughContainer() {
@@ -2755,8 +2845,14 @@ final class PlaybackModel: ObservableObject {
         let next: URL?
         if preferredAudioOutput == .atmosPassthrough,
            let file, let index = files.firstIndex(of: file), index + 1 < files.count,
-           let candidate = files.dropFirst(index + 1).first,
-           metadata[candidate]?.audioFormat == "E-AC-3 JOC" {
+           metadata[files[index + 1]]?.audioFormat == "E-AC-3 JOC" {
+            let candidate = files[index + 1]
+            guard candidate == renderer.queuedSuccessor || candidate == passthroughWrapFile ||
+                    candidate == nextTrackForPreparation else {
+                renderer.queueNext(nil)
+                clearNextPassthroughContainer()
+                return
+            }
             next = candidate
         } else {
             next = nil
@@ -2836,8 +2932,7 @@ final class PlaybackModel: ObservableObject {
                 self.activatePassthroughRenderer(renderer, start: start)
             } catch {
                 guard let self, self.generation == id, !Task.isCancelled else { return }
-                self.stop()
-                self.status = "杜比全景声直通失败：" + error.localizedDescription
+                self.fallBackFromPassthrough("杜比全景声直通失败：" + error.localizedDescription)
             }
         }
     }
@@ -2858,7 +2953,6 @@ final class PlaybackModel: ObservableObject {
         if let file {
             let id = generation
             Task { [weak self, weak renderer] in
-                try? await Task.sleep(for: .milliseconds(180))
                 guard let self, let renderer, self.generation == id,
                       self.passthroughRenderer === renderer else { return }
                 let decodeStart = visualStart ?? start
@@ -2873,10 +2967,8 @@ final class PlaybackModel: ObservableObject {
                     self.adoptQueuedPassthroughTrack(file, renderer: current)
                     return
                 }
-                self.queueNextPassthroughTrack(on: current)
                 if let error = current.failure {
-                    self.stop()
-                    self.status = "杜比全景声直通失败：" + error.localizedDescription
+                    self.fallBackFromPassthrough("杜比全景声直通失败：" + error.localizedDescription)
                     return
                 }
                 if self.supportsFilmRoomSelection,
@@ -2901,6 +2993,12 @@ final class PlaybackModel: ObservableObject {
                 // 没有引擎就不再有 render 回调更新 peaks，电平在这里直接按
                 // 播放位置从可视化会话取，并推动对象位置。
                 self.refreshPassthroughVisuals(at: seconds)
+                let now = CACurrentMediaTime()
+                if now - self.lastPlaybackMaintenance >= 0.25 {
+                    self.lastPlaybackMaintenance = now
+                    self.queueNextPassthroughTrack(on: current)
+                    self.prepareNextTrack()
+                }
             }
         }
         self.passthroughTimer?.invalidate()
@@ -3244,9 +3342,6 @@ final class PlaybackModel: ObservableObject {
                                    using decoder: RenderEngine? = nil) {
         guard let session = decodedSession(for: file, at: start, using: decoder) else { status = "内置空间音频解码引擎缺失。"; return }
         session.requestPlayback(until: start + pcmPlaybackLookahead)
-        if file.pathExtension.lowercased() == "eb3" {
-            configureDolbyMeterSession(for: file, at: start, reusing: session)
-        }
         let state = PlaybackPCM(names: names)
         state.setChannels(muted: muted, solo: solo)
         state.volume = Float(volume)
@@ -3314,7 +3409,7 @@ final class PlaybackModel: ObservableObject {
                     source.outputMuted = initialOutputMuted; source.outputSolo = initialOutputSolo
                     sourceState = source
                 }
-                if cursor == nil { cursor = Int64(start * snapshot.rate) }
+                if cursor == nil { cursor = max(snapshot.origin, Int64(start * snapshot.rate)) }
                 let position = cursor!
                 let available = min(Int64(4096), snapshot.frames - position)
                 if available <= 0 {
@@ -3355,11 +3450,14 @@ final class PlaybackModel: ObservableObject {
                         sourceValues = nil
                     }
                     if reader == nil { reader = try FileHandle(forReadingFrom: session.pcmURL) }
-                    try reader?.seek(toOffset: UInt64(position * Int64(state.channels * 4)))
+                    try reader?.seek(toOffset: UInt64((position - snapshot.origin) * Int64(state.channels * 4)))
                     let data = try reader?.read(upToCount: Int(available) * state.channels * 4) ?? Data()
                     guard data.count == Int(available) * state.channels * 4 else { throw CocoaError(.fileReadCorruptFile) }
                     let values = data.withUnsafeBytes { bytes in
-                        Array(bytes.bindMemory(to: Float.self))
+                        if session.isIntegerPCM {
+                            return bytes.bindMemory(to: Int32.self).map { Float(Int32(littleEndian: $0)) / 2_147_483_648 }
+                        }
+                        return Array(bytes.bindMemory(to: Float.self))
                     }
                     if let source = sourceState, let sourceValues {
                         while !source.push(sourceValues) {
@@ -3513,7 +3611,6 @@ final class PlaybackModel: ObservableObject {
         // 解码阶段在首个可播放 PCM 到达后结束；后续状态属于播放/缓冲。
         isDecoding = false
         objectMonitor.isPreparingSeek = false
-        decodeProgress = 1
         preparationTimer?.invalidate(); preparationTimer = nil
         status = paused
             ? "已暂停"
@@ -3583,10 +3680,13 @@ final class PlaybackModel: ObservableObject {
                 // Decode progress/lookahead are bookkeeping, independent of
                 // signal presentation. Keep IO and global UI invalidations out
                 // of the per-frame path, including while paused.
-                if self.monitoringCore { return }
                 let now = CACurrentMediaTime()
                 guard now - self.lastPlaybackMaintenance >= 0.25 else { return }
                 self.lastPlaybackMaintenance = now
+                if self.monitoringCore {
+                    self.prepareNextTrack()
+                    return
+                }
                 let objects = self.objectSession?.audio.snapshot
                 let metadata = session == nil ? self.objectSession?.snapshot(at: elapsed) : nil
                 let decoded = session?.snapshot ?? PlaybackDecodeSession.Snapshot(rate: objects?.rate ?? rate, frames: objects?.frames ?? 0,

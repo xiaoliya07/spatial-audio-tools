@@ -108,7 +108,7 @@ private struct FullWindowPlaybackProgress: View {
             .foregroundStyle(.white.opacity(0.5))
             .frame(height: 18)
             .overlay {
-                if let format = player.inputFormat {
+                if let format = player.playbackDisplayFormat {
                     HStack(spacing: 1) {
                         if let logo = PlaybackFormatLogo.resolve(format) {
                             Image(logo.asset).renderingMode(.template)

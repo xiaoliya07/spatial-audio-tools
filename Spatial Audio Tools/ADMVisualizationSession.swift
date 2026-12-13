@@ -134,8 +134,8 @@ enum ADMVisualizationEngine: String, CaseIterable, Identifiable, Sendable {
 /// position blocks using its consumed PCM sample clock.
 final class ADMVisualizationSession: @unchecked Sendable {
     static let priorityDuration = 15.0
-    private static let dolbyAJOCStartupDuration = 2.0
-    private static let dolbyAJOCStartupRefillDuration = 4.0
+    private static let dolbyAJOCStartupDuration = 0.5
+    private static let dolbyAJOCStartupRefillDuration = 5.0
     static let ac4AJOCPriorityDuration = 0.2
     static let ac4AJOCPlaybackLookahead = 5.0
     static let ac4AJOCSeekPrerollDuration = 5.0
@@ -446,17 +446,18 @@ final class ADMVisualizationSession: @unchecked Sendable {
             FileManager.default.createFile(atPath: logURL.path, contents: nil)
             log = try FileHandle(forWritingTo: logURL)
             task.standardOutput = log; task.standardError = log
+            let source = try EB3Burst.decoderInput(file, in: work)
             if renderer == .dolby {
                 task.executableURL = resources.appendingPathComponent("SpecJOC/specjoc")
-                task.arguments = ["monitor", file.path, work.path, String(priorityUntil)]
+                task.arguments = ["monitor", source.path, work.path, String(priorityUntil)]
                 if startSeconds > 0 { task.arguments?.append(contentsOf: ["--start-seconds", String(startSeconds)]) }
                 if researchCompatibility { task.arguments?.append("--research-allow-missing-codecdata") }
             } else if renderer == .cavern {
                 task.executableURL = resources.appendingPathComponent("CavernRenderer/CavernRenderer")
-                task.arguments = ["-input", file.path, "-output", metadata.path, "-format", "ADM_BWF", "-metadata-only", "true", "-object-pcm", "true"]
+                task.arguments = ["-input", source.path, "-output", metadata.path, "-format", "ADM_BWF", "-metadata-only", "true", "-object-pcm", "true"]
             } else {
                 task.executableURL = resources.appendingPathComponent("OpenJOC/openjoc")
-                task.arguments = ["export-adm", file.path, "-o", metadata.path, "--adm-policy", "strict", "--metadata-only", "--metadata-progress", "--monitor-stream", work.appendingPathComponent("objects.admstream").path, "--no-progress"]
+                task.arguments = ["export-adm", source.path, "-o", metadata.path, "--adm-policy", "strict", "--metadata-only", "--metadata-progress", "--monitor-stream", work.appendingPathComponent("objects.admstream").path, "--no-progress"]
                 var environment = ProcessInfo.processInfo.environment
                 environment["PATH"] = resources.appendingPathComponent("OpenJOC").path + ":" + (environment["PATH"] ?? "/usr/bin:/bin")
                 task.environment = environment
@@ -471,7 +472,7 @@ final class ADMVisualizationSession: @unchecked Sendable {
                 // Full-file admission runs concurrently with a short prefix.
                 // The prefix publishes exact initial samples and positions;
                 // the full replay skips those samples instead of duplicating them.
-                try? reconstructPrefix()
+                try? reconstructPrefix(source: source)
                 let progressReader = try FileHandle(forReadingFrom: logURL)
                 defer { try? progressReader.close() }
                 var pending = Data()
@@ -964,11 +965,11 @@ final class ADMVisualizationSession: @unchecked Sendable {
         }
     }
 
-    private func reconstructPrefix() throws {
+    private func reconstructPrefix(source: URL) throws {
         let input = work.appendingPathComponent("prefix.ec3")
         let extract = Process()
         extract.executableURL = resources.appendingPathComponent("OpenJOC/ffmpeg")
-        extract.arguments = ["-v", "error", "-nostdin", "-y", "-i", file.path,
+        extract.arguments = ["-v", "error", "-nostdin", "-y", "-i", source.path,
                              "-t", String(priorityUntil), "-map", "0:a:0", "-c:a", "copy", "-f", "eac3", input.path]
         extract.standardOutput = FileHandle.nullDevice
         extract.standardError = FileHandle.nullDevice

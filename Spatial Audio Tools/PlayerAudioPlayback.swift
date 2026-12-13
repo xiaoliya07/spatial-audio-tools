@@ -19,6 +19,8 @@ final class PlayerAudioPlayback {
         }
     }
 
+    var queuedSuccessor: URL? { queuedFile }
+    var isPlaying: Bool { player.timeControlStatus == .playing }
     var currentTime: CMTime { player.currentTime() }
     var finished: Bool {
         player.currentItem == nil ||

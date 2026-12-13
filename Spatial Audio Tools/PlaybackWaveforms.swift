@@ -155,6 +155,7 @@ struct PlaybackWaveforms: View {
     let meters: AnyView
     var coreMeters: AnyView?
     var meterOnly = false
+    var showsTrackWaveforms = true
     var prefersStereoMeters = false
     var reorderGesture: AnyGesture<DragGesture.Value>?
     @State private var expanded = true
@@ -177,7 +178,7 @@ struct PlaybackWaveforms: View {
         AnalysisID(file: analysisFile, source: decodedSource.map(ObjectIdentifier.init),
                    duration: decodedSource == nil ? 0 : duration)
     }
-    private var analysisFile: URL? { active && !meterOnly ? file : nil }
+    private var analysisFile: URL? { active && !meterOnly && showsTrackWaveforms ? file : nil }
     @AppStorage("playbackObjectMonitorStyle") private var monitorStyle: ObjectMonitorStyle = .dolbyAtmosRenderer
     @AppStorage("playbackObjectMonitorShowsColors") private var showsObjectColors = false
     private let nameWidth: CGFloat = 124
@@ -245,9 +246,10 @@ struct PlaybackWaveforms: View {
         } else {
             ADMObjectListView(group: visibleGroup, state: objectState, monitorStyle: monitorStyle, showsObjectColors: showsObjectColors,
                               hasFile: file != nil, heading: AnyView(panelHeading), meters: AnyView(meterContent),
-                              coreMeters: coreMeters, pbdePlayer: pbdePlayer, lfeInObjects: lfeInObjects) { object in
+                              coreMeters: coreMeters, pbdePlayer: pbdePlayer, lfeInObjects: lfeInObjects,
+                              waveform: showsTrackWaveforms ? { object in
                 AnyView(trackPlot(overview?.objectIDs.firstIndex(of: object.id)))
-            }
+            } : nil)
         }
     }
 
@@ -282,7 +284,7 @@ struct PlaybackWaveforms: View {
 
     private var panelHeading: some View {
         VStack(alignment: .leading, spacing: 3) {
-            if pages.contains(.object), overview == nil {
+            if showsTrackWaveforms, pages.contains(.object), overview == nil {
                 Text(status).font(.caption2).foregroundStyle(.secondary)
             }
         }

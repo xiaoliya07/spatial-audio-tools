@@ -215,6 +215,6 @@ private struct PlaybackPlaylistRow: View {
     }
 
     private var formatLogo: (asset: String, label: String)? {
-        PlaybackFormatLogo.resolve(player.metadata[url]?.audioFormat)
+        PlaybackFormatLogo.resolve(player.metadata[url]?.playbackDisplayFormat)
     }
 }

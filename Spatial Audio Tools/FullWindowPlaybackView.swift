@@ -109,7 +109,7 @@ struct FullWindowPlaybackView: View {
     }
 
     @ViewBuilder private var monitor: some View {
-        if player.isTrueHDCBI || player.isMPEGH || player.isChannelAudio || player.isAC4ChannelBased || player.isAC4IMS {
+        if player.isTrueHDBase || player.isTrueHDCBI || player.isMPEGH || player.isChannelAudio || player.isAC4ChannelBased || player.isAC4IMS {
             RAPlaybackMonitorView(player: player, fullscreen: true, active: active && showsMonitor,
                                   sharedOrbit: raOrbit, sceneOnly: true)
         } else {

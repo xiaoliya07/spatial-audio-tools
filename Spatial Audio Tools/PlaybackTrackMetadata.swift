@@ -2,15 +2,24 @@ import AVFoundation
 import Foundation
 
 enum PlaybackFormatLogo {
+    static func displayTitle(_ format: String?) -> String? {
+        switch format {
+        case "Dolby TrueHD": return "TrueHD"
+        case TrueHDInput.atmosFormat, TrueHDInput.cbiFormat: return "TrueHD with Atmos"
+        case "AC-4 声道型", "AC-4 Channel-Based", "AC-4 音乐与音效 + 对白": return "AC-4 CB"
+        default: return format
+        }
+    }
+
     static func resolve(_ format: String?) -> (asset: String, label: String)? {
         guard let format else { return nil }
         let key = format.lowercased().filter { $0.isLetter || $0.isNumber }
         switch key {
         case "flac", "alac", "applelossless":
             return ("SidebarLossless", "无损 · \(format)")
-        case "eac3", "eac3joc", "dolbyatmos", "truehd", "dolbytruehd",
-             "dolbytruehdatmoscbi", "truehdwithdolbyatmos", "dolbytruehdwithdolbyatmos", "admbwf",
-             "ac4", "ac4ims", "ac4l3", "ac4l4":
+        case "ac3", "eac3", "eac3joc", "dolbyatmos", "truehd", "dolbytruehd",
+             "dolbytruehdatmoscbi", "truehdwithatmos", "truehdwithdolbyatmos", "dolbytruehdwithdolbyatmos", "admbwf",
+             "ac4", "ac4cb", "ac4pbde", "ac4ims", "ac4l3", "ac4l4":
             return ("SidebarAtmos", "Dolby · \(format)")
         case "mpegh3d":
             return ("Sidebar360RA", "360 Reality Audio")
@@ -40,6 +49,14 @@ struct PlaybackTrackMetadata: Sendable {
     var animatedArtworkURL: URL?
     var audioTrackIndex = 0
 
+    var playbackDisplayFormat: String? {
+        guard audioFormat == "AC-4" else { return PlaybackFormatLogo.displayTitle(audioFormat) }
+        if ac4PresentationLabels.count > 1 { return "AC-4 PBDE" }
+        let route = AC4PresentationRoute(minimalCompatibilityLevel: ac4MinimalCompatibilityLevel,
+                                         hasDialogue: ac4DialogueOutput != nil)
+        return PlaybackFormatLogo.displayTitle(route.formatTitle)
+    }
+
     var lyricCredits: [String] {
         var names: [String] = []
         for credit in productionCredits {
@@ -58,7 +75,56 @@ struct PlaybackTrackMetadata: Sendable {
     }
 }
 
+enum EB3Burst {
+    static let headerSize = 16
+    static let size = 4_624
+
+    static func hasValidHeader(_ data: Data) -> Bool {
+        data.count >= headerSize + 2 && data.starts(with: [0x01, 0x10, 0, 1])
+            && data[headerSize] == 0x0b && data[headerSize + 1] == 0x77
+    }
+
+    static func decoderInput(_ source: URL, in directory: URL) throws -> URL {
+        guard PlaybackMetadataReader.eb3Duration(source) != nil else { return source }
+        let destination = directory.appendingPathComponent("eb3-input.ec3")
+        try unwrap(source, to: destination)
+        return destination
+    }
+
+    static func unwrap(_ source: URL, to destination: URL) throws {
+        let input = try FileHandle(forReadingFrom: source)
+        defer { try? input.close() }
+        try Data().write(to: destination)
+        let output = try FileHandle(forWritingTo: destination)
+        defer { try? output.close() }
+        while let burst = try input.read(upToCount: size), !burst.isEmpty {
+            guard burst.count == size, hasValidHeader(burst) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            try output.write(contentsOf: burst.dropFirst(headerSize))
+        }
+    }
+}
+
 enum PlaybackMetadataReader {
+    // This EB3 burst format carries one 32 ms E-AC-3 access unit per burst.
+    static func eb3Duration(_ url: URL) -> Double? {
+        guard url.pathExtension.lowercased() == "eb3",
+              let file = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? file.close() }
+        let stride = UInt64(EB3Burst.size)
+        do {
+            let size = try file.seekToEnd()
+            guard size >= stride, size.isMultiple(of: stride) else { return nil }
+            for offset in Set([UInt64(0), min(stride, size - stride), size - stride]) {
+                try file.seek(toOffset: offset)
+                guard let header = try file.read(upToCount: EB3Burst.headerSize + 2),
+                      EB3Burst.hasValidHeader(header) else { return nil }
+            }
+            return Double(size / stride) * 0.032
+        } catch { return nil }
+    }
+
     static func read(_ url: URL, resources: URL? = Bundle.main.resourceURL) async -> PlaybackTrackMetadata {
         async let probe = Task.detached(priority: .utility) {
             let result = probeFile(url, resources: resources)
@@ -91,6 +157,8 @@ enum PlaybackMetadataReader {
         let seconds: Double
         if let vivid {
             seconds = vivid.duration
+        } else if let eb3Duration = eb3Duration(url) {
+            seconds = eb3Duration
         } else if let rawDuration {
             seconds = rawDuration
         } else if let stream = result?.preferredAudioStream, stream.codec_name == "truehd",
@@ -309,14 +377,10 @@ enum PlaybackMetadataReader {
             readAC4(arguments, url: url, resources: resources)
         }
 
-        // MP4 stores optional authored presentation names in its AC-4 configuration.
-        let containerExtensions = ["mp4", "m4a", "m4v", "mov"]
-        let containerTrace = containerExtensions.contains(url.pathExtension.lowercased()) ? readResult(["trace"]) : nil
-        let source = containerTrace?["source"] as? [String: Any]
-        let configuration = source?["dac4"] as? [String: Any]
-        let namedPresentations = configuration?["presentations"] as? [[String: Any]] ?? []
-
-        func authoredName(at index: Int) -> String? {
+        func authoredName(at index: Int, in trace: [String: Any]?) -> String? {
+            let source = trace?["source"] as? [String: Any]
+            let configuration = source?["dac4"] as? [String: Any]
+            let namedPresentations = configuration?["presentations"] as? [[String: Any]] ?? []
             let entry = namedPresentations.first { $0["index"] as? Int == index }
             let details = entry?["details"] as? [String: Any]
             let alternative = details?["alternative"] as? [String: Any]
@@ -382,11 +446,12 @@ enum PlaybackMetadataReader {
             let summary = (presentation["summary"] as? [String: Any])?["value"] as? String
             let source = inspection["source"] as? [String: Any]
             let seconds = (source?["duration"] as? [String: Any])?["value"] as? Double
-            let traceEntries = presentations.count > 1
-                ? tocPresentations(in: containerTrace ?? readResult(["trace"])) ?? [] : []
+            // A single presentation needs only inspect. Trace scans the full stream.
+            let trace = presentations.count > 1 ? readResult(["trace"]) : nil
+            let traceEntries = tocPresentations(in: trace) ?? []
             let languages = traceEntries.isEmpty ? [:] : mediaInfoLanguages()
             let labels = presentations.enumerated().map { index, entry in
-                if let name = authoredName(at: index) { return name }
+                if let name = authoredName(at: index, in: trace) { return name }
                 let code = (entry["language"] as? [String: Any])?["value"] as? String
                 let language = languageName(code ?? languages[index])
                 let type = (entry["presentation_type"] as? [String: Any])?["value"] as? String
@@ -396,13 +461,14 @@ enum PlaybackMetadataReader {
                 if let group, group.hasPrefix("音乐与音效") { return "呈现 #\(index + 1) · \(group)" }
                 return (["呈现 #\(index + 1)"] + [group, language, category].compactMap { $0 }).joined(separator: " · ")
             }
-            return (compatibility?["value"] as? Int, seconds.flatMap { $0.isFinite && $0 > 0 ? $0 : nil },
+            return (compatibility?["value"] as? Int, seconds.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+                        ?? QueueAudioInspection.inspectAC4Catalogue(url, resources: resources).duration,
                     labels, summary?.contains("music_and_effects+dialogue") == true ? "5.1" : nil,
                     summary?.split(separator: " ").first.map(String.init))
         }
 
         // Inspect can fail on audio payload syntax even when the TOC is readable.
-        guard let trace = containerTrace ?? readResult(["trace"]),
+        guard let trace = readResult(["trace"]),
               let validation = trace["validation"] as? [String: Any],
               let topology = validation["topology"] as? [String: Any],
               let observations = topology["observations"] as? [String: Any],
@@ -417,9 +483,10 @@ enum PlaybackMetadataReader {
         let layout = (substreams?.count == 1 && substreams?.first?["channel_mode"] as? String == "stereo") ? "2.0" : "5.1"
         let languages = mediaInfoLanguages()
         let labels = presentations.enumerated().map { index, entry in
-            authoredName(at: index) ?? ["呈现 #\(index + 1)", groupLabel(entry, language: languageName(languages[index]))].compactMap { $0 }.joined(separator: " · ")
+            authoredName(at: index, in: trace) ?? ["呈现 #\(index + 1)", groupLabel(entry, language: languageName(languages[index]))].compactMap { $0 }.joined(separator: " · ")
         }
-        return (presentation["md_compat"] as? Int, nil, labels, layout, nil)
+        return (presentation["md_compat"] as? Int,
+                QueueAudioInspection.inspectAC4Catalogue(url, resources: resources).duration, labels, layout, nil)
     }
 
     static func hasMHASSync(_ url: URL) -> Bool {

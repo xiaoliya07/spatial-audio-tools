@@ -123,6 +123,16 @@ struct PlaybackCoreMeters: View {
         guard let resources = Bundle.main.resourceURL else { throw CocoaError(.fileNoSuchFile) }
         let executable: URL
         let arguments: [String]
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("CoreMeter-\(UUID())")
+        let isEB3 = file.pathExtension.lowercased() == "eb3"
+        defer { if isEB3 { try? FileManager.default.removeItem(at: scratch) } }
+        let input: URL
+        if isEB3 {
+            input = try await Task.detached(priority: .utility) {
+                try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+                return try EB3Burst.decoderInput(file, in: scratch)
+            }.value
+        } else { input = file }
         if let trueHDTrack, let trueHDLayout {
             executable = resources.appendingPathComponent(TrueHDInput.decoderExecutableName)
             arguments = ["--truehd", "--stream-pcm", "--format", "F32LE",
@@ -133,7 +143,7 @@ struct PlaybackCoreMeters: View {
             arguments = ["decode", file.path, "-", "presentation=\(presentation)", "strict", "drcmode=off", "decoding=core"]
         } else {
             executable = resources.appendingPathComponent("OpenJOC/ffmpeg")
-            arguments = ["-nostdin", "-v", "error", "-c:a", "eac3", "-i", file.path,
+            arguments = ["-nostdin", "-v", "error", "-c:a", "eac3", "-i", input.path,
                          "-map", "0:a:0", "-f", "wav", "-acodec", "pcm_f32le", "-"]
         }
         let process = Process()
@@ -155,7 +165,7 @@ struct PlaybackCoreMeters: View {
                     if let trueHDLayout {
                         return try CoreMeterSamples.readTrueHDCompatibility(output.fileHandleForReading, layout: trueHDLayout)
                     }
-                    return try CoreMeterSamples.readWAV(output.fileHandleForReading)
+                    return try CoreMeterSamples.readWAV(output.fileHandleForReading, eb3: isEB3)
                 }.value
                 process.waitUntilExit()
                 let details = await errorText.value
@@ -198,7 +208,7 @@ struct CoreMeterSamples: Sendable {
     let peaks: [[Float]]
     let overview: PlaybackWaveformOverview
 
-    static func readWAV(_ handle: FileHandle) throws -> Self {
+    static func readWAV(_ handle: FileHandle, eb3: Bool = false) throws -> Self {
         let prefix = try readExactly(handle, count: 12)
         guard prefix.count == 12,
               String(decoding: prefix[0..<4], as: UTF8.self) == "RIFF",
@@ -232,7 +242,9 @@ struct CoreMeterSamples: Sendable {
                 if size > fmt.count { _ = try readExactly(handle, count: size - fmt.count) }
             } else if chunkID == "data" {
                 guard channels > 0, rate > 0, format == 3, bits == 32 else { throw CocoaError(.fileReadCorruptFile) }
-                let names = channelNames(channels)
+                let names = eb3 && channels == 8
+                    ? ["L", "R", "C", "LFE", "Ls", "Rs", "Ltf", "Rtf"]
+                    : channelNames(channels)
                 return try readRaw(handle, sampleRate: rate, channels: channels, names: names, remainingBytes: size)
             } else {
                 _ = try readExactly(handle, count: size)

@@ -119,7 +119,7 @@ struct PlaybackTransportView: View {
                     .padding(.trailing, 88)
                     .frame(maxWidth: .infinity)
                     .overlay(alignment: .trailing) {
-                        if let format = player.inputFormat {
+                        if let format = player.playbackDisplayFormat {
                             VStack(spacing: 2) {
                                 if let logo = formatLogo {
                                     Image(logo.asset)
@@ -376,7 +376,7 @@ struct PlaybackTransportView: View {
     }
 
     private var formatLogo: (asset: String, label: String)? {
-        PlaybackFormatLogo.resolve(player.inputFormat)
+        PlaybackFormatLogo.resolve(player.playbackDisplayFormat)
     }
 
     private var volumeControl: some View {

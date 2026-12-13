@@ -87,6 +87,7 @@ struct PlaybackView: View {
                                       active: active, playbackRunning: player.playing && !player.paused,
                                       clock: player.clock, seek: player.seek(to:), meters: renderMeters,
                                       coreMeters: coreMeters, meterOnly: player.isTrueHDInput || player.isMPEGH || player.isAC4IMS || player.isAC4ChannelBased,
+                                      showsTrackWaveforms: !player.isADMBWF,
                                       prefersStereoMeters: usesAC4ChannelSettings && player.meterLayout.channels == 2,
                                       reorderGesture: reorderGesture(for: .tracks))
         case .log:
@@ -277,7 +278,11 @@ struct PlaybackView: View {
                         monitor.workspaceSettings
                         Divider()
                         Text("播放选项").font(.callout.weight(.medium)).foregroundStyle(.secondary)
-                        defaultOutputSetting
+                        if player.isTrueHDBase {
+                            trueHDBaseLayoutPicker
+                        } else {
+                            defaultOutputSetting
+                        }
                     } else {
                         objectMonitor().workspaceSettings(channelBased: usesAC4ChannelSettings) {
                             defaultOutputSetting
@@ -294,6 +299,16 @@ struct PlaybackView: View {
         .controlSize(.small)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .modifier(PlaybackModuleSurface())
+    }
+
+    private var trueHDBaseLayoutPicker: some View {
+        MonitorSettingField("基础层布局") {
+            Picker("基础层布局", selection: $player.layout) {
+                ForEach(player.availableSpeakerLayouts) { Text($0.name).tag($0) }
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+        }
     }
 
     private var defaultOutputSetting: some View {
@@ -319,6 +334,12 @@ struct PlaybackView: View {
             if (player.isAudioVivid && player.meterNames.isEmpty) || (player.isMPEGH && player.trackPages.contains(.object)) {
                 return AnyView(Text("当前解码器未提供基础层 PCM").foregroundStyle(.secondary))
             }
+            if player.isTrueHDBase {
+                return AnyView(VStack {
+                    trueHDBaseLayoutPicker
+                    channelMeterModule
+                })
+            }
             return AnyView(channelMeterModule)
         }
         return AnyView(PlaybackCoreMeters(player: player, file: file, presentation: player.isAC4AJOC ? player.activeAC4PresentationIndex : nil,
@@ -339,6 +360,7 @@ struct PlaybackView: View {
     }
 
     private var meterOptions: AnyView? {
+        guard !player.isADMBWF else { return nil }
         guard !usesSpeakerMonitor || usesAC4ChannelSettings else { return nil }
         return AnyView(DolbyPlaybackMeterOptionsView(player: player))
     }

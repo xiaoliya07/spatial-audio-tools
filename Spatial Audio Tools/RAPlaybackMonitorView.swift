@@ -293,11 +293,11 @@ struct RAPlaybackMonitorView: View {
 
     private var channelRoomLayout: SpeakerMonitorLayout? {
         let configuration = player.meterLayout.name.split(separator: "(").first.map(String.init)
-        guard usesAC4ChannelAppearance || player.isChannelAudio,
+        guard usesAC4ChannelAppearance || player.isChannelAudio || player.isTrueHDBase,
               let preset = SpeakerRoomLayout.rendererPresets.first(where: {
                   $0.configuration == configuration
               }),
-              usesAC4ChannelAppearance || preset.ground == 5 else { return nil }
+              usesAC4ChannelAppearance || player.isTrueHDBase || preset.ground == 5 else { return nil }
         return .guideRenderer(preset)
     }
 
@@ -306,7 +306,7 @@ struct RAPlaybackMonitorView: View {
             return positions.map { $0.id.hasPrefix("mpegH.") ? $0 : RASpeakerMatrix.position($0) }
         }
 
-        let names = player.meterLayout.exportChannelNames
+        let names = player.isTrueHDBase ? player.names : player.meterLayout.exportChannelNames
         return channelRoomLayout.configuredSpeakers.compactMap { speaker in
             // The renderer reports the single surround pair as rear channels
             // on some layouts. Match either spelling while keeping the preset label.

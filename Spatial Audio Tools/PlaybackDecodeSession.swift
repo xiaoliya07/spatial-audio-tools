@@ -261,7 +261,8 @@ final class PlaybackDecodeSession: @unchecked Sendable {
 
     var startupTimings: [String: TimeInterval] { lock.withLock { timings } }
 
-    init(file: URL, decoder: RenderEngine, layout: RenderLayout, duration: Double, resources: URL, startSeconds: Double = 0, mpegHLayout: RASpeakerLayout? = nil, isAudioVivid: Bool = false, rawAudioVividSource: Bool = false, isAC4IMS: Bool = false, ac4OutputConfig: String? = nil, ac4PresentationIndex: Int = 0, channelAudioInfo: ChannelAudioInfo? = nil, trueHDAtmos: Bool = false, audioTrackIndex: Int = 0, onLog: (@Sendable (String, OutputLogLevel) -> Void)? = nil) {
+    init(file: URL, decoder: RenderEngine, layout: RenderLayout, duration: Double, resources: URL, startSeconds: Double = 0, mpegHLayout: RASpeakerLayout? = nil, isAudioVivid: Bool = false, rawAudioVividSource: Bool = false, isAC4IMS: Bool = false, ac4OutputConfig: String? = nil, ac4PresentationIndex: Int = 0, channelAudioInfo: ChannelAudioInfo? = nil, trueHDAtmos: Bool = false, audioTrackIndex: Int = 0, qualityOfService: DispatchQoS.QoSClass = .userInitiated, onLog: (@Sendable (String, OutputLogLevel) -> Void)? = nil) {
+        requestedUntil = startSeconds + 15
         self.trueHDAtmos = trueHDAtmos
         self.audioTrackIndex = audioTrackIndex
         self.onLog = onLog
@@ -278,7 +279,7 @@ final class PlaybackDecodeSession: @unchecked Sendable {
         self.layout = layout
         self.resources = resources
         expectedDuration = duration
-        isIntegerPCM = !trueHDAtmos && channelAudioInfo == nil && !isAudioVivid && !isAC4IMS &&
+        isIntegerPCM = decoder != .dolbyTrueHD && !trueHDAtmos && channelAudioInfo == nil && !isAudioVivid && !isAC4IMS &&
             mpegHLayout == nil && decoder == .dolbyReferencePlayer
         let work = FileManager.default.temporaryDirectory.appendingPathComponent("Playback-\(UUID().uuidString)")
         self.work = work
@@ -287,7 +288,7 @@ final class PlaybackDecodeSession: @unchecked Sendable {
         vividTimelineURL = isAudioVivid ? work.appendingPathComponent("vivid.timeline") : nil
         vividSourcePCMURL = isAudioVivid ? work.appendingPathComponent("vivid-source.pcm") : nil
         vividTimeline = vividTimelineURL.map(AudioVividPlaybackTimeline.init(url:))
-        DispatchQueue.global(qos: .userInitiated).async { self.decode() }
+        DispatchQueue.global(qos: qualityOfService).async { self.decode() }
     }
 
     var snapshot: Snapshot {
@@ -405,53 +406,54 @@ final class PlaybackDecodeSession: @unchecked Sendable {
             }
             writer = try FileHandle(forWritingTo: pcmURL)
             let originURL = work.appendingPathComponent("audio-origin.json")
+            let source = try EB3Burst.decoderInput(file, in: work)
             if isAC4IMS {
                 task.executableURL = resources.appendingPathComponent("MacinDecodeAC4/macinac4")
-                task.arguments = ["stream-ims-pcm", file.path]
+                task.arguments = ["stream-ims-pcm", source.path]
                 if ac4PresentationIndex != 0 { task.arguments?.insert(contentsOf: ["--presentation", String(ac4PresentationIndex)], at: 1) }
                 onLog?("AC-4 IMS 双声道解码 · Dolby AC-4 IMS · \(file.lastPathComponent)", .info)
             } else if usesForgeAC4PCM {
                 task.executableURL = resources.appendingPathComponent("SpecAC4/forge")
-                task.arguments = ["decode", file.path, "-", "presentation=\(ac4PresentationIndex)"]
+                task.arguments = ["decode", source.path, "-", "presentation=\(ac4PresentationIndex)"]
                 onLog?("AC-4 声道型解码 · Forge · \(layout.name)", .info)
             } else if let ac4OutputConfig {
                 task.executableURL = resources.appendingPathComponent("MacinDecodeAC4/macinac4")
                 task.arguments = ["stream-ims-pcm", "--out-ch-config", ac4OutputConfig,
-                                  "--presentation", String(ac4PresentationIndex), file.path]
+                                  "--presentation", String(ac4PresentationIndex), source.path]
                 onLog?("AC-4 声道型解码 · Dolby Reference Player · \(ac4OutputConfig)", .info)
             } else if let channelAudioInfo {
                 task.executableURL = resources.appendingPathComponent("OpenJOC/ffmpeg")
                 task.arguments = ["-hide_banner", "-nostdin", "-v", "info", "-guess_layout_max", "0"]
                     + TrueHDInput.rawDemuxerArguments(for: file)
-                    + ["-i", file.path, "-map", "0:a:\(audioTrackIndex)", "-vn", "-sn", "-dn", "-c:a", "pcm_f32le", "-f", "f32le", "pipe:1"]
+                    + ["-i", source.path, "-map", "0:a:\(audioTrackIndex)", "-vn", "-sn", "-dn", "-c:a", "pcm_f32le", "-f", "f32le", "pipe:1"]
                 onLog?("按源声道播放：\(channelAudioInfo.sourceLayout ?? "未声明布局") · \(layout.channelOrder)；\(channelAudioInfo.sampleRate) Hz", .info)
             } else if isAudioVivid {
                 task.executableURL = AudioVividDecoder.executable(in: resources)
-                task.arguments = ["stream", file.path, rawAudioVividSource ? "source" : layout.channelNames.joined(separator: ","),
+                task.arguments = ["stream", source.path, rawAudioVividSource ? "source" : layout.channelNames.joined(separator: ","),
                                   vividTimelineURL?.path ?? work.appendingPathComponent("vivid.timeline").path,
                                   vividSourcePCMURL?.path ?? work.appendingPathComponent("vivid-source.pcm").path]
             } else if let mpegHLayout {
                 task.executableURL = resources.appendingPathComponent("MPEGH/ia_mpeghd_testbench")
-                task.arguments = ["-ifile:\(file.path)", "-ofile:-", "-pcmsz:24", "-cicp:\(mpegHLayout.cicp)", "-stream:1"]
+                task.arguments = ["-ifile:\(source.path)", "-ofile:-", "-pcmsz:24", "-cicp:\(mpegHLayout.cicp)", "-stream:1"]
                 if let mpegHObjectTimeline { task.arguments?.append("-object-timeline:\(mpegHObjectTimeline.url.path)") }
-            } else if isIntegerPCM || trueHDAtmos {
-                let input = work.appendingPathComponent("input.\(file.pathExtension)")
+            } else if isIntegerPCM || decoder == .dolbyTrueHD {
+                let input = work.appendingPathComponent("input.\(source.pathExtension)")
                 // A symlink avoids copying a large source, including across volumes.
-                try FileManager.default.createSymbolicLink(at: input, withDestinationURL: file)
-                let executableName = trueHDAtmos ? TrueHDInput.decoderExecutableName : "eac3dec_helper"
+                try FileManager.default.createSymbolicLink(at: input, withDestinationURL: source)
+                let executableName = decoder == .dolbyTrueHD ? TrueHDInput.decoderExecutableName : "eac3dec_helper"
                 task.executableURL = resources.appendingPathComponent(executableName)
                 task.arguments = ["--stream-pcm", "--dolby-root", resources.appendingPathComponent("DRPCore").path,
-                                  "--format", trueHDAtmos ? "F32LE" : "S32LE", input.path, "-", layout.name]
-                if trueHDAtmos {
-                    task.arguments?.insert(contentsOf: ["--truehd-atmos", "--track", String(audioTrackIndex)], at: 0)
+                                  "--format", decoder == .dolbyTrueHD ? "F32LE" : "S32LE", input.path, "-", layout.name]
+                if decoder == .dolbyTrueHD {
+                    task.arguments?.insert(contentsOf: [trueHDAtmos ? "--truehd-atmos" : "--truehd", "--track", String(audioTrackIndex)], at: 0)
                 }
                 // Random access needs the indexed syncframe preroll. Starting
                 // at zero can stream raw E-AC-3 directly through the helper;
                 // indexing a multi-gigabyte source first only delays playback.
-                if !trueHDAtmos && startSeconds > 0 && file.pathExtension.lowercased() != "eb3" {
+                if isIntegerPCM && startSeconds > 0 {
                     let range = Process(), compressed = Pipe()
                     range.executableURL = resources.appendingPathComponent("SpecJOC/specjoc")
-                    range.arguments = ["compressed-range", file.path, String(startSeconds), originURL.path]
+                    range.arguments = ["compressed-range", source.path, String(startSeconds), originURL.path]
                     // Two processes share the diagnostic descriptor. Passing
                     // the Pipe itself twice lets the first launch close its
                     // write handle before the second launch duplicates it.
@@ -473,7 +475,7 @@ final class PlaybackDecodeSession: @unchecked Sendable {
                 task.environment = environment
             } else {
                 task.executableURL = resources.appendingPathComponent("CavernRenderer/CavernRenderer")
-                task.arguments = ["-input", file.path, "-output", "-", "-target", layout.name,
+                task.arguments = ["-input", source.path, "-output", "-", "-target", layout.name,
                                   "-format", "PCM_LE", "-stream", "true"]
             }
             task.standardOutput = output
