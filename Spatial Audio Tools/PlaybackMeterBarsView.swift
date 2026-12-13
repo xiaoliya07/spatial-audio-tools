@@ -79,7 +79,7 @@ struct PlaybackTrackGridRow<Controls: View, Plot: View>: View {
                         Text(name).font(.system(size: 11)).lineLimit(1)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityHint("切换形式")
+                    .accessibilityHint("切换呈现")
                 } else {
                     Text(name).font(.system(size: 11)).lineLimit(1)
                 }

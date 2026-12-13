@@ -265,6 +265,15 @@ def main():
             result = inspect(args.input)
         elif args.command == 'presentations':
             result = probe(backend(), args.input.resolve(strict=True))
+            if args.input.suffix.lower() == '.ac4':
+                try:
+                    configs = inspect(args.input)['configurations']
+                    result['coded_duration_seconds'] = sum(
+                        row['frames'] * row['codec_samples_per_frame'] / row['sample_rate']
+                        for row in configs
+                    )
+                except (OSError, ValueError):
+                    pass
         elif args.command == 'playback-window':
             os.environ["SPECAC4_PLAYBACK_OBJECT_GAIN"] = "1"
             result = playback_window(args.input, args.output, presentation=args.presentation,

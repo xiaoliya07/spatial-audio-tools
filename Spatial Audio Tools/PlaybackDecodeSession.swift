@@ -177,7 +177,7 @@ final class PlaybackDecodeSession: @unchecked Sendable {
     let layout: RenderLayout
     let pcmURL: URL
     let isIntegerPCM: Bool
-    private let trueHDAtmos: Bool
+    let trueHDAtmos: Bool
     let audioTrackIndex: Int
     let mpegHLayout: RASpeakerLayout?
     let isAudioVivid: Bool
@@ -293,6 +293,8 @@ final class PlaybackDecodeSession: @unchecked Sendable {
     var snapshot: Snapshot {
         lock.withLock { Snapshot(rate: rate, origin: origin, frames: origin + frames, finished: finished, error: failure) }
     }
+
+    var isCancelled: Bool { lock.withLock { cancelled } }
 
     /// Measures the decoded layout PCM in the requested playback window.
     /// Values are taken before playback volume and output compensation.
@@ -436,7 +438,8 @@ final class PlaybackDecodeSession: @unchecked Sendable {
                 let input = work.appendingPathComponent("input.\(file.pathExtension)")
                 // A symlink avoids copying a large source, including across volumes.
                 try FileManager.default.createSymbolicLink(at: input, withDestinationURL: file)
-                task.executableURL = resources.appendingPathComponent("eac3dec_helper")
+                let executableName = trueHDAtmos ? TrueHDInput.decoderExecutableName : "eac3dec_helper"
+                task.executableURL = resources.appendingPathComponent(executableName)
                 task.arguments = ["--stream-pcm", "--dolby-root", resources.appendingPathComponent("DRPCore").path,
                                   "--format", trueHDAtmos ? "F32LE" : "S32LE", input.path, "-", layout.name]
                 if trueHDAtmos {
@@ -445,7 +448,7 @@ final class PlaybackDecodeSession: @unchecked Sendable {
                 // Random access needs the indexed syncframe preroll. Starting
                 // at zero can stream raw E-AC-3 directly through the helper;
                 // indexing a multi-gigabyte source first only delays playback.
-                if !trueHDAtmos && startSeconds > 0 {
+                if !trueHDAtmos && startSeconds > 0 && file.pathExtension.lowercased() != "eb3" {
                     let range = Process(), compressed = Pipe()
                     range.executableURL = resources.appendingPathComponent("SpecJOC/specjoc")
                     range.arguments = ["compressed-range", file.path, String(startSeconds), originURL.path]

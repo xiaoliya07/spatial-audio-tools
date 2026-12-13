@@ -1,4 +1,19 @@
+import Combine
 import SwiftUI
+
+struct WorkspaceLightContentBackground: View {
+    let player: PlaybackModel
+    let followsPlayback: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hasTrack = false
+
+    var body: some View {
+        Color.white
+            .opacity(followsPlayback && hasTrack ? 0 : 1)
+            .animation(.easeInOut(duration: reduceMotion ? 0.18 : 0.65), value: followsPlayback)
+            .onReceive(player.$file.map { $0 != nil }.removeDuplicates()) { hasTrack = $0 }
+    }
+}
 
 /// Keep playback observation inside the background, away from the workspace's
 /// split-column roots and their unrelated controls.

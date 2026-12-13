@@ -46,7 +46,7 @@ final class SpecAC4Session: ObservableObject {
             return [language, name, type].compactMap { $0 }.filter { !$0.isEmpty }
                 .joined(separator: " · ")
         }
-        var label: String { details.isEmpty ? "形式 \(index)" : "形式 \(index) · \(details)" }
+        var label: String { details.isEmpty ? "呈现 \(index)" : "呈现 \(index) · \(details)" }
     }
 
     struct ObjectReference: Decodable, Identifiable {
@@ -135,13 +135,13 @@ final class SpecAC4Session: ObservableObject {
         batchFailures = []
         sharedObjects = []
         hasMP4Edits = false
-        perform("正在扫描 AC-4 形式…") {
+        perform("正在扫描 AC-4 呈现…") {
             let catalogue = try await self.run(["presentations", url.path], as: Catalogue.self)
             self.presentations = catalogue.presentations.filter(\.selectable)
             self.presentationIndex = self.presentations.first { $0.index == catalogue.defaultPresentation }?.index
                 ?? self.presentations.first?.index
             self.hasMP4Edits = (catalogue.container?.mp4?.edits ?? 0) > 0
-            self.status = self.presentations.isEmpty ? "此文件没有可解码的 AC-4 形式。" : nil
+            self.status = self.presentations.isEmpty ? "此文件没有可解码的 AC-4 呈现。" : nil
         }
     }
 
@@ -180,7 +180,7 @@ final class SpecAC4Session: ObservableObject {
         var args = ["decode-all", source.path, destination.path, "--format", "both",
                     "--adm-headroom-db", String(headroom)]
         if normalizeLevel { args.append("--output-level=-31") }
-        perform("正在导出所有可解码形式和基础层…") {
+        perform("正在导出所有可解码呈现和基础层…") {
             defer {
                 if FileManager.default.fileExists(atPath: destination.path) { self.batchDirectory = destination }
             }

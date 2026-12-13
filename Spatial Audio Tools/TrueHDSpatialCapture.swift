@@ -49,7 +49,7 @@ struct TrueHDSpatialCapture: Sendable {
         FileManager.default.createFile(atPath: positions.path, contents: nil)
         let output = try FileHandle(forWritingTo: positions)
         defer { try? output.close() }
-        let helper = resources.appendingPathComponent("eac3dec_helper")
+        let helper = resources.appendingPathComponent(TrueHDInput.decoderExecutableName)
         let captureArguments = [
             "--truehd-atmos", "--truehd-objects-only", "--track", String(track),
             "--dolby-root", resources.appendingPathComponent("DRPCore").path,

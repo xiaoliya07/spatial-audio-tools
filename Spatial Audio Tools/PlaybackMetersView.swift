@@ -227,17 +227,17 @@ struct PlaybackOutputOptions: View {
             if player.isAC4 {
                 let labels = player.ac4PresentationLabels
                 let index = player.activeAC4PresentationIndex
-                Button("形式 \(index + 1)") {
+                Button("呈现 \(index + 1)") {
                     ac4PresentationSettingsPresented.toggle()
                 }
                 .fixedSize()
                 .help(player.isAC4AJOC
                       ? "L3/L4 从 A-JOC 解出独立对象 PCM，并读取 OAMD 位置数据。"
                       : player.isAC4IMS
-                        ? "选择 AC-4 IMS 形式；使用 Dolby AC-4 IMS 解出 2.0 PCM。"
+                        ? "选择 AC-4 IMS 呈现；使用 Dolby AC-4 IMS 解出 2.0 PCM。"
                         : player.isAC4ChannelBased
-                          ? "选择 AC-4 声道型 形式；使用 Dolby Reference Player 解出对应的多声道 PCM。"
-                        : "选择一个 AC-4 形式。")
+                          ? "选择 AC-4 声道型呈现；使用 Dolby Reference Player 解出对应的多声道 PCM。"
+                        : "选择一个 AC-4 呈现。")
                 .popover(isPresented: $ac4PresentationSettingsPresented, arrowEdge: .bottom) {
                     AC4DecoderSettingsView(options: $player.ac4DecoderOptions,
                                            presentationLabels: labels,

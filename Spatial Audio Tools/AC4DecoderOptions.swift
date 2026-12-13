@@ -41,7 +41,7 @@ enum AC4PresentationRoute: Equatable, Sendable {
         case .channelBased: "AC-4 声道型"
         case .ajocL3: "AC-4 L3"
         case .ajocL4: "AC-4 L4"
-        case .unknown: "AC-4（形式未识别）"
+        case .unknown: "AC-4（呈现未识别）"
         }
     }
     var title: String {
@@ -52,7 +52,7 @@ enum AC4PresentationRoute: Equatable, Sendable {
         case .channelBased: "声道型 AC-4"
         case .ajocL3: "A-JOC L3"
         case .ajocL4: "A-JOC L4"
-        case .unknown: "未识别的 AC-4 形式"
+        case .unknown: "未识别的 AC-4 呈现"
         }
     }
 }

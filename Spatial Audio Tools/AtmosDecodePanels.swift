@@ -61,27 +61,47 @@ struct AtmosDecodePanels: View {
         let translation: CGSize
         let destination: Int?
     }
-    @State private var collapsedDecodePanels: Set<AtmosQueueFormat> = []
+    @State private var collapsedDecodePanels = Set(AtmosQueueFormat.allCases)
 
     var body: some View {
         let selectedItem = model.queueItems.first { $0.id == model.selectedQueueItemID }
         let matches = selectedItem.map(AtmosQueueFormat.matches(for:)) ?? []
+        let primaryMatch = selectedItem.flatMap(AtmosQueueFormat.init).flatMap { matches.contains($0) ? $0 : nil }
+            ?? decodePanelOrder.first { matches.contains($0) }
         VStack(alignment: .leading, spacing: 12) {
-            Picker("模块名称", selection: $nameStyle) {
-                Text("汉语常用").tag(NameStyle.chinese)
-                Text("常用名").tag(NameStyle.common)
-                Text("格式名").tag(NameStyle.format)
-                Text("传播名").tag(NameStyle.marketing)
+            HStack(spacing: 8) {
+                Text("解码与输出设置")
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                    .fixedSize()
+                Spacer(minLength: 8)
+                Picker("模块名称", selection: $nameStyle) {
+                    Text("中文常用").tag(NameStyle.chinese)
+                    Text("常用名").tag(NameStyle.common)
+                    Text("格式名").tag(NameStyle.format)
+                    Text("传播名").tag(NameStyle.marketing)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 320)
+
+                let allCollapsed = collapsedDecodePanels.count == AtmosQueueFormat.allCases.count
+                Button(allCollapsed ? "全部展开" : "全部折叠") {
+                    withAnimation(decodePanelAnimation) {
+                        collapsedDecodePanels = allCollapsed ? [] : Set(AtmosQueueFormat.allCases)
+                    }
+                }
+                .fixedSize()
+                .transaction { $0.animation = nil }
             }
-            .pickerStyle(.segmented)
-            .frame(width: 320)
             LazyVGrid(
                 columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 12, alignment: .top), count: 3),
                 alignment: .leading,
                 spacing: 12
             ) {
                 ForEach(decodePanelOrder, id: \.self) { format in
-                    decodeFormatSection(format, highlighted: matches.contains(format))
+                    decodeFormatSection(format)
+                        .anchorPreference(key: DecodeSelectionBounds<AtmosQueueFormat>.self, value: .bounds) { [format: $0] }
                         .frame(maxWidth: .infinity, alignment: .topLeading)
                         .offset(neighborOffset(format))
                         .animation(neighborAnimation, value: neighborOffset(format))
@@ -95,34 +115,21 @@ struct AtmosDecodePanels: View {
                 }
             }
             .coordinateSpace(name: "decodePanels")
+            .decodeSelectionOutline(primaryMatch, radius: 16, lineWidth: 2, reduceMotion: reduceMotion)
         }
     }
 
-    private func decodeFormatSection(_ format: AtmosQueueFormat, highlighted: Bool) -> some View {
+    private func decodeFormatSection(_ format: AtmosQueueFormat) -> some View {
         let collapsed = collapsedDecodePanels.contains(format)
         let profile = Binding(
             get: { model.decodeProfiles[format] ?? AtmosDecodeProfile() },
             set: { model.decodeProfiles[format] = $0 }
         )
         return VStack(alignment: .leading, spacing: 0) {
-            Button {
-                withAnimation(decodePanelAnimation) {
-                    if collapsed { collapsedDecodePanels.remove(format) }
-                    else { collapsedDecodePanels.insert(format) }
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "chevron.right")
-                        .rotationEffect(.degrees(collapsed ? 0 : 90))
-                    Text(nameStyle.title(for: format))
-                        .font(.headline)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 2)
-                    Image(systemName: "line.3.horizontal").foregroundStyle(.secondary)
-                }
-                .contentShape(Rectangle())
+            AtmosDecodeDisclosureButton(title: nameStyle.title(for: format), isExpanded: !collapsed, showsDragHandle: true) {
+                if collapsed { collapsedDecodePanels.remove(format) }
+                else { collapsedDecodePanels.insert(format) }
             }
-            .buttonStyle(.plain)
             .highPriorityGesture(
                 DragGesture(minimumDistance: 4, coordinateSpace: .named("decodePanels"))
                     .onChanged { value in
@@ -147,12 +154,9 @@ struct AtmosDecodePanels: View {
                         }
                     }
             )
-            .frame(minHeight: 18, alignment: .topLeading)
             if !collapsed {
                 VStack(alignment: .leading, spacing: 0) {
-                    Divider()
-                        .padding(.top, 14)
-                        .padding(.bottom, 10)
+                    AtmosDecodeCardDivider()
                     VStack(alignment: .leading, spacing: 8) {
                         switch format {
                         case .eac3JOC:
@@ -177,12 +181,21 @@ struct AtmosDecodePanels: View {
                                 fixedDecodeOption("渲染解码", value: RenderEngine.dolbyTrueHD.title)
                             }
                             VStack(alignment: .leading, spacing: 4) {
-                                decodeLayoutMenu(selection: profile.layout, layouts: RenderLayout.supported)
+                                if format == .mlpFBA {
+                                    let layouts = AtmosQueueFormat.trueHDLayouts
+                                    let selection = Binding(
+                                        get: { layouts.first { $0.name == profile.layout.wrappedValue.name }
+                                            ?? layouts.first { $0.name == "7.1" } ?? layouts[0] },
+                                        set: { profile.layout.wrappedValue = $0 }
+                                    )
+                                    decodeLayoutMenu(selection: selection, layouts: layouts)
+                                } else {
+                                    decodeLayoutMenu(selection: profile.layout, layouts: RenderLayout.supported)
+                                }
                             }
                         case .ac4, .ac4PBDE:
-                            fixedDecodeOption("解码器", value: "AC-4")
-                                .disabled(true)
-                            LabeledContent("队列解码", value: "暂未接入")
+                            fixedDecodeOption("渲染解码", value: "Dolby AC-4")
+                            fixedDecodeOption("导出呈现", value: format == .ac4PBDE ? "跟随队列选择" : "第一呈现")
                         case .ac4IMS:
                             VStack(alignment: .leading, spacing: 4) {
                                 fixedDecodeOption("渲染解码", value: RenderEngine.dolbyAC4IMS.title)
@@ -219,22 +232,13 @@ struct AtmosDecodePanels: View {
                             }
                         }
                     }
-                    .padding(.top, 8)
                     .disabled(model.canCancelRender)
                 }
-                .transition(.opacity)
+                .transition(.identity)
             }
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(highlighted ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 16))
-        .overlay {
-            RoundedRectangle(cornerRadius: 16)
-                .strokeBorder(highlighted ? Color.accentColor : Color.primary.opacity(0.10),
-                              lineWidth: highlighted ? 2 : 1)
-                .allowsHitTesting(false)
-        }
-        .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: highlighted)
+        .atmosDecodeCard()
+        .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 
     private func decodePanelDestination(_ format: AtmosQueueFormat, translation: CGSize) -> Int? {
@@ -272,7 +276,7 @@ struct AtmosDecodePanels: View {
     }
 
     private var decodePanelAnimation: Animation? {
-        reduceMotion ? nil : .spring(response: 0.46, dampingFraction: 0.88, blendDuration: 0.12)
+        atmosDecodeDisclosureAnimation(reduceMotion: reduceMotion)
     }
 
     private func decodeOptionMenu<Value: Hashable>(
@@ -294,5 +298,92 @@ struct AtmosDecodePanels: View {
     private func decodeLayoutMenu(selection: Binding<RenderLayout>, layouts: [RenderLayout]) -> some View {
         decodeOptionMenu(title: "渲染布局", selection: selection,
             items: layouts.map { ($0, $0.name) })
+    }
+}
+
+extension View {
+    func atmosDecodeCard(highlighted: Bool = false) -> some View {
+        self
+            .padding(AtmosDecodeCardDivider.inset)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .background(highlighted ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 16))
+            .overlay {
+                RoundedRectangle(cornerRadius: 16)
+                    .strokeBorder(highlighted ? Color.accentColor : Color.primary.opacity(0.10),
+                                  lineWidth: highlighted ? 2 : 1)
+                    .allowsHitTesting(false)
+            }
+    }
+}
+
+struct AtmosDecodeCardDivider: View {
+    static let inset: CGFloat = 12
+
+    var body: some View {
+        Divider().padding(.vertical, Self.inset)
+    }
+}
+
+func atmosDecodeDisclosureAnimation(reduceMotion: Bool) -> Animation? {
+    reduceMotion ? nil : .spring(response: 0.46, dampingFraction: 0.88, blendDuration: 0.12)
+}
+
+struct AtmosDecodeDisclosureButton: View {
+    let title: String
+    let isExpanded: Bool
+    var showsDragHandle = false
+    let action: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Button {
+            withAnimation(atmosDecodeDisclosureAnimation(reduceMotion: reduceMotion), action)
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "chevron.right")
+                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                    .animation(atmosDecodeDisclosureAnimation(reduceMotion: reduceMotion), value: isExpanded)
+                Text(title)
+                    .font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+                if showsDragHandle {
+                    Spacer(minLength: 2)
+                    Image(systemName: "line.3.horizontal").foregroundStyle(.secondary)
+                }
+            }
+            .font(.body)
+            .frame(minHeight: 18, alignment: .leading)
+            .offset(y: isExpanded ? 0 : 1)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+struct DecodeSelectionBounds<ID: Hashable>: PreferenceKey {
+    static var defaultValue: [ID: Anchor<CGRect>] { [:] }
+
+    static func reduce(value: inout [ID: Anchor<CGRect>], nextValue: () -> [ID: Anchor<CGRect>]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
+    }
+}
+
+extension View {
+    func decodeSelectionOutline<ID: Hashable>(_ selection: ID?, radius: CGFloat, lineWidth: CGFloat,
+                                               reduceMotion: Bool) -> some View {
+        overlayPreferenceValue(DecodeSelectionBounds<ID>.self) { anchors in
+            GeometryReader { proxy in
+                let bounds = selection.flatMap { anchors[$0] }.map { proxy[$0] }
+                let frame = bounds ?? .zero
+                RoundedRectangle(cornerRadius: radius)
+                    .strokeBorder(Color.accentColor, lineWidth: lineWidth)
+                    .frame(width: frame.width, height: frame.height)
+                    .position(x: frame.midX, y: frame.midY)
+                    .opacity(bounds == nil ? 0 : 1)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: frame)
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
     }
 }

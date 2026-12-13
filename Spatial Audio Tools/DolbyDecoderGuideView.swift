@@ -59,7 +59,7 @@ struct DolbyDecoderGuideView: View {
         let fields = chapter.fields
         return VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 7) {
-                Text(verbatim: fields["汉语常用"] ?? chapter.commonName)
+                Text(verbatim: fields["中文常用"] ?? chapter.commonName)
                     .font(.title.bold())
                     .accessibilityAddTraits(.isHeader)
                 Text(verbatim: fields["完整全称"] ?? "")
@@ -123,7 +123,7 @@ struct DolbyDecoderGuideView: View {
         if (key == "可解码布局" || key == "扩展名"), value.hasPrefix("["), value.hasSuffix("]") {
             return value.dropFirst().dropLast().split(separator: ",")
                 .map { $0.trimmingCharacters(in: .whitespaces) }
-                .joined(separator: " · ")
+                .joined(separator: key == "扩展名" ? "   " : " · ")
         }
         return value.replacingOccurrences(of: "\\n", with: "\n")
     }

@@ -127,9 +127,10 @@ struct SpecADMDocument {
     }
     private static func number(_ value: Double) -> String { String(format: "%.9f", locale: Locale(identifier: "en_US_POSIX"), value) }
 
-    func xml(includeInitialState: Bool = true) throws -> Data {
+    func xml(includeInitialState: Bool = true, standardBWF: Bool = false) throws -> Data {
         try validate()
-        var xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ebuCoreMain xmlns=\"urn:ebu:metadata-schema:ebuCore_2016\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:schemaLocation=\"urn:ebu:metadata-schema:ebuCore_2016 ebucore.xsd\" xml:lang=\"en\"><coreMetadata><format><audioFormatExtended>\n"
+        let version = standardBWF ? " version=\"ITU-R_BS.2076-3\"" : ""
+        var xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ebuCoreMain xmlns=\"urn:ebu:metadata-schema:ebuCore_2016\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:schemaLocation=\"urn:ebu:metadata-schema:ebuCore_2016 ebucore.xsd\" xml:lang=\"en\"><coreMetadata><format><audioFormatExtended\(version)>\n"
         xml += "<audioProgramme audioProgrammeID=\"APR_1001\" audioProgrammeName=\"\(Self.escape(title))\" start=\"00:00:00.00000\" end=\"\(Self.time(sampleCount, rate: sampleRate))\"><audioContentIDRef>ACO_1001</audioContentIDRef></audioProgramme>\n"
         xml += "<audioContent audioContentID=\"ACO_1001\" audioContentName=\"Reconstructed audio\">"
         for index in tracks.indices where group(index)[0] == index { xml += "<audioObjectIDRef>\(audioObjectID(index))</audioObjectIDRef>" }
@@ -152,13 +153,30 @@ struct SpecADMDocument {
             if dynamic {
                 var updates = track.updates
                 if includeInitialState && updates[0].sample > 0 { updates.insert(OAMDUpdate(sample: 0, rampSamples: 0, target: OAMDProperties()), at: 0) }
+                let timeline = standardBWF ? try OAMDTimeline(updates: updates) : nil
                 for (block, update) in updates.enumerated() {
-                    let p = update.target, end = block + 1 < updates.count ? updates[block + 1].sample : sampleCount
+                    let end = block + 1 < updates.count ? updates[block + 1].sample : sampleCount
+                    let ramp = min(Int64(update.rampSamples), end - update.sample)
+                    let p: OAMDProperties
+                    if let timeline, ramp < update.rampSamples {
+                        let segment = timeline.segments[block]
+                        p = update.target.interpolated(from: segment.from, fraction: Double(ramp) / Double(update.rampSamples))
+                    } else {
+                        p = update.target
+                    }
+                    if standardBWF, p.zones != 0 {
+                        throw SpecError.unsupported("ADM zone mapping for OAMD zone \(p.zones)")
+                    }
                     xml += "<audioBlockFormat audioBlockFormatID=\"AB_\(ids.channel.dropFirst(3))_\(String(format: "%08X", block + 1))\" rtime=\"\(Self.time(update.sample, rate: sampleRate))\" duration=\"\(Self.time(end - update.sample, rate: sampleRate))\">"
                     xml += "<cartesian>1</cartesian><position coordinate=\"X\">\(Self.number(2 * (p.x - 0.5)))</position><position coordinate=\"Y\">\(Self.number(2 * (0.5 - p.y)))</position><position coordinate=\"Z\">\(Self.number(p.z))</position>"
-                    // Dolby's ADM profile uses 0 on the first event and 250
-                    // on later events. OAMD rampSamples is not this field.
-                    xml += "<jumpPosition interpolationLength=\"\(block == 0 ? 0 : 250)\">1</jumpPosition>"
+                    if standardBWF {
+                        let interpolation = Self.number(Double(ramp) / Double(sampleRate))
+                        xml += "<width>\(Self.number(p.width))</width><height>\(Self.number(p.height))</height><depth>\(Self.number(p.depth))</depth>"
+                        xml += "<channelLock>\(p.snap ? 1 : 0)</channelLock><jumpPosition interpolationLength=\"\(interpolation)\">1</jumpPosition>"
+                        xml += "<importance>\(Int((p.priority * 10).rounded()))</importance>"
+                    } else {
+                        xml += "<jumpPosition interpolationLength=\"\(block == 0 ? 0 : 250)\">1</jumpPosition>"
+                    }
                     // Gain is already applied sample by sample to the essence (Annex B.2.4).
                     // Do not also write p.gain as an ADM gain and apply it twice.
                     xml += "</audioBlockFormat>\n"
@@ -191,13 +209,15 @@ final class SpecADMBWFWriter {
     private let dataSizeOffset: UInt64
     private let dataStart: UInt64
     private var finished = false
+    private let standardBWF: Bool
     private let onPCM24: ((Data) throws -> Void)?
     private(set) var writtenSamples: Int64 = 0
 
-    init(destination: URL, document: SpecADMDocument, onPCM24: ((Data) throws -> Void)? = nil) throws {
+    init(destination: URL, document: SpecADMDocument, standardBWF: Bool = false, onPCM24: ((Data) throws -> Void)? = nil) throws {
         try document.validate()
         guard !FileManager.default.fileExists(atPath: destination.path) else { throw SpecError.invalid("output already exists") }
         self.document = document; self.destination = destination
+        self.standardBWF = standardBWF
         self.onPCM24 = onPCM24
         timelines = try document.tracks.map { try OAMDTimeline(updates: $0.updates) }
         temporary = destination.deletingLastPathComponent().appendingPathComponent(".specjoc-\(UUID().uuidString).partial")
@@ -209,14 +229,17 @@ final class SpecADMBWFWriter {
             // Use the 16-byte integer PCM header accepted by OpenJOC's ADM
             // interchange validator. This header alone does not establish
             // BS.2076 conformance or Dolby Atmos Master ADM profile compliance.
-            var format = Data(); format.le16(1); format.le16(document.tracks.count)
+            var format = Data()
+            format.le16(1)
+            format.le16(document.tracks.count)
             format.le32(UInt64(document.sampleRate)); format.le32(UInt64(document.sampleRate * document.tracks.count * 3))
             format.le16(document.tracks.count * 3); format.le16(24)
             header.chunk("fmt ", format)
             var bext = Data(repeating: 0, count: 602)
-            let description = Array("Independent public-spec reconstruction: \(document.title)".utf8.prefix(255))
+            let text = standardBWF ? "ADM BWF: \(document.title)" : "Independent public-spec reconstruction: \(document.title)"
+            let description = Array(text.utf8.prefix(255))
             bext.replaceSubrange(0..<description.count, with: description)
-            let originator = Array("SpecJOC Swift".utf8); bext.replaceSubrange(256..<256 + originator.count, with: originator)
+            let originator = Array((standardBWF ? "admbwfoutput" : "SpecJOC Swift").utf8); bext.replaceSubrange(256..<256 + originator.count, with: originator)
             bext[346] = 1 // BWF version 1, time reference = zero
             header.chunk("bext", bext)
             header.append(Data("data".utf8)); dataSizeOffset = UInt64(header.count); header.le32(0)
@@ -244,7 +267,7 @@ final class SpecADMBWFWriter {
         let dataBytes = UInt64(writtenSamples) * UInt64(document.tracks.count * 3)
         if dataBytes & 1 != 0 { try file.write(contentsOf: Data([0])) }
         var metadata = Data()
-        metadata.chunk("axml", try document.xml())
+        metadata.chunk("axml", try document.xml(standardBWF: standardBWF))
         var chna = Data(); chna.le16(document.tracks.count); chna.le16(document.tracks.count)
         for index in document.tracks.indices {
             let ids = document.ids(index)
@@ -253,8 +276,7 @@ final class SpecADMBWFWriter {
         metadata.chunk("chna", chna)
         // Public EBU Tech 3285 DBMD envelope. Private Dolby authoring and
         // provenance segments are intentionally not synthesized.
-        let dbmd = Data([0, 0, 0, 1, 0, 0])
-        metadata.chunk("dbmd", dbmd)
+        if !standardBWF { metadata.chunk("dbmd", Data([0, 0, 0, 1, 0, 0])) }
         try file.write(contentsOf: metadata)
         let fileSize = try file.offset(), rf64 = forceRF64 || fileSize - 8 > UInt64(UInt32.max) || dataBytes > UInt64(UInt32.max)
         guard fileSize == dataStart + dataBytes + (dataBytes & 1) + UInt64(metadata.count) else { throw SpecError.invalid("BWF final offset") }

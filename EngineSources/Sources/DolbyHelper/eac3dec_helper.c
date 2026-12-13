@@ -462,6 +462,12 @@ int main(int argc, char **argv) {
         else { usage(argv[0]); return 2; }
     }
     if (!input || !output || !layout_name) { usage(argv[0]); return 2; }
+#ifdef TRUEHD_DECODER
+    if (!truehd) {
+        fprintf(stderr, "ERROR truededecode requires a TrueHD mode\n");
+        return 2;
+    }
+#endif
 
     if (truehd_cbi_wave && strcmp(layout_name, "native") == 0 && !cbi_layout_json) {
         fprintf(stderr, "ERROR native TrueHD CBI WAV requires --truehd-cbi-layout PATH\n");

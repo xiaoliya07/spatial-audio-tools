@@ -44,22 +44,30 @@ fi
 # Compile the small wrapper when its source changes; bundled DRP stays pinned.
 HELPER_BUILD="$DERIVED_FILE_DIR/DolbyHelper"
 /bin/mkdir -p "$HELPER_BUILD"
-HELPER="$HELPER_BUILD/eac3dec_helper"
 HELPER_SOURCE="$SRCROOT/EngineSources/Sources/DolbyHelper/eac3dec_helper.c"
-if [ ! -x "$HELPER" ] || [ "$HELPER_SOURCE" -nt "$HELPER" ] || [ "${HELPER_SOURCE%/*}/truehd_cbi.h" -nt "$HELPER" ]; then
-    GST_RESOURCES="$RUNTIME/DRPCore/Contents/Frameworks/GStreamer.framework/Versions/1_16/Resources"
-    xcrun clang -arch x86_64 -O2 -Wall "$HELPER_SOURCE" -o "$HELPER" \
-        -L"$GST_RESOURCES/lib" -lgstreamer-1.0.0 -mmacosx-version-min=14.0 \
-        '-Wl,-rpath,@loader_path/DRPCore/Contents/Frameworks/GStreamer.framework/Versions/1_16/Resources' \
-        '-Wl,-rpath,@loader_path/DRPCore/Contents/PlugIns/gst-plugins-libs'
-fi
-/bin/cp "$HELPER" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/eac3dec_helper"
+GST_RESOURCES="$RUNTIME/DRPCore/Contents/Frameworks/GStreamer.framework/Versions/1_16/Resources"
+for name in eac3dec_helper truededecode; do
+    HELPER="$HELPER_BUILD/$name"
+    set --
+    if [ "$name" = truededecode ]; then set -- -DTRUEHD_DECODER; fi
+    if [ ! -x "$HELPER" ] || [ "$HELPER_SOURCE" -nt "$HELPER" ] || [ "${HELPER_SOURCE%/*}/truehd_cbi.h" -nt "$HELPER" ] || [ "$0" -nt "$HELPER" ]; then
+        xcrun clang -arch x86_64 -O2 -Wall "$@" "$HELPER_SOURCE" -o "$HELPER" \
+            -L"$GST_RESOURCES/lib" -lgstreamer-1.0.0 -mmacosx-version-min=14.0 \
+            '-Wl,-rpath,@loader_path/DRPCore/Contents/Frameworks/GStreamer.framework/Versions/1_16/Resources' \
+            '-Wl,-rpath,@loader_path/DRPCore/Contents/PlugIns/gst-plugins-libs'
+    fi
+    /bin/cp "$HELPER" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/$name"
+done
 SPEC_BUILD="$DERIVED_FILE_DIR/SpecJOC"
 /bin/bash "$SRCROOT/script/build_spec_joc.sh" "$SPEC_BUILD"
 SPEC_RESOURCES="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/SpecJOC"
 /bin/mkdir -p "$SPEC_RESOURCES"
 /bin/cp "$SPEC_BUILD/specjoc" "$SPEC_RESOURCES/specjoc"
 /bin/cp "$SRCROOT/EngineSources/Sources/SpecJOC/README.md" "$SPEC_RESOURCES/README.md"
+
+ADM_OUTPUT_BUILD="$DERIVED_FILE_DIR/ADMBWFOutput"
+/bin/bash "$SRCROOT/script/build_adm_bwf_output.sh" "$ADM_OUTPUT_BUILD"
+/bin/cp "$ADM_OUTPUT_BUILD/admbwfoutput" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/admbwfoutput"
 
 AC4_BUILD="$DERIVED_FILE_DIR/MacinDecodeAC4"
 if [ -x "$RUNTIME/MacinDecodeAC4/macinac4" ] \

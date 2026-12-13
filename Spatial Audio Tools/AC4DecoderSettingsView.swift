@@ -16,7 +16,7 @@ struct AC4DecoderSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if presentationLabels.isEmpty {
-                LabeledContent("形式编号") {
+                LabeledContent("呈现编号") {
                     TextField("1", value: Binding(
                         get: { options.presentationIndex + 1 },
                         set: { options.presentationIndex = min(513, max(1, $0)) - 1 }
@@ -30,9 +30,9 @@ struct AC4DecoderSettingsView: View {
                             Button {
                                 options.presentationIndex = index
                             } label: {
-                                let number = "形式#\(index + 1)"
+                                let number = "呈现#\(index + 1)"
                                 let label = presentationLabels[index]
-                                let prefix = "形式 #\(index + 1)"
+                                let prefix = "呈现 #\(index + 1)"
                                 Text(label.hasPrefix(prefix)
                                      ? number + label.dropFirst(prefix.count)
                                      : number + " · " + label)

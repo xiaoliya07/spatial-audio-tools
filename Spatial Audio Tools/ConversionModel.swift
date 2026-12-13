@@ -103,6 +103,7 @@ struct RenderLayout: Identifiable, Hashable {
 }
 
 enum TrueHDInput {
+    static let decoderExecutableName = "truededecode"
     static let rawExtensions = ["thd", "mlp", "truehd"]
     static let cbiFormat = "Dolby TrueHD Atmos CBI"
     static let atmosFormat = "Dolby TrueHD with Dolby Atmos"
@@ -113,7 +114,7 @@ enum TrueHDInput {
 
     static func isCBI(_ url: URL, track: Int, resources: URL?) -> Bool {
         guard let resources else { return false }
-        let executable = resources.appendingPathComponent("eac3dec_helper")
+        let executable = resources.appendingPathComponent(decoderExecutableName)
         guard FileManager.default.isExecutableFile(atPath: executable.path) else { return false }
         let process = Process()
         let output = Pipe()
@@ -197,6 +198,7 @@ enum RenderEngine: String, CaseIterable, Identifiable {
     case openJOC
     case dolbyJOC
     case dolbyAC4IMS
+    case ac4PCM
     case ac4AJOC
     case dolbyAC4
     static var allCases: [RenderEngine] { speakerEngines + [.dolbyTrueHD, .dolbyJOC, .dolbyAC4, .dolbyAC4IMS, .ac4AJOC] }
@@ -215,6 +217,7 @@ enum RenderEngine: String, CaseIterable, Identifiable {
         case .openJOC: "OpenJOC"
         case .dolbyJOC: "Dolby JOC"
         case .dolbyAC4IMS: "Dolby AC-4 IMS"
+        case .ac4PCM: "Dolby AC-4"
         case .ac4AJOC: "MacindecodeAC4"
         case .dolbyAC4: "Dolby A-JOC"
         }
@@ -278,11 +281,18 @@ struct AudioTrackSummary: Identifiable, Hashable, Sendable {
     var title: String { "音轨 \(index + 1) · \(codec) · \(channels) 声道" }
 }
 
+enum QueueDecodeOutput: CaseIterable, Hashable {
+    case adm, channels, wav
+}
+
 struct AudioQueueItem: Identifiable, Equatable {
     let id: UUID
     let url: URL
     var status: String
     var artworkData: Data?
+    var mediaTitle: String?
+    var disabledOutputs: Set<QueueDecodeOutput> = [.wav]
+    var displayTitle: String { mediaTitle ?? url.lastPathComponent }
     var codec = "编码未知"
     var durationSeconds: Double = 0
     var skipReason: String?
@@ -291,6 +301,16 @@ struct AudioQueueItem: Identifiable, Equatable {
     var preferredTrack = 0
     var ac4MinimalCompatibilityLevel: Int?
     var ac4PresentationLevels: [Int?] = []
+    var ac4PresentationLayouts: [String?] = []
+    var selectedAC4Presentations: Set<Int> = [0]
+    var selectedAC4Presentation: Int { selectedAC4Presentations.min() ?? 0 }
+    var isAC4PBDE: Bool { ac4PresentationLevels.count > 1 }
+    var selectedAC4Level: Int? { ac4Level(for: selectedAC4Presentation) }
+
+    func ac4Level(for presentation: Int) -> Int? {
+        ac4PresentationLevels.indices.contains(presentation)
+            ? ac4PresentationLevels[presentation] : ac4MinimalCompatibilityLevel
+    }
     var isAC4Candidate: Bool {
         ac4MinimalCompatibilityLevel != nil || url.pathExtension.lowercased() == "ac4"
             || audioTracks.contains { $0.codec.localizedCaseInsensitiveContains("AC-4") }
@@ -301,7 +321,10 @@ struct AudioQueueItem: Identifiable, Equatable {
         let total = Int(durationSeconds)
         let minutes = total / 60 % 60
         let seconds = total % 60
-        return total >= 3600 ? "\(total / 3600)小时\(minutes)分\(seconds)秒" : "\(minutes)分\(seconds)秒"
+        if total >= 3600 {
+            return String(format: "%lld:%02lld:%02lld", total / 3600, minutes, seconds)
+        }
+        return String(format: "%lld:%02lld", minutes, seconds)
     }
     init(url: URL, status: String = "待渲染", artworkData: Data? = nil) {
         id = UUID()
@@ -335,6 +358,10 @@ enum AtmosQueueFormat: String, CaseIterable {
 
     var limitsOutputToFivePointOne: Bool { self == .ac3 || self == .eac3 }
 
+    static let trueHDLayouts = RenderLayout.supported.filter {
+        ["2.0", "5.1", "7.1"].contains($0.name)
+    }
+
     static let standardSurroundLayouts = RenderLayout.supported.filter { $0.channels <= 6 }
 
     var formatName: String {
@@ -366,20 +393,9 @@ enum AtmosQueueFormat: String, CaseIterable {
     }
 
     static func matches(for item: AudioQueueItem) -> Set<Self> {
-        var matches = Set<Self>()
-        if let primary = Self(item) { matches.insert(primary) }
-        let track = item.audioTracks.first { $0.index == item.preferredTrack }
-        guard (track?.codec ?? item.codec).hasPrefix("AC-4") else { return matches }
-        for level in item.ac4PresentationLevels {
-            switch level {
-            case 0: matches.insert(.ac4IMS)
-            case 1, 2: matches.insert(.ac4)
-            case 3, 4: matches.insert(.ac4L3L4)
-            default: break
-            }
-        }
-        if item.ac4PresentationLevels.count > 1 { matches.insert(.ac4PBDE) }
-        return matches
+        guard let format = Self(item),
+              format != .ac4 || [1, 2].contains(item.ac4MinimalCompatibilityLevel ?? -1) else { return [] }
+        return [format]
     }
 
     init?(_ item: AudioQueueItem) {
@@ -395,6 +411,7 @@ enum AtmosQueueFormat: String, CaseIterable {
             self = .mlpFBA16
         default:
             guard codec.hasPrefix("AC-4") || item.isAC4Candidate else { return nil }
+            if item.isAC4PBDE { self = .ac4PBDE; return }
             switch item.ac4MinimalCompatibilityLevel {
             case 0: self = .ac4IMS
             case 3, 4: self = .ac4L3L4
@@ -422,6 +439,7 @@ final class ConversionModel: ObservableObject {
         let passes: [RenderOutputMode]
         let multichannel: Bool
         let mono: [Int]
+        let presentation: Int?
 
         func engine(for mode: RenderOutputMode) -> RenderEngine {
             mode == .speakerLayout ? renderer : objectDecoder.renderEngine
@@ -430,63 +448,122 @@ final class ConversionModel: ObservableObject {
 
     private var activeDecodePlan: DecodePlan? {
         guard usesDecodeProfiles, isBatchRendering, batchQueue.indices.contains(batchIndex),
-              let item = queueItems.first(where: { $0.id == batchQueue[batchIndex] }) else { return nil }
-        return decodePlan(for: item)
+              let item = queueItems.first(where: { $0.id == batchQueue[batchIndex].id }) else { return nil }
+        return decodePlan(for: item, presentation: batchQueue[batchIndex].presentation)
     }
 
     private var renderLayout: RenderLayout { activeDecodePlan?.layout ?? layout }
 
-    private func decodePlan(for item: AudioQueueItem) -> DecodePlan {
+    private func decodePlan(for item: AudioQueueItem, presentation: Int? = nil) -> DecodePlan {
+        let level = item.ac4Level(for: presentation ?? item.selectedAC4Presentation)
         let format = AtmosQueueFormat(item)
         let profile = format.flatMap { decodeProfiles[$0] } ?? AtmosDecodeProfile()
-        let ims = item.ac4MinimalCompatibilityLevel == 0
+        let ims = !item.isAC4PBDE && item.ac4MinimalCompatibilityLevel == 0
+        let ac4PCM = format == .ac4 || format == .ac4PBDE
+        let presentationIndex = presentation ?? item.selectedAC4Presentation
+        let nativeLayout = item.ac4PresentationLayouts.indices.contains(presentationIndex)
+            ? item.ac4PresentationLayouts[presentationIndex] : nil
+        let ac4Layout = nativeLayout ?? AC4PresentationRoute.channelOutput(for: level)?.config
+            ?? (level == 0 ? "2.0" : "5.1.4")
         let cbi = item.audioTracks.contains { $0.index == item.preferredTrack && $0.codec == TrueHDInput.cbiFormat }
         let renderer: RenderEngine = ims ? .dolbyAC4IMS
+            : ac4PCM ? .ac4PCM
             : [.mlpFBA, .mlpFBA16].contains(format) ? .dolbyTrueHD
             : [.ac3, .eac3].contains(format) ? .dolbyReferencePlayer
             : profile.renderer
         let standardSurround = format?.limitsOutputToFivePointOne == true
         let layouts = standardSurround ? AtmosQueueFormat.standardSurroundLayouts
+            : format == .mlpFBA ? AtmosQueueFormat.trueHDLayouts
             : cbi ? TrueHDInput.cbiLayouts
             : renderer == .openJOC ? RenderLayout.openJOCSupported : RenderLayout.supported
-        let defaultLayout = standardSurround ? "5.1" : "7.1.4"
-        let target = ims ? RenderLayout.supported.first { $0.name == "2.0" }!
+        let defaultLayout = standardSurround ? "5.1" : format == .mlpFBA ? "7.1" : "7.1.4"
+        let target = (ims || ac4PCM) ? RenderLayout.supported.first { $0.name == (ims ? "2.0" : ac4Layout) }!
             : layouts.first { $0.name == profile.layout.name }
                 ?? layouts.first { $0.name == defaultLayout } ?? layouts[0]
-        let ac4 = [.ac4, .ac4IMS, .ac4L3L4].contains(format)
-        let mono = outputMonoFiles && !ac4 ? target.exportChannelNames.indices.filter {
-            selectedMonoChannels?.contains(target.exportChannelNames[$0]) ?? true
-        } : []
-        let multichannel = ims || outputMultichannel || (mono.isEmpty && !ac4)
+        let outputs = enabledDecodeOutputs(for: item, presentation: presentation)
+        let mono = outputs.contains(.channels) ? Array(target.exportChannelNames.indices) : []
+        let multichannel = outputs.contains(.wav)
         var passes: [RenderOutputMode] = []
-        if ims || (!ac4 && (multichannel || !mono.isEmpty)) { passes.append(.speakerLayout) }
-        if (format == .eac3JOC && outputADM) || format == .ac4L3L4 { passes.append(.admBWFAtmos) }
+        if multichannel || !mono.isEmpty { passes.append(.speakerLayout) }
+        if outputs.contains(.adm) { passes.append(.admBWFAtmos) }
         let objectDecoder: ADMEngineMenuOption
         if format == .ac4L3L4 {
             let allowsOtherDecoders = UserDefaults.standard.bool(forKey: OtherDecoders.storageKey)
             objectDecoder = allowsOtherDecoders && profile.objectDecoder == .macindecodeAC4
                 ? .macindecodeAC4 : .dolbyAJOC
+        } else if format == .ac4PBDE {
+            objectDecoder = .dolbyAJOC
         } else {
             objectDecoder = profile.objectDecoder
         }
         return DecodePlan(layout: target, renderer: renderer,
                           objectDecoder: objectDecoder,
-                          passes: passes, multichannel: multichannel, mono: mono)
+                          passes: passes, multichannel: multichannel, mono: mono, presentation: presentation)
+    }
+
+    func supportsDecodeOutput(_ output: QueueDecodeOutput, for item: AudioQueueItem, presentation: Int? = nil) -> Bool {
+        guard item.isRenderable, let format = AtmosQueueFormat(item) else { return false }
+        switch output {
+        case .adm:
+            return format == .eac3JOC || format == .ac4L3L4
+                || (format == .ac4PBDE && (presentation.map { [3, 4].contains(item.ac4Level(for: $0) ?? -1) }
+                    ?? item.selectedAC4Presentations.contains { [3, 4].contains(item.ac4Level(for: $0) ?? -1) }))
+        case .channels:
+            return ![.ac4, .ac4IMS, .ac4L3L4, .ac4PBDE].contains(format)
+        case .wav:
+            return format != .ac4L3L4
+        }
+    }
+
+    private func enabledDecodeOutputs(for item: AudioQueueItem, presentation: Int? = nil) -> [QueueDecodeOutput] {
+        QueueDecodeOutput.allCases.filter {
+            !item.disabledOutputs.contains($0) && supportsDecodeOutput($0, for: item, presentation: presentation)
+        }
+    }
+
+    func decodeLayoutName(for item: AudioQueueItem) -> String {
+        if AtmosQueueFormat(item) == .ac4 { return (item.ac4PresentationLayouts.first ?? nil) ?? "布局未知" }
+        return decodePlan(for: item).layout.name
+    }
+
+    func selectAC4Presentation(_ presentation: Int, for id: UUID) {
+        guard !isBusy, !canCancelRender,
+              let index = queueItems.firstIndex(where: { $0.id == id }),
+              queueItems[index].ac4PresentationLevels.indices.contains(presentation) else { return }
+        if queueItems[index].selectedAC4Presentations.contains(presentation) {
+            queueItems[index].selectedAC4Presentations.remove(presentation)
+        } else {
+            queueItems[index].selectedAC4Presentations.insert(presentation)
+        }
+        queueItems[index].status = "待渲染"
+        selectQueueItem(id)
+    }
+
+    func setDecodeOutput(_ output: QueueDecodeOutput, enabled: Bool, for id: UUID) {
+        guard !isBusy, !canCancelRender, let index = queueItems.firstIndex(where: { $0.id == id }) else { return }
+        if enabled { queueItems[index].disabledOutputs.remove(output) }
+        else { queueItems[index].disabledOutputs.insert(output) }
     }
 
     private func decodeProfileIssue(for item: AudioQueueItem) -> String? {
         guard let format = AtmosQueueFormat(item) else { return "音轨格式不在解码模块中。" }
-        if format == .ac4 { return "普通 AC-4 暂未接入队列解码。" }
-        let plan = decodePlan(for: item)
-        guard !plan.passes.isEmpty else { return "至少选择一个导出选项。" }
-        for mode in plan.passes {
-            let engine = plan.engine(for: mode)
-            if engine == .dolbyAC4 { return "Dolby AC-4 对象解码尚未接入队列导出。" }
-            guard let url = engineURL(for: engine), FileManager.default.isExecutableFile(atPath: url.path) else {
-                return "内置 \(engine.title) 引擎缺失。"
+        if format == .ac4 && (item.ac4PresentationLayouts.first ?? nil) == nil {
+            return "无法识别 AC-4 源声道布局。"
+        }
+        if item.isAC4PBDE && item.selectedAC4Presentations.isEmpty { return "至少选择一个呈现。" }
+        let plans = decodeJobs(for: item).map { decodePlan(for: item, presentation: $0.presentation) }
+        for plan in plans {
+            guard !plan.passes.isEmpty else {
+                return plan.presentation.map { "呈现 #\($0 + 1) 至少需要一个可用的导出选项。" } ?? "至少选择一个导出选项。"
             }
-            if [.openJOC, .dolbyJOC, .ac4AJOC, .dolbyAC4IMS, .cavernRenderer].contains(engine), item.preferredTrack != 0 {
-                return "\(engine.title) 当前只支持第一条音轨。"
+            for mode in plan.passes {
+                let engine = plan.engine(for: mode)
+                guard let url = engineURL(for: engine), FileManager.default.isExecutableFile(atPath: url.path) else {
+                    return "内置 \(engine.title) 引擎缺失。"
+                }
+                if [.openJOC, .dolbyJOC, .ac4AJOC, .dolbyAC4IMS, .ac4PCM, .dolbyAC4, .cavernRenderer].contains(engine), item.preferredTrack != 0 {
+                    return "\(engine.title) 当前只支持第一条音轨。"
+                }
             }
         }
         return nil
@@ -561,7 +638,20 @@ final class ConversionModel: ObservableObject {
     private var customOutputFolderURL: URL?
     private var filteringInputURLs: Set<URL> = []
     private var inputImportGeneration = UUID()
-    private var batchQueue: [UUID] = []
+    private struct DecodeJob: Hashable {
+        let id: UUID
+        let presentation: Int?
+    }
+
+    private func decodeJobs(for item: AudioQueueItem) -> [DecodeJob] {
+        if usesDecodeProfiles && item.isAC4PBDE {
+            return item.selectedAC4Presentations.sorted().map { DecodeJob(id: item.id, presentation: $0) }
+        }
+        return [DecodeJob(id: item.id, presentation: nil)]
+    }
+
+    private var batchQueue: [DecodeJob] = []
+    private var failedDecodeJobs: Set<DecodeJob> = []
     private var batchIndex = 0
     private var batchSucceeded = 0
     private var batchFailed: [(name: String, details: String)] = []
@@ -760,7 +850,11 @@ final class ConversionModel: ObservableObject {
 
     private func engineURL(for engine: RenderEngine) -> URL? {
         switch engine {
-        case .dolbyReferencePlayer, .dolbyTrueHD:
+        case .dolbyTrueHD:
+            guard let url = Bundle.main.resourceURL?.appendingPathComponent(TrueHDInput.decoderExecutableName),
+                  FileManager.default.isExecutableFile(atPath: url.path) else { return nil }
+            return url
+        case .dolbyReferencePlayer:
             guard let dolbyEngineURL,
                   FileManager.default.isExecutableFile(atPath: dolbyEngineURL.path) else { return nil }
             return dolbyEngineURL
@@ -770,8 +864,8 @@ final class ConversionModel: ObservableObject {
             return openJOCURL
         case .dolbyJOC:
             return specJOCURL
-        case .dolbyAC4:
-            return nil
+        case .dolbyAC4, .ac4PCM:
+            return Bundle.main.resourceURL?.appendingPathComponent("ADMOptimizer/run-python")
         case .ac4AJOC, .dolbyAC4IMS:
             return Bundle.main.resourceURL?.appendingPathComponent("MacinDecodeAC4/macinac4")
         }
@@ -786,7 +880,11 @@ final class ConversionModel: ObservableObject {
 
     var isBusy: Bool { phase == .inspecting || phase == .preparing || phase == .rendering }
     var isFilteringInputs: Bool { !filteringInputURLs.isEmpty }
-    var renderableQueueItems: [AudioQueueItem] { queueItems.filter(\.isRenderable) }
+    var renderableQueueItems: [AudioQueueItem] {
+        queueItems.filter { item in
+            item.isRenderable && item.status != "等待识别" && (!usesDecodeProfiles || !enabledDecodeOutputs(for: item).isEmpty)
+        }
+    }
     var skippedTaskCount: Int { queueItems.filter { !$0.isRenderable }.count }
     var canCancelRender: Bool { isBatchRendering || phase == .preparing || phase == .rendering }
     var failedTaskCount: Int { renderableQueueItems.filter { $0.status.contains("失败") }.count }
@@ -794,7 +892,9 @@ final class ConversionModel: ObservableObject {
     var runningTaskCount: Int {
         queueItems.filter { ["渲染中", "重试中", "读取信息…"].contains($0.status) || $0.status.hasPrefix("自动重试") }.count
     }
-    var waitingTaskCount: Int { max(0, renderableQueueItems.count - completedTaskCount - runningTaskCount - failedTaskCount) }
+    var waitingTaskCount: Int {
+        queueItems.filter { $0.isRenderable && ["待渲染", "等待识别"].contains($0.status) }.count
+    }
     var canClearCompletedTasks: Bool { completedTaskCount > 0 && !isBusy }
     var hasInput: Bool { inputURL != nil && !tracks.isEmpty && phase != .inspecting }
     var canRender: Bool {
@@ -839,7 +939,7 @@ final class ConversionModel: ObservableObject {
         if item.status == "已完成" { return 1 }
         guard isBatchRendering, phase == .rendering,
               batchIndex < batchQueue.count,
-              batchQueue[batchIndex] == item.id else { return 0 }
+              batchQueue[batchIndex].id == item.id else { return 0 }
         return min(1, max(0, progress * Double(batchQueue.count) - Double(batchIndex)))
     }
 
@@ -856,7 +956,7 @@ final class ConversionModel: ObservableObject {
             return nil
         }
         if renderableQueueItems.contains(where: { $0.ac4MinimalCompatibilityLevel != nil }), !canRenderAC4Queue {
-            return "AC-4 文件请按形式类型分别处理：MacindecodeAC4 对 IMS 导出 2.0 扬声器布局，对 L3/L4 导出 ADM BWF。不同 AC-4 形式不能混合渲染。"
+            return "AC-4 文件请按呈现类型分别处理：MacindecodeAC4 对 IMS 导出 2.0 扬声器布局，对 L3/L4 导出 ADM BWF。不同 AC-4 呈现不能混合渲染。"
         }
         if queueContainsTrueHDCBI, !TrueHDInput.cbiLayouts.contains(layout) {
             return "TrueHD CBI 请选择 2.0、3.1、5.1、7.1 或 7.1.4 导出。"
@@ -916,8 +1016,10 @@ final class ConversionModel: ObservableObject {
             filteringInputURLs.formUnion(additions.map(\.standardizedFileURL))
             status = "正在读取 \(additions.count) 个文件的编码和时长…"
             let probeURL = Bundle.main.resourceURL?.appendingPathComponent("OpenJOC/ffprobe")
-            let inspectedByURL = await withTaskGroup(of: (URL, QueueAudioInspection).self) { group in
-                var results: [URL: QueueAudioInspection] = [:]
+            let placeholders = additions.map { AudioQueueItem(url: $0, status: "等待识别") }
+            let placeholderIDs = Dictionary(uniqueKeysWithValues: placeholders.map { ($0.url.standardizedFileURL, $0.id) })
+            queueItems.append(contentsOf: placeholders)
+            await withTaskGroup(of: (URL, QueueAudioInspection).self) { group in
                 var nextIndex = 0
                 let initialCount = min(4, additions.count)
                 for _ in 0..<initialCount {
@@ -927,8 +1029,30 @@ final class ConversionModel: ObservableObject {
                         (url, await QueueAudioInspection.inspect(url, executable: probeURL, acceptsDolbyDigital: usesDecodeProfiles))
                     }
                 }
-                while let (url, inspection) = await group.next() {
-                    results[url.standardizedFileURL] = inspection
+                while let (url, info) = await group.next() {
+                    guard inputImportGeneration == importGeneration else {
+                        group.cancelAll()
+                        return
+                    }
+                    let key = url.standardizedFileURL
+                    if let id = placeholderIDs[key], let index = queueItems.firstIndex(where: { $0.id == id }) {
+                        var item = queueItems[index]
+                        item.status = info.skipReason == nil ? "待渲染" : "已跳过"
+                        item.codec = info.codec
+                        item.ac4MinimalCompatibilityLevel = info.ac4MinimalCompatibilityLevel
+                        item.ac4PresentationLevels = info.ac4PresentationLevels
+                        item.ac4PresentationLayouts = info.ac4PresentationLayouts
+                        if AtmosQueueFormat(item) == .ac4 || (item.isAC4PBDE && ![3, 4].contains(item.selectedAC4Level ?? -1)) {
+                            item.disabledOutputs.remove(.wav)
+                        }
+                        item.durationSeconds = info.duration
+                        item.skipReason = info.skipReason
+                        item.audioTracks = info.tracks
+                        item.sampleRate = info.sampleRate
+                        item.preferredTrack = info.preferredTrack
+                        queueItems[index] = item
+                    }
+                    filteringInputURLs.remove(key)
                     if nextIndex < additions.count {
                         let nextURL = additions[nextIndex]
                         nextIndex += 1
@@ -937,24 +1061,8 @@ final class ConversionModel: ObservableObject {
                         }
                     }
                 }
-                return results
             }
             guard inputImportGeneration == importGeneration else { return }
-            filteringInputURLs.subtract(additions.map(\.standardizedFileURL))
-            let items = additions.map { url -> AudioQueueItem in
-                let info = inspectedByURL[url.standardizedFileURL] ?? .unreadable
-                var item = AudioQueueItem(url: url, status: info.skipReason == nil ? "待渲染" : "已跳过")
-                item.codec = info.codec
-                item.ac4MinimalCompatibilityLevel = info.ac4MinimalCompatibilityLevel
-                item.ac4PresentationLevels = info.ac4PresentationLevels
-                item.durationSeconds = info.duration
-                item.skipReason = info.skipReason
-                item.audioTracks = info.tracks
-                item.sampleRate = info.sampleRate
-                item.preferredTrack = info.preferredTrack
-                return item
-            }
-            queueItems.append(contentsOf: items)
             if queueContainsTrueHDCBI { synchronizeEngineLayout() }
 
             if let preferredURL, let preferred = renderableQueueItems.first(where: { $0.url.standardizedFileURL == preferredURL }) {
@@ -964,17 +1072,22 @@ final class ConversionModel: ObservableObject {
             }
             status = ""
             for item in additions {
-                let artwork = await Self.audioArtwork(for: item)
+                let asset = AVURLAsset(url: item)
+                let metadata = (try? await asset.load(.commonMetadata)) ?? []
+                let artwork = try? await metadata.first { $0.commonKey == .commonKeyArtwork }?.load(.dataValue)
+                let title = try? await metadata.first { $0.commonKey == .commonKeyTitle }?.load(.stringValue)
                 guard inputImportGeneration == importGeneration else { return }
-                if let index = queueItems.firstIndex(where: { $0.url.standardizedFileURL == item.standardizedFileURL }) {
+                if let id = placeholderIDs[item.standardizedFileURL], let index = queueItems.firstIndex(where: { $0.id == id }) {
                     queueItems[index].artworkData = artwork
+                    let trimmedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    queueItems[index].mediaTitle = trimmedTitle.flatMap { $0.isEmpty ? nil : $0 }
                 }
             }
         }
     }
 
     private nonisolated static func collectAudioCandidates(from urls: [URL]) -> [URL] {
-        let extensions: Set<String> = ["m4a", "m4b", "mp4", "mov", "wav", "wave", "ec3", "eac3", "ac3", "aiff", "aif", "caf", "flac", "mp3", "aac", "ogg", "opus", "mkv", "mka", "webm", "ts", "m2ts", "ac4", "av3a"]
+        let extensions: Set<String> = ["m4a", "m4b", "mp4", "mov", "wav", "wave", "ec3", "eac3", "eb3", "ac3", "aiff", "aif", "caf", "flac", "mp3", "aac", "ogg", "opus", "mkv", "mka", "webm", "ts", "m2ts", "ac4", "av3a"]
         let supportedExtensions = extensions.union(TrueHDInput.rawExtensions)
         var candidates: [URL] = []
         for url in urls {
@@ -1000,9 +1113,10 @@ final class ConversionModel: ObservableObject {
     }
 
     func selectQueueItem(_ id: UUID) {
-        guard !isBusy, !canCancelRender, let item = queueItems.first(where: { $0.id == id }), item.isRenderable else { return }
+        guard !isBusy, !canCancelRender, let item = queueItems.first(where: { $0.id == id }), (item.isRenderable || (usesDecodeProfiles && !AtmosQueueFormat.matches(for: item).isEmpty)) else { return }
         guard selectedQueueItemID != id else { return }
         selectedQueueItemID = id
+        guard item.isRenderable else { return }
         inspectInput(item.url, preserveTaskStatus: inputURL != nil)
     }
 
@@ -1095,6 +1209,15 @@ final class ConversionModel: ObservableObject {
         synchronizeEngineLayout()
         if outputLocation == .sourceFolder { outputFolderURL = url.deletingLastPathComponent() }
         refreshOutputURL()
+        if usesDecodeProfiles, preserveTaskStatus, !isBatchRendering,
+           let item = queueItems.first(where: { $0.url == url }), item.isRenderable {
+            tracks = item.audioTracks
+            selectedTrack = item.preferredTrack
+            sampleRate = item.sampleRate > 0 ? "\(item.sampleRate / 1000) kHz" : "采样率未知"
+            durationSeconds = item.durationSeconds
+            duration = Self.timeString(item.durationSeconds)
+            return
+        }
         tracks = []
         selectedTrack = 0
         sampleRate = ""
@@ -1228,7 +1351,8 @@ final class ConversionModel: ObservableObject {
 
     func render(replacingExistingFile: Bool) {
         guard canRender, !queueItems.isEmpty else { return }
-        batchQueue = renderableQueueItems.map(\.id)
+        batchQueue = renderableQueueItems.flatMap { decodeJobs(for: $0) }
+        failedDecodeJobs.removeAll()
         batchIndex = 0
         batchSucceeded = 0
         batchFailed = []
@@ -1244,7 +1368,8 @@ final class ConversionModel: ObservableObject {
 
     func retryFailedTasks() {
         guard canRender else { return }
-        let failedIDs = renderableQueueItems.filter { $0.status.contains("失败") }.map(\.id)
+        let failedIDs = renderableQueueItems.filter { $0.status.contains("失败") }
+            .flatMap { decodeJobs(for: $0) }.filter { failedDecodeJobs.contains($0) }
         guard !failedIDs.isEmpty else { return }
         batchQueue = failedIDs
         batchIndex = 0
@@ -1259,7 +1384,7 @@ final class ConversionModel: ObservableObject {
     private func beginCurrentBatchItem() {
         guard isBatchRendering else { return }
         guard batchIndex < batchQueue.count,
-              let item = queueItems.first(where: { $0.id == batchQueue[batchIndex] }) else {
+              let item = queueItems.first(where: { $0.id == batchQueue[batchIndex].id }) else {
             finishBatch()
             return
         }
@@ -1288,13 +1413,19 @@ final class ConversionModel: ObservableObject {
         if let transaction = itemTransactionDirectory { try? FileManager.default.removeItem(at: transaction) }
         itemTransactionDirectory = nil
         pendingOutputs = []
-        if let item = queueItems.first(where: { $0.id == batchQueue[batchIndex] }) {
-            updateQueueStatus(for: item.url, to: success ? "已完成" : "渲染失败")
+        let job = batchQueue[batchIndex]
+        if success { failedDecodeJobs.remove(job) }
+        else { failedDecodeJobs.insert(job) }
+        if let item = queueItems.first(where: { $0.id == job.id }) {
+            let itemFailed = failedDecodeJobs.contains { $0.id == job.id }
+            let hasMore = batchQueue.dropFirst(batchIndex + 1).contains { $0.id == job.id }
+            if !hasMore { updateQueueStatus(for: item.url, to: itemFailed ? "渲染失败" : "已完成") }
         }
         appendLog(success ? "任务完成" : "任务失败：\(details)", module: "Queue", level: success ? .info : .error)
         if success { batchSucceeded += 1 }
-        else if let item = queueItems.first(where: { $0.id == batchQueue[batchIndex] }) {
-            batchFailed.append((item.url.lastPathComponent, details))
+        else if let item = queueItems.first(where: { $0.id == batchQueue[batchIndex].id }) {
+            let presentation = job.presentation.map { " · 呈现 #\($0 + 1)" } ?? ""
+            batchFailed.append((item.url.lastPathComponent + presentation, details))
         }
         batchIndex += 1
         guard batchIndex < batchQueue.count else { finishBatch(); return }
@@ -1370,13 +1501,12 @@ final class ConversionModel: ObservableObject {
             return
         }
 
-        let isDolbyEngine = (engine == .dolbyReferencePlayer || engine == .dolbyTrueHD)
-            && (dolbyEngineURL.map { FileManager.default.isExecutableFile(atPath: $0.path) } ?? false)
+        let isDolbyEngine = engine == .dolbyReferencePlayer || engine == .dolbyTrueHD
 
         var engineInputURL = inputURL
         var engineOutputURL = stagedOutputURL
         if isDolbyEngine {
-            // eac3dec_helper embeds paths in a GStreamer launch string. Give it
+            // The Dolby helper embeds paths in a GStreamer launch string. Give it
             // simple temporary paths so quotes/backslashes in user paths cannot
             // alter the pipeline. The original files remain untouched.
             let workDirectory = engineTemporaryDirectoryURL
@@ -1396,7 +1526,7 @@ final class ConversionModel: ObservableObject {
                     try FileManager.default.copyItem(at: inputURL, to: helperInput)
                 }
                 var environment = ProcessInfo.processInfo.environment
-                // eac3dec_helper stores its GStreamer registry under TMPDIR.
+                // The Dolby helper stores its GStreamer registry under TMPDIR.
                 // Isolate every job: reusing one registry across sequential
                 // tracks can make later decodes terminate early.
                 environment["TMPDIR"] = workDirectory.path
@@ -1427,6 +1557,19 @@ final class ConversionModel: ObservableObject {
                 args.insert(option, at: 0)
             }
             task.arguments = args
+        } else if engine == .ac4PCM || engine == .dolbyAC4 {
+            guard let runtime = Bundle.main.resourceURL?.appendingPathComponent("SpecAC4") else {
+                finishBatchItem(success: false, details: "无法找到 AC-4 解码器。")
+                return
+            }
+            var environment = ProcessInfo.processInfo.environment
+            environment["SPECAC4_FORGE"] = runtime.appendingPathComponent("forge").path
+            task.environment = environment
+            task.arguments = [runtime.appendingPathComponent("specac4.py").path, "decode",
+                              inputURL.path, stagedOutputURL.path, "--presentation",
+                              String(activeDecodePlan?.presentation ?? 0),
+                              "--format", engine == .ac4PCM ? "pcm" : "adm"]
+            if engine == .ac4PCM { task.arguments?.append(contentsOf: ["--layout", renderLayout.name]) }
         } else if engine == .dolbyAC4IMS {
             appendLog("[启动 MacindecodeAC4 · IMS] 参考解码器输出固定 48 kHz、2.0 浮点 PCM。\n")
             task.arguments = ["stream-ims-pcm", inputURL.path]
@@ -1550,7 +1693,7 @@ final class ConversionModel: ObservableObject {
         let isOpenJOCSpeaker = engine == .openJOC && outputMode == .speakerLayout
         let isSpecADM = engine == .dolbyJOC && outputMode == .admBWFAtmos
         let isAC4ADM = engine == .ac4AJOC && outputMode == .admBWFAtmos
-        let speakerDuration = durationSeconds
+        let speakerDuration = activeDecodePlan?.presentation == nil ? durationSeconds : 0
         task.terminationHandler = { [weak self] process in
             progressPipe.fileHandleForReading.readabilityHandler = nil
             errorPipe.fileHandleForReading.readabilityHandler = nil
@@ -1606,7 +1749,7 @@ final class ConversionModel: ObservableObject {
                 } else {
                     openJOCValidationIssue = nil
                 }
-                let speakerIssue = (isOpenJOCSpeaker || isAC4IMSDecode) && process.terminationStatus == 0
+                let speakerIssue = (isOpenJOCSpeaker || isAC4IMSDecode || engine == .ac4PCM) && process.terminationStatus == 0
                     ? Self.validateSpeakerOutput(at: stagedOutputURL, channels: validationChannelCount, duration: speakerDuration)
                     : nil
                 await MainActor.run {
@@ -1881,14 +2024,22 @@ final class ConversionModel: ObservableObject {
         let suffix = mode == .speakerLayout ? "_\(layout.name)"
             : (renderer == .ac4AJOC ? "_AC4_AJOC_ADM" : (renderer == .dolbyJOC ? "_Dolby_ADM" : (renderer == .openJOC ? "_OpenJOC_ADM" : "_Atmos")))
         let ext = mode == .speakerLayout && renderer == .openJOC && !layout.hasStandardWaveMask && layout.name != "22.2" ? "caf" : "wav"
-        return folder.appendingPathComponent(inputURL.deletingPathExtension().lastPathComponent + suffix + "." + ext)
+        let presentationSuffix = plan?.presentation.map { "_P\($0 + 1)" } ?? ""
+        return folder.appendingPathComponent(inputURL.deletingPathExtension().lastPathComponent + presentationSuffix + suffix + "." + ext)
     }
 
     /// Includes every selected artifact, including the independent ADM pass.
     func plannedExportURLs(for inputURL: URL) -> [URL] {
-        let plan = usesDecodeProfiles ? queueItems.first { $0.url == inputURL }.map { decodePlan(for: $0) } : nil
-        return (plan?.passes ?? configuredPasses).flatMap { mode in
-            expectedOutputs(outputURL: plannedOutputURL(for: inputURL, mode: mode, plan: plan), inputURL: inputURL, mode: mode, plan: plan)
+        if usesDecodeProfiles, let item = queueItems.first(where: { $0.url == inputURL }) {
+            return decodeJobs(for: item).flatMap { job in
+                let plan = decodePlan(for: item, presentation: job.presentation)
+                return plan.passes.flatMap { mode in
+                    expectedOutputs(outputURL: plannedOutputURL(for: inputURL, mode: mode, plan: plan), inputURL: inputURL, mode: mode, plan: plan)
+                }
+            }
+        }
+        return configuredPasses.flatMap { mode in
+            expectedOutputs(outputURL: plannedOutputURL(for: inputURL, mode: mode), inputURL: inputURL, mode: mode)
         }
     }
 
@@ -1900,7 +2051,7 @@ final class ConversionModel: ObservableObject {
             return [outputURL, rendererControlsSidecarURL(for: outputURL)]
         }
         guard outputMode == .speakerLayout else { return [outputURL] }
-        if renderer == .dolbyAC4IMS { return [outputURL] }
+        if renderer == .dolbyAC4IMS || renderer == .ac4PCM { return [outputURL] }
         var urls: [URL] = []
         if plan?.multichannel ?? outputMultichannel { urls.append(outputURL) }
         let mono = RenderFileNaming.channelFiles(input: inputURL, layout: plan?.layout ?? layout)
@@ -1911,7 +2062,7 @@ final class ConversionModel: ObservableObject {
     /// Prepare all passes before publishing any artifact for this source file.
     private func finishOutputs(stagedURL: URL, outputURL: URL) throws {
         let engine = renderEngine
-        if engine == .dolbyAC4IMS {
+        if engine == .dolbyAC4IMS || engine == .ac4PCM {
             pendingOutputs.append((stagedURL, outputURL))
             return
         }
@@ -2278,6 +2429,7 @@ private struct QueueAudioInspection: Sendable {
     let preferredTrack: Int
     let ac4MinimalCompatibilityLevel: Int?
     let ac4PresentationLevels: [Int?]
+    var ac4PresentationLayouts: [String?] = []
 
     static let unreadable = Self(codec: "编码未知", duration: 0, skipReason: "无法读取音轨信息",
                                  tracks: [], sampleRate: 0, preferredTrack: 0,
@@ -2315,7 +2467,23 @@ private struct QueueAudioInspection: Sendable {
 
     static func inspect(_ url: URL, executable: URL?, acceptsDolbyDigital: Bool = false) async -> Self {
         await Task.detached(priority: .userInitiated) {
-            guard let executable, FileManager.default.isExecutableFile(atPath: executable.path) else { return .unreadable }
+            let rawAC4 = url.pathExtension.lowercased() == "ac4"
+            let rawInspection = rawAC4 ? inspectAC4(url) : (presentations: [], duration: nil, layouts: [])
+            let rawPresentations = rawInspection.presentations
+            func rawFallback() -> Self {
+                guard !rawPresentations.isEmpty else { return .unreadable }
+                let level = rawPresentations.first ?? nil
+                let route = AC4PresentationRoute(minimalCompatibilityLevel: level)
+                return Self(codec: route.formatTitle, duration: rawInspection.duration ?? 0,
+                            skipReason: (acceptsDolbyDigital && rawPresentations.count > 1) || route.supportsAJOCAudio || route == .immersiveStereo || (acceptsDolbyDigital && route == .channelBased)
+                                ? nil : "已识别 AC-4，当前呈现尚未接入队列导出。",
+                            tracks: [AudioTrackSummary(index: 0, channels: 0, codec: route.formatTitle)],
+                            sampleRate: 0, preferredTrack: 0,
+                            ac4MinimalCompatibilityLevel: level, ac4PresentationLevels: rawPresentations,
+                            ac4PresentationLayouts: rawInspection.layouts)
+            }
+
+            guard let executable, FileManager.default.isExecutableFile(atPath: executable.path) else { return rawFallback() }
             let process = Process()
             let pipe = Pipe()
             process.executableURL = executable
@@ -2332,15 +2500,34 @@ private struct QueueAudioInspection: Sendable {
                 let data = pipe.fileHandleForReading.readDataToEndOfFile()
                 process.waitUntilExit()
                 guard process.terminationStatus == 0,
-                      let probe = try? JSONDecoder().decode(Probe.self, from: data) else { return .unreadable }
+                      let probe = try? JSONDecoder().decode(Probe.self, from: data) else { return rawFallback() }
                 let streams = probe.streams ?? []
+                if rawAC4 && !streams.contains(where: { $0.codec_name == "ac4" }) { return rawFallback() }
                 let preferred = streams.firstIndex { $0.codec_name == "eac3" }
                     ?? streams.firstIndex { $0.codec_name == "truehd" }
                     ?? (acceptsDolbyDigital ? streams.firstIndex { $0.codec_name == "ac3" } : nil)
                 let track = streams.isEmpty ? nil : streams[preferred ?? 0]
-                let ac4Presentations = streams.contains(where: { $0.codec_name == "ac4" }) ? inspectAC4Presentations(url) : []
+                let ac4Inspection = rawAC4 ? rawInspection
+                    : streams.contains(where: { $0.codec_name == "ac4" }) ? inspectAC4(url) : (presentations: [], duration: nil, layouts: [])
+                let ac4Presentations = ac4Inspection.presentations
                 let ac4Level = ac4Presentations.first ?? nil
-                let seconds = Double(track?.duration ?? "") ?? Double(probe.format?.duration ?? "") ?? 0
+                let metadataDurations = [track?.duration, probe.format?.duration]
+                let validDurations = metadataDurations.compactMap { value in
+                    Double(value ?? "")
+                }
+                var seconds = validDurations.first { $0.isFinite && $0 > 0 } ?? 0
+                if seconds == 0 {
+                    switch track?.codec_name {
+                    case "ac4":
+                        seconds = ac4Inspection.duration ?? 0
+                    case "truehd", "mlp":
+                        seconds = TrueHDInput.rawDuration(url)
+                            ?? decodedDuration(url, track: preferred ?? 0, probe: executable)
+                            ?? 0
+                    default:
+                        break
+                    }
+                }
                 let summaries = streams.enumerated().map { index, stream in
                     let title = stream.title(ac4Level: ac4Level)
                     let cbi = title == TrueHDInput.atmosFormat &&
@@ -2355,21 +2542,47 @@ private struct QueueAudioInspection: Sendable {
                 let isIMS = route == .immersiveStereo
                 return Self(codec: codec.isEmpty ? "无音频" : codec,
                             duration: seconds.isFinite && seconds > 0 ? seconds : 0,
-                            skipReason: preferred != nil || isAJOC || isIMS ? nil : streams.isEmpty ? "未发现音轨"
+                            skipReason: preferred != nil || (acceptsDolbyDigital && ac4Presentations.count > 1) || isAJOC || isIMS || (acceptsDolbyDigital && route == .channelBased) ? nil : streams.isEmpty ? "未发现音轨"
                                 : ac4Level == 1 || ac4Level == 2 ? "AC-4 声道型（当前未接入此解码路线）"
-                                : streams.contains(where: { $0.codec_name == "ac4" }) ? "AC-4 形式未识别；无法安全选择 A-JOC 解码路线"
+                                : streams.contains(where: { $0.codec_name == "ac4" }) ? "AC-4 呈现未识别；无法安全选择 A-JOC 解码路线"
                                 : "\(codec)（非杜比全景声音频）",
                             tracks: summaries, sampleRate: Int(track?.sample_rate ?? "") ?? 0,
                             preferredTrack: preferred ?? 0,
                             ac4MinimalCompatibilityLevel: preferred == nil ? ac4Level : nil,
-                            ac4PresentationLevels: ac4Presentations)
-            } catch { return .unreadable }
+                            ac4PresentationLevels: ac4Presentations, ac4PresentationLayouts: ac4Inspection.layouts)
+            } catch { return rawFallback() }
         }.value
     }
 
-    private static func inspectAC4Presentations(_ url: URL) -> [Int?] {
+    private static func decodedDuration(_ url: URL, track: Int, probe: URL) -> Double? {
+        let executable = probe.deletingLastPathComponent().appendingPathComponent("ffmpeg")
+        guard FileManager.default.isExecutableFile(atPath: executable.path) else { return nil }
+        let process = Process(), pipe = Pipe()
+        process.executableURL = executable
+        process.arguments = ["-v", "error", "-nostdin", "-nostats", "-progress", "pipe:1"]
+            + TrueHDInput.rawDemuxerArguments(for: url)
+            + ["-i", url.path, "-map", "0:a:\(track)", "-af", "asetpts=N/SR/TB", "-f", "null", "-"]
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 120, execute: timeout)
+            defer { timeout.cancel() }
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0 else { return nil }
+            let key = "out_time_us="
+            guard let line = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline)
+                .last(where: { $0.hasPrefix(key) }),
+                  let micros = Double(line.dropFirst(key.count)), micros.isFinite, micros > 0 else { return nil }
+            return micros / 1_000_000
+        } catch { return nil }
+    }
+
+    private static func inspectAC4(_ url: URL) -> (presentations: [Int?], duration: Double?, layouts: [String?]) {
         guard let executable = Bundle.main.resourceURL?.appendingPathComponent("MacinDecodeAC4/macinac4"),
-              FileManager.default.isExecutableFile(atPath: executable.path) else { return [] }
+              FileManager.default.isExecutableFile(atPath: executable.path) else { return inspectAC4Catalogue(url) }
         let process = Process(), pipe = Pipe()
         process.executableURL = executable
         process.arguments = ["inspect", "--format", "json", url.path]
@@ -2377,20 +2590,82 @@ private struct QueueAudioInspection: Sendable {
         process.standardError = FileHandle.nullDevice
         do {
             try process.run()
+            let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 15, execute: timeout)
+            defer { timeout.cancel() }
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
             process.waitUntilExit()
             guard process.terminationStatus == 0,
                   let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let result = root["result"] as? [String: Any],
                   let inspection = result["inspectResult"] as? [String: Any],
-                  let presentations = inspection["presentations"] as? [[String: Any]] else { return [] }
-            return presentations.map { presentation in
+                  let presentations = inspection["presentations"] as? [[String: Any]] else { return inspectAC4Catalogue(url) }
+            let levels = presentations.map { presentation -> Int? in
                 guard let compatibility = presentation["minimal_compatibility_level"] as? [String: Any],
                       compatibility["status"] as? String == "present" else { return nil }
                 return compatibility["value"] as? Int
             }
-        } catch { return [] }
+            let source = inspection["source"] as? [String: Any]
+            let field = source?["duration"] as? [String: Any]
+            let seconds = field?["value"] as? Double
+            let layouts = presentations.map { entry -> String? in
+                let summary = (entry["summary"] as? [String: Any])?["value"] as? String
+                return supportedAC4Layout(summary?.split(separator: " ").first.map(String.init))
+            }
+            if zip(levels, layouts).contains(where: { ($0.0 == 1 || $0.0 == 2) && $0.1 == nil }) {
+                let catalogue = inspectAC4Catalogue(url)
+                if catalogue.presentations == levels {
+                    return (levels, seconds ?? catalogue.duration,
+                            zip(layouts, catalogue.layouts).map { $0 ?? $1 })
+                }
+            }
+            return (levels, seconds.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }, layouts)
+        } catch { return inspectAC4Catalogue(url) }
     }
+
+    private static func inspectAC4Catalogue(_ url: URL) -> (presentations: [Int?], duration: Double?, layouts: [String?]) {
+        guard let resources = Bundle.main.resourceURL else { return ([], nil, []) }
+        let runtime = resources.appendingPathComponent("SpecAC4")
+        let executable = resources.appendingPathComponent("ADMOptimizer/run-python")
+        guard FileManager.default.isExecutableFile(atPath: executable.path) else { return ([], nil, []) }
+        let task = Process(), output = Pipe()
+        task.executableURL = executable
+        task.arguments = [runtime.appendingPathComponent("specac4.py").path, "presentations", url.path]
+        var environment = ProcessInfo.processInfo.environment
+        environment["SPECAC4_FORGE"] = runtime.appendingPathComponent("forge").path
+        task.environment = environment
+        task.standardOutput = output
+        task.standardError = FileHandle.nullDevice
+        do {
+            try task.run()
+            let timeout = DispatchWorkItem { if task.isRunning { task.terminate() } }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 15, execute: timeout)
+            defer { timeout.cancel() }
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            task.waitUntilExit()
+            guard task.terminationStatus == 0,
+                  let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let entries = root["presentations"] as? [[String: Any]] else { return ([], nil, []) }
+            let ordered = entries.sorted { ($0["index"] as? Int ?? 0) < ($1["index"] as? Int ?? 0) }
+            let levels = ordered.map { $0["md_compat"] as? Int }
+            let layouts = ordered.map { entry -> String? in
+                guard let channels = entry["channels"] as? [String] else { return nil }
+                return ["2.0", "5.1", "7.1", "5.1.2", "7.1.2", "5.1.4", "7.1.4"].first { name in
+                    guard let layout = RenderLayout.supported.first(where: { $0.name == name }) else { return false }
+                    return Set(layout.exportChannelNames) == Set(channels)
+                }
+            }
+            return (levels, root["coded_duration_seconds"] as? Double, layouts)
+        } catch { return ([], nil, []) }
+    }
+
+
+    private static func supportedAC4Layout(_ name: String?) -> String? {
+        guard let name, ["2.0", "5.1", "7.1", "5.1.2", "7.1.2", "5.1.4", "7.1.4"].contains(name),
+              RenderLayout.supported.contains(where: { $0.name == name }) else { return nil }
+        return name
+    }
+
 }
 
 @MainActor

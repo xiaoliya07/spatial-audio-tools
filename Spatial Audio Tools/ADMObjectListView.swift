@@ -132,7 +132,7 @@ private struct PBDEStreamList: View {
                         streamRows(independent, presentations: presentations, shared: false)
                     }
                 } else {
-                    Text("正在读取形式的流信息…").foregroundStyle(.secondary)
+                    Text("正在读取呈现的流信息…").foregroundStyle(.secondary)
                 }
             }
             .padding(.trailing, 4)
@@ -158,7 +158,7 @@ private struct PBDEStreamList: View {
                 let current = owners.contains { $0.index == player.activeAC4PresentationIndex }
                 let rows = stream.role == "music_and_effects" && shared ? retainedBeds :
                     current ? state.positions.filter { $0.sourceStream == stream.label } : []
-                let title = shared ? "音乐与音效" : owners.map { "形式 #\($0.index + 1)" }.joined(separator: "、")
+                let title = shared ? "音乐与音效" : owners.map { "呈现 #\($0.index + 1)" }.joined(separator: "、")
                 if shared && stream.role == "music_and_effects" && (player.isAC4ChannelBased || player.isAC4IMS) {
                     sharedPCMRows(stream)
                 } else if stream.role == "music_and_effects", !rows.isEmpty {

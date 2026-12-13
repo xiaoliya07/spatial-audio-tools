@@ -393,8 +393,8 @@ enum PlaybackMetadataReader {
                 let category = type == "Main" ? "主音轨" : type
                 let traceEntry = traceEntries.first { $0["index"] as? Int == index }
                 let group = groupLabel(traceEntry, language: language)
-                if let group, group.hasPrefix("音乐与音效") { return "形式 #\(index + 1) · \(group)" }
-                return (["形式 #\(index + 1)"] + [group, language, category].compactMap { $0 }).joined(separator: " · ")
+                if let group, group.hasPrefix("音乐与音效") { return "呈现 #\(index + 1) · \(group)" }
+                return (["呈现 #\(index + 1)"] + [group, language, category].compactMap { $0 }).joined(separator: " · ")
             }
             return (compatibility?["value"] as? Int, seconds.flatMap { $0.isFinite && $0 > 0 ? $0 : nil },
                     labels, summary?.contains("music_and_effects+dialogue") == true ? "5.1" : nil,
@@ -417,7 +417,7 @@ enum PlaybackMetadataReader {
         let layout = (substreams?.count == 1 && substreams?.first?["channel_mode"] as? String == "stereo") ? "2.0" : "5.1"
         let languages = mediaInfoLanguages()
         let labels = presentations.enumerated().map { index, entry in
-            authoredName(at: index) ?? ["形式 #\(index + 1)", groupLabel(entry, language: languageName(languages[index]))].compactMap { $0 }.joined(separator: " · ")
+            authoredName(at: index) ?? ["呈现 #\(index + 1)", groupLabel(entry, language: languageName(languages[index]))].compactMap { $0 }.joined(separator: " · ")
         }
         return (presentation["md_compat"] as? Int, nil, labels, layout, nil)
     }

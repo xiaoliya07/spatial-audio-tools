@@ -124,7 +124,7 @@ struct PlaybackCoreMeters: View {
         let executable: URL
         let arguments: [String]
         if let trueHDTrack, let trueHDLayout {
-            executable = resources.appendingPathComponent("eac3dec_helper")
+            executable = resources.appendingPathComponent(TrueHDInput.decoderExecutableName)
             arguments = ["--truehd", "--stream-pcm", "--format", "F32LE",
                          "--dolby-root", resources.appendingPathComponent("DRPCore").path,
                          "--track", String(trueHDTrack), file.path, "-", trueHDLayout]

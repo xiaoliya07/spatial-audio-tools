@@ -52,7 +52,7 @@ if [[ "$SOURCE" == "--truehd" ]]; then
     objects="$TEST_DIR/input/objects.mlp"
     cp "${2:?Provide object-based TrueHD Atmos}" "$objects"
     "$TEST_BUNDLE/Contents/MacOS/QueueSmoke" --truehd "$TEST_DIR/output" "$objects" "${3:?Provide CBI TrueHD Atmos}" "$plain"
-    helper="$TEST_BUNDLE/Contents/Resources/eac3dec_helper"
+    helper="$TEST_BUNDLE/Contents/Resources/truededecode"
     for fixture_index in 2 3; do
         layout=7.1.4
         if [[ "$fixture_index" == 3 ]]; then layout=7.1; fi

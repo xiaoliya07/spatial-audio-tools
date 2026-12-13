@@ -15,7 +15,6 @@ struct ContentView: View {
     @StateObject private var navigation = WorkspaceNavigation()
     @StateObject private var raDecoder = RADecoderModel()
     @StateObject private var vividDecoder = RADecoderModel(format: .audioVivid)
-    @StateObject private var specAC4 = SpecAC4Session()
     @StateObject private var admEncoder = ADMEncodingModel()
     @StateObject private var admOptimization = RecoverySession()
     // 下载器状态提升到这里：切换页面时视图会被销毁重建，模型必须活在更外层，
@@ -98,6 +97,8 @@ struct ContentView: View {
     private let inspectorWidth: CGFloat = 260
 
     private var isMusicWorkspace: Bool { navigation.page == .appleMusicDownload }
+    @AppStorage(WorkspacePlaybackBackground.storageKey) private var followsPlaybackBackground = false
+
     private var visibleInspectorWidth: CGFloat { navigation.inspectorPresented ? inspectorWidth : 0 }
 
     private var sidebarColorScheme: ColorScheme {
@@ -121,6 +122,13 @@ struct ContentView: View {
     private func workspaceContent(inspectorWidth visibleWidth: CGFloat, selected: WorkspaceNavigation.Inspector) -> some View {
         detailContent
             .padding(.top, isMusicWorkspace ? 0 : titlebarClearance)
+            .background {
+                if colorScheme == .light {
+                    WorkspaceLightContentBackground(player: player, followsPlayback: followsPlaybackBackground)
+                        .ignoresSafeArea(.container, edges: .vertical)
+                        .allowsHitTesting(false)
+                }
+            }
             .padding(.leading, sidebarWidth)
             .padding(.trailing, visibleWidth)
             .overlay(alignment: .leading) {
@@ -181,6 +189,9 @@ struct ContentView: View {
                             .transition(.opacity)
                     }
                     Spacer(minLength: 12)
+                    if navigation.page == .atmosRendering {
+                        decodeQueueActions
+                    }
                 }
                 .frame(minHeight: 41)
                 .animation(AppMotion.transition(reduceMotion: reduceMotion), value: navigation.page)
@@ -260,14 +271,13 @@ struct ContentView: View {
         }
         .onAppear {
             model.usesDecodeProfiles = true
-            registerShutdown(shutdownID) { [player, model, raDecoder, vividDecoder, specAC4, admEncoder, admOptimization] in
+            registerShutdown(shutdownID) { [player, model, raDecoder, vividDecoder, admEncoder, admOptimization] in
                 player.stop()
                 player.cancelDecodedSessions()
                 player.cancelObjectSessions()
                 MusicPlaybackBridge.shared.cleanPlaybackCache()
                 raDecoder.cancelBatch()
                 vividDecoder.cancelBatch()
-                specAC4.cancel()
                 admEncoder.cancel()
                 admOptimization.cancel()
                 admOptimization.stopAudio()
@@ -483,45 +493,131 @@ struct ContentView: View {
         }
     }
 
-    private var decodingSettings: some View {
-        AtmosExportSettingsView(model: model, chooseOutputFolder: chooseOutputFolder)
-    }
-
     private var decodingContent: some View { exportContent }
 
     @State private var showsDecoderFormatGuide = false
+    @State private var showsDecodeQueue = true
+    @State private var showsFullDecodeQueue = false
+    @State private var decodeQueueColumns = 2
 
     private var exportContent: some View {
-        ScrollView {
+        let previewRows = 4
+        let cardHeight: CGFloat = 60
+        let rowSpacing: CGFloat = 8
+        let previewHeight = CGFloat(previewRows) * cardHeight + CGFloat(previewRows - 1) * rowSpacing
+        return ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                if model.isAC4Input && model.ac4ADMEngine == .dolbyAJOC {
-                    SpecAC4View(session: specAC4, player: player, queueSources: model.queueItems.filter(\.isAC4Candidate).map(\.url), preferredQueueSource: model.inputURL)
-                }
-
-                let groups = Dictionary(grouping: model.queueItems, by: AtmosQueueFormat.init)
-                GroupBox {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(model.queueItems.filter { AtmosQueueFormat($0) != nil }, content: decodeQueueRow)
-                        if let other = groups[nil] {
-                            DisclosureGroup("其他文件（\(other.count)）") {
-                                ForEach(other, content: decodeQueueRow)
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack {
+                        AtmosDecodeDisclosureButton(title: "处理队列", isExpanded: showsDecodeQueue) {
+                            showsDecodeQueue.toggle()
+                        }
+                        Spacer()
+                        Text("完成 \(model.completedTaskCount) · 进行中 \(model.runningTaskCount) · 等待 \(model.waitingTaskCount)")
+                            .foregroundStyle(.secondary)
+                        if model.skippedTaskCount > 0 {
+                            Text("跳过 \(model.skippedTaskCount)").foregroundStyle(.secondary)
+                        }
+                        if model.failedTaskCount > 0 {
+                            Text("失败 \(model.failedTaskCount)")
+                                .foregroundStyle(.red)
+                        }
+                        Button("清除列表", action: model.clearQueue)
+                            .buttonStyle(DecodeQueueButtonStyle())
+                            .disabled(!model.canClearQueue)
+                        Button("清除已完成", action: model.clearCompletedTasks)
+                            .buttonStyle(DecodeQueueButtonStyle())
+                            .disabled(!model.canClearCompletedTasks)
+                        Button(showsFullDecodeQueue && showsDecodeQueue ? "收起列表" : "展开列表") {
+                            withAnimation(atmosDecodeDisclosureAnimation(reduceMotion: reduceMotion)) {
+                                showsFullDecodeQueue = !showsDecodeQueue || !showsFullDecodeQueue
+                                showsDecodeQueue = true
                             }
                         }
-                        HStack {
-                            Button("添加音频或文件夹…", action: chooseInputFiles)
-                                .disabled(model.isBusy || model.canCancelRender)
-                                .protectsWorkspaceLogoPattern()
-                            if model.tracks.count > 1 {
-                                Picker("音轨", selection: $model.selectedTrack) {
-                                    ForEach(model.tracks) { track in Text(track.title).tag(track.index) }
+                        .buttonStyle(DecodeQueueButtonStyle())
+                        .disabled(model.queueItems.isEmpty)
+                        .transaction { $0.animation = nil }
+                    }
+                    .controlSize(.small)
+                    .protectsWorkspaceLogoPattern()
+                    DecodeQueueReveal(progress: showsDecodeQueue ? 1 : 0) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            AtmosDecodeCardDivider()
+                            Group {
+                                if model.queueItems.isEmpty {
+                                    Button(action: chooseInputFiles) {
+                                        VStack(spacing: 8) {
+                                            Text("拖入文件或文件夹，或点击此处添加")
+                                                .font(.title3.weight(.medium))
+                                            Text("自动识别音频格式")
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .multilineTextAlignment(.center)
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: previewHeight)
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(model.isBusy || model.canCancelRender)
+                                } else {
+                                    let columns = showsFullDecodeQueue ? decodeQueueColumns : 2
+                                    let rows = decodeQueueRows(columns: columns)
+                                    let grid = Grid(horizontalSpacing: 8, verticalSpacing: rowSpacing) {
+                                        ForEach(rows) { queueRow in
+                                            let row = queueRow.items
+                                            GridRow {
+                                                ForEach(row) { item in
+                                                    decodeQueueRow(item, height: showsFullDecodeQueue || item.isAC4PBDE ? nil : cardHeight)
+                                                        .gridCellColumns(item.isAC4PBDE ? columns : 1)
+                                                        .transition(.opacity)
+                                                }
+                                                if row.count == 1 && !row[0].isAC4PBDE {
+                                                    Color.clear.gridCellColumns(columns - 1)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .modifier(ReorderableList())
+                                    .decodeSelectionOutline(model.selectedQueueItemID, radius: 10, lineWidth: 1,
+                                                            reduceMotion: reduceMotion)
+                                    if showsFullDecodeQueue {
+                                        grid
+                                    } else if rows.count > previewRows || model.queueItems.contains(where: \.isAC4PBDE) {
+                                        ScrollView {
+                                            grid
+                                        }
+                                        .frame(height: previewHeight)
+                                    } else {
+                                        grid.frame(height: previewHeight, alignment: .top)
+                                    }
                                 }
-                                .frame(maxWidth: 320)
-                                .protectsWorkspaceLogoPattern()
                             }
-                            Spacer()
+                            .onGeometryChange(for: Bool.self) { $0.size.width >= 900 } action: {
+                                decodeQueueColumns = $0 ? 3 : 2
+                            }
                         }
+                    }
+                    .clipped()
+                    .allowsHitTesting(showsDecodeQueue)
+                    .accessibilityHidden(!showsDecodeQueue)
+                }
+                .atmosDecodeCard()
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+                .animation(atmosDecodeDisclosureAnimation(reduceMotion: reduceMotion), value: showsDecodeQueue)
+                .animation(atmosDecodeDisclosureAnimation(reduceMotion: reduceMotion), value: showsFullDecodeQueue)
+                .modifier(FileImportDropTarget(title: "处理队列", enabled: !model.isBusy && !model.canCancelRender,
+                    itemCounts: model.$queueItems.map(\.count).eraseToAnyPublisher(), accept: acceptInputDrop))
+                if showsDecodeQueue {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if model.tracks.count > 1 {
+                            Picker("音轨", selection: $model.selectedTrack) {
+                                ForEach(model.tracks) { track in Text(track.title).tag(track.index) }
+                            }
+                            .frame(maxWidth: 320)
+                            .protectsWorkspaceLogoPattern()
+                        }
+
                         if !model.status.isEmpty {
-                            Divider().padding(.vertical, 2)
                             HStack(alignment: .top, spacing: 9) {
                                 if model.isBusy { ProgressView().controlSize(.small) }
                                 else if case .finished = model.phase { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
@@ -534,9 +630,6 @@ struct ContentView: View {
                             ProgressView(value: model.progress)
                             Text("总进度 \(Int(model.progress * 100))%")
                                 .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
-                        }
-                        if !model.renderableQueueItems.isEmpty, let reason = model.blockReason {
-                            Label(reason, systemImage: "arrow.turn.down.right").font(.footnote).foregroundStyle(.secondary)
                         }
                         if case .failed(let details) = model.phase {
                             DisclosureGroup("显示引擎错误详情") {
@@ -559,35 +652,8 @@ struct ContentView: View {
                             }
                         }
                     }
-                    .frame(minHeight: 180, alignment: .topLeading)
-                    .modifier(ReorderableList())
-                    .workspaceLogoPatternBackground(page: .atmosRendering)
-                } label: {
-                    HStack {
-                        Text("处理队列")
-                        Spacer()
-                        Text("完成 \(model.completedTaskCount) · 进行中 \(model.runningTaskCount) · 等待 \(model.waitingTaskCount)")
-                            .foregroundStyle(.secondary)
-                        if model.skippedTaskCount > 0 {
-                            Text("跳过 \(model.skippedTaskCount)").foregroundStyle(.secondary)
-                        }
-                        if model.failedTaskCount > 0 {
-                            Text("失败 \(model.failedTaskCount)")
-                                .foregroundStyle(.red)
-                        }
-                        Button("清除列表", action: model.clearQueue)
-                            .disabled(!model.canClearQueue)
-                        Button("清除已完成", action: model.clearCompletedTasks)
-                            .disabled(!model.canClearCompletedTasks)
-                    }
-                    .protectsWorkspaceLogoPattern()
                 }
-                .modifier(FileImportDropTarget(title: "处理队列", enabled: !model.isBusy && !model.canCancelRender,
-                    itemCounts: model.$queueItems.map(\.count).eraseToAnyPublisher(), accept: acceptInputDrop))
                 AtmosDecodePanels(model: model, showsOtherDecoders: showsOtherDecoders)
-                DisclosureGroup("解码与输出设置") {
-                    decodingSettings.padding(.top, 8)
-                }
                 outputLogPanel
             }
             .padding(.horizontal, 4)
@@ -598,90 +664,173 @@ struct ContentView: View {
         .animation(AppMotion.transition(reduceMotion: reduceMotion), value: model.outputMode)
         .animation(AppMotion.transition(reduceMotion: reduceMotion), value: model.engine)
         .animation(AppMotion.transition(reduceMotion: reduceMotion), value: model.queueItems.map(\.id))
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            HStack(alignment: .center, spacing: 16) {
-                Spacer()
-                Button("这些格式都是什么东东") {
-                    showsDecoderFormatGuide.toggle()
-                }
-                .popover(isPresented: $showsDecoderFormatGuide, arrowEdge: .bottom) {
-                    DolbyDecoderGuideView()
-                }
-                if model.failedTaskCount > 0 {
-                    Button("仅重试失败项（\(model.failedTaskCount)）", action: model.retryFailedTasks)
-                        .disabled(!model.canRender)
-                        .protectsWorkspaceLogoPattern()
-                }
-                Button {
-                    if model.canCancelRender { model.cancel() } else { model.requestRender() }
-                } label: {
-                    Label(model.canCancelRender ? "取消队列" : "渲染全部任务（\(model.renderableQueueItems.count)）", systemImage: model.canCancelRender ? "stop.fill" : "waveform")
-                        .frame(minWidth: 150)
-                }
-                .buttonStyle(.borderedProminent).controlSize(.large)
-                .disabled(!model.canCancelRender && !model.canRender)
-                .help(model.canCancelRender ? "停止当前任务并取消后续队列" : (model.blockReason ?? "按列表顺序渲染全部音频任务"))
-                .keyboardShortcut(.return, modifiers: .command)
-                .protectsWorkspaceLogoPattern()
-            }
-            .protectsWorkspaceLogoPattern()
-            .padding(.horizontal, 18)
-            .padding(.vertical, 8)
-            .padding(.bottom, PlaybackTransportView.contentClearance)
-        }
     }
 
-    private func decodeQueueRow(_ item: AudioQueueItem) -> some View {
+    private var decodeQueueActions: some View {
+        HStack(alignment: .center, spacing: 16) {
+            Button("这些格式都是什么东东") {
+                showsDecoderFormatGuide.toggle()
+            }
+            .buttonStyle(DecodeQueueButtonStyle())
+            .popover(isPresented: $showsDecoderFormatGuide, arrowEdge: .bottom) {
+                DolbyDecoderGuideView()
+            }
+            if model.failedTaskCount > 0 {
+                Button("仅重试失败项（\(model.failedTaskCount)）", action: model.retryFailedTasks)
+                    .disabled(!model.canRender)
+                    .protectsWorkspaceLogoPattern()
+            }
+            Button {
+                if model.canCancelRender { model.cancel() } else { model.requestRender() }
+            } label: {
+                Label(model.canCancelRender ? "取消队列" : "开始解码", systemImage: model.canCancelRender ? "stop.fill" : "waveform")
+            }
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
+            .tint(decodeButtonAccent)
+            .controlSize(.large)
+            .disabled(!model.canCancelRender && !model.canRender)
+            .help(model.canCancelRender ? "停止当前任务并取消后续队列" : (model.blockReason ?? "按列表顺序解码全部音频任务"))
+            .keyboardShortcut(.return, modifiers: .command)
+            .protectsWorkspaceLogoPattern()
+        }
+        .protectsWorkspaceLogoPattern()
+    }
+
+    private struct DecodeQueueGridRow: Identifiable {
+        let id: UUID
+        var items: [AudioQueueItem]
+    }
+
+    private func decodeQueueRows(columns: Int) -> [DecodeQueueGridRow] {
+        var rows: [DecodeQueueGridRow] = []
+        for item in model.queueItems {
+            if !item.isAC4PBDE, let last = rows.indices.last,
+               rows[last].items.count < columns, rows[last].items.first?.isAC4PBDE == false {
+                rows[last].items.append(item)
+            } else {
+                rows.append(DecodeQueueGridRow(id: item.id, items: [item]))
+            }
+        }
+        return rows
+    }
+
+    private func decodeQueueRow(_ item: AudioQueueItem, height: CGFloat?) -> some View {
         let itemProgress = model.queueItemProgress(item)
+        let matches = AtmosQueueFormat.matches(for: item)
+        let formats = AtmosQueueFormat.allCases.filter { matches.contains($0) }.flatMap { format -> [String] in
+            switch format {
+            case .mlpFBA: return ["TrueHD"]
+            case .mlpFBA16: return ["TrueHD with Atmos"]
+            case .ac4: return ["AC-4 声道型"]
+            case .ac4PBDE: return ["AC-4 多呈现"]
+            case .ac4L3L4:
+                let levels = (item.ac4PresentationLevels + [item.ac4MinimalCompatibilityLevel]).compactMap { $0 }
+                return [3, 4].filter { levels.contains($0) }.map { "AC-4 L\($0)" }
+            default: return [format.formatName]
+            }
+        }
+        let status = !item.isRenderable && !formats.isEmpty ? "暂不可导出" : item.status
+        let formatName = formats.isEmpty ? item.codec : formats.joined(separator: " · ")
         return HStack(spacing: 8) {
             Button { model.selectQueueItem(item.id) } label: {
-                HStack(spacing: 12) {
+                HStack(spacing: 8) {
+                    queueArtwork(item)
+                        .frame(width: 40, height: 40)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(item.url.lastPathComponent)
-                            .font(.body.weight(.medium))
-                            .lineLimit(1)
+                        Text(item.displayTitle)
+                            .font(.subheadline.weight(.medium))
+                            .lineLimit(showsFullDecodeQueue ? nil : 1)
+                            .fixedSize(horizontal: false, vertical: showsFullDecodeQueue)
                             .truncationMode(.middle)
-                        Label(item.status, systemImage: item.status == "已完成" ? "checkmark.circle.fill" : "circle")
-                            .font(.footnote)
-                            .foregroundStyle(item.status == "已完成" ? Color.green : Color.secondary)
+                        Text(item.durationText)
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        if item.status != "待渲染" || !item.isRenderable {
+                            Label(status, systemImage: item.status == "已完成" ? "checkmark.circle.fill" : "circle")
+                                .font(.caption)
+                                .foregroundStyle(item.status == "已完成" ? Color.green : Color.secondary)
+                                .lineLimit(1)
+                        }
                     }
-                    Spacer(minLength: 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(minHeight: 48)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(item.displayTitle)，\(item.durationText)，\(status)，进度 \(Int(itemProgress * 100))%")
+            .disabled(model.isBusy || model.canCancelRender || (!item.isRenderable && matches.isEmpty))
+            .help(item.skipReason ?? "\(item.codec) · \(item.durationText)")
+
+            HStack(spacing: 8) {
+                if item.isAC4PBDE {
+                    ScrollView(.horizontal) {
+                        LazyHGrid(rows: Array(repeating: GridItem(.fixed(17), spacing: 3), count: 2), spacing: 4) {
+                            ForEach(item.ac4PresentationLevels.indices, id: \.self) { index in
+                                Toggle("呈现 #\(index + 1)", isOn: Binding(
+                                    get: { item.selectedAC4Presentations.contains(index) },
+                                    set: { _ in model.selectAC4Presentation(index, for: item.id) }
+                                ))
+                                .toggleStyle(DecodeQueueToggleStyle(outlined: true))
+                            }
+                        }
+                        .controlSize(.mini)
+                    }
+                    .frame(width: 148, height: 37)
+                    .disabled(model.isBusy || model.canCancelRender)
+                }
+                VStack(alignment: .trailing, spacing: 4) {
+                    Text(formatName)
+                        .font(.caption)
+                        .lineLimit(showsFullDecodeQueue ? nil : 1)
+                        .fixedSize(horizontal: false, vertical: showsFullDecodeQueue)
+                        .multilineTextAlignment(.trailing)
+                        .help(formatName)
+                    HStack(spacing: 4) {
+                        if model.supportsDecodeOutput(.adm, for: item) {
+                            queueOutputToggle("ADM", output: .adm, for: item, help: "导出对象解码重构的 ADM BWF")
+                        }
+                        queueOutputToggle(model.decodeLayoutName(for: item), output: .channels, for: item, help: "分别导出渲染布局的各个单声道 WAV")
+                    }
+                    .toggleStyle(DecodeQueueToggleStyle())
+                    .controlSize(.mini)
+                    .fixedSize()
                     if itemProgress > 0 {
                         Text("\(Int(itemProgress * 100))%")
                             .font(.footnote.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
                 }
-                .padding(.leading, 8)
-                .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(item.url.lastPathComponent)，\(item.status)，进度 \(Int(itemProgress * 100))%")
-            .disabled(model.isBusy || model.canCancelRender || !item.isRenderable)
-            .help(item.skipReason ?? "\(item.codec) · \(item.durationText)")
-            HStack(spacing: 2) {
-                Button {
-                    NSWorkspace.shared.open(model.outputFolder(for: item))
-                } label: {
-                    Image(systemName: "folder")
-                        .frame(width: 26, height: 26)
+                HStack(spacing: 2) {
+                    Button {
+                        NSWorkspace.shared.open(model.outputFolder(for: item))
+                    } label: {
+                        Image(systemName: "folder")
+                            .frame(width: 22, height: 26)
+                    }
+                    .buttonStyle(.plain)
+                    .help("打开输出文件夹")
+                    Button(role: .destructive) {
+                        model.removeQueueItem(item.id)
+                    } label: {
+                        Image(systemName: "trash")
+                            .frame(width: 22, height: 26)
+                    }
+                    .buttonStyle(.plain)
+                    .help("从处理队列删除")
+                    .disabled(model.isBusy)
                 }
-                .buttonStyle(.plain)
-                .help("打开输出文件夹")
-                Button(role: .destructive) {
-                    model.removeQueueItem(item.id)
-                } label: {
-                    Image(systemName: "trash")
-                        .frame(width: 26, height: 26)
-                }
-                .buttonStyle(.plain)
-                .help("从处理队列删除")
-                .disabled(model.isBusy)
             }
-            .padding(.trailing, 5)
+            .padding(.trailing, 8)
             .modifier(ListReorderControls())
         }
-        .padding(.vertical, 2)
+        .padding(.leading, 8)
+        .padding(.vertical, 5)
+        .frame(height: height)
         .background {
             GeometryReader { geometry in
                 ZStack(alignment: .leading) {
@@ -696,9 +845,10 @@ struct ContentView: View {
         }
         .overlay {
             RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(item.id == model.selectedQueueItemID ? Color.accentColor.opacity(0.5) : Color.secondary.opacity(0.15), lineWidth: 1)
+                .strokeBorder(Color.secondary.opacity(0.15), lineWidth: 1)
+                .allowsHitTesting(false)
         }
-        .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: item.id == model.selectedQueueItemID)
+        .anchorPreference(key: DecodeSelectionBounds<UUID>.self, value: .bounds) { [item.id: $0] }
         .transition(.opacity)
         .opacity(item.isRenderable ? 1 : 0.6)
         .contextMenu {
@@ -728,10 +878,23 @@ struct ContentView: View {
         }
     }
 
+    private func queueOutputToggle(_ title: String, output: QueueDecodeOutput, for item: AudioQueueItem, help: String) -> some View {
+        let supported = model.supportsDecodeOutput(output, for: item)
+        return Toggle(isOn: Binding(
+            get: { supported && !item.disabledOutputs.contains(output) },
+            set: { model.setDecodeOutput(output, enabled: $0, for: item.id) }
+        )) {
+            Text(title)
+                .frame(minWidth: 26)
+        }
+        .disabled(!supported || model.isBusy || model.canCancelRender)
+        .help(supported ? help : "此格式暂不支持该输出")
+    }
+
     private var outputLogPanel: some View {
         DecoderOutputLogPanel(text: model.outputLog, minimumLevel: $model.minimumLogLevel,
                               hasEntries: model.hasOutputLogEntries, clear: model.clearOutputLog,
-                              modulePage: .atmosRendering)
+                              modulePage: .atmosRendering, usesDecodeCardStyle: true)
     }
 
     private func queueArtwork(_ item: AudioQueueItem) -> some View {
@@ -759,18 +922,13 @@ struct ContentView: View {
     private func chooseInputFiles() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.audio, .mpeg4Audio, .mpeg4Movie, .movie]
-            + TrueHDInput.rawExtensions.compactMap { UTType(filenameExtension: $0, conformingTo: .audio) }
+            + (["eb3"] + TrueHDInput.rawExtensions).compactMap { UTType(filenameExtension: $0, conformingTo: .audio) }
         panel.allowsOtherFileTypes = true
         panel.allowsMultipleSelection = true; panel.canChooseFiles = true; panel.canChooseDirectories = true
         panel.prompt = "添加"
         if panel.runModal() == .OK { model.addInputURLs(panel.urls) }
     }
 
-    private func chooseOutputFolder() {
-        let panel = NSOpenPanel(); panel.canChooseFiles = false; panel.canChooseDirectories = true
-        panel.canCreateDirectories = true; panel.allowsMultipleSelection = false; panel.prompt = "选择自定义文件夹"
-        if panel.runModal() == .OK, let url = panel.url { model.chooseOutputFolder(url) }
-    }
 }
 
 private extension View {
@@ -830,5 +988,67 @@ private struct WorkspaceSidebarMaterial: NSViewRepresentable {
 
     func updateNSView(_ view: NSVisualEffectView, context: Context) {
         view.appearance = NSAppearance(named: colorScheme == .dark ? .darkAqua : .aqua)
+    }
+}
+
+private struct DecodeQueueReveal: Layout {
+    var progress: CGFloat
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let content = subviews.first else { return .zero }
+        let size = content.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        return CGSize(width: size.width, height: size.height * min(1, max(0, progress)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, anchor: .topLeading,
+                              proposal: ProposedViewSize(width: bounds.width, height: nil))
+    }
+}
+
+private let decodeButtonAccent = Color(red: 0.92, green: 0.18, blue: 0.15)
+
+private struct DecodeQueueToggleStyle: ToggleStyle {
+    var outlined = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        Button {
+            configuration.isOn.toggle()
+        } label: {
+            configuration.label
+        }
+        .buttonStyle(DecodeQueueButtonStyle(selected: configuration.isOn, outlined: outlined, compact: true))
+        .accessibilityAddTraits(configuration.isOn ? .isSelected : [])
+    }
+}
+
+private struct DecodeQueueButtonStyle: ButtonStyle {
+    var selected = false
+    var outlined = false
+    var compact = false
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.colorScheme) private var colorScheme
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: outlined ? 5 : 4)
+        let foreground = colorScheme == .dark ? Color(red: 1, green: 0.36, blue: 0.32) : decodeButtonAccent
+        configuration.label
+            .font(compact ? .system(size: 10, weight: .bold) : .callout.weight(.medium))
+            .foregroundStyle(selected ? Color.white : outlined ? Color.primary : foreground)
+            .padding(.horizontal, compact ? 5 : 8)
+            .frame(minHeight: compact ? 17 : 24)
+            .background(selected ? decodeButtonAccent : decodeButtonAccent.opacity(outlined ? 0.10 : 0.06), in: shape)
+            .overlay {
+                if outlined && !selected {
+                    shape.strokeBorder(decodeButtonAccent.opacity(0.28))
+                }
+            }
+            .contentShape(shape)
+            .opacity(isEnabled ? (configuration.isPressed ? 0.74 : 1) : 0.44)
     }
 }

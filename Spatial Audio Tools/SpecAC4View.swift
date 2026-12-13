@@ -45,7 +45,7 @@ struct SpecAC4View: View {
                     .disabled(session.busy || session.runtimeIssue != nil)
                 }
                 if !session.presentations.isEmpty {
-                    Text("形式关系").font(.headline)
+                    Text("呈现关系").font(.headline)
                     PresentationGraph(presentations: session.presentations, selection: $session.presentationIndex)
                         .disabled(session.busy)
                     if session.selectedHasCore {
@@ -85,10 +85,10 @@ struct SpecAC4View: View {
             .disabled(session.busy)
             settingsGroup("Dolby AC-4 导出") {
                 HStack {
-                    Button("导出全部形式…", action: selectBatchDestination)
+                    Button("导出全部呈现…", action: selectBatchDestination)
                         .buttonStyle(.borderedProminent)
                         .disabled(!session.canExport)
-                    Button("导出所选形式…", action: selectDestination)
+                    Button("导出所选呈现…", action: selectDestination)
                         .disabled(!session.canExport)
                     if session.busy {
                         ProgressView().controlSize(.small)
@@ -166,7 +166,7 @@ struct SpecAC4View: View {
         panel.canChooseFiles = false
         panel.directoryURL = source.deletingLastPathComponent()
         panel.prompt = "导出"
-        panel.message = "选择保存位置。所有可解码形式及基础层将分别导出 PCM 和 ADM。"
+        panel.message = "选择保存位置。所有可解码呈现及基础层将分别导出 PCM 和 ADM。"
         if panel.runModal() == .OK, let url = panel.url { session.exportAll(to: url) }
     }
 
