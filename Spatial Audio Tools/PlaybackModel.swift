@@ -1027,20 +1027,23 @@ final class PlaybackModel: ObservableObject {
                 scheduled.formUnion(ids)
                 if running == limit { await group.next() } else { running += 1 }
                 guard !Task.isCancelled else { return }
+                // A-JOC exports the shared bed alongside dialogue. Use the
+                // source-ID path even when there is only one independent stream.
+                let dialogueOnly = !self.isAC4AJOC && independent.count == 1
                 group.addTask(priority: .background) {
                     await self.analyzePresentation(presentation, file: file, resources: resources,
-                        duration: duration, ids: ids, singleStream: independent.count == 1)
+                        duration: duration, ids: ids, dialogueOnly: dialogueOnly)
                 }
             }
         }
     }
 
     private func analyzePresentation(_ presentation: PBDECatalogue.Presentation, file: URL, resources: URL,
-                                     duration: Double, ids: Set<String>, singleStream: Bool) async {
+                                     duration: Double, ids: Set<String>, dialogueOnly: Bool) async {
         do {
             // All objects in a single dialogue stream share its envelope.
             // Multiple independent streams require the window decoder's source IDs.
-            if singleStream, let id = ids.first {
+            if dialogueOnly, let id = ids.first {
                 try await PlaybackWaveformOverview.scanDialogue(file: file, resources: resources,
                     presentation: presentation.index, duration: duration, id: id) { preview in
                     guard !Task.isCancelled, self.file == file, self.pbdeFile == file else { return }
@@ -1061,7 +1064,7 @@ final class PlaybackModel: ObservableObject {
                 let snapshot = source.snapshot(at: 0)
                 if let error = snapshot.error { logPlayback(error); break }
                 let frames = source.audio.snapshot.frames
-                if frames > previous, let overview = try await WaveformAnalyzer.shared.analyzeDecoded(source, duration: duration) {
+                if frames > previous || snapshot.finished, let overview = try await WaveformAnalyzer.shared.analyzeDecoded(source, duration: duration) {
                     guard !Task.isCancelled, self.file == file, pbdeFile == file else { return }
                     var streams: [String: PlaybackWaveformOverview] = [:]
                     for (index, id) in source.waveformStreamIDs.enumerated()
