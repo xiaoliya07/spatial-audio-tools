@@ -2,6 +2,7 @@
 """Independent AC-4 development decoder. See README.md for supported stages."""
 
 import argparse
+import hashlib
 from bisect import bisect_left, bisect_right
 import json
 import math
@@ -140,6 +141,11 @@ def inspect(path):
 
 def playback_index(source, cache):
     # Keep the coded audio timeline, matching full SpecAC4 decode.
+    stat = source.stat()
+    identity = (str(source), stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+    key = hashlib.sha256(os.fsencode(repr(identity))).hexdigest()
+    cache = cache / ('playback-' + key)
+    cache.mkdir(exist_ok=True)
     with source.open('rb') as stream:
         elementary = stream.read(2) in (b'\xac\x40', b'\xac\x41')
     if not elementary:
@@ -184,7 +190,11 @@ def playback_index(source, cache):
         raise ValueError('AC-4 has no global I-frame')
     times.append(float(clock))
     result = dict(offsets=offsets, times=times, sync=sync)
-    index.write_text(json.dumps(result))
+    # Concurrent windows may finish indexing the same input together.
+    with tempfile.TemporaryDirectory(dir=cache) as directory:
+        pending = Path(directory) / index.name
+        pending.write_text(json.dumps(result))
+        pending.replace(index)
     return source, result
 
 

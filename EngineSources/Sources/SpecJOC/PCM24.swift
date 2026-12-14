@@ -1,6 +1,6 @@
 import Foundation
 
-/// Identical gain ramps, range validation and quantization for export and live PCM.
+/// Gain ramps, range validation and quantization for integer BWF export.
 enum SpecPCM24 {
     static func encode(_ channels: [[Double]], timelines: [OAMDTimeline], sample origin: Int64) throws -> Data {
         guard let count = channels.first?.count, count > 0, channels.count == timelines.count,

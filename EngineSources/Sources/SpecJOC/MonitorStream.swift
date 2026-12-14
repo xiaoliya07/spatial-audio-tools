@@ -46,26 +46,22 @@ final class SpecMonitorStream {
         self.document = document
     }
 
-    func append(_ pcm24: Data) throws {
-        guard let document, pcm24.count % (channelOrder.count * 3) == 0 else {
+    func append(_ samples: [Float]) throws {
+        guard let document, samples.count % channelOrder.count == 0 else {
             throw SpecError.invalid("monitor PCM before metadata or invalid shape")
         }
-        let frames = pcm24.count / (channelOrder.count * 3)
+        let frames = samples.count / channelOrder.count
         guard frames > 0 else { throw SpecError.invalid("empty monitor PCM") }
         var output = Data(count: 16 + frames * channelOrder.count * 4)
         output.withUnsafeMutableBytes { bytes in
             for (i, value) in [document.sampleRate, channelOrder.count - (hasLFE ? 1 : 0), frames, hasLFE ? 1 : 0].enumerated() {
                 bytes.storeBytes(of: UInt32(value).littleEndian, toByteOffset: i * 4, as: UInt32.self)
             }
-            pcm24.withUnsafeBytes { source in
-                for frame in 0..<frames {
-                    for (index, channel) in channelOrder.enumerated() {
-                        let offset = (frame * channelOrder.count + channel) * 3
-                        let word = UInt32(source[offset]) | UInt32(source[offset + 1]) << 8 | UInt32(source[offset + 2]) << 16
-                        let value = Float(Int32(bitPattern: word << 8) >> 8) / 8_388_608
-                        bytes.storeBytes(of: value.bitPattern.littleEndian,
-                                         toByteOffset: 16 + (frame * channelOrder.count + index) * 4, as: UInt32.self)
-                    }
+            for frame in 0..<frames {
+                let base = frame * channelOrder.count
+                for (index, channel) in channelOrder.enumerated() {
+                    bytes.storeBytes(of: samples[base + channel].bitPattern.littleEndian,
+                                     toByteOffset: 16 + (base + index) * 4, as: UInt32.self)
                 }
             }
         }
@@ -123,15 +119,28 @@ final class SpecMonitorStream {
                                                     "totalFrames": input.sampleCount])
             .write(to: directory.appendingPathComponent("audio-origin.json"), options: .atomic)
         var skip = JOCPCMDecoder.delaySamples
-        var pendingPCM = Data()
+        var pendingPCM = [Float]()
         let allowedIssues = ["JOC: codecdatae must be 1", "OAMD: codecdatae must be 1"]
 
         func emit(_ channels: [[Double]]) throws {
             let drop = min(skip, channels[0].count); skip -= drop
             let count = min(channels[0].count - drop, Int(input.sampleCount - written))
             guard count > 0 else { return }
-            let trimmed = channels.map { Array($0[drop..<drop + count]) }
-            pendingPCM.append(try SpecPCM24.encode(trimmed, timelines: timelines, sample: written))
+            // The monitor consumes Float32 and can carry peaks above 0 dBFS.
+            // Keep the integer range check confined to BWF export.
+            guard channels.count == timelines.count, channels.allSatisfy({ $0.count >= drop + count }) else {
+                throw SpecError.invalid("monitor PCM block shape")
+            }
+            let base = pendingPCM.count
+            pendingPCM.append(contentsOf: repeatElement(Float.zero, count: count * channels.count))
+            for channel in channels.indices {
+                let gains = timelines[channel].gains(at: written, count: count)
+                for frame in 0..<count {
+                    let value = Float(channels[channel][drop + frame] * gains[frame])
+                    guard value.isFinite else { throw SpecError.invalid("nonfinite monitor PCM") }
+                    pendingPCM[base + frame * channels.count + channel] = value
+                }
+            }
             written += Int64(count)
         }
 

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from checkpoint import synthesize
 from decode import shared_objects
-from specac4 import crc16, parse_raw_header, sync_frames
+from specac4 import crc16, parse_raw_header, playback_index, sync_frames
 from synthesis import Synthesis, imdct, kbd, reconstruct_band
 
 
@@ -27,6 +27,20 @@ class TestPresentationObjects(unittest.TestCase):
 
 class TestFrames(unittest.TestCase):
     raw = bytes.fromhex('800770')
+
+    def test_playback_index_follows_source_in_shared_directory(self):
+        frame = bytes.fromhex('ac400003') + self.raw
+        with tempfile.TemporaryDirectory() as directory:
+            cache = Path(directory)
+            first, second = cache / 'first.ac4', cache / 'second.ac4'
+            first.write_bytes(frame)
+            second.write_bytes(frame * 2)
+            for source in (first, second, first):
+                _, index = playback_index(source, cache)
+                self.assertEqual(index['offsets'][-1], source.stat().st_size)
+            first.write_bytes(frame * 3)
+            _, index = playback_index(first, cache)
+            self.assertEqual(index['offsets'][-1], len(frame) * 3)
 
     def test_annex_g_size_fields_and_crc(self):
         self.assertEqual(crc16(b'123456789'), 0xfee8)
