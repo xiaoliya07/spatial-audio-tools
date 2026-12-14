@@ -53,28 +53,6 @@ private struct PlaybackMetersView: View {
         })
     }
 
-    private var ac4LayoutOptions: [RenderLayout] {
-        if player.isAC4ChannelBased { return [meterLayout] }
-        return RenderLayout.menuOptions.map { option in
-            player.availableSpeakerLayouts.first(where: { $0.name == option.name }) ?? option
-        }
-    }
-
-    private var ac4DisabledLayouts: Set<RenderLayout> {
-        return Set(ac4LayoutOptions.filter { !player.isAC4IMS || $0.name != "2.0" })
-    }
-
-    private var ac4SpeakerLayoutControl: some View {
-        MonitorSettingField("渲染布局") {
-            Picker("渲染布局", selection: .constant((player.isAC4IMS || player.isAC4ChannelBased) ? meterLayout : player.layout)) {
-                ForEach(ac4LayoutOptions, id: \.self) { option in
-                    Text(option.name).tag(option).disabled(ac4DisabledLayouts.contains(option))
-                }
-            }
-            .labelsHidden()
-        }
-    }
-
     init(player: PlaybackModel, mode360RA: Bool, optionsOnly: Bool = false) {
         self.player = player
         self.mode360RA = mode360RA
@@ -83,6 +61,8 @@ private struct PlaybackMetersView: View {
 
     @ViewBuilder private var configurationBar: some View {
         meterEngineControl
+            .disabled(fixedRenderSettings)
+            .opacity(fixedRenderSettings ? 0.5 : 1)
         meterLayoutControl
     }
 
@@ -124,31 +104,29 @@ private struct PlaybackMetersView: View {
 
     }
 
+    private var fixedRenderSettings: Bool {
+        player.isADMBWF || player.isAC4 || player.isChannelAudio || player.isTrueHDInput
+    }
+
     @ViewBuilder private var meterLayoutControl: some View {
-        if player.isAC4IMS || player.isAC4ChannelBased {
-            ac4SpeakerLayoutControl.disabled(true).opacity(0.5)
-        } else if player.isAC4AJOC {
-            ac4SpeakerLayoutControl
-        } else if player.audioVividHasObjects {
+        if player.audioVividHasObjects {
             MonitorSettingField("源声道") {
-                Text(player.layout.name)
-                    .foregroundStyle(.secondary)
-
+                Text(player.layout.name).foregroundStyle(.secondary)
             }
-            .foregroundStyle(player.isADMBWF ? Color.secondary : Color.primary)
-
-        } else if !player.isAC4 {
+        } else {
+            // Native PCM and TrueHD base layouts belong to their meter pages.
+            let fixed = fixedRenderSettings && !player.isTrueHDAtmos
+            let selection = fixed ? Binding.constant(player.atmosLayout) : $player.layout
             MonitorSettingField("渲染布局") {
-                Picker("渲染布局", selection: Binding(get: { meterLayout }, set: { player.layout = $0 })) {
-                ForEach((player.isADMBWF || player.isAC4AJOC) ? [meterLayout] : player.availableSpeakerLayouts) { Text($0.name).tag($0) }
+                Picker("渲染布局", selection: selection) {
+                    ForEach(fixed ? RenderLayout.supported : player.availableSpeakerLayouts) {
+                        Text($0.name).tag($0)
+                    }
                 }
                 .labelsHidden()
-                .disabled(player.isClassifyingInput)
-
-                .disabled(player.isADMBWF || player.isAC4AJOC || player.isChannelAudio)
             }
-            .foregroundStyle(player.isADMBWF ? Color.secondary : Color.primary)
-
+            .disabled(fixed || player.isClassifyingInput)
+            .opacity(fixed ? 0.5 : 1)
         }
     }
 

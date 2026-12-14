@@ -95,18 +95,9 @@ struct PlaybackObjectMonitorView: View {
     func workspaceSettings<Output: View>(channelBased: Bool = false, @ViewBuilder defaultOutput: () -> Output) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             settingsGroup("解码选项") {
-                if channelBased {
-                    MonitorSettingField("对象解码") {
-                        Picker("对象解码", selection: .constant(0)) {
-                            Text("不可用").tag(0)
-                        }
-                        .labelsHidden()
-                    }
-                    .disabled(true)
-                    .opacity(0.5)
-                } else {
-                    objectEngineControl
-                }
+                objectEngineControl(channelBased: channelBased)
+                    .disabled(channelBased || directADM || fixedDecoderTitle != nil)
+                    .opacity(channelBased || directADM || fixedDecoderTitle != nil ? 0.5 : 1)
                 if let meterOptions { meterOptions }
             }
             Divider()
@@ -136,7 +127,7 @@ struct PlaybackObjectMonitorView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    @ViewBuilder private var objectEngineControl: some View {
+    @ViewBuilder private func objectEngineControl(channelBased: Bool) -> some View {
         if !audioVivid {
             MonitorSettingField("对象解码") {
                 if fixedDecoderTitle == "Dolby AC-4 IMS" {
@@ -164,7 +155,7 @@ struct PlaybackObjectMonitorView: View {
                         .disabled(directADM)
                         .help(renderer.help)
                 }
-                if renderer == .dolby && !directADM && fixedDecoderTitle == nil && !ac4AJOC {
+                if !channelBased && renderer == .dolby && !directADM && fixedDecoderTitle == nil && !ac4AJOC {
                     DolbyMonitorStatus(state: state) { dolbyResearchCompatibility = true }
                 }
             }

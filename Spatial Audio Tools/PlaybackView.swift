@@ -272,22 +272,18 @@ struct PlaybackView: View {
                         reorderGesture: reorderGesture(for: .monitor)) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    if usesSpeakerMonitor && !usesAC4ChannelSettings {
+                    if usesSpeakerMonitor && !player.usesDolbyChannelSettings {
                         let monitor = speakerMonitor()
                         Text("监视器选项").font(.callout.weight(.medium)).foregroundStyle(.secondary)
                         monitor.workspaceSettings
                         Divider()
                         Text("播放选项").font(.callout.weight(.medium)).foregroundStyle(.secondary)
-                        if player.isTrueHDBase {
-                            trueHDBaseLayoutPicker
-                        } else {
-                            defaultOutputSetting
-                        }
+                        defaultOutputSetting
                     } else {
-                        objectMonitor().workspaceSettings(channelBased: usesAC4ChannelSettings) {
+                        objectMonitor().workspaceSettings(channelBased: usesSpeakerMonitor) {
                             defaultOutputSetting
-                                .disabled(usesAC4ChannelSettings)
-                                .opacity(usesAC4ChannelSettings ? 0.5 : 1)
+                                .disabled(!player.supportsAtmosPassthrough && !player.isAudioVivid)
+                                .opacity(player.supportsAtmosPassthrough || player.isAudioVivid ? 1 : 0.5)
                         }
                     }
                 }
@@ -360,8 +356,7 @@ struct PlaybackView: View {
     }
 
     private var meterOptions: AnyView? {
-        guard !player.isADMBWF else { return nil }
-        guard !usesSpeakerMonitor || usesAC4ChannelSettings else { return nil }
+        guard !player.isMPEGH else { return nil }
         return AnyView(DolbyPlaybackMeterOptionsView(player: player))
     }
 

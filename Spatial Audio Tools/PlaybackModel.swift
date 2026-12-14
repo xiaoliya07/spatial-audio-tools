@@ -408,7 +408,7 @@ final class PlaybackModel: ObservableObject {
     @Published private(set) var admBedChannels: [ADMObjectPosition] = []
     @Published private(set) var admHasSolo = false
     // Audio Vivid follows each source header without replacing the Atmos choice.
-    private var atmosLayout = RenderLayout.supported.first { $0.name == "9.1.6" }!
+    private(set) var atmosLayout = RenderLayout.supported.first { $0.name == "9.1.6" }!
     @Published var layout = RenderLayout.supported.first { $0.name == "9.1.6" }! {
         didSet {
             guard !isCorrectingVividLayout else { return }
@@ -478,6 +478,11 @@ final class PlaybackModel: ObservableObject {
             guard filmRoomPreset != oldValue, supportsFilmRoomSelection, playing else { return }
             play(from: elapsed, initiallyPaused: paused, preservingObjects: true)
         }
+    }
+
+    var usesDolbyChannelSettings: Bool {
+        isTrueHDBase || isTrueHDCBI || isAC4ChannelBased || isAC4IMS ||
+            ["AC3", "AC-3", "E-AC-3"].contains(inputFormat ?? "")
     }
 
     var supportsAtmosPassthrough: Bool { inputFormat == "E-AC-3 JOC" }

@@ -51,7 +51,9 @@ struct RAPlaybackMonitorView: View {
     @AppStorage("playbackObjectMonitorShowsNumbers") private var channelShowsNumbers = true
     @AppStorage("playbackObjectMonitorShowsColors") private var channelShowsColors = false
 
-    private var usesAC4ChannelAppearance: Bool { player.isAC4ChannelBased || player.isAC4IMS }
+    private var usesDolbyChannelAppearance: Bool {
+        player.usesDolbyChannelSettings
+    }
 
     private var style: RASpatialMonitorStyle {
         guard player.isMPEGH else { return .dolbyRoom }
@@ -189,7 +191,7 @@ struct RAPlaybackMonitorView: View {
     }
 
     @ViewBuilder private var scene: some View {
-        if let roomStyle = usesAC4ChannelAppearance ? channelMonitorStyle : style.objectStyle {
+        if let roomStyle = usesDolbyChannelAppearance ? channelMonitorStyle : style.objectStyle {
             SpeakerRoomSceneView(yaw: fixedViewpoint?.yaw ?? yaw, pitch: fixedViewpoint?.pitch ?? pitch,
                 zoom: fixedViewpoint?.zoom ?? (fullscreen ? 1 : zoom),
                 speakers: SpeakerMonitorLayout(),
@@ -197,8 +199,8 @@ struct RAPlaybackMonitorView: View {
                 objectFrameProvider: { roomPositions },
                 objectsAnimating: active && player.isSpeakerOnly && player.playing && !player.paused,
                 smoothsObjectMotion: false, monitorStyle: roomStyle,
-                showsObjectNumbers: !usesAC4ChannelAppearance || channelShowsNumbers,
-                showsObjectColors: usesAC4ChannelAppearance && channelShowsColors,
+                showsObjectNumbers: !usesDolbyChannelAppearance || channelShowsNumbers,
+                showsObjectColors: usesDolbyChannelAppearance && channelShowsColors,
                 orbitTransition: viewTransition,
                 onOrbitChanged: { current, finished in
                     yaw = current.yaw; pitch = current.pitch
@@ -293,11 +295,11 @@ struct RAPlaybackMonitorView: View {
 
     private var channelRoomLayout: SpeakerMonitorLayout? {
         let configuration = player.meterLayout.name.split(separator: "(").first.map(String.init)
-        guard usesAC4ChannelAppearance || player.isChannelAudio || player.isTrueHDBase,
+        guard usesDolbyChannelAppearance || player.isChannelAudio,
               let preset = SpeakerRoomLayout.rendererPresets.first(where: {
                   $0.configuration == configuration
               }),
-              usesAC4ChannelAppearance || player.isTrueHDBase || preset.ground == 5 || player.meterLayout.name == "7.1" else { return nil }
+              player.isAC4ChannelBased || player.isAC4IMS || player.isTrueHDInput || preset.ground == 5 || player.meterLayout.name == "7.1" else { return nil }
         return .guideRenderer(preset)
     }
 
