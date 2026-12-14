@@ -242,6 +242,14 @@ final class SpecADMBWFWriter {
             let originator = Array((standardBWF ? "admbwfoutput" : "SpecJOC Swift").utf8); bext.replaceSubrange(256..<256 + originator.count, with: originator)
             bext[346] = 1 // BWF version 1, time reference = zero
             header.chunk("bext", bext)
+            var chna = Data(); chna.le16(document.tracks.count); chna.le16(document.tracks.count)
+            for index in document.tracks.indices {
+                let ids = document.ids(index)
+                chna.le16(index + 1); chna.append(Data(ids.uid.utf8)); chna.append(Data(ids.track.utf8)); chna.append(Data(ids.pack.utf8)); chna.append(0)
+            }
+            header.chunk("chna", chna)
+            if !standardBWF { header.chunk("dbmd", Data([0, 0, 0, 1, 0, 0])) }
+            header.chunk("axml", try document.xml(standardBWF: standardBWF))
             header.append(Data("data".utf8)); dataSizeOffset = UInt64(header.count); header.le32(0)
             dataStart = UInt64(header.count)
             try file.write(contentsOf: header)
@@ -266,20 +274,8 @@ final class SpecADMBWFWriter {
         guard !finished, writtenSamples == document.sampleCount else { throw SpecError.invalid("BWF PCM is incomplete") }
         let dataBytes = UInt64(writtenSamples) * UInt64(document.tracks.count * 3)
         if dataBytes & 1 != 0 { try file.write(contentsOf: Data([0])) }
-        var metadata = Data()
-        metadata.chunk("axml", try document.xml(standardBWF: standardBWF))
-        var chna = Data(); chna.le16(document.tracks.count); chna.le16(document.tracks.count)
-        for index in document.tracks.indices {
-            let ids = document.ids(index)
-            chna.le16(index + 1); chna.append(Data(ids.uid.utf8)); chna.append(Data(ids.track.utf8)); chna.append(Data(ids.pack.utf8)); chna.append(0)
-        }
-        metadata.chunk("chna", chna)
-        // Public EBU Tech 3285 DBMD envelope. Private Dolby authoring and
-        // provenance segments are intentionally not synthesized.
-        if !standardBWF { metadata.chunk("dbmd", Data([0, 0, 0, 1, 0, 0])) }
-        try file.write(contentsOf: metadata)
         let fileSize = try file.offset(), rf64 = forceRF64 || fileSize - 8 > UInt64(UInt32.max) || dataBytes > UInt64(UInt32.max)
-        guard fileSize == dataStart + dataBytes + (dataBytes & 1) + UInt64(metadata.count) else { throw SpecError.invalid("BWF final offset") }
+        guard fileSize == dataStart + dataBytes + (dataBytes & 1) else { throw SpecError.invalid("BWF final offset") }
         try file.seek(toOffset: 0)
         var prefix = Data((rf64 ? "RF64" : "RIFF").utf8); prefix.le32(rf64 ? UInt64(UInt32.max) : fileSize - 8)
         try file.write(contentsOf: prefix)

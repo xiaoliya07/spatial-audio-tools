@@ -5,11 +5,14 @@ struct TrueHDElementRows: View {
     let active: Bool
 
     var body: some View {
-        if let capture = player.trueHDSpatialCapture {
-            TrueHDElementGrid(player: player, clock: player.clock, capture: capture, active: active)
-        } else {
-            Text(player.trueHDSpatialCaptureFailed ? "空间元素提取失败" : "正在提取 TrueHD 空间元素…")
-                .font(.caption).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 6) {
+            if player.isPreparingTrueHDElements || player.trueHDSpatialCaptureFailed {
+                Text(player.trueHDSpatialCaptureFailed ? "空间元素提取失败" : "正在提取 TrueHD 空间元素…")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let capture = player.trueHDSpatialCapture {
+                TrueHDElementGrid(player: player, clock: player.clock, capture: capture, active: active)
+            }
         }
     }
 }

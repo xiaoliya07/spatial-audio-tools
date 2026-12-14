@@ -97,7 +97,7 @@ if [ -x "$SPEC_AC4_BUILD/forge-build/bin/forge" ] && [ -f "$SPEC_AC4_BUILD/iclfo
     /bin/cp "$SPEC_AC4_SOURCE"/specac4.py "$SPEC_AC4_SOURCE"/decode.py \
         "$SPEC_AC4_SOURCE"/checkpoint.py \
         "$SPEC_AC4_SOURCE"/synthesis.py "$SPEC_AC4_SOURCE"/README.md \
-        "$SPEC_AC4_SOURCE"/forge-adm.patch "$SPEC_AC4_RESOURCES/"
+        "$SPEC_AC4_SOURCE"/forge-adm.patch "$SPEC_AC4_SOURCE"/forge-eb3.patch "$SPEC_AC4_RESOURCES/"
 else
     echo "warning: SpecAC4 runtime is absent. Run EngineSources/Sources/SpecAC4/build_backend.sh to enable AC-4 decoding."
 fi

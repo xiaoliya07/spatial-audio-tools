@@ -4,7 +4,7 @@ import Combine
 import SwiftUI
 
 struct PlaybackCoreMeters: View {
-    let player: PlaybackModel
+    @ObservedObject var player: PlaybackModel
     let file: URL
     let presentation: Int?
     let clock: PlaybackClockState
@@ -12,14 +12,15 @@ struct PlaybackCoreMeters: View {
     let active: Bool
     @ObservedObject var objectState: ADMMonitorState
     @StateObject private var meters = PlaybackMeterState()
-    @State private var decoded: CoreMeterSamples?
-    @State private var status = "正在解码基础层…"
+    @State private var failure: String?
+
+    private var decoded: CoreMeterSamples? {
+        player.cachedCore(file: file, presentation: presentation) ?? player.coreMeterPreview(file: file, presentation: presentation)
+    }
 
     private struct Source: Equatable {
-        let file: URL
-        let presentation: Int?
         let active: Bool
-        let trueHDLayout: String?
+        let core: PlaybackModel.CoreSource
     }
 
     var body: some View {
@@ -35,7 +36,10 @@ struct PlaybackCoreMeters: View {
                 .pickerStyle(.segmented)
                 .fixedSize()
             }
-            if let decoded = decoded ?? player.cachedCore(file: file, presentation: presentation) {
+            if active, player.cachedCore(file: file, presentation: presentation) == nil {
+                Text(failure ?? "正在解码基础层…").font(.callout).foregroundStyle(.secondary)
+            }
+            if let decoded {
                 VStack(alignment: .leading, spacing: 6) {
                     Group {
                         PlaybackMeterBarsView(state: meters, names: decoded.names,
@@ -51,33 +55,28 @@ struct PlaybackCoreMeters: View {
                                 clock: clock, active: active, seek: seek))
                     }
                 }
-            } else {
-                Text(status).font(.callout).foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity)
-        .task(id: Source(file: file, presentation: presentation, active: active,
-                         trueHDLayout: player.isTrueHDAtmos ? player.trueHDCompatibilityLayout : nil), priority: .utility) {
-            if let cached = player.cachedCore(file: file, presentation: presentation) {
-                decoded = cached
-                update(at: clock.elapsed)
-                return
-            }
-            decoded = nil
-            meters.levels = []; meters.heldPeaks = []; meters.alarms = []
+        .task(id: Source(active: active, core: player.coreSource(file: file, presentation: presentation)), priority: .utility) {
+            failure = nil
+            meters.levels = []
+            meters.heldPeaks = []
+            meters.alarms = []
+            update(at: clock.elapsed)
             guard active else { return }
-            status = "正在解码基础层…"
             do {
-                let result = try await player.loadCore(file: file, presentation: presentation)
+                _ = try await player.loadCore(file: file, presentation: presentation)
                 try Task.checkCancellation()
-                guard player.file == file else { return }
-                decoded = result
                 update(at: clock.elapsed)
             } catch is CancellationError {
                 return
             } catch {
-                status = "基础层解码失败：\(error.localizedDescription)"
+                failure = "基础层解码失败：\(error.localizedDescription)"
             }
+        }
+        .onReceive(player.$coreMeterPreviews.receive(on: RunLoop.main)) { _ in
+            if active { update(at: clock.elapsed) }
         }
         .onReceive(clock.$elapsed) { update(at: $0) }
         .onChange(of: objectState.coreMuted) { _, _ in update(at: clock.elapsed) }
@@ -119,8 +118,11 @@ struct PlaybackCoreMeters: View {
         meters.alarms.formUnion(levels.indices.filter { levels[$0] >= 1 })
     }
 
-    nonisolated static func decode(file: URL, presentation: Int?, trueHDTrack: Int? = nil, trueHDLayout: String? = nil) async throws -> CoreMeterSamples {
-        guard let resources = Bundle.main.resourceURL else { throw CocoaError(.fileNoSuchFile) }
+    nonisolated static func decode(file: URL, presentation: Int?, trueHDTrack: Int? = nil, trueHDLayout: String? = nil,
+                                   resources: URL? = Bundle.main.resourceURL,
+                                   duration: Double = 0,
+                                   onProgress: (@Sendable (CoreMeterSamples) -> Void)? = nil) async throws -> CoreMeterSamples {
+        guard let resources else { throw CocoaError(.fileNoSuchFile) }
         let executable: URL
         let arguments: [String]
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("CoreMeter-\(UUID())")
@@ -163,9 +165,11 @@ struct PlaybackCoreMeters: View {
             do {
                 let result = try await Task.detached(priority: .utility) {
                     if let trueHDLayout {
-                        return try CoreMeterSamples.readTrueHDCompatibility(output.fileHandleForReading, layout: trueHDLayout)
+                        return try CoreMeterSamples.readTrueHDCompatibility(output.fileHandleForReading, layout: trueHDLayout,
+                                                                         duration: duration, onProgress: onProgress)
                     }
-                    return try CoreMeterSamples.readWAV(output.fileHandleForReading, eb3: isEB3)
+                    return try CoreMeterSamples.readWAV(output.fileHandleForReading, eb3: isEB3,
+                                                        duration: duration, onProgress: onProgress)
                 }.value
                 process.waitUntilExit()
                 let details = await errorText.value
@@ -208,7 +212,8 @@ struct CoreMeterSamples: Sendable {
     let peaks: [[Float]]
     let overview: PlaybackWaveformOverview
 
-    static func readWAV(_ handle: FileHandle, eb3: Bool = false) throws -> Self {
+    static func readWAV(_ handle: FileHandle, eb3: Bool = false, duration: Double = 0,
+                        onProgress: (@Sendable (Self) -> Void)? = nil) throws -> Self {
         let prefix = try readExactly(handle, count: 12)
         guard prefix.count == 12,
               String(decoding: prefix[0..<4], as: UTF8.self) == "RIFF",
@@ -245,7 +250,7 @@ struct CoreMeterSamples: Sendable {
                 let names = eb3 && channels == 8
                     ? ["L", "R", "C", "LFE", "Ls", "Rs", "Ltf", "Rtf"]
                     : channelNames(channels)
-                return try readRaw(handle, sampleRate: rate, channels: channels, names: names, remainingBytes: size)
+                return try readRaw(handle, sampleRate: rate, channels: channels, names: names, remainingBytes: size, duration: duration, onProgress: onProgress)
             } else {
                 _ = try readExactly(handle, count: size)
             }
@@ -253,7 +258,8 @@ struct CoreMeterSamples: Sendable {
         }
     }
 
-    static func readTrueHDCompatibility(_ input: FileHandle, layout: String) throws -> Self {
+    static func readTrueHDCompatibility(_ input: FileHandle, layout: String, duration: Double = 0,
+                                        onProgress: (@Sendable (Self) -> Void)? = nil) throws -> Self {
         let header = try readExactly(input, count: 8)
         guard header.count == 8,
               let target = RenderLayout.supported.first(where: { $0.name == layout }) else {
@@ -264,11 +270,9 @@ struct CoreMeterSamples: Sendable {
         guard rate > 0, channels == target.channels else { throw CocoaError(.fileReadCorruptFile) }
         // The helper's raw compatibility stream retains TrueHD presentation
         // order, with side surrounds before rear surrounds in 7.1.
-        let names = layout == "7.1"
-            ? ["L", "R", "C", "LFE", "Ls", "Rs", "Lrs", "Rrs"]
-            : target.channelNames
+        let names = TrueHDInput.baseChannelNames(target)
         return try readRaw(input, sampleRate: rate, channels: channels, names: names,
-                           remainingBytes: Int.max)
+                           remainingBytes: Int.max, duration: duration, onProgress: onProgress)
     }
 
     static func readTrueHDElements(_ url: URL, channelCount: Int) throws -> Self {
@@ -291,7 +295,8 @@ struct CoreMeterSamples: Sendable {
 
     private static func readRaw(_ handle: FileHandle, sampleRate: Int, channels: Int, names: [String],
                                 remainingBytes: Int, integerPCM: Bool = false,
-                                sourceChannels: Int? = nil) throws -> Self {
+                                sourceChannels: Int? = nil, duration: Double = 0,
+                                onProgress: (@Sendable (Self) -> Void)? = nil) throws -> Self {
         let inputChannels = sourceChannels ?? channels
         guard channels > 0, inputChannels >= channels, names.count == channels else {
             throw CocoaError(.fileReadCorruptFile)
@@ -306,6 +311,27 @@ struct CoreMeterSamples: Sendable {
         defer { try? writer.close() }
         var peaks: [[Float]] = []
         var totalFrames = 0
+        var nextPreviewFrame = max(1, sampleRate / 2)
+        var nextYieldFrame = sampleRate * 15
+        let interval = Double(framesPerWindow) / Double(sampleRate)
+
+        func snapshot(includingUndecodedTail: Bool) -> Self {
+            let decodedDuration = Double(totalFrames) / Double(sampleRate)
+            let timelineDuration = includingUndecodedTail ? max(duration, decodedDuration) : decodedDuration
+            let columns = min(900, peaks.count)
+            var waveform = Array(repeating: Array(repeating: Float.zero, count: columns), count: channels)
+            if columns > 0 {
+                for (index, values) in peaks.enumerated() {
+                    let column = min(columns - 1, Int(Double(index) * interval / timelineDuration * Double(columns)))
+                    for channel in values.indices {
+                        waveform[channel][column] = max(waveform[channel][column], values[channel])
+                    }
+                }
+            }
+            return Self(pcm: pcm, sampleRate: Double(sampleRate), names: names, interval: interval,
+                        peaks: peaks, overview: PlaybackWaveformOverview(names: names, peaks: waveform, duration: timelineDuration))
+        }
+
         while remaining > 0 {
             try Task.checkCancellation()
             let request = min(byteFrames, remaining)
@@ -360,9 +386,23 @@ struct CoreMeterSamples: Sendable {
                     return peak
                 }
             })
+            if let onProgress {
+                if totalFrames >= nextPreviewFrame {
+                    onProgress(snapshot(includingUndecodedTail: true))
+                    nextPreviewFrame = totalFrames < sampleRate * 15
+                        ? min(sampleRate * 15, totalFrames + sampleRate * 2)
+                        : totalFrames + sampleRate * 2
+                }
+                if totalFrames >= nextYieldFrame {
+                    // Back-pressure the decoder pipe after the first fifteen seconds.
+                    // A short pause each decoded second gives playback work a turn.
+                    Thread.sleep(forTimeInterval: 0.1)
+                    nextYieldFrame += sampleRate
+                }
+            }
         }
         guard !peaks.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
-        let interval = Double(framesPerWindow) / Double(sampleRate)
+        if onProgress != nil { return snapshot(includingUndecodedTail: false) }
         let overview = PlaybackWaveformOverview(names: names,
             peaks: names.indices.map { channel in peaks.map { $0[channel] } },
             duration: Double(totalFrames) / Double(sampleRate))

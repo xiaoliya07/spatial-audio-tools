@@ -60,13 +60,17 @@ struct TrueHDSpatialCapture: Sendable {
             limitedArguments = ["--truehd-object-duration", String(format: "%.3f", duration)]
         }
         let inputArguments = [file.path, "-", "2.0"]
+        var nextPreview = 0.5
         do {
             try run(helper, captureArguments + limitedArguments + ["--truehd-object-metadata", metadata.path] + inputArguments,
                     output: .nullDevice) {
-                guard let onProgress,
+                guard let onProgress, let size = try? pcm.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                      Double(size) / (48_000 * 16 * 4) >= nextPreview,
                       let capture = try? readPartial(pcm, metadata: metadata, resources: resources,
                                                      folder: folder) else { return }
                 onProgress(capture)
+                let coverage = Double(capture.elements.peaks.count) * capture.elements.interval
+                nextPreview = coverage < 15 ? min(15, coverage + 2) : coverage + 5
             }
         } catch {
             try Task.checkCancellation()

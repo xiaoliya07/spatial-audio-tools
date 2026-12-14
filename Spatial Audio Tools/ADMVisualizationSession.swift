@@ -161,6 +161,8 @@ final class ADMVisualizationSession: @unchecked Sendable {
     private let priorityUntil: Double
     private let sourceDuration: Double
     private let researchCompatibility: Bool
+    private let forceForgeADM: Bool
+    private let allowsForgeADMOnFailure: Bool
     let ac4AJOC: Bool
     let ac4PresentationIndex: Int
     private let work = FileManager.default.temporaryDirectory.appendingPathComponent("ADMMonitor-\(UUID().uuidString)")
@@ -191,6 +193,7 @@ final class ADMVisualizationSession: @unchecked Sendable {
     init(file: URL, renderer: ADMVisualizationEngine, resources: URL, priorityUntil: Double = priorityDuration,
          sourceDuration: Double = 0,
          researchCompatibility: Bool = false, startSeconds: Double = 0, ac4AJOC: Bool = false,
+         forceForgeADM: Bool = false, allowsForgeADMOnFailure: Bool = false,
          ac4PresentationIndex: Int = 0, qualityOfService: DispatchQoS.QoSClass = .userInitiated) {
         self.startSeconds = startSeconds
         self.file = file; self.renderer = renderer; self.resources = resources
@@ -200,6 +203,8 @@ final class ADMVisualizationSession: @unchecked Sendable {
         requestedUntil = startSeconds + self.priorityUntil
         self.sourceDuration = sourceDuration.isFinite ? max(0, sourceDuration) : 0
         self.researchCompatibility = researchCompatibility
+        self.forceForgeADM = forceForgeADM
+        self.allowsForgeADMOnFailure = allowsForgeADMOnFailure
         self.ac4AJOC = ac4AJOC
         self.ac4PresentationIndex = min(512, max(0, ac4PresentationIndex))
         audio = ADMObjectAudio(url: work.appendingPathComponent("objects.pcm"))
@@ -398,15 +403,11 @@ final class ADMVisualizationSession: @unchecked Sendable {
             // Identify retained scratch caches when diagnosing a long recording.
             try Data(file.path.utf8).write(to: work.appendingPathComponent("source-url.txt"), options: .atomic)
             if let input = try ADMBWFInput(url: file) {
-                let prepared = try input.preparePlayback()
-                guard !lock.withLock({ cancelled }) else { throw CancellationError() }
-                audio.configureDirectSource(rate: prepared.sampleRate, channels: prepared.channels,
-                                             frames: prepared.frameCount, hasLFE: prepared.hasLFE)
-                lock.withLock {
-                    directADMPlaybackSource = prepared
-                    bedTracks = prepared.beds
-                }
-                commit(prepared.timeline)
+                try loadDirectADM(input)
+                return
+            }
+            if forceForgeADM {
+                try reconstructForgeADM()
                 return
             }
             if ac4AJOC && renderer == .dolbyAJOC {
@@ -516,12 +517,83 @@ final class ADMVisualizationSession: @unchecked Sendable {
                 throw NSError(domain: "ADMMonitor", code: -1, userInfo: [NSLocalizedDescriptionKey: "引擎没有输出有效的 ADM 时间线。"])
             }
         } catch {
+            let canUseForge = forceForgeADM ||
+                (allowsForgeADMOnFailure && renderer == .dolby && !lock.withLock({ cancelled }))
+            if canUseForge, !lock.withLock({ cancelled }) {
+                if task.isRunning { task.terminate(); task.waitUntilExit() }
+                do {
+                    try reconstructForgeADM()
+                    return
+                } catch {
+                    lock.withLock {
+                        if !cancelled { failure = error.localizedDescription; tracks = []; trackIndices = [:] }
+                    }
+                    return
+                }
+            }
             lock.withLock {
                 if task.isRunning { task.terminate() }
                 if !cancelled { failure = error.localizedDescription; tracks = []; trackIndices = [:] }
             }
             if task.isRunning { task.waitUntilExit() }
         }
+    }
+
+    private func reconstructForgeADM() throws {
+        try Task.checkCancellation()
+        let source = try EB3Burst.decoderInput(file, in: work)
+        let output = work.appendingPathComponent("forge-adm.wav")
+        let objects = work.appendingPathComponent("forge-objects")
+        let logURL = work.appendingPathComponent("forge.log")
+        try FileManager.default.createDirectory(at: objects, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: logURL.path, contents: nil)
+        let log = try FileHandle(forWritingTo: logURL)
+        defer { try? log.close() }
+
+        let task = Process()
+        task.executableURL = resources.appendingPathComponent("SpecAC4/forge")
+        task.arguments = ["decode", source.path, "-", "", output.path]
+        if ac4AJOC { task.arguments?.append("presentation=\(ac4PresentationIndex)") }
+        task.arguments?.append("strict")
+        task.standardOutput = FileHandle.nullDevice
+        task.standardError = log
+        task.qualityOfService = .utility
+        try lock.withLock {
+            if cancelled { throw CancellationError() }
+            try task.run()
+            process = task
+        }
+        while task.isRunning, !lock.withLock({ cancelled }) {
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        if task.isRunning { task.terminate() }
+        task.waitUntilExit()
+        lock.withLock { if process === task { process = nil } }
+        try Task.checkCancellation()
+        guard task.terminationStatus == 0 else {
+            let details = String(decoding: (try? Data(contentsOf: logURL).suffix(4096)) ?? Data(),
+                                 as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            throw NSError(domain: "ForgeADM", code: Int(task.terminationStatus),
+                          userInfo: [NSLocalizedDescriptionKey: details.isEmpty
+                            ? "Forge ADM 解码失败，退出码 \(task.terminationStatus)" : details])
+        }
+        guard let input = try ADMBWFInput(url: output) else {
+            throw NSError(domain: "ForgeADM", code: -1,
+                          userInfo: [NSLocalizedDescriptionKey: "Forge 没有生成可读取的 ADM BWF。"])
+        }
+        try loadDirectADM(input)
+    }
+
+    private func loadDirectADM(_ input: ADMBWFInput) throws {
+        let prepared = try input.preparePlayback()
+        guard !lock.withLock({ cancelled }) else { throw CancellationError() }
+        audio.configureDirectSource(rate: prepared.sampleRate, channels: prepared.channels,
+                                     frames: prepared.frameCount, hasLFE: prepared.hasLFE)
+        lock.withLock {
+            directADMPlaybackSource = prepared
+            bedTracks = prepared.beds
+        }
+        commit(prepared.timeline)
     }
 
     private struct DolbyAJOCWindow: Decodable {

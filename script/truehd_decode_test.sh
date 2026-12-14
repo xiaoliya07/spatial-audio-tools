@@ -78,7 +78,10 @@ object_bytes = (work / "objects.pcm").stat().st_size
 render_bytes = (work / "raw.pcm").stat().st_size - 8
 assert object_bytes % (16 * 4) == 0
 frame_count = object_bytes // (16 * 4)
-assert frame_count * 12 * 4 == render_bytes
+# dlboar emits complete 32-frame blocks. Object capture retains the
+# final partial block and defines the full metadata timeline.
+render_frames = frame_count - frame_count % 32
+assert render_frames > 0 and render_frames * 12 * 4 == render_bytes, (frame_count, render_bytes)
 records = [json.loads(line) for line in (work / "positions.ndjson").read_text().splitlines()]
 assert records
 for record in records:

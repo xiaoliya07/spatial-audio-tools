@@ -98,6 +98,8 @@ final class PlaybackModel: ObservableObject {
             coreDecodeTasks.values.forEach { $0.cancel() }
             coreDecodeTasks.removeAll()
             coreCache.removeAll()
+            coreMeterPreviews.removeAll()
+            coreMeterGeneration = UUID()
         }
     }
     @Published private(set) var isADMBWF = false
@@ -145,7 +147,7 @@ final class PlaybackModel: ObservableObject {
     private var appleMusicPlaybackFile: URL?
 
     private var pcmPlaybackLookahead: Double {
-        if isAC4 || (file != nil && file == appleMusicPlaybackFile) { return 15 }
+        if isTrueHDInput || isAC4 || (file != nil && file == appleMusicPlaybackFile) { return 15 }
         return 20
     }
 
@@ -189,6 +191,7 @@ final class PlaybackModel: ObservableObject {
     private var trueHDCaptureTask: Task<TrueHDSpatialCapture, Error>?
     private let trueHDMonitorLevels = ADMMonitorState()
     private var trueHDCompleteCapture: TrueHDSpatialCapture?
+    var isPreparingTrueHDElements: Bool { trueHDCompleteCapture == nil && !trueHDSpatialCaptureFailed }
     private var trueHDCaptureTrack: Int?
     private var trueHDCaptureID = UUID()
 
@@ -293,7 +296,8 @@ final class PlaybackModel: ObservableObject {
 
     private func publishTrueHDPreview(_ capture: TrueHDSpatialCapture, file: URL, track: Int, id: UUID) {
         guard trueHDCaptureID == id, self.file == file, classifiedAudioTrackIndex == track else { return }
-        guard trueHDCompleteCapture == nil else { return }
+        guard trueHDCompleteCapture == nil,
+              capture.elements.peaks.count > (trueHDSpatialCapture?.elements.peaks.count ?? 0) else { return }
         trueHDSpatialCapture = capture
     }
 
@@ -321,16 +325,13 @@ final class PlaybackModel: ObservableObject {
             trueHDCaptureID = UUID()
             trueHDSpatialCaptureFailed = false
             let id = trueHDCaptureID
-            worker = Task.detached(priority: .userInitiated) { [weak self] in
-                if let preview = try? TrueHDSpatialCapture.read(file: file, track: track,
-                    resources: resources, duration: 15, onProgress: { [weak self] capture in
+            worker = Task.detached(priority: .utility) { [weak self] in
+                try TrueHDSpatialCapture.read(file: file, track: track,
+                    resources: resources, onProgress: { [weak self] capture in
                         Task { @MainActor in
                             self?.publishTrueHDPreview(capture, file: file, track: track, id: id)
                         }
-                    }) {
-                    await self?.publishTrueHDPreview(preview, file: file, track: track, id: id)
-                }
-                return try TrueHDSpatialCapture.read(file: file, track: track, resources: resources)
+                    })
             }
             trueHDCaptureTask = worker
         }
@@ -553,7 +554,7 @@ final class PlaybackModel: ObservableObject {
     }
     private(set) var startupTimings: [String: TimeInterval] = [:]
     @Published private var decodedSessions: [PlaybackDecodeSession] = []
-    private var meterDecodeSession: PlaybackDecodeSession?
+    @Published private var meterDecodeSession: PlaybackDecodeSession?
     @Published private(set) var outputMuted: Set<Int> = []
     @Published private(set) var outputSolo: Set<Int> = []
     private(set) var outputHeldPeaks: [Float] {
@@ -685,6 +686,7 @@ final class PlaybackModel: ObservableObject {
 
     func meterNames(for360RA: Bool) -> [String] {
         if for360RA { return mpegHLayout.channelLabels }
+        if isTrueHDBase { return TrueHDInput.baseChannelNames(layout) }
         // 直通：电平表按所选扬声器布局的通道显示（如 9.1.6 的 16 路），
         // 与 ADM 里逐个对象的通道无关。
         if audioOutput == .atmosPassthrough, !isChannelAudio {
@@ -1595,17 +1597,11 @@ final class PlaybackModel: ObservableObject {
     func prepareTrueHDMeterWaveforms() async {
         guard isTrueHDInput, let file, let session = decodedSession(for: file, at: elapsed) else { return }
         let track = classifiedAudioTrackIndex
-        if playing {
-            session.requestWaveform(until: duration > 0 ? min(duration, 15) : 15)
-            return
-        }
-        if duration > 0 {
-            session.requestWaveform(until: duration)
-            return
-        }
-        // Raw TrueHD can lack a duration in its probe data. Read to EOF so
-        // waveform bins and the seek bar can use the decoded sample count.
-        session.requestWaveform(until: .infinity)
+        guard duration <= 0 else { return }
+        // Raw TrueHD can lack a duration in its probe data. Extend demand in
+        // small steps while resolving the end of the stream.
+        var requested = 15.0
+        session.requestWaveform(until: requested)
         while !Task.isCancelled {
             let snapshot = session.snapshot
             if snapshot.error != nil { return }
@@ -1615,12 +1611,16 @@ final class PlaybackModel: ObservableObject {
                 }
                 return
             }
+            if snapshot.rate > 0, Double(snapshot.frames) / snapshot.rate >= requested {
+                requested += 2
+                session.requestWaveform(until: requested)
+            }
             do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
         }
     }
 
     var meterWaveformSession: PlaybackDecodeSession? {
-        if inputFormat == "E-AC-3 JOC" { return meterDecodeSession }
+        if inputFormat == "E-AC-3 JOC", let meterDecodeSession { return meterDecodeSession }
         if isTrueHDInput {
             return decodedSessions.last {
                 $0.file == file && $0.decoder == .dolbyTrueHD && $0.layout == meterLayout &&
@@ -1772,6 +1772,9 @@ final class PlaybackModel: ObservableObject {
         let dialogue = url == file ? ac4DialogueOutput : metadata[url]?.ac4DialogueOutput
         let route = AC4PresentationRoute(minimalCompatibilityLevel: ac4Level, hasDialogue: dialogue != nil)
         let ac4AJOC = route.supportsAJOCAudio
+        let eac3JOC = (url == file ? inputFormat : metadata[url]?.audioFormat) == "E-AC-3 JOC"
+        let eb3JOC = eac3JOC && url.pathExtension.lowercased() == "eb3"
+        let forceForgeADM = eb3JOC || (ac4AJOC && route == .objectDialoguePresentation)
         // AC-4 A-JOC uses the new Dolby path by default. The legacy
         // MacindecodeAC4 path remains available only when explicitly selected.
         let selectedRenderer: ADMVisualizationEngine = ac4AJOC
@@ -1804,6 +1807,8 @@ final class PlaybackModel: ObservableObject {
                                              researchCompatibility: dolbyResearchCompatibility,
                                              startSeconds: (ac4AJOC || (selectedRenderer == .dolby && !isADMObjectInput)) ? seconds : 0,
                                              ac4AJOC: ac4AJOC,
+                                             forceForgeADM: forceForgeADM,
+                                             allowsForgeADMOnFailure: eac3JOC,
                                              ac4PresentationIndex: presentation,
                                              qualityOfService: preparationSeconds == nil ? .userInitiated : .utility)
         let lookahead = selectedRenderer == .macindecodeAC4 ? ADMVisualizationSession.ac4AJOCPlaybackLookahead : 20
@@ -2108,7 +2113,12 @@ final class PlaybackModel: ObservableObject {
         guard let objectSession else { return }
         let snapshot = objectSession.snapshot(at: seconds)
         guard seconds <= snapshot.availableUntil + 0.00002, snapshot.availableUntil > 0 else {
-            if let error = snapshot.error, objectStatus != error { objectStatus = error }
+            if let error = snapshot.error {
+                if objectStatus != error { objectStatus = error }
+            } else if snapshot.finished {
+                let message = "此播放位置没有可用的 ADM 对象数据"
+                if objectStatus != message { objectStatus = message }
+            }
             return
         }
         let visible = snapshot.positions
@@ -3155,37 +3165,60 @@ final class PlaybackModel: ObservableObject {
         }
     }
 
-    private struct CoreSource: Hashable {
+    struct CoreSource: Hashable, Sendable {
         let file: URL
         let presentation: Int?
         let trueHDLayout: String?
+        let audioTrack: Int?
     }
-    private var coreCache: [CoreSource: CoreMeterSamples] = [:]
+    @Published private(set) var coreMeterPreviews: [CoreSource: CoreMeterSamples] = [:]
+    private var coreMeterGeneration = UUID()
+    @Published private var coreCache: [CoreSource: CoreMeterSamples] = [:]
     private var coreDecodeTasks: [CoreSource: Task<CoreMeterSamples, Error>] = [:]
     private var monitoringCore = false
     private var monitoringTrueHDElements = false
     private var monitoringCompatibilityCore = false
 
+    func coreSource(file: URL, presentation: Int?) -> CoreSource {
+        CoreSource(file: file, presentation: presentation,
+                   trueHDLayout: isTrueHDAtmos ? trueHDCompatibilityLayout : nil,
+                   audioTrack: isTrueHDAtmos ? classifiedAudioTrackIndex : nil)
+    }
+
     func cachedCore(file: URL, presentation: Int?) -> CoreMeterSamples? {
-        coreCache[CoreSource(file: file, presentation: presentation,
-                            trueHDLayout: isTrueHDAtmos ? trueHDCompatibilityLayout : nil)]
+        coreCache[coreSource(file: file, presentation: presentation)]
+    }
+
+    func coreMeterPreview(file: URL, presentation: Int?) -> CoreMeterSamples? {
+        coreMeterPreviews[coreSource(file: file, presentation: presentation)]
     }
 
     func loadCore(file: URL, presentation: Int?) async throws -> CoreMeterSamples {
-        let source = CoreSource(file: file, presentation: presentation,
-                            trueHDLayout: isTrueHDAtmos ? trueHDCompatibilityLayout : nil)
+        let source = coreSource(file: file, presentation: presentation)
         guard self.file == file else { throw CancellationError() }
         if let cached = coreCache[source] { return cached }
         if let pending = coreDecodeTasks[source] { return try await pending.value }
-        let trueHDTrack = isTrueHDAtmos ? classifiedAudioTrackIndex : nil
+        let resources = self.resources
+        let duration = self.duration
+        let generation = coreMeterGeneration
+        let publish: @Sendable (CoreMeterSamples) -> Void = { [weak self] samples in
+            Task { @MainActor in
+                guard let self, self.coreMeterGeneration == generation,
+                      self.coreDecodeTasks[source] != nil, self.coreCache[source] == nil,
+                      samples.peaks.count > (self.coreMeterPreviews[source]?.peaks.count ?? 0) else { return }
+                self.coreMeterPreviews[source] = samples
+            }
+        }
         let task = Task(priority: .utility) { @MainActor [weak self] in
             defer {
                 if !Task.isCancelled { self?.coreDecodeTasks[source] = nil }
             }
-            let samples = try await PlaybackCoreMeters.decode(file: file, presentation: presentation, trueHDTrack: trueHDTrack, trueHDLayout: source.trueHDLayout)
+            let samples = try await PlaybackCoreMeters.decode(file: file, presentation: presentation, trueHDTrack: source.audioTrack, trueHDLayout: source.trueHDLayout,
+                                                            resources: resources, duration: duration, onProgress: publish)
             try Task.checkCancellation()
             guard let self, self.file == file else { throw CancellationError() }
             self.coreCache[source] = samples
+            self.coreMeterPreviews.removeValue(forKey: source)
             return samples
         }
         coreDecodeTasks[source] = task

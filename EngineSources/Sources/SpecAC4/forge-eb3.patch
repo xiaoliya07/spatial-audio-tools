@@ -1,0 +1,34 @@
+diff --git a/libs/ac3/src/decoder/eac3_decoder.cpp b/libs/ac3/src/decoder/eac3_decoder.cpp
+index 610c12b..aaa5863 100644
+--- a/libs/ac3/src/decoder/eac3_decoder.cpp
++++ b/libs/ac3/src/decoder/eac3_decoder.cpp
+@@ -2283,4 +2283,8 @@ std::expected<std::optional<DecodedSubstream>, DecodeError> Eac3Decoder::decode_
+     auto& joc_bytes = impl_->joc_bytes_;
+     joc_bytes.clear();
++    // Blu-ray JOC can split a single EMDF container across multiple
++    // block skip fields. Keep fragments only within this syncframe.
++    auto& skip_bytes = impl_->skip_bytes_;
++    skip_bytes.clear();
+
+     for (int blk = 0; blk < nblks; ++blk) {
+@@ -3110,7 +3114,6 @@ std::expected<std::optional<DecodedSubstream>, DecodeError> Eac3Decoder::decode_
+             // put_skip_field wrote them) before they mean anything as a
+             // self-contained EMDF container.
+-            auto& skip_bytes = impl_->skip_bytes_;
+-            skip_bytes.clear();
+-            skip_bytes.reserve(skipl);
++            const auto offset = skip_bytes.size();
++            skip_bytes.reserve(offset + skipl);
+             for (std::uint32_t i = 0; i < skipl; ++i) {
+                 skip_bytes.push_back(static_cast<std::byte>(r.read(8)));
+@@ -3125,5 +3128,9 @@ std::expected<std::optional<DecodedSubstream>, DecodeError> Eac3Decoder::decode_
+             // data reads the rest of the frame exactly as it would without it.
+             if (!out.object_metadata.has_value()) {
+-                const auto container = iclforge::objects::emdf::parse_container(skip_bytes);
++                auto container = iclforge::objects::emdf::parse_container(
++                    std::span<const std::byte>(skip_bytes).subspan(offset));
++                if (offset > 0 && (!container || !container->has_value())) {
++                    container = iclforge::objects::emdf::parse_container(skip_bytes);
++                }
+                 if (container.has_value() && container->has_value()) {
+                     for (const auto& payload : **container) {

@@ -29,25 +29,25 @@ struct PlaybackWaveformOverview: Sendable {
         return Self(names: names, peaks: peaks, duration: duration, objectIDs: ids)
     }
 
-    static func read(_ url: URL, channelNames: [String]) throws -> Self? {
+    static func read(_ url: URL, channelNames: [String], onProgress: (@Sendable (Self) -> Void)? = nil) throws -> Self? {
         if let adm = try ADMBWFInput(url: url) {
             let pcm = try adm.preparePlayback()
             let names = pcm.timeline.tracks.map(\.name) + pcm.beds.map(\.name) + (pcm.hasLFE ? ["LFE"] : [])
-            var overview = try scan(names: names, frames: pcm.frameCount, rate: Double(pcm.sampleRate)) { count, consume in
+            let ids = pcm.timeline.tracks.map(\.id) + pcm.beds.map(\.id) + (pcm.hasLFE ? [ADMObjectPosition.lfeID] : [])
+            return try scan(names: names, frames: pcm.frameCount, rate: Double(pcm.sampleRate),
+                            objectIDs: ids, onProgress: onProgress) { count, consume in
                 let samples = try pcm.readFrames(startFrame: consume.frame, count: count)
                 samples.withUnsafeBufferPointer { samples in
                     guard let base = samples.baseAddress else { return }
                     for channel in names.indices { consume.peak(channel, base + channel, names.count) }
                 }
             }
-            overview?.objectIDs = pcm.timeline.tracks.map(\.id) + pcm.beds.map(\.id) + (pcm.hasLFE ? [ADMObjectPosition.lfeID] : [])
-            return overview
         }
         let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
         let channels = Int(file.processingFormat.channelCount)
         guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 8192) else { return nil }
         let names = (0..<channels).map { channelNames.indices.contains($0) ? channelNames[$0] : "声道 \($0 + 1)" }
-        return try scan(names: names, frames: file.length, rate: file.processingFormat.sampleRate) { count, consume in
+        return try scan(names: names, frames: file.length, rate: file.processingFormat.sampleRate, onProgress: onProgress) { count, consume in
             try file.read(into: buffer, frameCount: AVAudioFrameCount(count))
             guard buffer.frameLength == AVAudioFrameCount(count), let samples = buffer.floatChannelData else {
                 throw CocoaError(.fileReadCorruptFile)
@@ -83,6 +83,8 @@ struct PlaybackWaveformOverview: Sendable {
     }
 
     private static func scan(names: [String], frames: Int64, rate: Double,
+                             objectIDs: [String] = [],
+                             onProgress: (@Sendable (Self) -> Void)? = nil,
                              read: (Int, (frame: Int64, peak: (Int, UnsafePointer<Float>, Int) -> Void)) throws -> Void) throws -> Self? {
         guard !names.isEmpty, frames > 0, rate > 0 else { return nil }
         let columns = min(900, Int(frames))
@@ -90,6 +92,8 @@ struct PlaybackWaveformOverview: Sendable {
         let maxBatchFrames = max(1, min(8192, 65_536 / names.count))
         var peaks = Array(repeating: Array(repeating: Float.zero, count: columns), count: names.count)
         var frame: Int64 = 0
+        var nextPreview = 0.5
+        let duration = Double(frames) / rate
         for column in 0..<columns {
             let end = Int64(column + 1) * frames / Int64(columns)
             while frame < end {
@@ -102,8 +106,14 @@ struct PlaybackWaveformOverview: Sendable {
                 }))
                 frame += Int64(count)
             }
+            let coverage = Double(frame) / rate
+            if let onProgress, coverage >= nextPreview {
+                onProgress(Self(names: names, peaks: peaks, duration: duration, objectIDs: objectIDs))
+                if coverage >= 15 { Thread.sleep(forTimeInterval: 0.1) }
+                nextPreview = coverage < 15 ? min(15, coverage + 2) : coverage + 2
+            }
         }
-        return Self(names: names, peaks: peaks, duration: Double(frames) / rate)
+        return Self(names: names, peaks: peaks, duration: duration, objectIDs: objectIDs)
     }
 }
 
@@ -132,9 +142,10 @@ private actor WaveformAnalyzer {
         try PlaybackWaveformOverview.decoded(source, duration: duration)
     }
 
-    func analyze(_ file: URL, channelNames: [String]) throws -> PlaybackWaveformOverview? {
+    func analyze(_ file: URL, channelNames: [String],
+                 onProgress: @escaping @Sendable (PlaybackWaveformOverview) -> Void) throws -> PlaybackWaveformOverview? {
         try Task.checkCancellation()
-        return try PlaybackWaveformOverview.read(file, channelNames: channelNames)
+        return try PlaybackWaveformOverview.read(file, channelNames: channelNames, onProgress: onProgress)
     }
 }
 
@@ -155,7 +166,7 @@ struct PlaybackWaveforms: View {
     let meters: AnyView
     var coreMeters: AnyView?
     var meterOnly = false
-    var showsTrackWaveforms = true
+    var showsWaveformProgress = false
     var prefersStereoMeters = false
     var reorderGesture: AnyGesture<DragGesture.Value>?
     @State private var expanded = true
@@ -178,7 +189,10 @@ struct PlaybackWaveforms: View {
         AnalysisID(file: analysisFile, source: decodedSource.map(ObjectIdentifier.init),
                    duration: decodedSource == nil ? 0 : duration)
     }
-    private var analysisFile: URL? { active && !meterOnly && showsTrackWaveforms ? file : nil }
+    private var analysisFile: URL? { active && !meterOnly ? file : nil }
+    @State private var analysisGeneration = UUID()
+    @State private var analysisInProgress = false
+    @State private var analyzedFiles: Set<URL> = []
     @AppStorage("playbackObjectMonitorStyle") private var monitorStyle: ObjectMonitorStyle = .dolbyAtmosRenderer
     @AppStorage("playbackObjectMonitorShowsColors") private var showsObjectColors = false
     private let nameWidth: CGFloat = 124
@@ -214,8 +228,11 @@ struct PlaybackWaveforms: View {
             if !hasCore && group == .core { group = .object }
         }
         .task(id: analysisID, priority: .background) {
+            let generation = UUID()
+            analysisGeneration = generation
+            analysisInProgress = false
             guard let file = analysisFile else { return }
-            if decodedSource == nil, overviews[file] != nil || unavailableFile == file { return }
+            if decodedSource == nil, analyzedFiles.contains(file) || unavailableFile == file { return }
             // Give auto-play and rapid track changes time to settle before reading PCM.
             do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
             if let decodedSource {
@@ -233,10 +250,18 @@ struct PlaybackWaveforms: View {
                 }
                 return
             }
-            let result = try? await WaveformAnalyzer.shared.analyze(file, channelNames: channelNames)
-            guard !Task.isCancelled else { return }
+            analysisInProgress = true
+            let result = try? await WaveformAnalyzer.shared.analyze(file, channelNames: channelNames) { preview in
+                Task { @MainActor in
+                    guard analysisGeneration == generation, analysisInProgress else { return }
+                    overviews[file] = preview
+                }
+            }
+            guard !Task.isCancelled, analysisGeneration == generation else { return }
+            analysisInProgress = false
             overviews[file] = result
             unavailableFile = result == nil ? file : nil
+            if result != nil { analyzedFiles.insert(file) }
         }
     }
 
@@ -245,11 +270,11 @@ struct PlaybackWaveforms: View {
             spatialElements
         } else {
             ADMObjectListView(group: visibleGroup, state: objectState, monitorStyle: monitorStyle, showsObjectColors: showsObjectColors,
-                              hasFile: file != nil, heading: AnyView(panelHeading), meters: AnyView(meterContent),
+                              hasFile: file != nil, heading: AnyView(panelHeading), showsWaveformProgress: showsWaveformProgress, meters: AnyView(meterContent),
                               coreMeters: coreMeters, pbdePlayer: pbdePlayer, lfeInObjects: lfeInObjects,
-                              waveform: showsTrackWaveforms ? { object in
+                              waveform: { object in
                 AnyView(trackPlot(overview?.objectIDs.firstIndex(of: object.id)))
-            } : nil)
+            })
         }
     }
 
@@ -284,7 +309,7 @@ struct PlaybackWaveforms: View {
 
     private var panelHeading: some View {
         VStack(alignment: .leading, spacing: 3) {
-            if showsTrackWaveforms, pages.contains(.object), overview == nil {
+            if pages.contains(.object), overview == nil || analysisInProgress {
                 Text(status).font(.caption2).foregroundStyle(.secondary)
             }
         }
@@ -465,7 +490,15 @@ final class RenderMeterWaveformCache: ObservableObject {
             reader = MeterPCMReader()
         }
         let currentReader = reader
+        var requested = min(duration + 1, session.startSeconds + 15)
         while !Task.isCancelled {
+            let snapshot = session.snapshot
+            if snapshot.error == nil, !snapshot.finished {
+                if snapshot.rate > 0, Double(snapshot.frames) / snapshot.rate >= requested {
+                    requested = min(duration + 1, requested + 2)
+                }
+                session.requestWaveform(until: requested)
+            }
             if let result = try? await currentReader.advance(session, duration: duration, names: names) {
                 guard !Task.isCancelled, sessionID == ObjectIdentifier(session), readerSource == key else { return }
                 if let previous = overviews[key], previous.peaks.count == result.peaks.count {
@@ -496,10 +529,32 @@ struct DecodedMeterWaveforms<Content: View>: View {
     let seek: (Double) -> Void
     @ObservedObject var cache: RenderMeterWaveformCache
     @ViewBuilder let content: () -> Content
+    @State private var status: String?
 
     var body: some View {
-        content().environment(\.playbackWaveformContext, PlaybackWaveformContext(
-            overview: cache.overview(for: session, duration: duration, names: names),
-            clock: clock, active: active, seek: seek))
+        VStack(alignment: .leading, spacing: 6) {
+            if active, let status {
+                Text(status).font(.callout).foregroundStyle(.secondary)
+            }
+            content().environment(\.playbackWaveformContext, PlaybackWaveformContext(
+                overview: cache.overview(for: session, duration: duration, names: names),
+                clock: clock, active: active, seek: seek))
+        }
+        .task(id: session.map(ObjectIdentifier.init)) {
+            status = session == nil ? nil : "正在解码波形…"
+            guard let session else { return }
+            while !Task.isCancelled {
+                let state = session.snapshot
+                if state.error != nil {
+                    status = "波形解码失败"
+                    return
+                }
+                if state.finished || (duration > 0 && state.rate > 0 && Double(state.frames) / state.rate >= duration) {
+                    status = nil
+                    return
+                }
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            }
+        }
     }
 }

@@ -412,7 +412,18 @@ enum SpecPipelineChecks {
         try bedWriter.append(layout.sourceIndices.map { index in index.map { sourcePCM[$0] } ?? [0, 0, 0] })
         try bedWriter.finish()
         let bedData = try Data(contentsOf: bedOutput)
-        let marker = bedData.range(of: Data("data".utf8))!.upperBound + 4
+        var chunkOffset = 12
+        while chunkOffset + 8 <= bedData.count {
+            let identifier = String(data: bedData[chunkOffset..<chunkOffset + 4], encoding: .ascii)!
+            if identifier == "data" { break }
+            let size = (0..<4).reduce(0) { $0 | (Int(bedData[chunkOffset + 4 + $1]) << (8 * $1)) }
+            chunkOffset += 8 + size + size % 2
+        }
+        guard chunkOffset + 8 <= bedData.count,
+              String(data: bedData[chunkOffset..<chunkOffset + 4], encoding: .ascii) == "data" else {
+            throw SpecError.invalid("ADM BWF is missing its data chunk")
+        }
+        let marker = chunkOffset + 8
         let pcmBytes = bedData[marker..<marker + 3 * 7 * 3]
         for frame in 0..<3 {
             for channel in [0, 1, 2, 4, 5] {

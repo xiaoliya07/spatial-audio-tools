@@ -9,6 +9,7 @@ struct ADMObjectListView: View {
     var showsObjectColors = false
     var hasFile = true
     var heading: AnyView?
+    var showsWaveformProgress = false
     var meters: AnyView?
     var coreMeters: AnyView?
     var pbdePlayer: PlaybackModel?
@@ -26,7 +27,9 @@ struct ADMObjectListView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if hasFile, group == .object, !isPBDEObjectPage, rows.isEmpty, let heading {
+            if hasFile, !isPBDEObjectPage, let heading,
+               (group == .object && showsWaveformProgress && !rows.isEmpty) ||
+               (isBedPage && showsWaveformProgress) {
                 heading.frame(maxWidth: .infinity)
             }
             if !hasFile {
@@ -43,7 +46,7 @@ struct ADMObjectListView: View {
             } else {
                 LazyVStack(spacing: 3) {
                     if rows.isEmpty {
-                        Text(isBedPage ? "没有声床轨道" : "解码后显示对象")
+                        Text(isBedPage ? "没有声床轨道" : state.status)
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     ForEach(Array(rows.enumerated()), id: \.element.id) { index, object in

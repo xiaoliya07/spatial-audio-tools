@@ -87,7 +87,7 @@ struct PlaybackView: View {
                                       active: active, playbackRunning: player.playing && !player.paused,
                                       clock: player.clock, seek: player.seek(to:), meters: renderMeters,
                                       coreMeters: coreMeters, meterOnly: player.isTrueHDInput || player.isMPEGH || player.isAC4IMS || player.isAC4ChannelBased,
-                                      showsTrackWaveforms: !player.isADMBWF,
+                                      showsWaveformProgress: player.isADMBWF,
                                       prefersStereoMeters: usesAC4ChannelSettings && player.meterLayout.channels == 2,
                                       reorderGesture: reorderGesture(for: .tracks))
         case .log:
