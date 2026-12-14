@@ -531,7 +531,7 @@ final class PlaybackModel: ObservableObject {
         set { objectMonitor.status = newValue }
     }
     private var objectSessions: [ADMVisualizationSession] = []
-    private var objectSession: ADMVisualizationSession?
+    @Published private var objectSession: ADMVisualizationSession?
     var waveformObjectSession: ADMVisualizationSession? {
         guard !isADMBWF, objectSession?.file == file else { return nil }
         return objectSession
@@ -1007,51 +1007,70 @@ final class PlaybackModel: ObservableObject {
         let sharedIDs = Set(catalogue.presentations.first?.members.filter { stream in
             catalogue.presentations.allSatisfy { $0.members.contains { $0.id == stream.id } }
         }.map(\.id) ?? [])
-        // Give every stream a short preview before decoding long presentations in full.
-        for preview in [true, false] {
+        await withTaskGroup(of: Void.self) { group in
+            var running = 0
+            var scheduled = Set<String>()
             for presentation in catalogue.presentations where presentation.selectable {
-                guard !Task.isCancelled, self.file == file else { return }
-                let ids = Set(presentation.members.map(\.id)).subtracting(sharedIDs)
-                guard ids.contains(where: { preview ? pbdeWaveforms[$0] == nil : !pbdeCompletedWaveforms.contains($0) }) else { continue }
-                let coverage = preview ? min(2, duration) : duration
-                let result = await Task.detached(priority: .background) {
-                    () -> [String: PlaybackWaveformOverview] in
-                    let source = ADMVisualizationSession(file: file, renderer: .dolbyAJOC, resources: resources,
-                        sourceDuration: duration, ac4AJOC: true, ac4PresentationIndex: presentation.index,
-                        qualityOfService: .background)
-                    return await withTaskCancellationHandler {
-                        defer { source.cancel() }
-                        source.requestPlayback(until: coverage + 1)
-                        while !Task.isCancelled {
-                            let snapshot = source.snapshot(at: 0)
-                            if snapshot.error != nil { return [:] }
-                            if snapshot.finished || snapshot.availableUntil >= coverage {
-                                guard let overview = try? PlaybackWaveformOverview.decoded(source, duration: duration) else { return [:] }
-                                var streams: [String: PlaybackWaveformOverview] = [:]
-                                for (index, id) in source.waveformStreamIDs.enumerated()
-                                    where ids.contains(id) && overview.peaks.indices.contains(index) {
-                                    let peaks = streams[id]?.peaks.first
-                                    let channel = overview.peaks[index]
-                                    let combined = peaks.map { zip($0, channel).map { max($0.0, $0.1) } } ?? channel
-                                    streams[id] = PlaybackWaveformOverview(names: [id], peaks: [combined], duration: duration)
-                                }
-                                return streams
-                            }
-                            do { try await Task.sleep(for: .milliseconds(350)) } catch { break }
-                        }
-                        return [:]
-                    } onCancel: {
-                        source.cancel()
-                    }
-                }
-                let streams = await withTaskCancellationHandler { await result.value } onCancel: { result.cancel() }
                 guard !Task.isCancelled, self.file == file, pbdeFile == file else { return }
-                pbdeWaveforms.merge(streams, uniquingKeysWith: { _, latest in latest })
-                if !preview || coverage == duration {
-                    pbdeCompletedWaveforms.formUnion(streams.keys)
+                let independent = Set(presentation.members.map(\.id)).subtracting(sharedIDs)
+                let ids = independent.subtracting(pbdeCompletedWaveforms).subtracting(scheduled)
+                guard !ids.isEmpty else { continue }
+                scheduled.formUnion(ids)
+                if running == 2 { await group.next() } else { running += 1 }
+                guard !Task.isCancelled else { return }
+                group.addTask(priority: .background) {
+                    await self.analyzePresentation(presentation, file: file, resources: resources,
+                        duration: duration, ids: ids, singleStream: independent.count == 1)
                 }
             }
         }
+    }
+
+    private func analyzePresentation(_ presentation: PBDECatalogue.Presentation, file: URL, resources: URL,
+                                     duration: Double, ids: Set<String>, singleStream: Bool) async {
+        do {
+            // All objects in a single dialogue stream share its envelope.
+            // Multiple independent streams require the window decoder's source IDs.
+            if singleStream, let id = ids.first {
+                try await PlaybackWaveformOverview.scanDialogue(file: file, resources: resources,
+                    presentation: presentation.index, duration: duration, id: id) { preview in
+                    guard !Task.isCancelled, self.file == file, self.pbdeFile == file else { return }
+                    self.pbdeWaveforms[id] = preview
+                }
+                if !Task.isCancelled, self.file == file, pbdeFile == file {
+                    pbdeCompletedWaveforms.insert(id)
+                }
+                return
+            }
+            let source = ADMVisualizationSession(file: file, renderer: .dolbyAJOC, resources: resources,
+                sourceDuration: duration, ac4AJOC: true, ac4PresentationIndex: presentation.index,
+                qualityOfService: .background)
+            defer { source.cancel() }
+            source.requestPlayback(until: duration + 1)
+            var previous: Int64 = 0
+            while !Task.isCancelled {
+                let snapshot = source.snapshot(at: 0)
+                if let error = snapshot.error { logPlayback(error); break }
+                let frames = source.audio.snapshot.frames
+                if frames > previous, let overview = try await WaveformAnalyzer.shared.analyzeDecoded(source, duration: duration) {
+                    guard !Task.isCancelled, self.file == file, pbdeFile == file else { return }
+                    var streams: [String: PlaybackWaveformOverview] = [:]
+                    for (index, id) in source.waveformStreamIDs.enumerated()
+                        where ids.contains(id) && overview.peaks.indices.contains(index) {
+                        let peaks = streams[id]?.peaks.first
+                        let channel = overview.peaks[index]
+                        let combined = peaks.map { zip($0, channel).map { max($0.0, $0.1) } } ?? channel
+                        streams[id] = PlaybackWaveformOverview(names: [id], peaks: [combined], duration: duration)
+                    }
+                    pbdeWaveforms.merge(streams, uniquingKeysWith: { _, latest in latest })
+                    previous = frames
+                    if snapshot.finished { pbdeCompletedWaveforms.formUnion(streams.keys) }
+                }
+                if snapshot.finished { break }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+        } catch is CancellationError { return }
+        catch { logPlayback("独立流波形加载失败 · " + error.localizedDescription) }
     }
 
     func selectPBDEPresentation(_ index: Int) {
@@ -1774,7 +1793,6 @@ final class PlaybackModel: ObservableObject {
         let ac4AJOC = route.supportsAJOCAudio
         let eac3JOC = (url == file ? inputFormat : metadata[url]?.audioFormat) == "E-AC-3 JOC"
         let eb3JOC = eac3JOC && url.pathExtension.lowercased() == "eb3"
-        let forceForgeADM = eb3JOC || (ac4AJOC && route == .objectDialoguePresentation)
         // AC-4 A-JOC uses the new Dolby path by default. The legacy
         // MacindecodeAC4 path remains available only when explicitly selected.
         let selectedRenderer: ADMVisualizationEngine = ac4AJOC
@@ -1807,7 +1825,7 @@ final class PlaybackModel: ObservableObject {
                                              researchCompatibility: dolbyResearchCompatibility,
                                              startSeconds: (ac4AJOC || (selectedRenderer == .dolby && !isADMObjectInput)) ? seconds : 0,
                                              ac4AJOC: ac4AJOC,
-                                             forceForgeADM: forceForgeADM,
+                                             forceForgeADM: eb3JOC,
                                              allowsForgeADMOnFailure: eac3JOC,
                                              ac4PresentationIndex: presentation,
                                              qualityOfService: preparationSeconds == nil ? .userInitiated : .utility)

@@ -135,7 +135,7 @@ struct PlaybackWaveformContext {
     }
 }
 
-private actor WaveformAnalyzer {
+actor WaveformAnalyzer {
     static let shared = WaveformAnalyzer()
 
     func analyzeDecoded(_ source: ADMVisualizationSession, duration: Double) throws -> PlaybackWaveformOverview? {
@@ -246,7 +246,7 @@ struct PlaybackWaveforms: View {
                         overviews[file] = overviews[file]?.adding(result) ?? result
                         analyzedRange = range
                     }
-                    do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                    do { try await Task.sleep(for: .milliseconds(analyzedRange == nil ? 100 : 500)) } catch { return }
                 }
                 return
             }
@@ -555,6 +555,79 @@ struct DecodedMeterWaveforms<Content: View>: View {
                 }
                 do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
             }
+        }
+    }
+}
+
+extension PlaybackWaveformOverview {
+    // Forge writes one mono Float32 WAV per object. Its RIFF lengths are
+    // finalized on close, so scan complete samples up to the current EOF.
+    static func scanDialogue(file: URL, resources: URL, presentation: Int, duration: Double,
+                             id: String, publish: @MainActor @Sendable (Self) -> Void) async throws {
+        let manager = FileManager.default
+        let directory = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: directory) }
+        let process = Process()
+        process.executableURL = resources.appendingPathComponent("SpecAC4/forge")
+        process.arguments = ["decode", file.path, "-", directory.path, "presentation=\(presentation)", "strict", "drcmode=off"]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        process.qualityOfService = .utility
+        try Task.checkCancellation()
+        try process.run()
+        defer {
+            if process.isRunning { process.terminate() }
+            process.waitUntilExit()
+        }
+        var cursors: [URL: Int] = [:]
+        var peaks = [Float](repeating: 0, count: 900)
+        while true {
+            try Task.checkCancellation()
+            let finished = !process.isRunning
+            let files = try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            var changed = false
+            for url in files where url.pathExtension == "wav" {
+                let reader = try FileHandle(forReadingFrom: url)
+                defer { try? reader.close() }
+                guard let header = try reader.read(upToCount: 44), header.count == 44 else {
+                    if finished { throw CocoaError(.fileReadCorruptFile) }
+                    continue
+                }
+                guard header[20..<24].elementsEqual([3, 0, 1, 0]), header[34] == 32,
+                      header[36..<40].elementsEqual("data".utf8) else { throw CocoaError(.fileReadCorruptFile) }
+                let rate = header.withUnsafeBytes { Int($0.loadUnaligned(fromByteOffset: 24, as: UInt32.self)) }
+                guard rate > 0 else { throw CocoaError(.fileReadCorruptFile) }
+                var cursor = cursors[url, default: 0]
+                try reader.seek(toOffset: UInt64(44 + cursor * 4))
+                let framesPerBin = max(1, duration * Double(rate) / Double(peaks.count))
+                while let data = try reader.read(upToCount: 262144), data.count >= 4 {
+                    try Task.checkCancellation()
+                    data.withUnsafeBytes { raw in
+                        let samples = raw.bindMemory(to: Float.self)
+                        var index = 0
+                        while index < samples.count {
+                            let bin = min(peaks.count - 1, Int(Double(cursor) / framesPerBin))
+                            let end = bin == peaks.count - 1 ? cursor + samples.count - index : Int(ceil(Double(bin + 1) * framesPerBin))
+                            let count = min(samples.count - index, max(1, end - cursor))
+                            var peak: Float = 0
+                            vDSP_maxmgv(samples.baseAddress! + index, 1, &peak, vDSP_Length(count))
+                            peaks[bin] = max(peaks[bin], min(1, peak))
+                            index += count
+                            cursor += count
+                        }
+                    }
+                    changed = true
+                    if data.count < 262144 && !finished { break }
+                }
+                cursors[url] = cursor
+            }
+            if finished && (process.terminationStatus != 0 || cursors.isEmpty || cursors.values.contains(0)) {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            if changed { await publish(Self(names: [id], peaks: [peaks], duration: duration)) }
+            if finished { return }
+            try await Task.sleep(for: .milliseconds(120))
         }
     }
 }

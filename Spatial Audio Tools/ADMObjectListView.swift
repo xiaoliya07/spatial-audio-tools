@@ -145,12 +145,10 @@ private struct PBDEStreamList: View {
         }
         .task(id: player.file) {
             retainedBeds = state.bedRows
-            if let file = player.file { await player.loadPBDECatalogue(for: file) }
         }
-        .task(id: AnalysisInput(file: player.playing || player.isDecoding ? nil : player.file,
+        .task(id: AnalysisInput(file: player.file,
                                 duration: player.duration), priority: .background) {
-            guard !player.playing, !player.isDecoding, let file = player.file, player.duration > 0 else { return }
-            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            guard let file = player.file, player.duration > 0 else { return }
             await player.analyzePBDEStreams(file: file, duration: player.duration)
         }
     }

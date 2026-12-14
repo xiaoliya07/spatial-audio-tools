@@ -517,8 +517,7 @@ final class ADMVisualizationSession: @unchecked Sendable {
                 throw NSError(domain: "ADMMonitor", code: -1, userInfo: [NSLocalizedDescriptionKey: "引擎没有输出有效的 ADM 时间线。"])
             }
         } catch {
-            let canUseForge = forceForgeADM ||
-                (allowsForgeADMOnFailure && renderer == .dolby && !lock.withLock({ cancelled }))
+            let canUseForge = !forceForgeADM && allowsForgeADMOnFailure && renderer == .dolby && audio.snapshot.frames == 0
             if canUseForge, !lock.withLock({ cancelled }) {
                 if task.isRunning { task.terminate(); task.waitUntilExit() }
                 do {
@@ -581,7 +580,12 @@ final class ADMVisualizationSession: @unchecked Sendable {
             throw NSError(domain: "ForgeADM", code: -1,
                           userInfo: [NSLocalizedDescriptionKey: "Forge 没有生成可读取的 ADM BWF。"])
         }
-        try loadDirectADM(input)
+        // Generated JOC needs persistent peak windows even during system passthrough,
+        // where there is no local audio callback to populate the direct-source meters.
+        try input.load(cancelled: { self.isCancelled }, commit: { timeline, beds in
+            self.commitBeds(beds)
+            self.commit(timeline)
+        }, append: { try self.audio.append($0) })
     }
 
     private func loadDirectADM(_ input: ADMBWFInput) throws {
