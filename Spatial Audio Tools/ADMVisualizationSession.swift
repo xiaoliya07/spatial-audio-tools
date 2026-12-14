@@ -275,7 +275,7 @@ final class ADMVisualizationSession: @unchecked Sendable {
 
     private func writeDemandLocked() {
         let seconds = max(playbackDemand, monitorExportDemand ?? 0)
-        if ac4AJOC {
+        if ac4AJOC || forceForgeADM {
             requestedUntil = max(startSeconds + priorityUntil, seconds)
             return
         }
@@ -540,8 +540,39 @@ final class ADMVisualizationSession: @unchecked Sendable {
 
     private func reconstructForgeADM() throws {
         try Task.checkCancellation()
-        let source = try EB3Burst.decoderInput(file, in: work)
+        if let duration = PlaybackMetadataReader.eb3Duration(file) {
+            try reconstructEB3(burstCount: Int((duration / 0.032).rounded()))
+        } else {
+            try decodeForge(source: file)
+        }
+    }
+
+    private func reconstructEB3(burstCount: Int) throws {
+        let source = work.appendingPathComponent("window.ec3")
+        let first = Int(startSeconds / 0.032)
+        var cursor = first
+        while cursor < burstCount {
+            let target = Double(cursor) * 0.032
+            while !lock.withLock({ cancelled || requestedUntil > target }) {
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+            if isCancelled { throw CancellationError() }
+            // Warm the JOC filters and OAMD state before each splice.
+            let origin = max(0, cursor - 32)
+            let end = min(burstCount, cursor + Int(ceil(Self.priorityDuration / 0.032)))
+            try EB3Burst.unwrap(file, to: source, bursts: origin..<end)
+            try decodeForge(source: source, origin: Double(origin) * 0.032,
+                            skip: (cursor - origin) * 1536)
+            guard audio.snapshot.frames == Int64(end) * 1536 else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            cursor = end
+        }
+    }
+
+    private func decodeForge(source: URL, origin: Double = 0, skip: Int = 0) throws {
         let output = work.appendingPathComponent("forge-adm.wav")
+        defer { try? FileManager.default.removeItem(at: output) }
         let objects = work.appendingPathComponent("forge-objects")
         let logURL = work.appendingPathComponent("forge.log")
         try FileManager.default.createDirectory(at: objects, withIntermediateDirectories: true)
@@ -582,10 +613,21 @@ final class ADMVisualizationSession: @unchecked Sendable {
         }
         // Generated JOC needs persistent peak windows even during system passthrough,
         // where there is no local audio callback to populate the direct-source meters.
-        try input.load(cancelled: { self.isCancelled }, commit: { timeline, beds in
-            self.commitBeds(beds)
-            self.commit(timeline)
-        }, append: { try self.audio.append($0) })
+        let first = audio.snapshot.rate == 0
+        var remaining = skip
+        try input.load(cancelled: { self.isCancelled }, originSeconds: origin,
+                       setPCMOrigin: first ? { try self.audio.setOrigin($0 + Int64(skip)) } : nil,
+                       commit: { timeline, beds in
+            self.commitBeds(Self.offset(beds, by: origin))
+            self.commit(Self.offset(timeline, by: origin), mergingReplay: !first)
+        }, append: { record in
+            let frames = record.withUnsafeBytes {
+                Int(UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: 8, as: UInt32.self)))
+            }
+            let overlap = min(remaining, frames)
+            try self.audio.append(record, skippingFrames: overlap)
+            remaining -= overlap
+        })
     }
 
     private func loadDirectADM(_ input: ADMBWFInput) throws {

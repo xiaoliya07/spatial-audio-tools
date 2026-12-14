@@ -206,6 +206,7 @@ private struct PBDEStreamList: View {
                                 { player.selectPBDEPresentation(index) }
                             }, stream: stream, controlID: key, row: row,
                             waveform: waveform, cached: player.pbdeWaveforms[stream.id],
+                            waveformGain: Float(player.volume),
                             liveLevel: row.flatMap { row in
                                 state.bedRows.first(where: { $0.name == row.name }).flatMap { state.displayLevels[$0.id] }
                                     ?? state.displayLevels[row.id]
@@ -229,6 +230,7 @@ private struct PBDEMeterRow: View {
     let row: ADMObjectPosition?
     let waveform: ((ADMObjectPosition) -> AnyView)?
     let cached: PlaybackWaveformOverview?
+    var waveformGain: Float = 1
     var cachedIndex = 0
     let liveLevel: Float?
     let muted: Bool
@@ -258,7 +260,7 @@ private struct PBDEMeterRow: View {
             }
         } plot: {
             if let cached, cached.peaks.indices.contains(cachedIndex) {
-                PlaybackWaveformTrackView(overview: cached, index: cachedIndex, clock: clock, active: true, seek: seek)
+                PlaybackWaveformTrackView(overview: cached, index: cachedIndex, clock: clock, active: true, seek: seek, gain: waveformGain)
             } else if let row, let waveform {
                 waveform(row)
             } else {

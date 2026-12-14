@@ -168,7 +168,7 @@ struct PlaybackCoreMeters: View {
                         return try CoreMeterSamples.readTrueHDCompatibility(output.fileHandleForReading, layout: trueHDLayout,
                                                                          duration: duration, onProgress: onProgress)
                     }
-                    return try CoreMeterSamples.readWAV(output.fileHandleForReading, eb3: isEB3,
+                    return try CoreMeterSamples.readWAV(output.fileHandleForReading, eb3: input != file,
                                                         duration: duration, onProgress: onProgress)
                 }.value
                 process.waitUntilExit()
@@ -411,6 +411,7 @@ struct CoreMeterSamples: Sendable {
     }
 
     private static func channelNames(_ channels: Int) -> [String] {
+        if channels == 8 { return ["L", "R", "C", "LFE", "Lrs", "Rrs", "Ls", "Rs"] }
         if channels == 12 { return ["L", "R", "C", "LFE", "Ls", "Rs", "Lrs", "Rrs", "Ltf", "Rtf", "Ltr", "Rtr"] }
         if channels == 6 { return ["L", "R", "C", "LFE", "Ls", "Rs"] }
         if channels == 2 { return ["L", "R"] }

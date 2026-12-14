@@ -91,13 +91,16 @@ enum EB3Burst {
         return destination
     }
 
-    static func unwrap(_ source: URL, to destination: URL) throws {
+    static func unwrap(_ source: URL, to destination: URL, bursts: Range<Int>? = nil) throws {
         let input = try FileHandle(forReadingFrom: source)
         defer { try? input.close() }
         try Data().write(to: destination)
         let output = try FileHandle(forWritingTo: destination)
         defer { try? output.close() }
-        while let burst = try input.read(upToCount: size), !burst.isEmpty {
+        if let bursts { try input.seek(toOffset: UInt64(bursts.lowerBound * size)) }
+        var remaining = bursts?.count ?? Int.max
+        while remaining > 0, let burst = try input.read(upToCount: size), !burst.isEmpty {
+            remaining -= 1
             guard burst.count == size, hasValidHeader(burst) else {
                 throw CocoaError(.fileReadCorruptFile)
             }
@@ -292,11 +295,11 @@ enum PlaybackMetadataReader {
     }
 
     /// Fast classification independent of cover artwork and common tags.
-    static func audioInput(_ url: URL, ac4PresentationIndex: Int = 0,
+    static func audioInput(_ url: URL, ac4PresentationIndex: Int = 0, defaultPBDE: Bool = false,
                            resources: URL? = Bundle.main.resourceURL) -> (format: String?, channels: ChannelAudioInfo?, ac4MinimalCompatibilityLevel: Int?, ac4PresentationLabels: [String], ac4DialogueOutput: String?, ac4ChannelLayout: String?, audioTrackIndex: Int) {
         let probe = probeFile(url, resources: resources)
         let stream = probe?.preferredAudioStream
-        let level = stream?.displayName == "AC-4" ? inspectAC4(url, presentationIndex: ac4PresentationIndex, resources: resources) : nil
+        let level = stream?.displayName == "AC-4" ? inspectAC4(url, presentationIndex: ac4PresentationIndex, defaultPBDE: defaultPBDE, resources: resources) : nil
         return (playbackFormat(probe, url: url, resources: resources), stream?.channelAudioInfo, level?.level, level?.labels ?? [], level?.dialogueOutput, level?.channelLayout, probe?.preferredAudioTrackIndex ?? 0)
     }
 
@@ -371,7 +374,7 @@ enum PlaybackMetadataReader {
 
     /// mdcompat is presentation syntax; ffprobe's generic AC-4 profile string
     /// does not distinguish the channel-based IMS and A-JOC routes.
-    private static func inspectAC4(_ url: URL, presentationIndex: Int = 0, resources: URL?)
+    private static func inspectAC4(_ url: URL, presentationIndex: Int = 0, defaultPBDE: Bool = false, resources: URL?)
         -> (level: Int?, duration: Double?, labels: [String], dialogueOutput: String?, channelLayout: String?)? {
         func readResult(_ arguments: [String]) -> [String: Any]? {
             readAC4(arguments, url: url, resources: resources)
@@ -441,7 +444,9 @@ enum PlaybackMetadataReader {
 
         if let inspection = readResult(["inspect", "--format", "json"])?["inspectResult"] as? [String: Any],
            let presentations = inspection["presentations"] as? [[String: Any]], !presentations.isEmpty {
-            let presentation = presentations[presentations.indices.contains(presentationIndex) ? presentationIndex : 0]
+            let firstSummary = (presentations[0]["summary"] as? [String: Any])?["value"] as? String
+            let useFirst = defaultPBDE && firstSummary?.contains("music_and_effects+dialogue") == true
+            let presentation = presentations[!useFirst && presentations.indices.contains(presentationIndex) ? presentationIndex : 0]
             let compatibility = presentation["minimal_compatibility_level"] as? [String: Any]
             let summary = (presentation["summary"] as? [String: Any])?["value"] as? String
             let source = inspection["source"] as? [String: Any]
@@ -474,7 +479,9 @@ enum PlaybackMetadataReader {
               let observations = topology["observations"] as? [String: Any],
               let frame = observations["first_frame"] as? [String: Any],
               let presentations = frame["presentations"] as? [[String: Any]], !presentations.isEmpty else { return nil }
-        let presentation = presentations[presentations.indices.contains(presentationIndex) ? presentationIndex : 0]
+        let firstRole = (presentations[0]["config"] as? [String: Any])?["role"] as? String
+        let useFirst = defaultPBDE && firstRole == "music_and_effects+dialogue"
+        let presentation = presentations[!useFirst && presentations.indices.contains(presentationIndex) ? presentationIndex : 0]
         guard (presentation["config"] as? [String: Any])?["role"] as? String == "music_and_effects+dialogue" else { return nil }
         let groups = frame["substream_groups"] as? [[String: Any]] ?? []
         let bedIndex = (presentation["group_indices"] as? [Int])?.first

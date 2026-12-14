@@ -152,7 +152,8 @@ final class PlaybackModel: ObservableObject {
     }
 
     private var playbackLookahead: Double {
-        isAC4AJOC && ac4ObjectRenderer == .macindecodeAC4
+        if file?.pathExtension.lowercased() == "eb3" { return ADMVisualizationSession.priorityDuration }
+        return isAC4AJOC && ac4ObjectRenderer == .macindecodeAC4
             ? ADMVisualizationSession.ac4AJOCPlaybackLookahead : pcmPlaybackLookahead
     }
     private var playbackEngineTitle: String {
@@ -859,6 +860,7 @@ final class PlaybackModel: ObservableObject {
     }
 
     func select(_ url: URL, autoplay: Bool = true, initiallyPaused: Bool = false) {
+        let newSelection = url != file
         stop()
         if url != file {
             discardDecodeSessions(keeping: [url])
@@ -928,10 +930,15 @@ final class PlaybackModel: ObservableObject {
             Task {
                 let vivid = vividNeedsProbe ? await Task.detached(priority: .userInitiated) { AudioVividDecoder.inspect(url) }.value : nil
                 let input = vividNeedsProbe ? nil : await Task.detached(priority: .userInitiated) {
-                    PlaybackMetadataReader.audioInput(url, ac4PresentationIndex: ac4PresentationIndex,
+                    PlaybackMetadataReader.audioInput(url, ac4PresentationIndex: ac4PresentationIndex, defaultPBDE: newSelection,
                                                       resources: metadataResources)
                 }.value
                 guard classificationID == request, file == url else { return }
+                if newSelection, input?.ac4DialogueOutput != nil, ac4PresentationIndex != 0 {
+                    // This probe already classified presentation 1.
+                    isAC4 = false
+                    ac4DecoderOptions.presentationIndex = 0
+                }
                 classifiedAudioFormat = input?.format ?? metadata[url]?.audioFormat
                 classifiedAudioTrackIndex = input?.audioTrackIndex ?? metadata[url]?.audioTrackIndex ?? 0
                 if vividNeedsProbe {
@@ -1008,6 +1015,8 @@ final class PlaybackModel: ObservableObject {
             catalogue.presentations.allSatisfy { $0.members.contains { $0.id == stream.id } }
         }.map(\.id) ?? [])
         await withTaskGroup(of: Void.self) { group in
+            // Leave CPU capacity for playback and the active decoder.
+            let limit = min(5, max(1, ProcessInfo.processInfo.activeProcessorCount - 3))
             var running = 0
             var scheduled = Set<String>()
             for presentation in catalogue.presentations where presentation.selectable {
@@ -1016,7 +1025,7 @@ final class PlaybackModel: ObservableObject {
                 let ids = independent.subtracting(pbdeCompletedWaveforms).subtracting(scheduled)
                 guard !ids.isEmpty else { continue }
                 scheduled.formUnion(ids)
-                if running == 2 { await group.next() } else { running += 1 }
+                if running == limit { await group.next() } else { running += 1 }
                 guard !Task.isCancelled else { return }
                 group.addTask(priority: .background) {
                     await self.analyzePresentation(presentation, file: file, resources: resources,
@@ -1799,18 +1808,19 @@ final class PlaybackModel: ObservableObject {
             ? (route != .objectDialoguePresentation && ac4ObjectRenderer == .macindecodeAC4 ? .macindecodeAC4 : .dolbyAJOC)
             : (objectRenderer == .dolbyAJOC || objectRenderer == .macindecodeAC4 ? .dolby : objectRenderer)
         let presentation = ac4AJOC && url == file ? activeAC4PresentationIndex : 0
+        let lookahead = eb3JOC ? ADMVisualizationSession.priorityDuration :
+            (selectedRenderer == .macindecodeAC4 ? ADMVisualizationSession.ac4AJOCPlaybackLookahead : 20)
         if let cached = objectSessions.reversed().first(where: {
             guard $0.file == url, $0.renderer == selectedRenderer,
                   $0.ac4PresentationIndex == presentation, !$0.isCancelled else { return false }
             let snapshot = $0.snapshot(at: seconds)
             guard snapshot.error == nil else { return false }
-            if !ac4AJOC && (selectedRenderer != .dolby || isADMObjectInput) { return true }
+            if !eb3JOC && !ac4AJOC && (selectedRenderer != .dolby || isADMObjectInput) { return true }
             let audio = $0.audio.snapshot
             if !snapshot.finished && $0.startSeconds == seconds && audio.rate == 0 { return true }
             return audio.rate > 0 && Double(audio.origin) / audio.rate <= seconds &&
                 Double(audio.frames) / audio.rate > seconds
         }) {
-            let lookahead = selectedRenderer == .macindecodeAC4 ? ADMVisualizationSession.ac4AJOCPlaybackLookahead : 20
             cached.requestPlayback(until: seconds + (preparationSeconds ?? lookahead))
             return cached
         }
@@ -1823,13 +1833,12 @@ final class PlaybackModel: ObservableObject {
                                              priorityUntil: priorityDuration,
                                              sourceDuration: metadata[url]?.duration ?? (file == url ? duration : 0),
                                              researchCompatibility: dolbyResearchCompatibility,
-                                             startSeconds: (ac4AJOC || (selectedRenderer == .dolby && !isADMObjectInput)) ? seconds : 0,
+                                             startSeconds: (eb3JOC || ac4AJOC || (selectedRenderer == .dolby && !isADMObjectInput)) ? seconds : 0,
                                              ac4AJOC: ac4AJOC,
                                              forceForgeADM: eb3JOC,
                                              allowsForgeADMOnFailure: eac3JOC,
                                              ac4PresentationIndex: presentation,
                                              qualityOfService: preparationSeconds == nil ? .userInitiated : .utility)
-        let lookahead = selectedRenderer == .macindecodeAC4 ? ADMVisualizationSession.ac4AJOCPlaybackLookahead : 20
         session.requestPlayback(until: seconds + (preparationSeconds ?? lookahead))
         objectSessions.append(session)
         return session

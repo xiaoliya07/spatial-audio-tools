@@ -359,6 +359,7 @@ struct PlaybackWaveformTrackView: View {
     let clock: PlaybackClockState
     let active: Bool
     let seek: (Double) -> Void
+    var gain: Float = 1
 
     var body: some View {
         if let overview, let index, overview.peaks.indices.contains(index), overview.duration > 0 {
@@ -399,7 +400,7 @@ struct PlaybackWaveformTrackView: View {
             var signal = Path()
             for (index, peak) in peaks.enumerated() where peak > 0 {
                 let x = size.width * (CGFloat(index) + 0.5) / CGFloat(peaks.count)
-                let amplitude = CGFloat(peak).squareRoot() * (middle - 2)
+                let amplitude = CGFloat(min(1, peak * gain)).squareRoot() * (middle - 2)
                 signal.move(to: CGPoint(x: x, y: middle - amplitude))
                 signal.addLine(to: CGPoint(x: x, y: middle + amplitude))
             }
@@ -570,10 +571,14 @@ extension PlaybackWaveformOverview {
         defer { try? manager.removeItem(at: directory) }
         let process = Process()
         process.executableURL = resources.appendingPathComponent("SpecAC4/forge")
+        // Match the playback window's object automation and presentation gains.
+        var environment = ProcessInfo.processInfo.environment
+        environment["SPECAC4_PLAYBACK_OBJECT_GAIN"] = "1"
+        process.environment = environment
         process.arguments = ["decode", file.path, "-", directory.path, "presentation=\(presentation)", "strict", "drcmode=off"]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
-        process.qualityOfService = .utility
+        process.qualityOfService = .background
         try Task.checkCancellation()
         try process.run()
         defer {
