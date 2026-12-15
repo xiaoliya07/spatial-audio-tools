@@ -70,11 +70,11 @@ struct PlaybackLyricsView: View {
             loadedFile = nil
             loading = file != nil
             guard let file else { return }
-            var text: String?
-            if let downloadedText = source.downloadedText {
-                text = downloadedText
-            } else {
-                text = try? await PlaybackLyricsReader.read(file)
+            var text = try? await PlaybackLyricsReader.readSidecar(file)
+            guard !Task.isCancelled else { return }
+            if text == nil { text = source.downloadedText }
+            if text == nil {
+                text = try? await PlaybackLyricsReader.readFallback(file)
                 if let metadata, !Task.isCancelled {
                     let localAnnotations = PlaybackLyricsAnnotations(document: text.map(PlaybackLyricsDocument.init))
                     if !localAnnotations.translation || !localAnnotations.pronunciation,

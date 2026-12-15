@@ -1,15 +1,28 @@
 import AVFoundation
 import Foundation
 
-/// Reads embedded lyrics only, on demand, without decoding audio or fetching online.
+/// Resolve local lyrics before cached and embedded lyrics.
 enum PlaybackLyricsReader {
+    static func readSidecar(_ url: URL) async throws -> String? {
+        try Task.checkCancellation()
+        let text = await Task.detached(priority: .utility) {
+            normalized(MusicPlaybackBridge.readSiblingLyrics(for: url))
+        }.value
+        try Task.checkCancellation()
+        return text
+    }
+
     static func read(_ url: URL) async throws -> String? {
+        if let local = try await readSidecar(url) { return local }
+        return try await readFallback(url)
+    }
+
+    static func readFallback(_ url: URL) async throws -> String? {
         try Task.checkCancellation()
         // 下载器解析播放时带回来的独立歌词文件优先，它通常是逐字 TTML。
         if let cached = MusicLyricsCache.text(for: url), let text = normalized(cached) {
             return text
         }
-        if let text = normalized(MusicPlaybackBridge.readSiblingLyrics(for: url)) { return text }
         let asset = AVURLAsset(url: url)
         let native = try? await asset.load(.lyrics)
         try Task.checkCancellation()

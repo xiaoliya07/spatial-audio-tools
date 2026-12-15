@@ -730,12 +730,20 @@ final class MusicPlaybackBridge: ObservableObject {
     }
 
     nonisolated static func readSiblingLyrics(for file: URL) -> String? {
+        guard file.isFileURL else { return nil }
+        let base = file.deletingPathExtension()
         for ext in ["word.ttml", "ttml", "lrc"] {
-            let candidate = file.deletingPathExtension().appendingPathExtension(ext)
-            if let text = try? String(contentsOf: candidate, encoding: .utf8),
-               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return text
+            let candidate = base.appendingPathExtension(ext)
+            guard let data = try? Data(contentsOf: candidate) else { continue }
+            let utf16 = data.starts(with: [0xff, 0xfe]) || data.starts(with: [0xfe, 0xff])
+            guard let text = String(data: data, encoding: utf16 ? .utf16 : .utf8),
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            if ext.hasSuffix("ttml") {
+                guard text.contains("<") else { continue }
+                let document = PlaybackLyricsDocument(text)
+                guard !document.cues.isEmpty || !document.plainLines.isEmpty else { continue }
             }
+            return text
         }
         return nil
     }

@@ -147,6 +147,20 @@ struct PlaybackLyricsSmoke {
         require(storedTimeline.cues.map(\.time) == [1, 2.5])
         require(storedTimeline.cues.map(\.text) == ["First line", "第二句"])
         print("PASS embedded M4A LRC tags become timed, timestamp-free lyrics")
+        let base = lrcFile.deletingPathExtension()
+        let siblingLRC = base.appendingPathExtension("lrc")
+        let siblingTTML = base.appendingPathExtension("ttml")
+        try "[00:03.00]本地歌词".write(to: siblingLRC, atomically: true, encoding: .utf16)
+        let local = try await PlaybackLyricsReader.read(lrcFile)
+        require(local == "[00:03.00]本地歌词")
+        let xml = #"<tt><body><div><p begin="4s" end="5s">逐行</p></div></body></tt>"#
+        try xml.write(to: siblingTTML, atomically: true, encoding: .utf8)
+        let preferred = try await PlaybackLyricsReader.read(lrcFile)
+        require(preferred == xml)
+        try "<tt><body>".write(to: siblingTTML, atomically: true, encoding: .utf8)
+        let fallback = try await PlaybackLyricsReader.read(lrcFile)
+        require(fallback == local)
+        print("PASS sibling TTML and UTF-16 LRC precedence and fallback")
         let cancelled = Task { try await PlaybackLyricsReader.read(directory.appendingPathComponent("lyrics-0.m4a")) }
         cancelled.cancel()
         do {
