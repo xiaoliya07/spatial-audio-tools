@@ -7,6 +7,7 @@ struct PlaybackLyricsView: View {
     var onAnnotationsLoaded: ((URL, PlaybackLyricsAnnotations) -> Void)?
     @AppStorage("playbackLyricsShowsTranslation") private var showsTranslation = true
     @AppStorage("playbackLyricsShowsPronunciation") private var showsPronunciation = true
+    @State private var sidecarRevision = 0
     @State private var loadedFile: URL?
     @State private var lyrics: PlaybackLyricsDocument?
     @State private var loading = false
@@ -17,6 +18,7 @@ struct PlaybackLyricsView: View {
         let file: URL?
         let downloadedText: String?
         let hasMetadata: Bool
+        let revision: Int
     }
 
     var body: some View {
@@ -24,7 +26,7 @@ struct PlaybackLyricsView: View {
         let metadata = file.flatMap { player.metadata[$0] }
         let source = LyricsSource(file: file, downloadedText: file.flatMap {
             player.downloadedLyrics[$0.standardizedFileURL]
-        }, hasMetadata: metadata != nil)
+        }, hasMetadata: metadata != nil, revision: sidecarRevision)
         VStack(spacing: 0) {
             if let file = player.file {
                 if loading || loadedFile != file {
@@ -64,6 +66,29 @@ struct PlaybackLyricsView: View {
             }
         }
         .animation(AppMotion.transition(reduceMotion: reduceMotion), value: loading)
+        .task(id: isPresented ? file : nil) {
+            guard isPresented, let file, file.isFileURL else { return }
+            let descriptor = open(file.deletingLastPathComponent().path, O_EVTONLY)
+            guard descriptor >= 0 else { return }
+            let watcher = DispatchSource.makeFileSystemObjectSource(
+                fileDescriptor: descriptor, eventMask: .write, queue: .main)
+            watcher.setCancelHandler { close(descriptor) }
+            let changes = AsyncStream<Void>(bufferingPolicy: .bufferingNewest(1)) { continuation in
+                watcher.setEventHandler { continuation.yield(()) }
+            }
+            watcher.resume()
+            defer { watcher.cancel() }
+            var previous = await PlaybackLyricsReader.sidecarStamp(file)
+            for await _ in changes {
+                try? await Task.sleep(for: .milliseconds(150))
+                let current = await PlaybackLyricsReader.sidecarStamp(file)
+                guard !Task.isCancelled else { return }
+                if previous != current {
+                    previous = current
+                    sidecarRevision += 1
+                }
+            }
+        }
         .task(id: source) {
             let file = source.file
             lyrics = nil

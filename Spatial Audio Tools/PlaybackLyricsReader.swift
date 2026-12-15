@@ -3,6 +3,14 @@ import Foundation
 
 /// Resolve local lyrics before cached and embedded lyrics.
 enum PlaybackLyricsReader {
+    static func sidecarStamp(_ file: URL) async -> [Date?] {
+        await Task.detached(priority: .utility) {
+            MusicPlaybackBridge.lyricCandidates(for: file).map {
+                try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            }
+        }.value
+    }
+
     static func readSidecar(_ url: URL) async throws -> String? {
         try Task.checkCancellation()
         let text = await Task.detached(priority: .utility) {

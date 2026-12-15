@@ -729,19 +729,36 @@ final class MusicPlaybackBridge: ObservableObject {
         return lyrics
     }
 
+    nonisolated static func lyricCandidates(for file: URL) -> [URL] {
+        let base = file.deletingPathExtension()
+        let extensions = ["word.ttml", "ttml", "lrc"]
+        var candidates = extensions.map { base.appendingPathExtension($0) }
+        if base != file { candidates.append(base) }
+        let title = base.lastPathComponent
+        if let suffix = title.range(of: #"\s*[(（][^()（）]+[)）]$"#, options: .regularExpression),
+           suffix.lowerBound > title.startIndex {
+            let short = base.deletingLastPathComponent().appendingPathComponent(String(title[..<suffix.lowerBound]))
+            candidates += extensions.map { short.appendingPathExtension($0) }
+        }
+        return candidates
+    }
+
     nonisolated static func readSiblingLyrics(for file: URL) -> String? {
         guard file.isFileURL else { return nil }
         let base = file.deletingPathExtension()
-        for ext in ["word.ttml", "ttml", "lrc"] {
-            let candidate = base.appendingPathExtension(ext)
-            guard let data = try? Data(contentsOf: candidate) else { continue }
+        for candidate in lyricCandidates(for: file) {
+            guard let info = try? candidate.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  info.isRegularFile == true, let size = info.fileSize, size > 0,
+                  candidate != base || size <= 8 * 1024 * 1024,
+                  let data = try? Data(contentsOf: candidate) else { continue }
             let utf16 = data.starts(with: [0xff, 0xfe]) || data.starts(with: [0xfe, 0xff])
             guard let text = String(data: data, encoding: utf16 ? .utf16 : .utf8),
                   !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-            if ext.hasSuffix("ttml") {
-                guard text.contains("<") else { continue }
+            if candidate == base || candidate.pathExtension.lowercased() == "ttml" {
+                let xml = text.range(of: #"<\s*(?:[\w.-]+:)?tt(?:\s|>)"#, options: .regularExpression) != nil
+                guard xml || candidate == base else { continue }
                 let document = PlaybackLyricsDocument(text)
-                guard !document.cues.isEmpty || !document.plainLines.isEmpty else { continue }
+                guard !document.cues.isEmpty || (xml && !document.plainLines.isEmpty) else { continue }
             }
             return text
         }
