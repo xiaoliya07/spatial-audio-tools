@@ -25,6 +25,7 @@ struct PlaybackLyricsDocument: Sendable, Equatable {
         let text: String
         var subtitle = ""
         var subtitleFollowsMain = false
+        var leadsMainVocal = false
         var words: [Word] = []
         var end: TimeInterval? = nil
         var translation = ""
@@ -247,6 +248,7 @@ private final class TTMLLyricsParser: NSObject, XMLParserDelegate {
         guard parser.parse() else { return nil }
         var previousSoloAgent: String?
         var soloAlignsRight = false
+        var singerSides: [String: Bool] = [:]
         // Binary-search consumers require chronological cues and dense IDs.
         let cues = delegate.lines.enumerated().sorted {
             $0.element.start == $1.element.start ? $0.offset < $1.offset : $0.element.start < $1.element.start
@@ -269,6 +271,11 @@ private final class TTMLLyricsParser: NSObject, XMLParserDelegate {
                 }
                 previousSoloAgent = agent
                 cue.alignsRight = soloAlignsRight
+                singerSides[agent] = soloAlignsRight
+            } else if let agent = line.agent, cue.text.isEmpty {
+                // A backing-only response inherits the singer's last position
+                // without changing the next solo handoff.
+                cue.alignsRight = singerSides[agent] ?? false
             }
             guard !cue.subtitle.isEmpty else { return [cue] }
             let key = line.key ?? ""
@@ -295,7 +302,7 @@ private final class TTMLLyricsParser: NSObject, XMLParserDelegate {
                let leadStart = lead.map(\.start).min(), backingStart < leadStart,
                !cue.subtitleFollowsMain, cue.words.first?.isSublyric == true {
                 let prelude = PlaybackLyricsDocument.Cue(id: 0, time: backingStart, text: "",
-                    subtitle: cue.subtitle, words: backing, end: backing.map(\.end).max(),
+                    subtitle: cue.subtitle, leadsMainVocal: true, words: backing, end: backing.map(\.end).max(),
                     alignsRight: cue.alignsRight, backgroundTranslation: cue.backgroundTranslation,
                     backgroundPronunciation: cue.backgroundPronunciation,
                     backgroundPronunciationWords: cue.backgroundPronunciationWords)
@@ -319,7 +326,12 @@ private final class TTMLLyricsParser: NSObject, XMLParserDelegate {
     }
 
     private static func normalized(_ text: String) -> String {
-        text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+        // XML 1.0 excludes NUL, so it can distinguish <br/> from source indentation.
+        if text.contains("\0") {
+            return text.split(separator: "\0").map { normalized(String($0)) }
+                .filter { !$0.isEmpty }.joined(separator: "\n")
+        }
+        return text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
@@ -410,6 +422,7 @@ private final class TTMLLyricsParser: NSObject, XMLParserDelegate {
                         Self.localName($0.key) == "role" && $0.value == "x-bg"
                     }
                     annotationContexts.append(nested)
+                    if name == "br" { self.parser(parser, foundCharacters: "\0") }
                 }
                 return
             }
@@ -433,9 +446,6 @@ private final class TTMLLyricsParser: NSObject, XMLParserDelegate {
             return
         }
         guard line != nil, var context = contexts.last else { return }
-        if name == "br" {
-            self.parser(parser, foundCharacters: " ")
-        }
         let role = attributes.first { Self.localName($0.key) == "role" }?.value
         if context.annotation == nil {
             if role == "x-translation" { context.annotation = .translation }
@@ -448,7 +458,7 @@ private final class TTMLLyricsParser: NSObject, XMLParserDelegate {
             nextTimingID += 1
         }
         contexts.append(context)
-        if name == "br" { self.parser(parser, foundCharacters: " ") }
+        if name == "br" { self.parser(parser, foundCharacters: "\0") }
     }
 
     private func timedContext(_ inherited: Context, name: String, attributes: [String: String]) -> Context {

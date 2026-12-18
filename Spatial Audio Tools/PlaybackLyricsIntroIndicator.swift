@@ -79,14 +79,16 @@ final class PlaybackLyricsIntroIndicator: CALayer {
         }
         let collapse = time >= exit ? 1 : min(1, max(0, (time - peakTime) / collapseDuration))
         // Return only to the resting circle size; opacity completes dismissal.
-        if time >= peakTime { size = 1 + 0.35 * CGFloat((1 - collapse) * (1 - collapse)) }
+        if time >= peakTime { size = 1 + 0.35 * (1 - smooth(collapse)) }
+        let entrance = smooth((time - start) / min(0.40, available * 0.18))
+        let lift = reduceMotion ? 0 : dotSize * (0.7 * (1 - entrance) - 0.45 * smooth(collapse))
         if reduceMotion { size = 1 }
-        opacity = time < start || time >= exit ? 0 : Float(1 - smooth(collapse))
+        opacity = time < start || time >= exit ? 0 : Float(entrance * (1 - smooth(collapse)))
         for (index, dot) in dots.enumerated() {
             // Contract the complete group around its center, not only each
             // circle, so the finish reads as one quick shrink and dismissal.
             dot.position = CGPoint(x: bounds.midX + CGFloat(index - 1) * dotSize * 1.75 * size,
-                                   y: bounds.height * 0.52)
+                                   y: bounds.height * 0.52 + lift)
             dot.setAffineTransform(CGAffineTransform(scaleX: size, y: size))
         }
     }

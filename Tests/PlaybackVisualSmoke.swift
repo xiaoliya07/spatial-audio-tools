@@ -3,7 +3,56 @@ import QuartzCore
 import SwiftUI
 
 @main struct PlaybackVisualSmoke {
+    @MainActor static func verifyShortHold(immersive: Bool, split: Bool = false) {
+        let spans = split
+            ? #"<span begin="0.45" end="0.85">el</span><span begin="0.85" end="2.45">se</span>"#
+            : #"<span begin="0.45" end="2.45">loop,</span>"#
+        let document = PlaybackLyricsDocument("""
+        <tt><body><p begin="0" end="4"><span begin="0" end="0.45">a</span> \(spans)</p></body></tt>
+        """)
+        let canvas = PlaybackLyricsCanvas(frame: CGRect(x: 0, y: 0, width: 560, height: 600))
+        let window = NSWindow(contentRect: canvas.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = canvas
+        defer { canvas.suspend(); window.close() }
+        var time = 0.0
+        func lifts(_ t: Double) -> [Double] {
+            time = PlaybackLyricsTiming.presentationTime(at: t)
+            canvas.configure(document: document, activeCue: 0, scrollCue: 0, canSeek: true,
+                isPresented: true, reduceMotion: false, increasedContrast: false, seek: { _ in },
+                playbackTime: { time }, isPlaying: false, immersive: immersive)
+            canvas.layoutSubtreeIfNeeded()
+            canvas.displayFrame(at: CACurrentMediaTime())
+            let row = canvas.layer!.sublayers!.first { $0.sublayers?.first is LyricsTextLayer }!
+            let value = (row.sublayers!.first as! LyricsTextLayer).string as! NSAttributedString
+            return (2...(split ? 5 : 6)).map { (value.attribute(.baselineOffset, at: $0, effectiveRange: nil) as? NSNumber)?.doubleValue ?? 0 }
+        }
+        for instant in [0.10, 0.20, 0.34] {
+            precondition(lifts(instant).allSatisfy { $0 == 0 }, "A future hold must stay on its baseline")
+        }
+        let early = lifts(0.4), middle = lifts(1.35), late = lifts(2.12), settled = lifts(3.1)
+        precondition(early[0] > 0 && early[1] < early[0] && early.last! == 0)
+        precondition(middle[0] > (immersive ? 3 : 1.3) && middle[0] > middle[2] && middle[2] > middle.last!)
+        precondition(late[3] > late[0] && late.last! > late[0])
+        precondition(settled.allSatisfy { abs($0 - settled[0]) < 0.01 })
+        print("PASS short held word anticipates the brush and settles through trailing punctuation")
+    }
+
     @MainActor static func verifyLyrics() {
+        for (word, end, expected) in [
+            ("else", "1.399", false), ("all", "1.999", false),
+            ("all", "2.000", true), ("wonderstruck", "2.22", true)
+        ] {
+            let doc = PlaybackLyricsDocument("""
+            <tt><body><p begin="0" end="3"><span begin="0" end="\(end)">\(word)</span></p></body></tt>
+            """)
+            let prepared = PlaybackLyricsTextPreparation(cue: doc.cues[0], width: 560, subtitleGap: 4)
+            precondition(prepared.mainPhrases[0].sustained == expected)
+        }
+        verifyShortHold(immersive: false)
+        verifyShortHold(immersive: true)
+        verifyShortHold(immersive: false, split: true)
+        verifyShortHold(immersive: true, split: true)
         let wrappedLead = NSAttributedString(string: "Tonight,\nyeah", attributes: [
             .font: NSFont.systemFont(ofSize: 30), .foregroundColor: NSColor.white
         ])
@@ -34,6 +83,20 @@ import SwiftUI
         </div></body></tt>
         """)
         precondition(duet.cues.map(\.alignsRight) == [false, false, true, false, true, true])
+        let overlap = PlaybackLyricsDocument("""
+        <tt xmlns:ttm="urn:ttm"><body><div>
+        <p begin="0" end="3" ttm:agent="a">主唱</p>
+        <p begin="1" end="4" ttm:agent="b">回应</p>
+        <p begin="4" end="6" ttm:agent="b"><span ttm:role="x-bg">轻声<br/>回应</span></p>
+        <p begin="6" end="9" ttm:agent="a"><span begin="6" end="7.3">to</span><span begin="6.5" end="7.7">night</span>
+          <br/> <span begin="7.7" end="9">星光</span></p>
+        </div></body></tt>
+        """)
+        precondition(overlap.cues[2].alignsRight && overlap.cues[2].subtitle == "轻声\n回应")
+        let split = PlaybackLyricsTextPreparation(cue: overlap.cues[3], width: 430, subtitleGap: 4)
+        precondition(split.mainText == "tonight\n星光" && split.mainPhrases.count == 2)
+        precondition(!split.mainPhrases[0].sustained && split.mainPhrases[1].range.location == 8)
+        precondition(LyricsTextLayout(text: split.template, width: 430).lines.count == 2)
         let duetText = NSAttributedString(string: duet.cues[2].text, attributes: [.font: NSFont.systemFont(ofSize: 30)])
         let rightLine = LyricsTextLayout(text: duetText, width: 430, alignsRight: true).lines[0]
         precondition(abs(rightLine.horizontalOffset + rightLine.caretOffsets.last! - 430) < 1)
@@ -55,6 +118,7 @@ import SwiftUI
         <p begin="5" end="6">(Oh)<span ttm:role="x-translation">哦</span></p>
         </div></body></tt>
         """)
+        precondition(leadingBackingVocal.cues.map(\.leadsMainVocal) == [true, false, false])
         precondition(leadingBackingVocal.cues.map(\.time) == [1, 2, 5])
         precondition(leadingBackingVocal.cues[0].subtitle == "Ah"
             && leadingBackingVocal.cues[1].text == "걱정 마")
@@ -129,6 +193,11 @@ import SwiftUI
                 canvas.displayFrame(at: CACurrentMediaTime())
                 return canvas.layer!.sublayers!.filter { $0.sublayers?.first is LyricsTextLayer }
             }
+            time = 2
+            let singers = layout(overlap)
+            precondition(singers[0].opacity == 1 && singers[1].opacity == 1)
+            time = 3.2
+            precondition(layout(overlap)[0].opacity < 0.7)
             for sample in [0.5, 4.2, 1.0, 4.8, 0.5] {
                 time = sample
                 let expected = layout(control)
@@ -290,6 +359,8 @@ import SwiftUI
             precondition(abs(rows[0].position.y - firstPosition) < 0.01,
                          "Paused early scroll publications must not advance to the next lyric")
             _ = sample(3.5)
+            precondition(rows[0].position.y >= 0 && rows[1].position.y < canvas.bounds.height,
+                         "Keep echo and incoming voice visible")
             let sharp = rows[0].sublayers![0] as! LyricsTextLayer
             let text = sharp.string as! NSAttributedString
             let range = (text.string as NSString).range(of: "Echo")
@@ -567,6 +638,16 @@ import SwiftUI
                 }
                 precondition(sample(doc.interludes[0].start - 0.1).isHidden)
                 let dots = sample(14, reduced: false)
+                let gapRows = canvas.layer!.sublayers!.filter { $0.sublayers?.first is LyricsTextLayer }
+                let interval = doc.interludes[0]
+                let past = gapRows[interval.previousIndex]
+                let future = gapRows[interval.nextIndex]
+                precondition(past.position.y < previousY && future.position.y > nextY,
+                             "Open the wait slot in both directions")
+                if immersive {
+                    precondition(future.opacity > past.opacity + 0.20,
+                                 "Upcoming vocals should read more clearly than history")
+                }
                 let positions = dots.sublayers!.map(\.position)
                 canvas.displayFrame(at: CACurrentMediaTime() + 10)
                 precondition(dots.sublayers!.map(\.position) == positions,
@@ -622,6 +703,15 @@ import SwiftUI
         let dominant = PlaybackArtworkPalette(image: pastel).colors[0]
         precondition(dominant.redComponent > dominant.blueComponent && dominant.blueComponent > dominant.greenComponent,
                      "A small saturated blue region must not displace the cover's majority pastel pink")
+        let edgeCover = NSImage(size: CGSize(width: 100, height: 100), flipped: false) { rect in
+            NSColor(srgbRed: 0.12, green: 0.48, blue: 0.36, alpha: 1).setFill(); rect.fill()
+            NSColor.white.setFill()
+            CGRect(x: 12, y: 12, width: 76, height: 76).fill()
+            return true
+        }
+        let fieldColors = PlaybackArtworkPalette(image: edgeCover, fullWindow: true).colors
+        precondition(fieldColors[0].greenComponent > fieldColors[0].redComponent &&
+                     fieldColors.allSatisfy { PlaybackArtworkPalette.luminance($0) <= 0.151 })
         let actualImage = ProcessInfo.processInfo.environment["ARTWORK_SAMPLE_PATH"].flatMap(NSImage.init(contentsOfFile:)) ?? image
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1100, height: 720),
                               styleMask: [.titled], backing: .buffered, defer: false)
@@ -666,7 +756,7 @@ import SwiftUI
                 isEmpty: false, animating: false, reduceMotion: false, simplified: false, increasedContrast: false)
             CATransaction.flush()
             let base = field.sublayers![0] as! CAGradientLayer
-            let expected = PlaybackArtworkPalette(image: artwork).dynamicBackgroundColor.cgColor
+            let expected = PlaybackArtworkPalette(image: artwork, fullWindow: true).dynamicBackgroundColor.cgColor
             precondition((base.colors as! [CGColor]).allSatisfy { $0 == expected },
                          "Paused track changes must immediately set the new target palette")
             try await Task.sleep(for: .milliseconds(700))

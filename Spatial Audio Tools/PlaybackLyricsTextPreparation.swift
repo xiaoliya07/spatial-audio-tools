@@ -77,7 +77,8 @@ struct PlaybackLyricsTextPreparation {
         let containsKana = mainText.unicodeScalars.contains {
             (0x3041...0x30FF).contains($0.value) || (0xFF66...0xFF9F).contains($0.value)
         }
-        if !containsKana, let groups = Self.alignedGroups(original: original, main: originalPhrases,
+        if !containsKana, !mainText.contains("\n"), !cue.pronunciation.contains("\n"),
+           let groups = Self.alignedGroups(original: original, main: originalPhrases,
                                           roman: romanSource, romanPhrases: romanPhrases,
                                           font: romanFont, width: width - 48) {
             text.mutableString.setString("")
@@ -121,7 +122,7 @@ struct PlaybackLyricsTextPreparation {
         mainLength = text.length
         // Some TTML stores a combined lead and backing translation on the cue.
         // Place it below both lyrics when the backing line has no separate translation.
-        let combinedTranslation = !cue.subtitle.isEmpty && cue.backgroundTranslation.isEmpty
+        let combinedTranslation = !immersive && !cue.subtitle.isEmpty && cue.backgroundTranslation.isEmpty
             ? cue.translation : ""
         let leadTranslation = combinedTranslation.isEmpty ? cue.translation : ""
         for (annotation, isPronunciation) in [(cue.pronunciation, true), (leadTranslation, false)]
@@ -140,7 +141,7 @@ struct PlaybackLyricsTextPreparation {
                 .font: PlaybackLyricsTypography.font(pointSize: fontSize * (immersive ? 0.52 : 0.60)),
                 .paragraphStyle: annotationParagraph
             ]))
-            applyCJKFont(annotation, offset: start, pointSize: fontSize * (immersive ? 0.49 : 0.55))
+            applyCJKFont(annotation, offset: start, pointSize: fontSize * (immersive ? 0.52 : 0.55))
             if isPronunciation {
                 romanTiming = romanPhrases.map { $0.shifted(by: start) }
             }
@@ -153,21 +154,22 @@ struct PlaybackLyricsTextPreparation {
                                 length: cue.subtitle.utf16.count)
         if !cue.subtitle.isEmpty {
             let subtitleParagraph = paragraph.mutableCopy() as! NSMutableParagraphStyle
-            subtitleParagraph.paragraphSpacingBefore = mainText.isEmpty ? 0 : subtitleGap
+            subtitleParagraph.paragraphSpacingBefore = mainText.isEmpty ? 0
+                : (immersive ? max(0, subtitleGap - 3) : subtitleGap)
             text.append(NSAttributedString(string: subtitleSeparator + cue.subtitle, attributes: [
-                .font: PlaybackLyricsTypography.font(pointSize: fontSize * 0.68),
+                .font: PlaybackLyricsTypography.font(pointSize: fontSize * (immersive ? 0.63 : 0.68)),
                 .paragraphStyle: subtitleParagraph
             ]))
             applyCJKFont(cue.subtitle, offset: subtitleRange.location, pointSize: fontSize * 0.58)
         }
         var backgroundTiming: [Phrase] = []
-        let backgroundAnnotationFont = PlaybackLyricsTypography.font(pointSize: fontSize * 0.44)
+        let backgroundAnnotationFont = PlaybackLyricsTypography.font(pointSize: fontSize * (immersive ? 0.50 : 0.44))
         let subtitleTranslation = cue.backgroundTranslation.isEmpty ? combinedTranslation : cue.backgroundTranslation
         for (annotation, isPronunciation) in [(cue.backgroundPronunciation, true), (subtitleTranslation, false)]
             where !annotation.isEmpty {
             let start = text.length + 1
             let annotationStyle = paragraph.mutableCopy() as! NSMutableParagraphStyle
-            annotationStyle.paragraphSpacingBefore = 2
+            annotationStyle.paragraphSpacingBefore = immersive ? 7 : 2
             text.append(NSAttributedString(string: "\n", attributes: [.font: backgroundAnnotationFont]))
             text.append(NSAttributedString(string: annotation, attributes: [
                 .font: backgroundAnnotationFont, .paragraphStyle: annotationStyle
@@ -290,11 +292,16 @@ struct PlaybackLyricsTextPreparation {
             }
             let start = group.parts.map { $0.word.start }.min()!
             let end = group.parts.map { $0.word.end }.max()!
+            // Count overlapping syllables once, and exclude rests.
+            var coveredUntil = start
+            var voiced = 0.0
+            for part in group.parts.sorted(by: { $0.word.start < $1.word.start }) {
+                voiced += max(0, part.word.end - max(coveredUntil, part.word.start))
+                coveredUntil = max(coveredUntil, part.word.end)
+            }
             return Phrase(range: group.range, parts: group.parts, characters: characters,
                 start: start, end: end,
-                // A held lexical word can be split into several shorter
-                // TTML syllables. Sum actual vocal time, excluding silent gaps.
-                sustained: group.parts.reduce(0) { $0 + max(0, $1.word.end - $1.word.start) } >= 2)
+                sustained: voiced + 1e-9 >= 2.0)
         }
     }
 }

@@ -268,7 +268,7 @@ struct PlaybackLyricsSmoke {
         configure(30)
         require(!canvas.browsing && canvas.manualOffset == 0)
         let retainedLayers = canvas.layer!.lyricCueLayers
-        require(abs(retainedLayers[30].position.y - canvas.bounds.height * 0.025) < 0.1,
+        require(abs(retainedLayers[30].position.y - (42 + (canvas.bounds.height - 42) * 0.025)) < 0.1,
                      "Revealing lyrics must position the current cue before the first display tick")
         require(Set(retainedLayers.map { $0.position.y }).count == document.cues.count,
                      "Revealing lyrics must not expose rows piled at their default position")
@@ -358,7 +358,7 @@ struct PlaybackLyricsSmoke {
         require(Set(highRefreshPositions).count > 24, "High refresh displays need additional intermediate frames")
         require(zip(highRefreshPositions, highRefreshPositions.dropFirst()).allSatisfy { $1 <= $0 },
                      "120 Hz interpolation must remain continuous")
-        require(abs(retainedLayers[32].position.y - canvas.bounds.height * 0.025) < 0.1,
+        require(abs(retainedLayers[32].position.y - (42 + (canvas.bounds.height - 42) * 0.025)) < 0.1,
                      "High refresh interpolation must reach the same reading position")
         let highRefreshTravel = highRefreshBeforeY - highRefreshPositions.last!
         for frame in 0..<60 {
@@ -378,7 +378,7 @@ struct PlaybackLyricsSmoke {
         require(abs(retainedLayers[34].position.y - interruptedY) < 0.1,
                      "A fast cue change must continue from the visible position")
         canvas.displayFrame(at: restart + 1)
-        require(abs(retainedLayers[34].position.y - canvas.bounds.height * 0.025) < 0.1)
+        require(abs(retainedLayers[34].position.y - (42 + (canvas.bounds.height - 42) * 0.025)) < 0.1)
         print("PASS interrupted lyric transitions preserve their visible position and reach the new cue")
         canvas.scroll(by: 120)
         for frame in 0..<30 { canvas.displayFrame(at: restart + 1 + Double(frame) / 60) }
@@ -389,7 +389,7 @@ struct PlaybackLyricsSmoke {
         configure(34)
         configure(40, reduced: true)
         canvas.displayFrame(at: CACurrentMediaTime())
-        require(abs(retainedLayers[40].position.y - canvas.bounds.height * 0.025) < 0.1)
+        require(abs(retainedLayers[40].position.y - (42 + (canvas.bounds.height - 42) * 0.025)) < 0.1)
         canvas.configure(document: document, activeCue: 40, scrollCue: 40, canSeek: false,
             isPresented: true, reduceMotion: true, increasedContrast: true, seek: { seeks.append($0) },
             playbackTime: { document.cues[40].time })
@@ -426,14 +426,14 @@ struct PlaybackLyricsSmoke {
         if abs(canvasTop - hostTop) >= 1 {
             fatalError("Lyrics must draw into the titlebar instead of clipping at its safe-area boundary")
         }
-        let inset = canvas.safeAreaInsets.top
+        let inset = max(42, canvas.safeAreaInsets.top)
         let expectedAnchor = inset + (canvas.bounds.height - inset) * 0.025
         if abs(canvas.layer!.lyricCueLayers[1].position.y - expectedAnchor) >= 1 {
             fatalError("Extending the drawing area must preserve the current lyric's reading position")
         }
         let mask = canvas.layer!.mask as! CAGradientLayer
-        require(mask.locations![1].doubleValue * canvas.bounds.height <= 12.1,
-                "The top transition must stay at the window edge instead of covering previous lyrics")
+        require(abs(mask.locations![1].doubleValue * canvas.bounds.height - inset) < 0.1,
+                "The inspector fade must end at the header inset")
         if canvas.layer!.lyricCueLayers[0].isHidden || canvas.layer!.lyricCueLayers[0].sublayers![1].opacity == 0 {
             fatalError("The previous lyric must stay visible with a soft upper blur")
         }
@@ -679,7 +679,7 @@ struct PlaybackLyricsSmoke {
         <tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="1"><span begin="1" end="2">Main lyric</span> <span begin="2" end="3.5">(echo)</span></p><p begin="5"><span begin="5" end="5.5">（before）</span> <span begin="5.5" end="6">Main</span></p><p begin="7"><span begin="7" end="8">Main</span> <span begin="8" end="9">（after）</span></p></div></body></tt>
         """)
         require(document.cues[0].subtitleFollowsMain && !document.cues[1].subtitleFollowsMain
-                && document.cues[2].subtitleFollowsMain,
+                && document.cues[1].subtitle == "before" && document.cues[2].text == "Main" && document.cues[3].subtitleFollowsMain,
                 "Both parenthesis styles must retain whether they followed the main lyric")
         let window = NSWindow(contentRect: NSRect(x: 120, y: 120, width: 300, height: 400),
             styleMask: [.titled], backing: .buffered, defer: false)
@@ -826,7 +826,7 @@ struct PlaybackLyricsSmoke {
         let sizePeak = sample(4.26)
         let sizeReleased = sample(6.4)
         let look = (sizeReleased.string as NSString).range(of: "look")
-        require((sizePeak.attribute(emphasisKey, at: easy.location, effectiveRange: nil) as? Double ?? 1) > 1.001
+        require((sizePeak.attribute(emphasisKey, at: easy.location, effectiveRange: nil) as? Double ?? 1) > 1.025
                 && (easy.location..<NSMaxRange(easy)).allSatisfy {
                     (sizeReleased.attribute(emphasisKey, at: $0, effectiveRange: nil) as? Double ?? 0) == 1
                         && lift(sizeReleased, at: $0) == lift(sizeReleased, at: look.location)
@@ -1080,14 +1080,16 @@ struct PlaybackLyricsSmoke {
             initial[$0] + rows[$0].bounds.height > 0 && initial[$0] < canvas.bounds.height
         }.map { starts[$0] }
         require(visibleStarts.allSatisfy { $0 != nil }
-                && zip(visibleStarts, visibleStarts.dropFirst()).allSatisfy { $0! < $1! },
-                "Every visible lyric row must start in top-to-bottom order; starts: \(starts)")
+                && visibleStarts.count >= 3 && visibleStarts[0] == visibleStarts[1]
+                && zip(visibleStarts.dropFirst(), visibleStarts.dropFirst(2)).allSatisfy { $0! < $1! },
+                "History must leave with the outgoing row, then following rows start in order; starts: \(starts)")
         let visibleFinishes = rows.indices.filter {
             initial[$0] + rows[$0].bounds.height > 0 && initial[$0] < canvas.bounds.height
         }.map { finishes[$0] }
         require(visibleFinishes.allSatisfy { $0 != nil }
-                && zip(visibleFinishes, visibleFinishes.dropFirst()).allSatisfy { $0! < $1! },
-                "Visible rows must land in sequence, preserving their individual travel times")
+                && visibleFinishes.count >= 3 && visibleFinishes[0] == visibleFinishes[1]
+                && zip(visibleFinishes.dropFirst(), visibleFinishes.dropFirst(2)).allSatisfy { $0! < $1! },
+                "History must settle together, then following rows land in sequence, preserving their individual travel times")
         require(zip(rows, initial).allSatisfy { abs($0.0.position.y - ($0.1 - travel)) < 0.01 },
                 "All following lyric rows must restore their final spacing")
         print("PASS lyric rows start and land in sequence, with equal travel times and compact spacing")
@@ -1546,11 +1548,11 @@ struct PlaybackLyricsSmoke {
             for index in 0..<4 {
                 let lift = text.attribute(.baselineOffset, at: index, effectiveRange: nil) as? CGFloat ?? 0
                 let scale = text.attribute(emphasisKey, at: index, effectiveRange: nil) as? CGFloat ?? 1
-                require(scale >= 1 && scale <= 1.007 && lift >= 0 && lift <= 1.3001,
+                require(scale >= 1 && scale <= 1.065 && lift >= 0 && lift <= 1.3001,
                         "Held glyphs use subtle perspective and a bounded baseline lift")
                 require(lift >= previousLifts[index] - 0.0001
                         && abs(lift - previousLifts[index]) < 0.16
-                        && abs(scale - previousScales[index]) < 0.001,
+                        && abs(scale - previousScales[index]) < 0.005,
                         "Character lift and perspective release must remain continuous at 120 Hz")
                 previousLifts[index] = lift
                 previousScales[index] = scale

@@ -122,6 +122,14 @@ import QuartzCore
             precondition(dots[0].opacity == 1 && dots[1].opacity == 0.18 && dots[2].opacity == 0.18,
                          "The first dot must start lit while the other two wait")
             let initialSize = dots[0].affineTransform().a
+            let initialY = dots[0].position.y
+            precondition(indicator.opacity == 0)
+            update(min(0.4, handoff * 0.18) / 2)
+            precondition(abs(indicator.opacity - 0.5) < 0.001 && dots[0].position.y < initialY)
+            update(0, reduced: true)
+            let staticY = dots[0].position.y
+            update(peak, reduced: true)
+            precondition(dots[0].position.y == staticY)
             update(swell * 0.6)
             precondition(dots[1].opacity > 0.18 && dots[1].opacity < 0.99 && dots[2].opacity == 0.18,
                          "The second light must brighten gradually while the third waits")
@@ -358,8 +366,9 @@ import QuartzCore
             }
             let readingTravel = (original[0] - rows[0].position.y) / distance
             let step = readingTravel - previousTravel
-            precondition(step >= -0.000001 && step <= previousStep + 0.000001,
-                         "Lyric travel must continuously decelerate from its first frame through settlement")
+            precondition(step >= -0.000001 && (frame <= 9 || step <= previousStep + 0.000001),
+                         "Lyric travel must decelerate after its initial acceleration")
+            if frame == 1 { precondition(step < 0.01, "Start the roll gently") }
             previousTravel = readingTravel
             previousStep = step
             if frame == 17 {
