@@ -12,12 +12,6 @@ cat > "$TEST_APP/Contents/Info.plist" <<'PLIST'
 <plist version="1.0"><dict><key>CFBundleExecutable</key><string>AudioVividSmoke</string><key>CFBundleIdentifier</key><string>com.xiaoliya.spatools.vividsmoke</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>
 PLIST
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
-SOURCES=()
-for name in AudioVividDecoder ConversionModel OutputLog ChannelAudioInfo PlaybackTrackMetadata PlaybackSliderValues PlaybackDecodeSession \
-    PlaybackEngineWarmup PlaybackPCM PlaybackModel RADecoderModel RASpeakerLayout+Playback \
-    ADMObjectTimeline ADMBWFInput ADMVisualizationSession ADMObjectAudio; do
-    SOURCES+=("$PROJECT_ROOT/Spatial Audio Tools/$name.swift")
-done
-xcrun swiftc -O -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
-    "${SOURCES[@]}" "$PROJECT_ROOT/Tests/AudioVividIntegrationSmoke.swift" -o "$TEST_APP/Contents/MacOS/AudioVividSmoke"
+source "$PROJECT_ROOT/script/compile_app_smoke.sh"
+compile_app_smoke "$PROJECT_ROOT/Tests/AudioVividIntegrationSmoke.swift" "$TEST_APP/Contents/MacOS/AudioVividSmoke"
 "$TEST_APP/Contents/MacOS/AudioVividSmoke" "$PROJECT_ROOT/Tests/Fixtures/AudioVivid/speakers.av3a"

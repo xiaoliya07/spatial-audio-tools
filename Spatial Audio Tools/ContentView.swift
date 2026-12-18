@@ -191,6 +191,10 @@ struct ContentView: View {
                     Spacer(minLength: 12)
                     if navigation.page == .atmosRendering {
                         decodeQueueActions
+                    } else if navigation.page == .decode360RA {
+                        RADecodeActions(model: raDecoder)
+                    } else if navigation.page == .decodeAudioVivid {
+                        RADecodeActions(model: vividDecoder)
                     }
                 }
                 .frame(minHeight: 41)
@@ -498,169 +502,68 @@ struct ContentView: View {
     @State private var showsDecoderFormatGuide = false
     @State private var showsDecodeQueue = true
     @State private var showsFullDecodeQueue = false
-    @State private var decodeQueueColumns = 2
 
     private var exportContent: some View {
-        let previewRows = 4
-        let cardHeight: CGFloat = 60
-        let rowSpacing: CGFloat = 8
-        let previewHeight = CGFloat(previewRows) * cardHeight + CGFloat(previewRows - 1) * rowSpacing
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack {
-                        AtmosDecodeDisclosureButton(title: "处理队列", isExpanded: showsDecodeQueue) {
-                            showsDecodeQueue.toggle()
-                        }
-                        Spacer()
-                        Text("完成 \(model.completedTaskCount) · 进行中 \(model.runningTaskCount) · 等待 \(model.waitingTaskCount)")
-                            .foregroundStyle(.secondary)
-                        if model.skippedTaskCount > 0 {
-                            Text("跳过 \(model.skippedTaskCount)").foregroundStyle(.secondary)
-                        }
-                        if model.failedTaskCount > 0 {
-                            Text("失败 \(model.failedTaskCount)")
-                                .foregroundStyle(.red)
-                        }
-                        Button("清除列表", action: model.clearQueue)
-                            .buttonStyle(DecodeQueueButtonStyle())
-                            .disabled(!model.canClearQueue)
-                        Button("清除已完成", action: model.clearCompletedTasks)
-                            .buttonStyle(DecodeQueueButtonStyle())
-                            .disabled(!model.canClearCompletedTasks)
-                        Button(showsFullDecodeQueue && showsDecodeQueue ? "收起列表" : "展开列表") {
-                            withAnimation(atmosDecodeDisclosureAnimation(reduceMotion: reduceMotion)) {
-                                showsFullDecodeQueue = !showsDecodeQueue || !showsFullDecodeQueue
-                                showsDecodeQueue = true
-                            }
-                        }
-                        .buttonStyle(DecodeQueueButtonStyle())
-                        .disabled(model.queueItems.isEmpty)
-                        .transaction { $0.animation = nil }
-                    }
-                    .controlSize(.small)
-                    .protectsWorkspaceLogoPattern()
-                    DecodeQueueReveal(progress: showsDecodeQueue ? 1 : 0) {
-                        VStack(alignment: .leading, spacing: 0) {
-                            AtmosDecodeCardDivider()
-                            Group {
-                                if model.queueItems.isEmpty {
-                                    Button(action: chooseInputFiles) {
-                                        VStack(spacing: 8) {
-                                            Text("拖入文件或文件夹，或点击此处添加")
-                                                .font(.title3.weight(.medium))
-                                            Text("自动识别音频格式")
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        .multilineTextAlignment(.center)
-                                        .frame(maxWidth: .infinity)
-                                        .frame(height: previewHeight)
-                                        .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .disabled(model.isBusy || model.canCancelRender)
-                                } else {
-                                    let columns = showsFullDecodeQueue ? decodeQueueColumns : 2
-                                    let rows = decodeQueueRows(columns: columns)
-                                    let grid = Grid(horizontalSpacing: 8, verticalSpacing: rowSpacing) {
-                                        ForEach(rows) { queueRow in
-                                            let row = queueRow.items
-                                            GridRow {
-                                                ForEach(row) { item in
-                                                    decodeQueueRow(item, height: showsFullDecodeQueue || item.isAC4PBDE ? nil : cardHeight)
-                                                        .gridCellColumns(item.isAC4PBDE ? columns : 1)
-                                                        .transition(.opacity)
-                                                }
-                                                if row.count == 1 && !row[0].isAC4PBDE {
-                                                    Color.clear.gridCellColumns(columns - 1)
-                                                }
-                                            }
-                                        }
-                                    }
-                                    .modifier(ReorderableList())
-                                    .decodeSelectionOutline(model.selectedQueueItemID, radius: 10, lineWidth: 1,
-                                                            reduceMotion: reduceMotion)
-                                    if showsFullDecodeQueue {
-                                        grid
-                                    } else if rows.count > previewRows || model.queueItems.contains(where: \.isAC4PBDE) {
-                                        ScrollView {
-                                            grid
-                                        }
-                                        .frame(height: previewHeight)
-                                    } else {
-                                        grid.frame(height: previewHeight, alignment: .top)
-                                    }
-                                }
-                            }
-                            .onGeometryChange(for: Bool.self) { $0.size.width >= 900 } action: {
-                                decodeQueueColumns = $0 ? 3 : 2
-                            }
-                        }
-                    }
-                    .clipped()
-                    .allowsHitTesting(showsDecodeQueue)
-                    .accessibilityHidden(!showsDecodeQueue)
-                }
-                .atmosDecodeCard()
-                .clipShape(RoundedRectangle(cornerRadius: 16))
-                .animation(atmosDecodeDisclosureAnimation(reduceMotion: reduceMotion), value: showsDecodeQueue)
-                .animation(atmosDecodeDisclosureAnimation(reduceMotion: reduceMotion), value: showsFullDecodeQueue)
+        DecodeWorkspace {
+            DecodeQueueCard(items: model.queueItems, selection: model.selectedQueueItemID,
+                completed: model.completedTaskCount, active: model.runningTaskCount,
+                pending: model.waitingTaskCount, skipped: model.skippedTaskCount, failed: model.failedTaskCount,
+                canClear: model.canClearQueue, canClearFinished: model.canClearCompletedTasks,
+                locked: model.isBusy || model.canCancelRender, clear: model.clearQueue,
+                clearFinished: model.clearCompletedTasks, choose: chooseInputFiles,
+                fullWidth: { $0.isAC4PBDE }, showsDecodeQueue: $showsDecodeQueue,
+                showsFullDecodeQueue: $showsFullDecodeQueue, rowContent: decodeQueueRow)
                 .modifier(FileImportDropTarget(title: "处理队列", enabled: !model.isBusy && !model.canCancelRender,
                     itemCounts: model.$queueItems.map(\.count).eraseToAnyPublisher(), accept: acceptInputDrop))
-                if showsDecodeQueue {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if model.tracks.count > 1 {
-                            Picker("音轨", selection: $model.selectedTrack) {
-                                ForEach(model.tracks) { track in Text(track.title).tag(track.index) }
-                            }
-                            .frame(maxWidth: 320)
-                            .protectsWorkspaceLogoPattern()
+            if showsDecodeQueue {
+                VStack(alignment: .leading, spacing: 8) {
+                    if model.tracks.count > 1 {
+                        Picker("音轨", selection: $model.selectedTrack) {
+                            ForEach(model.tracks) { track in Text(track.title).tag(track.index) }
                         }
+                        .frame(maxWidth: 320)
+                        .protectsWorkspaceLogoPattern()
+                    }
 
-                        if !model.status.isEmpty {
-                            HStack(alignment: .top, spacing: 9) {
-                                if model.isBusy { ProgressView().controlSize(.small) }
-                                else if case .finished = model.phase { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
-                                else if case .failed = model.phase { Image(systemName: "xmark.circle.fill").foregroundStyle(.red) }
-                                else { Image(systemName: "info.circle").foregroundStyle(.secondary) }
-                                Text(model.status).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
-                            }
+                    if !model.status.isEmpty {
+                        HStack(alignment: .top, spacing: 9) {
+                            if model.isBusy { ProgressView().controlSize(.small) }
+                            else if case .finished = model.phase { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
+                            else if case .failed = model.phase { Image(systemName: "xmark.circle.fill").foregroundStyle(.red) }
+                            else { Image(systemName: "info.circle").foregroundStyle(.secondary) }
+                            Text(model.status).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
                         }
-                        if model.isBusy && model.phase != .inspecting {
-                            ProgressView(value: model.progress)
-                            Text("总进度 \(Int(model.progress * 100))%")
-                                .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                    if model.isBusy && model.phase != .inspecting {
+                        ProgressView(value: model.progress)
+                        Text("总进度 \(Int(model.progress * 100))%")
+                            .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                    if case .failed(let details) = model.phase {
+                        DisclosureGroup("显示引擎错误详情") {
+                            Text(details).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 5)
                         }
-                        if case .failed(let details) = model.phase {
-                            DisclosureGroup("显示引擎错误详情") {
-                                Text(details).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 5)
+                        .protectsWorkspaceLogoPattern()
+                    }
+                    if case .finished = model.phase {
+                        HStack {
+                            Spacer()
+                            Button("在访达中显示") {
+                                if let input = model.inputURL {
+                                    let outputs = model.plannedExportURLs(for: input)
+                                        .filter { FileManager.default.fileExists(atPath: $0.path) }
+                                    NSWorkspace.shared.activateFileViewerSelecting(outputs)
+                                }
                             }
                             .protectsWorkspaceLogoPattern()
-                        }
-                        if case .finished = model.phase {
-                            HStack {
-                                Spacer()
-                                Button("在访达中显示") {
-                                    if let input = model.inputURL {
-                                        let outputs = model.plannedExportURLs(for: input)
-                                            .filter { FileManager.default.fileExists(atPath: $0.path) }
-                                        NSWorkspace.shared.activateFileViewerSelecting(outputs)
-                                    }
-                                }
-                                .protectsWorkspaceLogoPattern()
-                            }
                         }
                     }
                 }
-                AtmosDecodePanels(model: model, showsOtherDecoders: showsOtherDecoders)
-                outputLogPanel
             }
-            .padding(.horizontal, 4)
-            .padding(.vertical, 8)
-            .padding(.bottom, PlaybackTransportView.contentClearance)
+            AtmosDecodePanels(model: model, showsOtherDecoders: showsOtherDecoders)
+            outputLogPanel
         }
-        .frame(maxWidth: .infinity)
         .animation(AppMotion.transition(reduceMotion: reduceMotion), value: model.outputMode)
         .animation(AppMotion.transition(reduceMotion: reduceMotion), value: model.engine)
         .animation(AppMotion.transition(reduceMotion: reduceMotion), value: model.queueItems.map(\.id))
@@ -680,39 +583,11 @@ struct ContentView: View {
                     .disabled(!model.canRender)
                     .protectsWorkspaceLogoPattern()
             }
-            Button {
+            DecodeStartButton(cancels: model.canCancelRender, canStart: model.canRender, reason: model.blockReason) {
                 if model.canCancelRender { model.cancel() } else { model.requestRender() }
-            } label: {
-                Label(model.canCancelRender ? "取消队列" : "开始解码", systemImage: model.canCancelRender ? "stop.fill" : "waveform")
             }
-            .buttonStyle(.borderedProminent)
-            .buttonBorderShape(.capsule)
-            .tint(decodeButtonAccent)
-            .controlSize(.large)
-            .disabled(!model.canCancelRender && !model.canRender)
-            .help(model.canCancelRender ? "停止当前任务并取消后续队列" : (model.blockReason ?? "按列表顺序解码全部音频任务"))
-            .keyboardShortcut(.return, modifiers: .command)
-            .protectsWorkspaceLogoPattern()
         }
         .protectsWorkspaceLogoPattern()
-    }
-
-    private struct DecodeQueueGridRow: Identifiable {
-        let id: UUID
-        var items: [AudioQueueItem]
-    }
-
-    private func decodeQueueRows(columns: Int) -> [DecodeQueueGridRow] {
-        var rows: [DecodeQueueGridRow] = []
-        for item in model.queueItems {
-            if !item.isAC4PBDE, let last = rows.indices.last,
-               rows[last].items.count < columns, rows[last].items.first?.isAC4PBDE == false {
-                rows[last].items.append(item)
-            } else {
-                rows.append(DecodeQueueGridRow(id: item.id, items: [item]))
-            }
-        }
-        return rows
     }
 
     private func decodeQueueRow(_ item: AudioQueueItem, height: CGFloat?) -> some View {
@@ -991,27 +866,7 @@ private struct WorkspaceSidebarMaterial: NSViewRepresentable {
     }
 }
 
-private struct DecodeQueueReveal: Layout {
-    var progress: CGFloat
-
-    var animatableData: CGFloat {
-        get { progress }
-        set { progress = newValue }
-    }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard let content = subviews.first else { return .zero }
-        let size = content.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
-        return CGSize(width: size.width, height: size.height * min(1, max(0, progress)))
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        subviews.first?.place(at: bounds.origin, anchor: .topLeading,
-                              proposal: ProposedViewSize(width: bounds.width, height: nil))
-    }
-}
-
-private let decodeButtonAccent = Color(red: 0.92, green: 0.18, blue: 0.15)
+let decodeButtonAccent = Color(red: 0.92, green: 0.18, blue: 0.15)
 
 private struct DecodeQueueToggleStyle: ToggleStyle {
     var outlined = false
@@ -1027,7 +882,7 @@ private struct DecodeQueueToggleStyle: ToggleStyle {
     }
 }
 
-private struct DecodeQueueButtonStyle: ButtonStyle {
+struct DecodeQueueButtonStyle: ButtonStyle {
     var selected = false
     var outlined = false
     var compact = false

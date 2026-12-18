@@ -123,27 +123,34 @@ enum AudioVividDecoder {
     }
 
     static func probe(_ input: URL, resources: URL? = Bundle.main.resourceURL) -> Info? {
-        readInfo(input, command: "probe", resources: resources)
+        probeResult(input, resources: resources).info
     }
 
     /// Read one CRC-checked frame to select a layout before playback starts.
     static func inspect(_ input: URL, resources: URL? = Bundle.main.resourceURL) -> Info? {
-        readInfo(input, command: "inspect", resources: resources)
+        readInfo(input, command: "inspect", resources: resources).info
     }
 
-    private static func readInfo(_ input: URL, command: String, resources: URL?) -> Info? {
-        guard let resources else { return nil }
+    static func probeResult(_ input: URL, resources: URL? = Bundle.main.resourceURL) -> (info: Info?, error: String?) {
+        readInfo(input, command: "probe", resources: resources)
+    }
+
+    private static func readInfo(_ input: URL, command: String, resources: URL?) -> (info: Info?, error: String?) {
+        guard let resources else { return (nil, "无法定位 Audio Vivid 解码器") }
         let process = Process(), pipe = Pipe()
         process.executableURL = executable(in: resources)
         process.arguments = [command, input.path]
         process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
+        process.standardError = pipe
         do {
             try process.run()
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
             process.waitUntilExit()
-            guard process.terminationStatus == 0 else { return nil }
-            return try JSONDecoder().decode(Info.self, from: data)
-        } catch { return nil }
+            guard process.terminationStatus == 0 else {
+                let detail = String(decoding: data.suffix(2048), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                return (nil, detail.isEmpty ? "无法读取 Audio Vivid 音频结构" : detail)
+            }
+            return (try JSONDecoder().decode(Info.self, from: data), nil)
+        } catch { return (nil, error.localizedDescription) }
     }
 }

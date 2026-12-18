@@ -7,36 +7,22 @@ struct RADecodeQueueView: View {
     let addToPlaylist: (URL) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @State private var expanded = true
+    @State private var full = false
+    @State private var selection: UUID?
+
     var body: some View {
-        GroupBox {
+        DecodeQueueCard(items: model.jobs, selection: selection,
+            completed: model.completedCount, active: model.activeCount, pending: model.pendingCount,
+            skipped: model.skippedCount, failed: model.failedCount,
+            canClear: model.canClearQueue, canClearFinished: !model.isProcessing && model.completedCount > 0,
+            locked: model.isProcessing, clear: model.clearQueue, clearFinished: model.clearFinished,
+            choose: model.chooseAudioOrFolder, fullWidth: { _ in false },
+            showsDecodeQueue: $expanded, showsFullDecodeQueue: $full, rowContent: jobRow)
+            .modifier(FileImportDropTarget(title: "处理队列", enabled: !model.isProcessing,
+                itemCounts: model.$jobs.map(\.count).eraseToAnyPublisher(), accept: model.acceptDrop))
+        if expanded {
             VStack(alignment: .leading, spacing: 8) {
-                if model.jobs.isEmpty {
-                    Button(action: model.chooseAudioOrFolder) {
-                        Text("点击选择音频，或拖入音频、文件夹及右侧列表中的歌曲")
-                            .font(.callout).foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .protectsWorkspaceLogoPattern()
-                            .frame(maxWidth: .infinity, minHeight: 160)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain).disabled(model.isProcessing)
-                }
-                ForEach(model.jobs) { job in
-                    jobRow(job)
-                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 6)))
-                }
-                if !model.jobs.isEmpty {
-                    Button(action: model.chooseAudioOrFolder) {
-                        Text("点击或拖入以继续添加音频、文件夹或歌曲")
-                            .font(.footnote).foregroundStyle(.tertiary)
-                            .frame(maxWidth: .infinity, minHeight: 52)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain).disabled(model.isProcessing)
-                    .help("点击或拖入以添加音频或文件夹")
-                    .accessibilityLabel("添加音频或文件夹")
-                    .protectsWorkspaceLogoPattern()
-                }
                 if let message = model.scanMessage, !message.isEmpty {
                     HStack(alignment: .top, spacing: 9) {
                         if model.isProcessing || model.isImporting { ProgressView().controlSize(.small) }
@@ -49,30 +35,10 @@ struct RADecodeQueueView: View {
                         .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: 180, alignment: .topLeading)
-            .modifier(ReorderableList())
-            .workspaceLogoPatternBackground(page: model.format == .audioVivid ? .decodeAudioVivid : .decode360RA)
-        } label: {
-            HStack {
-                Text("处理队列")
-                if model.jobs.count > 1 {
-                    Text("拖动排序").font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Text("完成 \(model.completedCount) · 进行中 \(model.activeCount) · 等待 \(model.pendingCount)")
-                    .foregroundStyle(.secondary)
-                if model.skippedCount > 0 { Text("跳过 \(model.skippedCount)").foregroundStyle(.secondary) }
-                if model.failedCount > 0 { Text("失败 \(model.failedCount)").foregroundStyle(.red) }
-                Button("清除列表", action: model.clearQueue).disabled(!model.canClearQueue)
-                Button("清除已完成", action: model.clearFinished)
-                    .disabled(model.isProcessing || model.completedCount == 0)
-            }
         }
-        .modifier(FileImportDropTarget(title: "处理队列", enabled: !model.isProcessing,
-            itemCounts: model.$jobs.map(\.count).eraseToAnyPublisher(), accept: model.acceptDrop))
     }
 
-    private func jobRow(_ job: RAAudioJob) -> some View {
+    private func jobRow(_ job: RAAudioJob, height: CGFloat?) -> some View {
         let progress = queueProgress(job)
         return HStack(spacing: 8) {
             artwork(job.artwork)
@@ -97,7 +63,7 @@ struct RADecodeQueueView: View {
                     .help(job.skipReason ?? job.codec)
                 Text(job.durationText).foregroundStyle(.secondary)
             }
-            .font(.system(size: 11)).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+            .font(.system(size: 11)).lineLimit(1).frame(maxWidth: 86, alignment: .trailing)
             HStack(spacing: 2) {
                 Button {
                     if job.outputURLs.isEmpty { NSWorkspace.shared.open(model.outputFolder(for: job)) }
@@ -105,10 +71,10 @@ struct RADecodeQueueView: View {
                 } label: { Image(systemName: "folder").frame(width: 26, height: 26) }
                 .help("打开输出文件夹").accessibilityLabel("打开输出文件夹")
                 if job.canClearRecord {
-                    Button("继续处理") { model.requeue(job) }
+                    Button { model.requeue(job) } label: { Image(systemName: "arrow.uturn.backward") }
                         .disabled(model.isProcessing)
                         .foregroundStyle(Color.accentColor)
-                        .help("清除处理记录并继续解码")
+                        .help("清除处理记录并继续解码").accessibilityLabel("继续处理")
                 }
                 if case .failed = job.state {
                     Button { model.retry(job) } label: {
@@ -123,7 +89,9 @@ struct RADecodeQueueView: View {
             .modifier(ListReorderControls())
         }
         .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
-        .padding(.vertical, 3)
+        .padding(.vertical, 4)
+        .frame(height: height)
+        .anchorPreference(key: DecodeSelectionBounds<UUID>.self, value: .bounds) { [job.id: $0] }
         .background {
             GeometryReader { geometry in
                 ZStack(alignment: .leading) {
@@ -150,7 +118,7 @@ struct RADecodeQueueView: View {
         }
         .modifier(DecodeQueueReordering(itemID: job.id,
             orderedIDs: model.jobs.map(\.id), url: job.inputURL,
-            enabled: !model.isProcessing, select: {}, move: { model.moveJob($0, to: $1, afterTarget: $2) }))
+            enabled: !model.isProcessing, select: { selection = job.id }, move: { model.moveJob($0, to: $1, afterTarget: $2) }))
         .protectsWorkspaceLogoPattern()
     }
 

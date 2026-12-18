@@ -5,10 +5,11 @@ struct DecoderOutputLogView: View {
     @ObservedObject var log: DecoderOutputLog
     var modulePage: WorkspacePage? = nil
     var showsTitle = true
+    var usesDecodeCardStyle = false
 
     var body: some View {
         DecoderOutputLogPanel(text: log.text, minimumLevel: $log.minimumLevel,
-                              hasEntries: log.hasEntries, clear: log.clear, modulePage: modulePage, showsTitle: showsTitle)
+                              hasEntries: log.hasEntries, clear: log.clear, modulePage: modulePage, showsTitle: showsTitle, usesDecodeCardStyle: usesDecodeCardStyle)
     }
 }
 

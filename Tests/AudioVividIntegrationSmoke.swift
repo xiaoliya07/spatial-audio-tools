@@ -184,8 +184,8 @@ import Foundation
         player.select(long, autoplay: true, initiallyPaused: true)
         try await wait { player.playing && !player.isDecoding && player.duration > 0 }
         try require(player.isAudioVivid && !player.isMPEGH && player.paused && player.layout == target && player.meterNames.count == 10 && player.inputFormat == "AV3A", player.status)
-        try require(player.objectMonitor.positions.isEmpty, "Speaker input started an ADM object session")
-        try await wait { player.outputLog.text.contains("target channels=10") && player.outputLog.text.contains("frames=") }
+        try require(player.waveformObjectSession == nil && !player.audioVividHasObjects, "Speaker input started an ADM object session")
+        try await wait { player.outputLog.text.contains("output channels=10") && player.outputLog.text.contains("frames=") }
         player.setChannel(0, soloMode: false, enabled: true)
         try require(player.muted.contains(0), "Mute did not apply")
         player.setChannel(1, soloMode: true, enabled: true)
@@ -198,7 +198,7 @@ import Foundation
         for name in ["5.1", "5.1.2", "5.1.4", "2.0", "单声道"] {
             player.layout = player.availableSpeakerLayouts.first { $0.name == name }!
             try await wait { !player.isDecoding && !player.seeking }
-            try require(player.playing && player.paused && player.levels.count == player.layout.channels, "Layout switch failed: \(player.status)")
+            try require(player.playing && player.paused && player.layout.name == name && player.levels.count == player.meterNames.count && player.meterNames.count == 10, "Layout switch failed: \(player.status)")
             let speakers = player.names.filter { $0 != "LFE" }.count
             try require(player.layout.vividSpeakerPositions.count == speakers, "Monitor positions do not match speaker layout")
         }
@@ -271,6 +271,7 @@ import Foundation
         let subsetSource = work.appendingPathComponent("selected-channels.av3a")
         try FileManager.default.copyItem(at: short, to: subsetSource)
         let subset = RADecoderModel(format: .audioVivid)
+        subset.setMultichannelOutput(true)
         subset.exportLocation = .custom; subset.customFolder = work
         let ordinary = model.jobs[0].outputURLs.first { $0.pathExtension == "wav" }!
         subset.importAudioOrFolders([subsetSource, ordinary])

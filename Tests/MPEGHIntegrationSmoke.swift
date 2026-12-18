@@ -135,6 +135,21 @@ struct MPEGHIntegrationSmoke {
         model.speakerLayout = RASpeakerLayout.all.first { $0.cicp == 6 }!
         let mhas = suite.appendingPathComponent("inp/sine_1khz_cicp6.mhas")
         let mp4 = suite.appendingPathComponent("inp/sine_1khz_cicp6.mp4")
+        let retry = RADecoderModel()
+        retry.exportLocation = .custom
+        let retrySource = destination.appendingPathComponent("retry-source.mhas")
+        try FileManager.default.copyItem(at: mhas, to: retrySource)
+        retry.jobs = [RAAudioJob(inputURL: retrySource, state: .failed("test")), RAAudioJob(inputURL: mp4)]
+        retry.startBatch(failedOnly: true)
+        try require(!retry.isProcessing && retry.failedCount == 1, "Missing folder must preserve failed jobs")
+        retry.customFolder = destination.appendingPathComponent("retry")
+        try FileManager.default.createDirectory(at: retry.customFolder!, withIntermediateDirectories: true)
+        retry.speakerLayout = model.speakerLayout
+        retry.startBatch(failedOnly: true)
+        try await wait { !retry.isProcessing }
+        try require(retry.completedCount == 1 && retry.jobs[1].state == .queued,
+                    "Retry must leave unrelated pending jobs alone")
+        print("PASS failed-only retry and output destination validation")
         model.addDroppedURL(mhas)
         model.addDroppedURL(mp4)
         try await wait { model.jobs.count == 2 }
@@ -222,6 +237,7 @@ struct MPEGHIntegrationSmoke {
         let sparseInput = destination.appendingPathComponent("sparse.mhas")
         try FileManager.default.copyItem(at: input, to: sparseInput)
         let sparse = RADecoderModel()
+        sparse.setMultichannelOutput(true)
         sparse.exportLocation = .custom; sparse.customFolder = destination; sparse.workerCount = 1
         sparse.importAudioOrFolders([sparseInput, suite.appendingPathComponent("ref/sine_1khz_cicp6.wav")])
         try await wait { !sparse.isImporting }

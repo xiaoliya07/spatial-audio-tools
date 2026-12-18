@@ -264,8 +264,8 @@ final class RADecoderModel: ObservableObject {
     @Published private var vividSources: [URL: AudioVividDecoder.Info] = [:]
     var availableLayouts: [RASpeakerLayout] {
         guard format == .audioVivid else { return RASpeakerLayout.all }
-        let pending = jobs.filter { $0.isRenderable && $0.state != .completed }
-        let sourceJobs = pending.isEmpty ? jobs.filter(\.isRenderable) : pending
+        let pending = jobs.filter { $0.isRenderable && $0.state != .completed && vividSources[$0.inputURL] != nil }
+        let sourceJobs = pending.isEmpty ? jobs.filter { $0.isRenderable && vividSources[$0.inputURL] != nil } : pending
         guard !sourceJobs.isEmpty else { return RASpeakerLayout.vividLayouts }
         let sources = sourceJobs.compactMap { vividSources[$0.inputURL] }
         guard sources.count == sourceJobs.count else { return [] }
@@ -275,7 +275,7 @@ final class RADecoderModel: ObservableObject {
         jobs.contains { $0.isRenderable && (vividSources[$0.inputURL]?.objectCount ?? 0) > 0 }
     }
     var isWaitingForSourceLayout: Bool {
-        let renderable = jobs.filter(\.isRenderable)
+        let renderable = jobs.filter { $0.isRenderable && $0.state == .queued }
         return !renderable.isEmpty && renderable.contains { vividSources[$0.inputURL] == nil }
     }
     private let processedFilesDefaultsKey: String
@@ -440,8 +440,15 @@ final class RADecoderModel: ObservableObject {
             job.codec = info.codec
             job.durationSeconds = info.duration
             job.skipReason = info.skipReason
-            if let source = info.vividSource { vividSources[info.url] = source }
-            if job.isRenderable && wasProcessed(info.url) {
+            if format == .audioVivid, job.isRenderable {
+                vividSources[info.url] = info.vividSource
+                if let diagnostic = info.diagnostic {
+                    job.state = .failed(diagnostic)
+                    job.detail = diagnostic
+                    outputLog.append(diagnostic, module: format.title, level: .error)
+                }
+            }
+            if job.isRenderable && job.state == .queued && wasProcessed(info.url) {
                 job.skipReason = "此前已处理过，或已存在导出文件"
                 job.canClearRecord = true
                 skipped.append(RASkippedImport(url: info.url, reason: job.skipReason!, canClearRecord: true))
@@ -555,23 +562,28 @@ final class RADecoderModel: ObservableObject {
         jobs.removeAll { if case .completed = $0.state { true } else { false } }
     }
 
-    func startBatch() {
-        guard !isProcessing, !isImporting, pendingCount > 0 else { return }
-        guard format != .audioVivid || availableLayouts.contains(speakerLayout) else {
-            scanMessage = availableLayouts.isEmpty
-                ? (isWaitingForSourceLayout
-                    ? "正在读取 Audio Vivid 源声道结构，请稍后再开始。"
-                    : "队列中的 Audio Vivid 源声床或对象声道结构不同，请按相同源结构分批解码。")
-                : "所选布局不匹配音源结构，请选择可用布局。"
-            outputLog.append(scanMessage!, module: format.title, level: .error)
-            return
+    var startBlockReason: String? {
+        if isImporting { return "正在读取音频，请稍后再开始。" }
+        if format == .audioVivid && !availableLayouts.contains(speakerLayout) {
+            return isWaitingForSourceLayout ? "正在读取 Audio Vivid 源声道结构，请稍后再开始。"
+                : "所选布局不匹配，请按相同源结构分批解码。"
         }
-        guard validOutputSelection else {
-            scanMessage = "至少勾选一种 WAV 输出方式。"
-            return
+        if !validOutputSelection { return "至少勾选一种 WAV 输出方式。" }
+        if exportLocation == .custom && customFolder == nil { return "请先选择自定义导出文件夹。" }
+        return nil
+    }
+
+    func startBatch(failedOnly: Bool = false) {
+        guard !isProcessing, !isImporting else { return }
+        let batch = jobs.filter { job in
+            guard job.isRenderable else { return false }
+            if case .failed = job.state { return failedOnly }
+            return !failedOnly && job.state == .queued
         }
-        guard exportLocation != .custom || customFolder != nil else {
-            scanMessage = "请先选择自定义导出文件夹。"
+        guard !batch.isEmpty else { return }
+        if let reason = startBlockReason {
+            scanMessage = reason
+            outputLog.append(reason, module: format.title, level: .error)
             return
         }
         let ffmpeg = Self.findFFmpeg()
@@ -584,6 +596,8 @@ final class RADecoderModel: ObservableObject {
             scanMessage = "内置 \(format.title) 解码器缺失，请重新安装完整 App。"
             return
         }
+        if failedOnly { batch.forEach { retry($0) } }
+        let queuedIDs = batch.map(\.id)
         isProcessing = true
         scanMessage = nil
         let cancellation = RAProcessCancellationController()
@@ -597,7 +611,6 @@ final class RADecoderModel: ObservableObject {
         }
         Task { [weak self] in
             guard let self else { return }
-            let queuedIDs = self.jobs.filter { $0.isRenderable && $0.state == .queued }.map(\.id)
             await withTaskGroup(of: Void.self) { group in
                 var nextIndex = 0
                 for _ in 0..<min(concurrency, queuedIDs.count) {
@@ -615,9 +628,13 @@ final class RADecoderModel: ObservableObject {
             }
             self.isProcessing = false
             self.batchCancellation = nil
+            let ids = Set(queuedIDs)
+            let results = self.jobs.filter { ids.contains($0.id) }
+            let completed = results.filter { $0.state == .completed }.count
+            let failed = results.filter { if case .failed = $0.state { true } else { false } }.count
             self.scanMessage = cancellation.isCancelled
-                ? "已取消队列；未完成的文件保留在队列中。"
-                : "批量处理完成：成功 \(self.completedCount) 个，失败 \(self.jobs.filter { if case .failed = $0.state { true } else { false } }.count) 个。"
+                ? "已取消队列，未完成的文件保留在队列中。"
+                : "批量处理完成，成功 \(completed) 个，失败 \(failed) 个。"
         }
     }
 
@@ -646,7 +663,7 @@ final class RADecoderModel: ObservableObject {
             let name = speakerLayout.channelLabels[index]
             return jobLayout.channelLabels.firstIndex(of: name)
         }
-        let destination = exportLocation == .custom ? customFolder! : job.inputURL.deletingLastPathComponent()
+        let destination = outputFolder(for: job)
         let stem = job.inputURL.deletingPathExtension().lastPathComponent
         let keepMultichannel = layouts.contains(.multichannel)
         let splitChannels = !jobMonoIndices.isEmpty
@@ -959,6 +976,10 @@ final class RADecoderModel: ObservableObject {
             let pipe = Pipe()
             process.standardOutput = pipe
             process.standardError = pipe
+            // Log callbacks can resume on another thread. Observe exit before
+            // launching so the reader never depends on its original run loop.
+            let exit = AsyncStream<Void>.makeStream()
+            process.terminationHandler = { _ in exit.continuation.finish() }
             do {
                 await log("启动：\(ffmpeg.path)\n参数：\(arguments)", .info)
                 try process.run()
@@ -980,7 +1001,7 @@ final class RADecoderModel: ObservableObject {
                     if captured.count > 64_000 { captured.removeFirst(captured.count - 64_000) }
                     if data.isEmpty { break }
                 }
-                process.waitUntilExit()
+                for await _ in exit.stream {}
                 await log("进程退出，退出码 \(process.terminationStatus)", cancellation.isCancelled ? .warning : (process.terminationStatus == 0 ? .info : .error))
                 return (Int(process.terminationStatus), captured, Optional<String>.none)
             } catch {
@@ -1062,6 +1083,10 @@ final class RADecoderModel: ObservableObject {
             let pipe = Pipe()
             process.standardOutput = pipe
             process.standardError = pipe
+            // Log callbacks can resume on another thread. Observe exit before
+            // launching so the reader never depends on its original run loop.
+            let exit = AsyncStream<Void>.makeStream()
+            process.terminationHandler = { _ in exit.continuation.finish() }
             do {
                 await log("启动：\(decoder.path)\n参数：\(process.arguments ?? [])", .info)
                 try process.run()
@@ -1098,7 +1123,7 @@ final class RADecoderModel: ObservableObject {
                         await progress(latestFrames, latestTotal)
                     }
                 }
-                process.waitUntilExit()
+                for await _ in exit.stream {}
                 await log("进程退出，退出码 \(process.terminationStatus)", cancellation.isCancelled ? .warning : (process.terminationStatus == 0 && nativeFailure == nil ? .info : .error))
                 let byteCount = (try? FileManager.default.attributesOfItem(atPath: output.path)[.size] as? NSNumber)?.intValue ?? 0
                 if latestTotal > 0, latestFrames < latestTotal, nativeFailure == nil {
@@ -1141,10 +1166,12 @@ private struct RAInspectedInput: Sendable {
     let duration: Double
     let skipReason: String?
     let vividSource: AudioVividDecoder.Info?
+    let diagnostic: String?
 
     static func inspect(_ url: URL, format: SpatialDecodeFormat) async -> Self {
         let vividCandidate = AudioVividDecoder.isCandidate(url)
-        let vivid = vividCandidate ? AudioVividDecoder.probe(url) : nil
+        let inspection = vividCandidate ? AudioVividDecoder.probeResult(url) : nil
+        let vivid = inspection?.info
         let mpegH = vividCandidate ? false : await RADecoderModel.isMPEGHAudio(url)
         let metadata = probe(url)
         let codec = vividCandidate ? "AV3A" : mpegH ? "MPEG-H 3D Audio" : metadata.codec
@@ -1153,7 +1180,7 @@ private struct RAInspectedInput: Sendable {
             : "\(codec)（非\(format == .audioVivid ? "Audio Vivid" : "360 Reality Audio")音频）"
         let seconds = vivid?.duration ?? metadata.duration
         return Self(url: url, codec: codec, duration: seconds.isFinite && seconds > 0 ? seconds : 0,
-                    skipReason: reason, vividSource: vivid)
+                    skipReason: reason, vividSource: vivid, diagnostic: inspection?.error)
     }
 
     private static func probe(_ url: URL) -> (codec: String, duration: Double) {
