@@ -1511,6 +1511,7 @@ final class ConversionModel: ObservableObject {
 
         var engineInputURL = inputURL
         var engineOutputURL = stagedOutputURL
+        let discDuration = engine == .dolbyJOC ? PlaybackMetadataReader.eb3Duration(inputURL) : nil
         if isDolbyEngine {
             // The Dolby helper embeds paths in a GStreamer launch string. Give it
             // simple temporary paths so quotes/backslashes in user paths cannot
@@ -1699,7 +1700,7 @@ final class ConversionModel: ObservableObject {
         let isOpenJOCSpeaker = engine == .openJOC && outputMode == .speakerLayout
         let isSpecADM = engine == .dolbyJOC && outputMode == .admBWFAtmos
         let isAC4ADM = engine == .ac4AJOC && outputMode == .admBWFAtmos
-        let speakerDuration = activeDecodePlan?.presentation == nil ? durationSeconds : 0
+        let speakerDuration = discDuration ?? (activeDecodePlan?.presentation == nil ? durationSeconds : 0)
         task.terminationHandler = { [weak self] process in
             progressPipe.fileHandleForReading.readabilityHandler = nil
             errorPipe.fileHandleForReading.readabilityHandler = nil

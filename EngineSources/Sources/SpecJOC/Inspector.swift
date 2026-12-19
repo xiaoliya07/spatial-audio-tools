@@ -5,7 +5,13 @@ struct SpecInspector {
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
         var ranges: [Range<Int>] = []
         var container: [String: Any] = [:]
-        if data.starts(with: [0x0b, 0x77]) {
+        var disc: DiscPCM?
+        if data.starts(with: [1,16,0,1]) || (data.starts(with: [11,119]) && data.count >= 6 && data[5] >> 3 <= 10) {
+            let input = try SpecEAC3Input(url)
+            ranges = input.frames
+            disc = try DiscPCM(input)
+            container = ["type": "bluray_eac3", "core_bytes": input.coreBytes]
+        } else if data.starts(with: [0x0b, 0x77]) {
             var cursor = 0
             while cursor < data.count {
                 var header = try BitReader(data, start: cursor * 8)
@@ -33,7 +39,7 @@ struct SpecInspector {
         var coefficientFrames = 0, coefficientFailures: [[String: Any]] = []
         var oamdStructureFrames = 0, oamdStructureFailures: [[String: Any]] = []
         var dynamicCounts: Set<Int> = [], bedSets: Set<String> = [], oamdElementIDs: Set<Int> = []
-        var stateDecoder = OAMDStateDecoder(), positionFrames = 0, positionUpdates = 0
+        var stateDecoder = OAMDStateDecoder(trimPolicy: disc == nil ? .strict : .monitorPreserveReservedWarp), positionFrames = 0, positionUpdates = 0
         var positionFailures: [[String: Any]] = [], positionSample: Int64 = 0
         var lastTrim: OAMDTrim?, trimChanges = 0, trimStates: [[String: Any]] = []
         var pcmDecoder = EAC3PCMDecoder(), pcmFrames = 0, pcmSamples = 0, anchoredFrames = 0
@@ -45,18 +51,19 @@ struct SpecInspector {
                 let frame = try EAC3Frame(frameData)
                 let exact = Data(frameData.prefix(frame.bytes))
                 frames += 1; rates.insert(frame.sampleRate)
+                var anchored: EMDF?
                 do {
-                    let pcm = try pcmDecoder.decode(exact)
+                    let pcm = try DiscPCM.read(exact, decoder: &pcmDecoder, disc: disc)
                     pcmFrames += 1; pcmSamples += pcm.channels[0].count
                     for channel in pcm.labels.indices { pcmPeaks[pcm.labels[channel]] = max(pcmPeaks[pcm.labels[channel]] ?? 0, pcm.channels[channel].map(abs).max() ?? 0) }
-                    if frame.extensionTypeA { _ = try EMDF.objectCarrier(in: exact, skips: pcm.skips); anchoredFrames += 1 }
+                    if frame.extensionTypeA || disc != nil { anchored = try EMDF.objectCarrier(in: exact, skips: pcm.skips); anchoredFrames += 1 }
                 } catch {
                     if pcmFailures.count < 20 { pcmFailures.append(["frame": frames - 1, "reason": String(describing: error)]) }
                 }
-                if frame.streamType != 1 { independentSamples += frame.samples }
+                if disc != nil || frame.streamType != 1 { independentSamples += frame.samples }
                 if frame.extensionTypeA { extensionFrames += 1 }
                 if let count = frame.complexity { complexities.insert(count) }
-                let containers = EMDF.candidates(in: exact, startingAt: frame.audioFrameBitOffset)
+                let containers = anchored.map { [$0] } ?? EMDF.candidates(in: exact, startingAt: frame.audioFrameBitOffset)
                 for candidate in containers where candidate.payloads.contains(where: { $0.id == 11 || $0.id == 14 }) {
                     do {
                         let pair = try candidate.objectPair()
@@ -110,7 +117,7 @@ struct SpecInspector {
                     }
                 }
                 cursor += frame.bytes
-                if frame.streamType != 1 { positionSample += Int64(frame.samples) }
+                if disc != nil || frame.streamType != 1 { positionSample += Int64(frame.samples) }
             }
             guard cursor == sample.upperBound else { throw SpecError.invalid("sample/frame boundary") }
         }
@@ -148,7 +155,7 @@ struct SpecInspector {
             "emdf_authentication_verified": false, "frame_crc_verified": pcmFrames == frames && frames > 0,
             "object_pcm_decoded": false, "dynamic_positions_decoded": positionFrames == oamdStructureFrames && positionFrames > 0,
             "adm_export_available": false,
-            "existing_decoders_used": [], "installed_apps_used": [],
+            "existing_decoders_used": disc == nil ? [] : ["FFmpeg AC-3/E-AC-3 PCM"], "installed_apps_used": [],
             "remaining_stages": ["E-AC-3 AHT, enhanced coupling, spectral extension, transient processing and dependent substreams", "Seven-channel JOC inputs and external phase-compensation validation", "EMDF configuration discrepancy/authentication and external conformance vectors", "ADM screen/distance/divergence/trim conversion and Dolby profile validation"]
         ]
     }

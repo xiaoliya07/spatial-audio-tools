@@ -82,12 +82,12 @@ enum JOCQMFMatrix {
     /// The sign is checked by independent sinusoidal reconstruction tests;
     /// this is not an externally certified Dolby reference implementation.
     static func prepare(_ channels: inout [[ComplexSample]], downmixConfiguration: Int) throws {
-        guard channels.count == 5, channels.allSatisfy({ $0.count == 64 }) else {
+        guard channels.count == ([2,4].contains(downmixConfiguration) ? 7 : 5), channels.allSatisfy({ $0.count == 64 }) else {
             throw SpecError.invalid("JOC downmix QMF shape")
         }
         switch downmixConfiguration {
-        case 0: break
-        case 3:
+        case 0, 2: break
+        case 3, 4:
             for channel in 3...4 {
                 for band in 0..<64 {
                     let value = channels[channel][band]

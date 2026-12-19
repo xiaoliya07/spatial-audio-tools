@@ -28,8 +28,8 @@ struct JOCPCMDecoder {
         guard pcm.channels.count == pcm.labels.count,
               Set(pcm.labels).count == pcm.labels.count,
               pcm.channels.allSatisfy({ $0.count == 1536 }) else { throw SpecError.unsupported("non-six-block JOC PCM") }
-        guard side.downmixConfiguration == 0 || side.downmixConfiguration == 3 else { throw SpecError.unsupported("seven-channel JOC input assembly") }
-        let order = ["L","R","C","Ls","Rs"]
+        guard [0, 2, 3, 4].contains(side.downmixConfiguration) else { throw SpecError.unsupported("seven-channel JOC input assembly") }
+        let order = ["L","R","C","Ls","Rs"] + (side.inputChannels == 7 ? ["Tfl","Tfr"] : [])
         let inputIndices = try order.map { label in
             guard let index = pcm.labels.firstIndex(of: label) else { throw SpecError.invalid("missing JOC input channel \(label)") }; return index
         }
@@ -44,7 +44,7 @@ struct JOCPCMDecoder {
         if analysis.isEmpty {
             configuration = (side.inputChannels, side.objectCount)
             analysis = order.map { _ in QMFAnalysis() }; synthesis = (0..<side.objectCount).map { _ in QMFSynthesis() }
-            lastMatrices = Array(repeating: Array(repeating: Array(repeating: 0, count: 64), count: 5), count: side.objectCount)
+            lastMatrices = Array(repeating: Array(repeating: Array(repeating: 0, count: 64), count: side.inputChannels), count: side.objectCount)
         }
         let matrices = try interpolation.coefficients(coefficients)
         let objectIndices = metadata.identities.indices.filter { !bedIndices.contains($0) }
@@ -57,7 +57,7 @@ struct JOCPCMDecoder {
             var input = try inputIndices.enumerated().map { channel, index in try analysis[channel].transform(Array(pcm.channels[index][range])) }
             try JOCQMFMatrix.prepare(&input, downmixConfiguration: side.downmixConfiguration)
             for object in matrices.indices {
-                let matrix = matrices[object]?[slot] ?? Array(repeating: Array(repeating: 0, count: 64), count: 5)
+                let matrix = matrices[object]?[slot] ?? Array(repeating: Array(repeating: 0, count: 64), count: side.inputChannels)
                 let spectrum = try JOCQMFMatrix.mix(channels: input, coefficients: matrix).map {
                     ComplexSample(real: $0.real * clipGain, imaginary: $0.imaginary * clipGain)
                 }
@@ -160,6 +160,7 @@ enum SpecADMReconstruction {
         let writer = try SpecADMBWFWriter(destination: destination, document: document, onPCM24: onPCM24)
         try onDocument?(document)
         var pcmDecoder = EAC3PCMDecoder(), metadataDecoder = OAMDStateDecoder(trimPolicy: trimPolicy), jocDecoder = JOCPCMDecoder()
+        let disc = try input.coreBytes > 0 ? DiscPCM(input) : nil
         var sample: Int64 = 0, skip = JOCPCMDecoder.delaySamples
         var peaks = Array(repeating: 0.0, count: document.tracks.count)
         func emit(_ channels: [[Double]]) throws {
@@ -174,7 +175,8 @@ enum SpecADMReconstruction {
             }
         }
         for index in input.frames.indices {
-            let raw = input.frame(index), pcm = try pcmDecoder.decode(raw)
+            let raw = input.frame(index)
+            let pcm = try DiscPCM.read(raw, decoder: &pcmDecoder, disc: disc)
             let pair = try EMDF.objectCarrier(in: raw, skips: pcm.skips).objectPair()
             let metadata = try metadataDecoder.decode(OAMDStructure(pair.oamd.data), frameSample: sample)
             let output = try jocDecoder.decode(pcm: pcm, coefficients: JOCCoefficients(pair.joc.data), metadata: metadata)
@@ -199,7 +201,7 @@ enum SpecADMReconstruction {
                 "silent_bed_placeholder_tracks": zip(document.tracks, layout.sourceIndices).filter { $0.1 == nil }.map { $0.0.identity.name }, "object_pcm_decoded": true,
                 "frame_crc_verified": true, "carrier_anchored_to_audio_blocks": true,
                 "qmf_delay_removed_samples": JOCPCMDecoder.delaySamples,
-                "joc_clip_gain_applied": true, "quadrature_surround_compensation": "QMF -i for downmix configuration 3",
+                "joc_clip_gain_applied": true, "quadrature_surround_compensation": "QMF -i for downmix configurations 3 and 4",
                 "raw_track_peak_amplitudes": peaks, "payload_restriction_issues": recording.payloadRestrictionIssues,
                 "oamd_trim_state_changes": recording.trimUpdates.count,
                 "purpose": purpose == .admExport ? "adm_export" : (purpose == .compatibilityADMExport ? "adm_export_with_renderer_control_sidecar" : "object_monitor"),
@@ -210,7 +212,7 @@ enum SpecADMReconstruction {
                 "uninterpreted_renderer_trim_present": recording.trimUpdates.contains(where: { $0.trim.uninterpretedElement != nil }),
                 "research_mode": research, "emdf_authentication_verified": false,
                 "dolby_certified": false, "dolby_adm_profile_compliant": false, "original_master_recovered": false,
-                "existing_decoders_used": [], "installed_apps_used": []]
+                "existing_decoders_used": disc == nil ? [] : ["FFmpeg AC-3/E-AC-3 PCM"], "installed_apps_used": []]
     }
 }
 

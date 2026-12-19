@@ -109,6 +109,13 @@ struct EMDF {
     /// Carrier is bounded to skip ranges found by the actual audio-block parser.
     /// Matching a syncword elsewhere in mantissas/auxiliary data is not enough.
     static func objectCarrier(in data: Data, skips: [Range<Int>]) throws -> EMDF {
+        guard let result = try optionalObjectCarrier(in: data, skips: skips) else {
+            throw SpecError.invalid("missing paired JOC/OAMD EMDF in audio-block skip fields")
+        }
+        return result
+    }
+
+    static func optionalObjectCarrier(in data: Data, skips: [Range<Int>]) throws -> EMDF? {
         var found: [EMDF] = []
         for range in skips where range.count >= 32 {
             let containers = candidates(in: data, startingAt: range.lowerBound, endingAt: range.upperBound)
@@ -117,6 +124,17 @@ struct EMDF {
                 if container.payloads.contains(where: { $0.id == 11 || $0.id == 14 }) { found.append(container) }
             }
         }
+        if found.isEmpty && skips.count > 1 {
+            // A single EMDF may span several skip fields of this syncframe.
+            var joined = Data()
+            for range in skips {
+                guard range.count % 8 == 0 else { throw SpecError.invalid("skip field length") }
+                var reader = try BitReader(data, start: range.lowerBound, length: range.count)
+                while reader.remaining > 0 { joined.append(UInt8(try reader.read(8))) }
+            }
+            return try optionalObjectCarrier(in: joined, skips: [0..<(joined.count * 8)])
+        }
+        if found.isEmpty { return nil }
         guard found.count == 1 else { throw SpecError.invalid("expected one paired JOC/OAMD EMDF in audio-block skip fields, found \(found.count)") }
         _ = try found[0].objectPair()
         return found[0]

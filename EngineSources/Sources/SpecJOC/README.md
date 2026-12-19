@@ -1,5 +1,13 @@
 # Independent public-spec implementation
 
+For 48 kHz Blu-ray JOC with a legacy AC-3 core and a dependent
+5.1.2 extension (channel map 0xa010), SpecJOC accepts 4624-byte EB3 packets
+or the corresponding raw paired frames. It uses the bundled FFmpeg binary
+at `../OpenJOC/ffmpeg` for conventional eight-channel PCM only. SpecJOC
+checks both frame CRCs, joins skip fragments within each dependent frame,
+reconstructs objects and writes ADM plus the compatibility control file.
+The PCM stage temporarily uses 32 bytes per sample frame on disk.
+
 This Swift engine implements a conventional E-AC-3 PCM decoder, stateful OAMD
 property decoding, JOC QMF reconstruction and a streaming 24-bit ADM BWF writer.
 It does not invoke or link OpenJOC, Cavern, Dolby Reference Player, system audio
@@ -172,10 +180,10 @@ measurements and differences that were intentionally not adopted.
 ## Explicit limits
 
 - E-AC-3 AHT, enhanced coupling, spectral extension, transient pre-noise,
-  half-rate allocation and dependent/multiple substream assembly are unsupported.
+  half-rate allocation and other dependent/multiple substream layouts are unsupported.
   Their signalled flags fail explicitly; no substitute decoder is used.
-- JOC currently admits five-channel layouts 0/3 and the transmitted clip gain. Seven-channel
-  inputs are rejected. Absent JOC coefficients are allowed
+- JOC admits five-channel configurations 0/3 and seven-channel configurations
+  2/4 with Tfl/Tfr. Configuration 1 (Lb/Rb) remains unsupported. Absent JOC coefficients are allowed
   only for inactive OAMD entities. Splices beyond the coefficient reset need further
   filter-history validation. Quadrature compensation is performed in QMF, without
   a separate time-domain Hilbert filter; official phase conformance vectors are

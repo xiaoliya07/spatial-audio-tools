@@ -13,7 +13,7 @@ import Foundation
                     .write(to: URL(fileURLWithPath: args[4]), options: .atomic)
                 // Pipe compressed syncframes from the indexed preroll boundary;
                 // no re-encoding, giant tail-file copies or installed tools.
-                for index in first..<input.frames.count { try FileHandle.standardOutput.write(contentsOf: input.frame(index)) }
+                for index in first..<input.frames.count { try FileHandle.standardOutput.write(contentsOf: input.accessUnit(index)) }
                 return
             }
             if args.count >= 5, args[1] == "monitor" {

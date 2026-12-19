@@ -15,8 +15,9 @@ enum EAC3PCMOutput {
         func u16(_ value: Int, _ data: inout Data) { data.append(UInt8(truncatingIfNeeded: value)); data.append(UInt8(truncatingIfNeeded: value >> 8)) }
         func u32(_ value: UInt64, _ data: inout Data) { for shift in stride(from: 0, to: 32, by: 8) { data.append(UInt8(truncatingIfNeeded: value >> shift)) } }
         func u64(_ value: UInt64, _ data: inout Data) { for shift in stride(from: 0, to: 64, by: 8) { data.append(UInt8(truncatingIfNeeded: value >> shift)) } }
+        let disc = try input.coreBytes > 0 ? DiscPCM(input) : nil
         for index in input.frames.indices {
-            let pcm = try decoder.decode(input.frame(index))
+            let pcm = try DiscPCM.read(input.frame(index), decoder: &decoder, disc: disc)
             if index == 0 {
                 labels = pcm.labels; peaks = labels.map { _ in 0 }
                 expectedBytes = UInt64(input.sampleCount) * UInt64(labels.count * 4)
@@ -52,7 +53,7 @@ enum EAC3PCMOutput {
         guard samples == input.sampleCount else { throw SpecError.invalid("incomplete PCM output") }
         try file.synchronize(); try file.close()
         try FileManager.default.moveItem(at: temporary, to: destination)
-        return ["implementation": "Independent Swift public-spec implementation", "sample_rate": input.sampleRate,
+        return ["implementation": disc == nil ? "Independent Swift public-spec implementation" : "FFmpeg AC-3/E-AC-3 PCM", "sample_rate": input.sampleRate,
                 "pcm_samples": samples, "channel_order": labels, "peak_amplitudes": peaks,
                 "format": rf64 ? "RF64 IEEE float32" : "WAVE IEEE float32", "frame_crc_verified": true,
                 "audio_kind": "conventional E-AC-3 channels, not JOC objects", "dialnorm_applied": false, "drc_applied": false]

@@ -93,6 +93,7 @@ final class SpecMonitorStream {
         let targetFrame = input.frameIndex(at: startSeconds)
         // Four real syncframes warm the IMDCT and both finite QMF histories.
         let firstFrame = max(0, targetFrame - 4)
+        let disc = try input.coreBytes > 0 ? DiscPCM(input, firstFrame: firstFrame) : nil
         // Block zero carries absolute basic/render state. Find an anchor with
         // explicit trim and no previous-frame divergence dependency. Sixty-four
         // metadata frames (>2s) settle even interrupted 2048-sample ramps well
@@ -186,7 +187,7 @@ final class SpecMonitorStream {
             let raw = input.frame(index), header = try EAC3Frame(raw)
             guard header.samples == 1536 else { throw SpecError.unsupported("JOC/OAMD requires six-block frames") }
             let scanning = index < firstFrame
-            let pcm = try scanning ? pcmDecoder.metadata(raw) : pcmDecoder.decode(raw)
+            let pcm = try scanning ? pcmDecoder.metadata(raw) : DiscPCM.read(raw, decoder: &pcmDecoder, disc: disc)
             let carrier = try EMDF.objectCarrier(in: raw, skips: pcm.skips)
             let pair = try carrier.objectPair()
             issues.formUnion(try carrier.objectRestrictionViolations())

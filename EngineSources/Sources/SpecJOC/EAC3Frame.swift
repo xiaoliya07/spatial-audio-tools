@@ -7,6 +7,7 @@ struct EAC3Frame {
     let bytes: Int
     let sampleRate: Int
     let blocks: Int
+    let channelMap: Int?
     let channelMode: Int
     let hasLFE: Bool
     let bitstreamID: Int
@@ -42,7 +43,7 @@ struct EAC3Frame {
             try r.skip(5)
             if try r.flag() { try r.skip(8) }
         }
-        if streamType == 1, try r.flag() { try r.skip(16) }
+        if streamType == 1, try r.flag() { channelMap = try r.read(16) } else { channelMap = nil }
         if try r.flag() { // mixmdate
             if channelMode > 2 { try r.skip(2) }
             if channelMode > 2 && channelMode & 1 != 0 { try r.skip(6) }

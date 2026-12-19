@@ -40,7 +40,7 @@ struct EAC3PCMDecoder {
     private mutating func parse(_ raw: Data, metadataOnly: Bool) throws -> EAC3PCMFrame {
         let frame = try EAC3Frame(raw)
         guard frame.bytes == raw.count, EAC3CRC.residual(raw) == 0 else { throw SpecError.invalid("E-AC-3 CRC or exact frame length") }
-        guard frame.streamType != 1, frame.substreamID == 0 else { throw SpecError.unsupported("dependent/multiple E-AC-3 substream PCM assembly") }
+        guard (frame.streamType != 1 || metadataOnly), frame.substreamID == 0 else { throw SpecError.unsupported("dependent/multiple E-AC-3 substream PCM assembly") }
         guard frame.sampleRate >= 32_000 else { throw SpecError.unsupported("half-rate bit allocation") }
         let layout = [
             ["Ch1","Ch2"], ["C"], ["L","R"], ["L","C","R"],
