@@ -105,10 +105,16 @@ typedef struct
   WORD32 obj_offset;
   WORD32 hoa_offset;
   WORD8 *ptr_ext_ren_pcm_buf;
+  VOID (*quantized_frame)(const WORD32 *info, const WORD16 *groups, const WORD16 *ends,
+                          const WORD16 *scales, const WORD32 *codes);
+  VOID (*spectrum_frame)(const WORD32 *info, const FLOAT32 *coefficients);
+  VOID (*bed_frame)(WORD32 rate, WORD32 samples, WORD32 channels,
+                    const FLOAT32 *pcm, WORD32 stride);
   VOID (*object_frame)(WORD32 rate, WORD32 samples, WORD32 count, WORD32 step, WORD32 bed_channels,
                       const FLOAT32 *azimuth, const FLOAT32 *elevation,
                       const FLOAT32 *radius, const FLOAT32 *gain,
-                      const WORD32 *present, const FLOAT32 *pcm, WORD32 stride);
+                      const FLOAT32 *width, const FLOAT32 *height, const FLOAT32 *depth,
+                      WORD32 uniform, const WORD32 *present, const FLOAT32 *pcm, WORD32 stride);
 } ia_mpegh_dec_config_struct;
 
 typedef struct ia_format_conv_state_struct

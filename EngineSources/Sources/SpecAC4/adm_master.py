@@ -55,7 +55,41 @@ def read_chunk(source, extent):
     return source.read(size)
 
 
-def make_graph(source, info):
+def split_presentation_bed(speakers):
+    # Keep only complete 5.1, 7.1 or 7.1.2 beds. Move the original PCM
+    # slots to individual stationary objects without summing their samples.
+    keep = set(BED_ORDER[:6])
+    if {'Lb', 'Rb'} <= speakers.keys():
+        keep.update(('Lb', 'Rb'))
+        if {'Tsl', 'Tsr'} <= speakers.keys():
+            keep.update(('Tsl', 'Tsr'))
+    positions = {
+        'Tfl': (-1, 1, 1), 'Tfr': (1, 1, 1), 'Tbl': (-1, -1, 1), 'Tbr': (1, -1, 1),
+        'Tsl': (-1, 0, 1), 'Tsr': (1, 0, 1), 'Lw': (-1, .5, 0), 'Rw': (1, .5, 0),
+        'Lb': (-1, -1, 0), 'Rb': (1, -1, 0),
+    }
+    extra = []
+    for label in list(speakers):
+        if label in keep:
+            continue
+        index, channel = speakers.pop(label)
+        channel.set('typeDefinition', 'Objects')
+        channel.set('typeLabel', '0003')
+        for block in channel.findall('audioBlockFormat'):
+            for child in list(block):
+                if child.tag == 'speakerLabel':
+                    block.remove(child)
+                elif label in positions and child.tag in ('cartesian', 'position'):
+                    block.remove(child)
+            if label in positions:
+                ref(block, 'cartesian', '1')
+                for axis, value in zip('XYZ', positions[label]):
+                    XML.SubElement(block, 'position', coordinate=axis).text = str(value)
+        extra.append((index, channel))
+    return extra
+
+
+def make_graph(source, info, *, multi_presentation=False):
     try:
         root = XML.fromstring(read_chunk(source, info.chunks[b'axml']).rstrip(bytes(1)))
     except XML.ParseError as error:
@@ -103,6 +137,9 @@ def make_graph(source, info):
             objects.append((index, channel))
         else:
             raise ValueError('unsupported AC-4 ADM channel type')
+
+    if multi_presentation:
+        objects = split_presentation_bed(speakers) + objects
 
     root = XML.Element('ebuCoreMain', {
         'xmlns': 'urn:ebu:metadata-schema:ebuCore_2016',
@@ -284,12 +321,12 @@ def dolby_metadata(channels, lfe_tracks, version, rate_code, existing=None):
     return payload
 
 
-def write_adm_master(staged, destination):
+def write_adm_master(staged, destination, *, multi_presentation=False):
     info = read_wave(staged)
     if (info.encoding, info.bit_depth) != (1, 24):
         raise ValueError('ADM requires 24-bit integer PCM')
     with staged.open('rb') as source:
-        slots, axml, chna = make_graph(source, info)
+        slots, axml, chna = make_graph(source, info, multi_presentation=multi_presentation)
         channels = len(slots)
         stride = channels * 3
         pcm_size = stride * info.frames

@@ -110,6 +110,7 @@ for notice in LICENSE LICENSE2 README.md; do
     /bin/cp "$SRCROOT/EngineSources/Vendor/libmpegh/$notice" "$MPEGH_RESOURCES/$notice"
 done
 
+/bin/bash "$SRCROOT/script/build_mpegh3ddc.sh" "$MPEGH_BUILD" "$DERIVED_FILE_DIR/NativeMPEGH" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/MPEGH3DDC"
 VIVID_BUILD="$DERIVED_FILE_DIR/AudioVivid"
 /bin/bash "$SRCROOT/script/build_vivid.sh" "$VIVID_BUILD"
 VIVID_RESOURCES="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/AudioVivid"

@@ -71,7 +71,7 @@ struct ADMOptimizationView: View {
                     .keyboardShortcut(.defaultAction).padding()
             }
         }
-        .onChange(of: session.page) { page in
+        .onChange(of: session.page) { _, page in
             if page != .recovery { session.stopAudio() }
         }
     }
@@ -465,9 +465,9 @@ private struct ObjectReview: View {
                     }
                 }
             }
-            .onChange(of: filter) { _ in selectVisible(review) }
-            .onChange(of: search) { _ in selectVisible(review) }
-            .onChange(of: review.folder) { _ in filter = "all"; search = "" }
+            .onChange(of: filter) { selectVisible(review) }
+            .onChange(of: search) { selectVisible(review) }
+            .onChange(of: review.folder) { filter = "all"; search = "" }
         } else {
             NoRun(title: "等待恢复结果", description: "完成恢复后可查看对象轨迹、片段归属与坐标状态。")
         }

@@ -1,6 +1,14 @@
 import Foundation
 
 enum RASpeakerMatrix {
+    static func objectRoomPosition(_ object: ADMObjectPosition) -> ADMObjectPosition {
+        let scale = max(1, sqrt(object.x*object.x + object.y*object.y + object.z*object.z))
+        return ADMObjectPosition(id: object.id, name: object.name,
+            x: object.x/scale, y: object.y/scale, z: (1 + object.z/scale)/2,
+            level: object.level, signalLevel: object.signalLevel, visibility: object.visibility,
+            ordinal: object.ordinal, bedMuted: object.bedMuted, roomHeightIsAbsolute: true)
+    }
+
     /// Preserve azimuth on the square perimeter and map the three CICP
     /// elevation bands to floor / listener / ceiling. This is display-only.
     static func position(_ speaker: ADMObjectPosition) -> ADMObjectPosition {

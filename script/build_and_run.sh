@@ -13,12 +13,14 @@ case "$MODE" in
   run|--verify|--build|--debug|--logs|--telemetry) ;;
   *) echo 'usage: build_and_run.sh [--build|--verify|--debug|--logs|--telemetry]' >&2; exit 2 ;;
 esac
-pkill -x 'Spatial Audio Tools' >/dev/null 2>&1 || true
 xcodebuild -project 'Spatial Audio Tools.xcodeproj' -scheme 'Spatial Audio Tools' -configuration "$CONFIGURATION" -destination 'platform=macOS,arch=arm64' -derivedDataPath "$BUILD_DIR" CODE_SIGNING_ALLOWED=NO build
 BUILD_PRODUCT="$BUILD_DIR/Build/Products/$CONFIGURATION/Spatial Audio Tools.app"
 APP_BUNDLE="$ROOT_DIR/build/Spatial Audio Tools.app"
 mkdir -p "$ROOT_DIR/build"
-/usr/bin/ditto "$BUILD_PRODUCT" "$APP_BUNDLE"
+if [[ "$MODE" != "--build" ]]; then
+    pkill -x 'Spatial Audio Tools' >/dev/null 2>&1 || true
+fi
+/usr/bin/rsync -a --delete "$BUILD_PRODUCT/" "$APP_BUNDLE/"
 case "$MODE" in
   run) open -n "$APP_BUNDLE" ;;
   --verify) open -n "$APP_BUNDLE"; sleep 2; pgrep -x 'Spatial Audio Tools' >/dev/null ;;

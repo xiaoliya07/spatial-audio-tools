@@ -268,9 +268,12 @@ enum PlaybackMetadataReader {
         let streams: [Stream]?
 
         var preferredAudioTrackIndex: Int {
-            guard let streams, streams.first?.codec_name == "ac3" else { return 0 }
-            // Blu-ray containers can expose the AC-3 compatibility track first.
-            return streams.firstIndex { $0.codec_name == "truehd" } ?? 0
+            guard let streams else { return 0 }
+            if streams.first?.codec_name == "ac3", let hd = streams.firstIndex(where: { $0.codec_name == "truehd" }) {
+                return hd
+            }
+            guard ["aac", "ac3", "eac3", "alac", "mp3"].contains(streams.first?.codec_name ?? "") else { return 0 }
+            return streams.firstIndex { $0.displayName == "E-AC-3 JOC" } ?? 0
         }
 
         var preferredAudioStream: Stream? {
@@ -374,6 +377,87 @@ enum PlaybackMetadataReader {
 
     /// mdcompat is presentation syntax; ffprobe's generic AC-4 profile string
     /// does not distinguish the channel-based IMS and A-JOC routes.
+    struct PresentationInfo {
+        let language: String?
+        let format: String
+    }
+
+    static func mediaInfoLanguages(_ url: URL) -> [Int: String] {
+        mediaInfoPresentations(url).compactMapValues(\.language)
+    }
+
+    static func mediaInfoPresentations(_ url: URL) -> [Int: PresentationInfo] {
+        guard let path = ["/opt/homebrew/bin/mediainfo", "/usr/local/bin/mediainfo"].first(where: {
+            FileManager.default.isExecutableFile(atPath: $0)
+        }) else { return [:] }
+        let task = Process(), output = Pipe()
+        task.executableURL = URL(fileURLWithPath: path)
+        task.arguments = ["--Full", "--Output=JSON", url.path]
+        task.standardOutput = output
+        task.standardError = FileHandle.nullDevice
+        guard (try? task.run()) != nil else { return [:] }
+        let timeout = DispatchWorkItem { if task.isRunning { task.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 15, execute: timeout)
+        defer { timeout.cancel() }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        task.waitUntilExit()
+        guard task.terminationStatus == 0,
+              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let media = root["media"] as? [String: Any],
+              let tracks = media["track"] as? [[String: Any]],
+              let audio = tracks.first(where: { $0["@type"] as? String == "Audio" && $0["Format"] as? String == "AC-4" }),
+              let extra = audio["extra"] as? [String: Any],
+              let presentations = extra["Presentation"] as? [[String: Any]] else { return [:] }
+        typealias Entry = [String: Any]
+        func positions(_ value: Any?) -> [Int] {
+            if let number = value as? Int { return [number] }
+            return (value as? String ?? "").split(separator: "+").compactMap {
+                Int($0.trimmingCharacters(in: .whitespaces))
+            }
+        }
+        func indexed(_ key: String) -> [Int: Entry] {
+            let entries = extra[key] as? [Entry] ?? (extra[key] as? Entry).map { [$0] } ?? []
+            var result: [Int: Entry] = [:]
+            for (offset, entry) in entries.enumerated() {
+                result[positions(entry["Pos"]).first ?? offset] = entry
+            }
+            return result
+        }
+        let groups = indexed("Group")
+        let streams = indexed("Substream")
+        var result: [Int: PresentationInfo] = [:]
+        for (offset, entry) in presentations.enumerated() {
+            let index = positions(entry["Pos"]).first ?? offset
+            var modes: [String] = []
+            var objects = 0
+            var seen = Set<Int>()
+            for groupID in positions(entry["LinkedTo_Group_Pos"]) {
+                guard let group = groups[groupID] else { continue }
+                let count = positions(group["NumberOfObjects"]).first
+                objects += count ?? 0
+                for id in positions(group["LinkedTo_Substream_Pos"]) where seen.insert(id).inserted {
+                    guard let stream = streams[id] else { continue }
+                    if count == nil { objects += positions(stream["NumberOfObjects"]).first ?? 0 }
+                    guard let raw = stream["ChannelMode"] as? String,
+                          !raw.lowercased().hasSuffix("objects"), !raw.lowercased().hasSuffix("object") else { continue }
+                    let mode = raw.components(separatedBy: " (")[0].replacingOccurrences(of: "A-JOC", with: "AJOC")
+                    if !mode.isEmpty { modes.append(mode == "Stereo" ? "2.0" : mode) }
+                }
+            }
+            if objects > 0 { modes.append("\(objects) objects") }
+            result[index] = PresentationInfo(language: entry["Language"] as? String,
+                                             format: modes.joined(separator: " + "))
+        }
+        return result
+    }
+
+    static func languageName(_ code: String?) -> String? {
+        guard let tag = code?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let base = tag.split(whereSeparator: { $0 == "-" || $0 == "_" }).first,
+              !["und", "zxx"].contains(base.lowercased()) else { return nil }
+        return Locale(identifier: "zh-Hans").localizedString(forLanguageCode: base.lowercased()) ?? tag
+    }
+
     private static func inspectAC4(_ url: URL, presentationIndex: Int = 0, defaultPBDE: Bool = false, resources: URL?)
         -> (level: Int?, duration: Double?, labels: [String], dialogueOutput: String?, channelLayout: String?)? {
         func readResult(_ arguments: [String]) -> [String: Any]? {
@@ -409,39 +493,6 @@ enum PlaybackMetadataReader {
             return groups.map { "组 \($0)" }.joined(separator: " + ")
         }
 
-        func mediaInfoLanguages() -> [Int: String] {
-            guard let path = ["/opt/homebrew/bin/mediainfo", "/usr/local/bin/mediainfo"].first(where: {
-                FileManager.default.isExecutableFile(atPath: $0)
-            }) else { return [:] }
-            let task = Process(), output = Pipe()
-            task.executableURL = URL(fileURLWithPath: path)
-            task.arguments = ["--Full", "--Output=JSON", url.path]
-            task.standardOutput = output
-            task.standardError = FileHandle.nullDevice
-            guard (try? task.run()) != nil else { return [:] }
-            let data = output.fileHandleForReading.readDataToEndOfFile()
-            task.waitUntilExit()
-            guard task.terminationStatus == 0,
-                  let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                  let media = root["media"] as? [String: Any],
-                  let tracks = media["track"] as? [[String: Any]],
-                  let audio = tracks.first(where: { $0["@type"] as? String == "Audio" && $0["Format"] as? String == "AC-4" }),
-                  let extra = audio["extra"] as? [String: Any],
-                  let presentations = extra["Presentation"] as? [[String: Any]] else { return [:] }
-            var languages: [Int: String] = [:]
-            for entry in presentations {
-                if let position = entry["Pos"] as? String, let index = Int(position),
-                   let code = entry["Language"] as? String, !code.isEmpty {
-                    languages[index] = code
-                }
-            }
-            return languages
-        }
-
-        func languageName(_ code: String?) -> String? {
-            code.map { Locale(identifier: "zh-Hans").localizedString(forLanguageCode: $0) ?? $0 }
-        }
-
         if let inspection = readResult(["inspect", "--format", "json"])?["inspectResult"] as? [String: Any],
            let presentations = inspection["presentations"] as? [[String: Any]], !presentations.isEmpty {
             let firstSummary = (presentations[0]["summary"] as? [String: Any])?["value"] as? String
@@ -454,7 +505,7 @@ enum PlaybackMetadataReader {
             // A single presentation needs only inspect. Trace scans the full stream.
             let trace = presentations.count > 1 ? readResult(["trace"]) : nil
             let traceEntries = tocPresentations(in: trace) ?? []
-            let languages = traceEntries.isEmpty ? [:] : mediaInfoLanguages()
+            let languages = traceEntries.isEmpty ? [:] : mediaInfoLanguages(url)
             let labels = presentations.enumerated().map { index, entry in
                 if let name = authoredName(at: index, in: trace) { return name }
                 let code = (entry["language"] as? [String: Any])?["value"] as? String
@@ -488,7 +539,7 @@ enum PlaybackMetadataReader {
         let bed = groups.first { ($0["index"] as? Int) == bedIndex }
         let substreams = bed?["substreams"] as? [[String: Any]]
         let layout = (substreams?.count == 1 && substreams?.first?["channel_mode"] as? String == "stereo") ? "2.0" : "5.1"
-        let languages = mediaInfoLanguages()
+        let languages = mediaInfoLanguages(url)
         let labels = presentations.enumerated().map { index, entry in
             authoredName(at: index, in: trace) ?? ["呈现 #\(index + 1)", groupLabel(entry, language: languageName(languages[index]))].compactMap { $0 }.joined(separator: " · ")
         }
@@ -500,5 +551,27 @@ enum PlaybackMetadataReader {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? handle.close() }
         return handle.readData(ofLength: 3).starts(with: [0xC0, 0x01, 0xA5])
+    }
+}
+
+nonisolated enum JOCTrackInput {
+    static func extract(_ file: URL, ordinal: Int, resources: URL, work: URL) throws -> URL {
+        let url = work.appendingPathComponent("selected-\(ordinal).ec3")
+        if FileManager.default.fileExists(atPath: url.path) { return url }
+        let temp = work.appendingPathComponent(UUID().uuidString + ".ec3")
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let child = Process()
+        child.executableURL = resources.appendingPathComponent("OpenJOC/ffmpeg")
+        child.arguments = ["-nostdin", "-v", "error", "-i", file.path, "-map", "0:a:\(ordinal)",
+                           "-c:a", "copy", "-f", "eac3", temp.path]
+        child.standardOutput = FileHandle.nullDevice
+        child.standardError = FileHandle.nullDevice
+        try child.run()
+        child.waitUntilExit()
+        guard child.terminationStatus == 0, (try temp.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) > 0 else {
+            throw NSError(domain: "JOCTrackInput", code: 1, userInfo: [NSLocalizedDescriptionKey: "无法读取所选 Atmos 音轨"])
+        }
+        try FileManager.default.moveItem(at: temp, to: url)
+        return url
     }
 }

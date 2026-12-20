@@ -45,7 +45,7 @@ struct RAPlaybackMonitorView: View {
     var canvasReference: MonitorCanvasReference? = nil
     var unifiedWorkspace = false
     private var showsMPEGHObjects: Bool {
-        player.isMPEGH && !player.mpegHObjectPositions(history: false).isEmpty
+        player.isMPEGH && !player.mpegHObjectPositions().isEmpty
     }
     @AppStorage("playbackObjectMonitorStyle") private var channelMonitorStyle: ObjectMonitorStyle = .dolbyAtmosRenderer
     @AppStorage("playbackObjectMonitorShowsNumbers") private var channelShowsNumbers = true
@@ -305,7 +305,10 @@ struct RAPlaybackMonitorView: View {
 
     private var roomPositions: [ADMObjectPosition] {
         guard let channelRoomLayout else {
-            return positions.map { $0.id.hasPrefix("mpegH.") ? $0 : RASpeakerMatrix.position($0) }
+            return positions.map {
+                guard $0.id.hasPrefix("mpegH.") else { return RASpeakerMatrix.position($0) }
+                return player.mpegHEngine == .mpegh3ddc ? RASpeakerMatrix.objectRoomPosition($0) : $0
+            }
         }
 
         let names = player.isTrueHDBase || player.isChannelAudio ? player.names : player.meterLayout.exportChannelNames
@@ -330,7 +333,7 @@ struct RAPlaybackMonitorView: View {
     }
 
     private var positions: [ADMObjectPosition] {
-        let objects = player.mpegHObjectPositions(history: style == .walkMix && !reduceMotion)
+        let objects = player.mpegHObjectPositions()
         if !objects.isEmpty {
             return objects.filter { item in
                 item.z > 0.0001 ? orbit.showUpper : item.z < -0.0001 ? orbit.showLower : orbit.showMiddle

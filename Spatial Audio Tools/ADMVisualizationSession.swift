@@ -159,6 +159,7 @@ final class ADMVisualizationSession: @unchecked Sendable {
     let audio: ADMObjectAudio
     private let resources: URL
     private let priorityUntil: Double
+    let jocOrdinal: Int
     private let sourceDuration: Double
     private let researchCompatibility: Bool
     private let forceForgeADM: Bool
@@ -193,9 +194,10 @@ final class ADMVisualizationSession: @unchecked Sendable {
     init(file: URL, renderer: ADMVisualizationEngine, resources: URL, priorityUntil: Double = priorityDuration,
          sourceDuration: Double = 0,
          researchCompatibility: Bool = false, startSeconds: Double = 0, ac4AJOC: Bool = false,
-         forceForgeADM: Bool = false, allowsForgeADMOnFailure: Bool = false,
+         jocOrdinal: Int = 0, forceForgeADM: Bool = false, allowsForgeADMOnFailure: Bool = false,
          ac4PresentationIndex: Int = 0, qualityOfService: DispatchQoS.QoSClass = .userInitiated) {
         self.startSeconds = startSeconds
+        self.jocOrdinal = jocOrdinal
         self.file = file; self.renderer = renderer; self.resources = resources
         self.priorityUntil = priorityUntil.isFinite
             ? (ac4AJOC ? max(Self.ac4AJOCPriorityDuration, priorityUntil) : max(Self.priorityDuration, priorityUntil))
@@ -222,6 +224,23 @@ final class ADMVisualizationSession: @unchecked Sendable {
     }
 
     var waveformTracks: [ADMObjectTrack] { lock.withLock { tracks + bedTracks } }
+
+    // Producer-only lookup. Keep original PCM ordinals even across metadata gaps.
+    func binauralPositions(at time: Double) -> [ADMObjectPosition]? {
+        lock.withLock {
+            guard !cancelled, failure == nil, time <= availableUntil + 0.00002 else { return nil }
+            var result: [ADMObjectPosition] = []
+            result.reserveCapacity(tracks.count + bedTracks.count)
+            for (offset, group) in [(0, tracks), (tracks.count, bedTracks)] {
+                for (index, track) in group.enumerated() {
+                    guard var p = track.position(at: time) else { continue }
+                    p.ordinal = offset + index + 1
+                    result.append(p)
+                }
+            }
+            return result
+        }
+    }
 
     func snapshot(at time: Double) -> Snapshot {
         lock.withLock {
@@ -447,7 +466,7 @@ final class ADMVisualizationSession: @unchecked Sendable {
             FileManager.default.createFile(atPath: logURL.path, contents: nil)
             log = try FileHandle(forWritingTo: logURL)
             task.standardOutput = log; task.standardError = log
-            let source = try EB3Burst.decoderInput(file, in: work)
+            let source = try selectedJOCSource()
             if renderer == .dolby {
                 task.executableURL = resources.appendingPathComponent("SpecJOC/specjoc")
                 task.arguments = ["monitor", source.path, work.path, String(priorityUntil)]
@@ -493,7 +512,7 @@ final class ADMVisualizationSession: @unchecked Sendable {
                 while try readRecords(work.appendingPathComponent("objects.admstream"), reader: &stream, pending: &streamPending, replayFrames: &replayFrames) > 0 { }
                 task.waitUntilExit()
                 if !lock.withLock({ cancelled }), task.terminationStatus == 0, lock.withLock({ tracks.isEmpty }) {
-                    commit(try ADMObjectTimeline.read(xml: metadata))
+                    commit(try ADMObjectTimeline.read(xml: metadata, sampleRate: Int(audio.snapshot.rate)))
                 }
             }
             task.waitUntilExit()
@@ -538,12 +557,19 @@ final class ADMVisualizationSession: @unchecked Sendable {
         }
     }
 
+    private func selectedJOCSource() throws -> URL {
+        if jocOrdinal > 0 {
+            return try JOCTrackInput.extract(file, ordinal: jocOrdinal, resources: resources, work: work)
+        }
+        return try EB3Burst.decoderInput(file, in: work)
+    }
+
     private func reconstructForgeADM() throws {
         try Task.checkCancellation()
         if let duration = PlaybackMetadataReader.eb3Duration(file) {
             try reconstructEB3(burstCount: Int((duration / 0.032).rounded()))
         } else {
-            try decodeForge(source: file)
+            try decodeForge(source: selectedJOCSource())
         }
     }
 
@@ -1146,7 +1172,7 @@ final class ADMVisualizationSession: @unchecked Sendable {
                     try audio.append(xml, skippingFrames: Int(min(frames, skip)))
                     if replayFrames >= 0 { replayFrames += frames }
                 } else {
-                    commit(try ADMObjectTimeline.read(data: xml), mergingReplay: replayFrames >= 0)
+                    commit(try ADMObjectTimeline.read(data: xml, sampleRate: Int(audio.snapshot.rate)), mergingReplay: replayFrames >= 0)
                 }
                 consumed += 4 + length
             }

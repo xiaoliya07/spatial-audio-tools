@@ -57,11 +57,9 @@ struct RAExportSettingsView: View {
                 ForEach(Section.allCases, id: \.self) { section in
                     VStack(alignment: .leading, spacing: 0) {
                         AtmosDecodeDisclosureButton(title: section.rawValue, isExpanded: !collapsed.contains(section)) {
-                            withAnimation(atmosDecodeDisclosureAnimation(reduceMotion: reduceMotion)) {
-                                if !collapsed.insert(section).inserted { collapsed.remove(section) }
-                            }
+                            if !collapsed.insert(section).inserted { collapsed.remove(section) }
                         }
-                        if !collapsed.contains(section) {
+                        DecodeDisclosureBody(expanded: !collapsed.contains(section)) {
                             AtmosDecodeCardDivider()
                             Group {
                                 switch section {
@@ -129,8 +127,13 @@ struct RAExportSettingsView: View {
             HStack(spacing: 12) {
                 Text("解码引擎")
                 Spacer(minLength: 0)
-                Text(model.format == .audioVivid ? "AVS3 Audio" : "libmpegh")
-                    .foregroundStyle(.secondary)
+                if model.format == .audioVivid {
+                    Text("AVS3 Audio").foregroundStyle(.secondary)
+                } else {
+                    Picker("解码引擎", selection: $model.mpegHEngine) {
+                        ForEach(MPEGHEngine.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }.labelsHidden().disabled(model.isProcessing)
+                }
             }
             .frame(height: DecoderSettingsPanelMetrics.settingRowHeight)
             .protectsWorkspaceLogoPattern()

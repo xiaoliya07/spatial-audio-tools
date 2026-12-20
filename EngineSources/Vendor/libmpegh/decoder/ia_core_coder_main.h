@@ -197,6 +197,9 @@ typedef struct ia_usac_data_main_struct
   FLOAT32 mct_prev_out_spec[MAX_NUM_CHANNELS][1024];
   WORD8 usac_first_frame_flag[MAX_NUM_CHANNELS];
   WORD16 prev_aliasing_symmetry[MAX_NUM_CHANNELS];
+  VOID (*quantized_frame)(const WORD32 *info, const WORD16 *groups, const WORD16 *ends,
+                          const WORD16 *scales, const WORD32 *codes);
+  VOID (*spectrum_frame)(const WORD32 *info, const FLOAT32 *coefficients);
   WORD16 curr_aliasing_symmetry[MAX_NUM_CHANNELS];
 
   FLOAT32 scale_factors[MAX_NUM_CHANNELS][SFB_NUM_MAX];

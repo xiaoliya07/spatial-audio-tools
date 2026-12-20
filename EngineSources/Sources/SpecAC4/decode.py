@@ -25,7 +25,32 @@ def backend():
     raise ValueError('ICLForge backend missing; run build_backend.sh or set SPECAC4_FORGE')
 
 
+def progress(percent):
+    if os.environ.get('SPECAC4_QUEUE_PROGRESS') == '1':
+        print(f'progress={percent}', flush=True)
+
+
 def run(tool, *args, env=None):
+    if args[0] == 'decode' and os.environ.get('SPECAC4_QUEUE_PROGRESS') == '1':
+        # Forge writes carriage-return progress on stderr. Spool stdout so
+        # object mapping reports cannot block the decoder while reading it.
+        with tempfile.TemporaryFile(mode='w+t') as report, subprocess.Popen(
+                [tool, *map(str, args)], stdout=report, stderr=subprocess.PIPE,
+                text=True, env=env) as process:
+            try:
+                for line in process.stderr:
+                    match = re.search(r'decoding\s+(\d+) / (\d+) units', line)
+                    if match and int(match[2]):
+                        progress(min(85, int(match[1]) * 85 // int(match[2])))
+                    elif line.strip():
+                        print(line.rstrip(), file=sys.stderr, flush=True)
+                if process.wait():
+                    raise ValueError(f'ICLForge failed ({process.returncode})')
+                report.seek(0)
+                return report.read()
+            except BaseException:
+                process.terminate()
+                raise
     with subprocess.Popen([tool, *map(str, args)], stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, text=True, env=env) as process:
         try:
@@ -102,8 +127,12 @@ def decode(source, destination, *, output_format, presentation, layout, output_l
         print('specac4: MP4 edit list is present; output follows the coded audio timeline',
               file=sys.stderr)
     options = [f'presentation={index}', 'strict', 'drcmode=off']
-    if layer == 'core':
-        options.append('decoding=core')
+    if item['has_core']:
+        # A-JOC can share a presentation with separately coded dialogue.
+        # Decode the complete selection together, including its side data.
+        options.append(f'decoding={layer}')
+        if os.environ.get('SPECAC4_QUEUE_PROGRESS') == '1':
+            print(f'呈现 #{index + 1} · A-JOC · {layer}', file=sys.stderr, flush=True)
     if output_level is not None:
         options.append(f'output-level={output_level}')
     if layout == '2.0':
@@ -137,7 +166,9 @@ def decode(source, destination, *, output_format, presentation, layout, output_l
                 write_bed_adm(pcm, product, read_wave(pcm), headroom_db)
         if output_format == 'adm':
             master = temp / 'master.wav'
-            write_adm_master(product, master)
+            progress(87)
+            write_adm_master(product, master, multi_presentation=len(report['presentations']) > 1)
+            progress(95)
             if version := os.environ.get('SPECAC4_APP_VERSION'):
                 finalize(master, source, version, float(os.environ.get('SPECAC4_VIDEO_FPS', '0')))
             product = master

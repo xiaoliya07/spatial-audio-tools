@@ -97,7 +97,7 @@ struct RADecodeQueueView: View {
                 ZStack(alignment: .leading) {
                     WorkspacePanelSurface(fallback: Color(nsColor: .controlBackgroundColor), cornerRadius: 10)
                     if progress > 0 {
-                        Rectangle().fill(Color(red: 0.70, green: 1.0, blue: 0.68).opacity(0.24))
+                        Rectangle().fill(Color.accentColor.opacity(0.24))
                             .frame(width: geometry.size.width * progress)
                             .animation(reduceMotion ? nil : .linear(duration: 0.3), value: progress)
                     }

@@ -2061,6 +2061,15 @@ IA_ERRORCODE ia_core_coder_dec_ext_ele_proc(VOID *temp_handle, WORD32 *num_chann
     }
   }
 
+  /* The channel bed precedes OAM signals in the decoded buffer. */
+  if (emit_objects && ch_offset > 0 && mpegh_dec_handle->p_config->bed_frame)
+  {
+    mpegh_dec_handle->p_config->bed_frame(
+        mpegh_dec_handle->p_config->ui_samp_freq, pstr_dec_data->str_usac_data.ccfl,
+        ch_offset, &pstr_dec_data->str_usac_data.time_sample_vector[0][0],
+        sizeof(pstr_dec_data->str_usac_data.time_sample_vector[0]) / sizeof(FLOAT32));
+  }
+
   /* Capture the core-coded object signals before DRC, conversion and VBAP. */
   if (emit_objects && mpegh_dec_handle->p_config->object_frame && ia_signals_3da->num_audio_obj > 0)
   {
@@ -2073,6 +2082,8 @@ IA_ERRORCODE ia_core_coder_dec_ext_ele_proc(VOID *temp_handle, WORD32 *num_chann
       mpegh_dec_handle->p_config->object_frame(
           mpegh_dec_handle->p_config->ui_samp_freq, pstr_dec_data->str_usac_data.ccfl, count, step, ia_signals_3da->num_ch,
           oam->azimuth_descaled, oam->elevation_descaled, oam->radius_descaled, oam->gain_descaled,
+          oam->spread_width_descaled, oam->spread_height_descaled, oam->spread_depth_descaled,
+          pstr_usac_config->obj_md_cfg.uniform_spread_present,
           oam->sub_frame_obj_md_present, &pstr_dec_data->str_usac_data.time_sample_vector[ch_offset][0],
           sizeof(pstr_dec_data->str_usac_data.time_sample_vector[0]) / sizeof(FLOAT32));
     }
@@ -2753,6 +2764,10 @@ IA_ERRORCODE ia_core_coder_dec_main(VOID *temp_handle, WORD8 *inbuffer, WORD8 *o
 
       if (!mpegh_dec_handle->decode_create_done)
         return IA_MPEGH_DEC_INIT_FATAL_ERROR;
+      pstr_dec_data->str_usac_data.quantized_frame =
+          preroll_units <= 0 ? mpegh_dec_handle->p_config->quantized_frame : NULL;
+      pstr_dec_data->str_usac_data.spectrum_frame =
+          preroll_units <= 0 ? mpegh_dec_handle->p_config->spectrum_frame : NULL;
       err_code = ia_core_coder_usac_process(pstr_dec_data, mpegh_dec_handle);
 
       if (err_code != IA_MPEGH_DEC_NO_ERROR)

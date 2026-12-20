@@ -23,7 +23,9 @@ import Combine
         NSApplication.shared.run()
     }
     @MainActor static func run() async throws {
+        #if LEGACY_METER_CANVAS
         try verifyMeterRendering()
+        #endif
         let suite = URL(fileURLWithPath: CommandLine.arguments[1])
         let resources = Bundle.main.resourceURL!
         let mp4 = suite.appendingPathComponent("inp/sine_1khz_cicp6.mp4")
@@ -129,6 +131,9 @@ import Combine
         print("PASS separate Dolby and 360RA meter layouts, defaults and signal routing")
     }
 
+    // Kept for builds with the old AppKit meter. Current SwiftUI rows are
+    // exercised through the live PlaybackMeterState checks above.
+    #if LEGACY_METER_CANVAS
     @MainActor static func verifyMeterRendering() throws {
         try require(PlaybackMeterBarsCanvas.fraction(0) == 0 &&
                     PlaybackMeterBarsCanvas.fraction(.nan) == 0 &&
@@ -171,4 +176,5 @@ import Combine
         try require(canvas.displayed == [1, 0], "Channel-count changes or reduced-motion updates failed")
         print(String(format: "PASS 24-channel retained drawing %.3f ms/frame median, smooth attack/release, silence, layout changes and reduced motion", median))
     }
+    #endif
 }

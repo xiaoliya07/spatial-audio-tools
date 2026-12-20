@@ -673,6 +673,9 @@ IA_ERRORCODE ia_mpegh_dec_init(pVOID p_ia_mpegh_dec_obj, pVOID pv_input, pVOID p
     p_obj_mpegh_dec->mpeghd_config.ui_cicp_layout_idx =
         ptr_ele_interface->spk_config.cicp_spk_layout_idx;
   }
+  p_obj_mpegh_dec->mpeghd_config.quantized_frame = pstr_input_config->quantized_frame;
+  p_obj_mpegh_dec->mpeghd_config.spectrum_frame = pstr_input_config->spectrum_frame;
+  p_obj_mpegh_dec->mpeghd_config.bed_frame = pstr_input_config->bed_frame;
   p_obj_mpegh_dec->mpeghd_config.object_frame = pstr_input_config->object_frame;
   if (pstr_input_config->extrn_rend_flag == 1)
   {

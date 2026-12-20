@@ -22,6 +22,7 @@ struct DecoderOutputLogPanel: View {
     var modulePage: WorkspacePage? = nil
     var showsTitle = true
     var usesDecodeCardStyle = false
+    var compactHeader = false
     @State private var followsOutput = true
     @State private var showsLog = false
     @AppStorage(WorkspacePlaybackBackground.storageKey) private var followsPlaybackBackground = false
@@ -52,27 +53,39 @@ struct DecoderOutputLogPanel: View {
                     Text("输出日志").font(.callout.weight(.medium))
                 }
                 Spacer()
-                if !usesDecodeCardStyle || showsLog {
-                    Toggle("自动滚动", isOn: $followsOutput).toggleStyle(.checkbox)
-                    Picker("最低日志等级", selection: $minimumLevel) {
-                        ForEach(OutputLogLevel.allCases) { Text($0.rawValue).tag($0) }
-                    }.labelsHidden().fixedSize()
-                    Button("复制") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(text, forType: .string)
-                    }.disabled(text.isEmpty)
-                    Button("清空", action: clear).disabled(!hasEntries)
-                }
-
+                if !usesDecodeCardStyle || (showsLog && !compactHeader) { logControls }
             }
             .font(.caption)
             .controlSize(.small)
             .protectsWorkspaceLogoPattern()
-            if !usesDecodeCardStyle || showsLog {
-                if usesDecodeCardStyle { AtmosDecodeCardDivider() }
-                logScrollView.transition(.identity)
+            if usesDecodeCardStyle {
+                DecodeDisclosureBody(expanded: showsLog) {
+                    AtmosDecodeCardDivider()
+                    if compactHeader {
+                        HStack { logControls }
+                            .font(.caption)
+                            .controlSize(.small)
+                            .protectsWorkspaceLogoPattern()
+                            .padding(.bottom, 8)
+                    }
+                    logScrollView
+                }
+            } else {
+                logScrollView
             }
         }
+    }
+
+    @ViewBuilder private var logControls: some View {
+        Toggle("自动滚动", isOn: $followsOutput).toggleStyle(.checkbox)
+        Picker("最低日志等级", selection: $minimumLevel) {
+            ForEach(OutputLogLevel.allCases) { Text($0.rawValue).tag($0) }
+        }.labelsHidden().fixedSize()
+        Button("复制") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+        }.disabled(text.isEmpty)
+        Button("清空", action: clear).disabled(!hasEntries)
     }
 
     private var logScrollView: some View {

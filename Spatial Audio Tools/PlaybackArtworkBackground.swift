@@ -100,7 +100,7 @@ final class PlaybackArtworkColorFieldView: NSView {
         self.reduceMotion = reduceMotion
         requestedAnimation = animating && !isEmpty
         if changed || styleChanged {
-            let palette = isEmpty ? PlaybackArtworkPalette.empty : PlaybackArtworkPalette(image: artwork)
+            let palette = isEmpty ? PlaybackArtworkPalette.empty : PlaybackArtworkPalette(image: artwork, fullWindow: monitorAppearance == nil)
             func setColors(_ colors: [CGColor], on gradient: CAGradientLayer) {
                 let previousColors = gradient.presentation()?.colors ?? gradient.colors
                 gradient.removeAnimation(forKey: "artworkPalette")
@@ -312,7 +312,7 @@ struct PlaybackArtworkPalette {
                        blue: base.blueComponent * (1 - amount) + target * amount, alpha: 1)
     }
 
-    init(image: NSImage?, prefersBackground: Bool = false) {
+    init(image: NSImage?, prefersBackground: Bool = false, fullWindow: Bool = false) {
         guard let image, let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
             self = Self.fallback; return
         }
@@ -347,7 +347,11 @@ struct PlaybackArtworkPalette {
             let y = index / 4 / side
             let distanceToEdge = min(x, y, side - 1 - x, side - 1 - y)
             let edgeWeight = prefersBackground && distanceToEdge < side / 5 ? 5.0 : 1.0
-            let weight = alpha * (0.65 + 0.35 * saturation) * max(0.15, brightness) * edgeWeight
+            // Favor colors that extend to the frame over bright central
+            // subjects and white lettering. Preserve grayscale covers.
+            let border = 1 - Double(distanceToEdge) / Double(side / 2)
+            let spatial = fullWindow ? (1 + 2.4 * border * border) * (bucket == 24 ? 0.38 : 1) : 1
+            let weight = spatial * alpha * (0.65 + 0.35 * saturation) * max(0.15, brightness) * edgeWeight
             buckets[bucket].r += r * weight; buckets[bucket].g += g * weight
             buckets[bucket].b += b * weight; buckets[bucket].weight += weight
         }
@@ -372,7 +376,7 @@ struct PlaybackArtworkPalette {
             let saturation = min(0.60, color.saturationComponent * 0.90)
             // Bright yellows need a warm amber shade under white text;
             // reducing only their value produces an olive cast instead.
-            let hue = (0.10...0.20).contains(color.hueComponent) && saturation > 0.5
+            let hue = !fullWindow && (0.10...0.20).contains(color.hueComponent) && saturation > 0.5
                 ? color.hueComponent * 0.5 + 0.015 : color.hueComponent
             var brightness = min(0.88, max(0.16, color.brightnessComponent * (index == 0 ? 0.92 : 0.85)))
             func tone() -> NSColor {
@@ -381,7 +385,7 @@ struct PlaybackArtworkPalette {
             }
             var result = tone()
             // Preserve chroma while bounding luminance for white lyric ink.
-            while Self.luminance(result) > 0.19 && brightness > 0.1 {
+            while Self.luminance(result) > (fullWindow ? 0.15 : 0.19) && brightness > 0.1 {
                 brightness *= 0.97; result = tone()
             }
             return result

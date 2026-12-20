@@ -8,7 +8,8 @@ import simd
 enum RASphericalGeometry {
     static func position(_ speaker: ADMObjectPosition) -> SIMD3<Float> {
         if speaker.id.hasPrefix("mpegH.") {
-            return SIMD3(Float(speaker.x), Float(speaker.z), Float(-speaker.y)) * 1.96
+            let p = SIMD3(Float(speaker.x), Float(speaker.z), Float(-speaker.y))
+            return p * (1.96 / max(1, simd_length(p)))
         }
         let direction = SIMD3<Float>(Float(speaker.x / 0.92),
                                      Float((speaker.z - 0.2) / 0.72),

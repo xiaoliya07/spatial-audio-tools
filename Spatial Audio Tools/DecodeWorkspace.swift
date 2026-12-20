@@ -26,7 +26,6 @@ struct DecodeStartButton: View {
         }
         .buttonStyle(.borderedProminent)
         .buttonBorderShape(.capsule)
-        .tint(decodeButtonAccent)
         .controlSize(.large)
         .disabled(!cancels && !canStart)
         .help(cancels ? "停止当前任务并取消后续队列" : (reason ?? "按列表顺序解码全部音频任务"))
@@ -51,6 +50,7 @@ struct DecodeQueueCard<Item: Identifiable, Row: View>: View where Item.ID == UUI
     var body: some View {
         let previewRows = 4
         let cardHeight: CGFloat = 60
+        let presentationHeight: CGFloat = 68
         let rowSpacing: CGFloat = 8
         let previewHeight = CGFloat(previewRows) * cardHeight + CGFloat(previewRows - 1) * rowSpacing
         return VStack(alignment: .leading, spacing: 0) {
@@ -86,7 +86,7 @@ struct DecodeQueueCard<Item: Identifiable, Row: View>: View where Item.ID == UUI
             }
             .controlSize(.small)
             .protectsWorkspaceLogoPattern()
-            DecodeQueueReveal(progress: showsDecodeQueue ? 1 : 0) {
+            DecodeDisclosureLayout(progress: showsDecodeQueue ? 1 : 0) {
                 VStack(alignment: .leading, spacing: 0) {
                     AtmosDecodeCardDivider()
                     Group {
@@ -108,17 +108,22 @@ struct DecodeQueueCard<Item: Identifiable, Row: View>: View where Item.ID == UUI
                         } else {
                             let columns = showsFullDecodeQueue ? decodeQueueColumns : 2
                             let rows = decodeQueueRows(columns: columns)
-                            let grid = Grid(horizontalSpacing: 8, verticalSpacing: rowSpacing) {
+                            let contentHeight = rows.reduce(CGFloat.zero) { height, row in
+                                height + (row.items.first.map(fullWidth) == true ? presentationHeight : cardHeight)
+                            } + CGFloat(max(0, rows.count - 1)) * rowSpacing
+                            let grid = Grid(alignment: .topLeading, horizontalSpacing: 8, verticalSpacing: rowSpacing) {
                                 ForEach(rows) { queueRow in
                                     let row = queueRow.items
                                     GridRow {
                                         ForEach(row) { item in
-                                            rowContent(item, showsFullDecodeQueue || fullWidth(item) ? nil : cardHeight)
+                                            rowContent(item, fullWidth(item) ? presentationHeight : cardHeight)
                                                 .gridCellColumns(fullWidth(item) ? columns : 1)
                                                 .transition(.opacity)
                                         }
-                                        if row.count == 1 && !fullWidth(row[0]) {
-                                            Color.clear.gridCellColumns(columns - 1)
+                                        if row.count < columns && !fullWidth(row[0]) {
+                                            Color.clear
+                                                .gridCellColumns(columns - row.count)
+                                                .gridCellUnsizedAxes(.vertical)
                                         }
                                     }
                                 }
@@ -126,16 +131,11 @@ struct DecodeQueueCard<Item: Identifiable, Row: View>: View where Item.ID == UUI
                             .modifier(ReorderableList())
                             .decodeSelectionOutline(selection, radius: 10, lineWidth: 1,
                                                     reduceMotion: reduceMotion)
-                            if showsFullDecodeQueue {
+                            // Keep one viewport so the grid, clipping edge and card animate together.
+                            ScrollView {
                                 grid
-                            } else if rows.count > previewRows || items.contains(where: fullWidth) {
-                                ScrollView {
-                                    grid
-                                }
-                                .frame(height: previewHeight)
-                            } else {
-                                grid.frame(height: previewHeight, alignment: .top)
                             }
+                            .modifier(QueueViewportHeight(height: showsFullDecodeQueue ? contentHeight : previewHeight))
                         }
                     }
                     .onGeometryChange(for: Bool.self) { $0.size.width >= 900 } action: {
@@ -172,7 +172,34 @@ struct DecodeQueueCard<Item: Identifiable, Row: View>: View where Item.ID == UUI
     }
 }
 
-private struct DecodeQueueReveal: Layout {
+// Lay out the enclosing card at each intermediate viewport height.
+private struct QueueViewportHeight: ViewModifier, Animatable {
+    var height: CGFloat
+    var animatableData: CGFloat {
+        get { height }
+        set { height = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        content.frame(height: max(0, height))
+    }
+}
+
+struct DecodeDisclosureBody<Content: View>: View {
+    let expanded: Bool
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        DecodeDisclosureLayout(progress: expanded ? 1 : 0) {
+            VStack(alignment: .leading, spacing: 0, content: content)
+        }
+        .clipped()
+        .allowsHitTesting(expanded)
+        .accessibilityHidden(!expanded)
+    }
+}
+
+private struct DecodeDisclosureLayout: Layout {
     var progress: CGFloat
 
     var animatableData: CGFloat {

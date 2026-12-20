@@ -44,7 +44,12 @@ struct PlaybackSection<Content: View>: View {
                     .rotationEffect(.degrees(expanded ? 90 : 0))
                     .opacity(fullscreen ? 0 : 1)
                 Text(title).font(.callout.weight(.medium))
-                Spacer(minLength: toggleFullscreen == nil && trailingAccessory == nil ? 0 : 36)
+                Spacer(minLength: 0)
+                if expanded && trailingAccessory != nil && toggleFullscreen != nil {
+                    Color.clear.frame(width: 132, height: 1)
+                } else if toggleFullscreen != nil || trailingAccessory != nil {
+                    Color.clear.frame(width: 36, height: 1)
+                }
                 if reorderGesture != nil {
                     headerIcon("line.3.horizontal")
                         .opacity(fullscreen ? 0.35 : 1)
@@ -67,21 +72,23 @@ struct PlaybackSection<Content: View>: View {
             }
         }
         .overlay(alignment: .trailing) {
-            if expanded, let trailingAccessory {
-                trailingAccessory.padding(.trailing, reorderGesture == nil ? 0 : 40)
-            }
-            if let toggleFullscreen {
-                let label = fullscreen ? "退出全屏 3D 监视器" : "全屏 3D 监视器"
-                Button(action: toggleFullscreen) {
-                    headerIcon(fullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                        .contentShape(Rectangle())
+            HStack(spacing: 12) {
+                if expanded, let trailingAccessory {
+                    trailingAccessory
                 }
-                .buttonStyle(.plain)
-                .help(label)
-                .accessibilityLabel(label)
-                .keyboardShortcut(fullscreen ? KeyboardShortcut(.escape, modifiers: []) : nil)
-                .padding(.trailing, reorderGesture == nil ? 0 : 40)
+                if let toggleFullscreen {
+                    let label = fullscreen ? "退出全屏 3D 监视器" : "全屏 3D 监视器"
+                    Button(action: toggleFullscreen) {
+                        headerIcon(fullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(label)
+                    .accessibilityLabel(label)
+                    .keyboardShortcut(fullscreen ? KeyboardShortcut(.escape, modifiers: []) : nil)
+                }
             }
+            .padding(.trailing, reorderGesture == nil ? 0 : 40)
         }
     }
 

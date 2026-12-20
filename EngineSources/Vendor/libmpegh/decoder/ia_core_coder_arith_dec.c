@@ -1014,6 +1014,15 @@ IA_ERRORCODE ia_core_coder_ac_spectral_data(
     }
   }
 
+  if (usac_data->quantized_frame)
+  {
+    const ia_sfb_info_struct *bands = usac_data->pstr_sfb_info[chn];
+    const WORD32 info[6] = {chn, max_win_len, bands->num_groups, bands->sfb_per_sbk,
+                            max_sfb, noise_filling};
+    usac_data->quantized_frame(info, bands->group_len, bands->ptr_sfb_tbl,
+                               usac_data->factors[chn], x_ac_dec);
+  }
+
   ia_core_coder_apply_scfs_and_nf(noise_filling, usac_data, x_ac_dec, noise_level, max_sfb,
                                   max_noise_sfb, igf_config, igf_num_tiles, igf_all_zero, chn,
                                   ch);

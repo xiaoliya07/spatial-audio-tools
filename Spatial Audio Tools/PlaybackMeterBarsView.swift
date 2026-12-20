@@ -207,6 +207,7 @@ struct PlaybackTrackControlSweep: ViewModifier {
     }
 }
 
+@MainActor
 func playbackTrackControl(_ title: String, id: String, active: Bool, color: Color, disabled: Bool,
                           action: @escaping () -> Void) -> some View {
     Button(action: action) {

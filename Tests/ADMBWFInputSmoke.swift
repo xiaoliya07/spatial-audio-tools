@@ -1,6 +1,9 @@
 import Foundation
 
-@main struct ADMBWFInputSmoke {
+#if !BINAURAL_SMOKE
+@main
+#endif
+struct ADMBWFInputSmoke {
     static func word<T: FixedWidthInteger>(_ value: T) -> Data {
         var value = value.littleEndian
         return withUnsafeBytes(of: &value) { Data($0) }

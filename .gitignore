@@ -7,3 +7,11 @@ EngineSources/**/obj/
 
 # 发布用的源码打包副本，内容与仓库重复，不入库。
 Spatial Audio Tools-*-source.zip
+
+# 本地运行与诊断输出，不属于源代码。
+/Harness.app/
+*.inspect.ndjson
+/SpeakerLayoutCheck.abi.json
+/SpeakerLayoutCheck.swiftdoc
+/SpeakerLayoutCheck.swiftmodule
+/SpeakerLayoutCheck.swiftsourceinfo

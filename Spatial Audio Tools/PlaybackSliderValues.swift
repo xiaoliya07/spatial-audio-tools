@@ -11,10 +11,10 @@ enum PlaybackSliderValues {
     }
 
     static func snappedVolume(_ proposed: Double) -> Double {
-        guard proposed.isFinite else { return 1 }
+        guard proposed.isFinite else { return defaultVolume }
         let bounded = min(maximumVolume, max(0, proposed))
         let threshold = 0.06
-        if let detent = volumeDetents.first(where: { abs($0 - bounded) <= threshold }) { return detent }
+        if let detent = volumeDetents.first(where: { ($0 - threshold ... $0 + threshold).contains(bounded) }) { return detent }
         return bounded
     }
 }

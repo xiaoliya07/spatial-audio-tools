@@ -48,6 +48,15 @@ final class PlaybackPCM: @unchecked Sendable {
     var outputSolo: Set<Int> = []
     var outputAlarms: Set<Int> = []
     var followsADM = false
+    #if BINAURAL_APP
+    var binauralPending = false
+    // Set once before publishing this stream. Called on the FFT producer, outside the PCM lock.
+    var binauralTimeline: (@Sendable (Int64) -> [ADMObjectPosition]?)?
+    private var objectMuted: Set<String> = []
+    private var objectSolo: Set<String> = []
+    private var binauralPositions: [ADMObjectPosition] = []
+    private var convolver: PlayerConvolver?
+    #endif
     private var smoothWeights = false
     private var currentLeft: [Float]
     private var currentRight: [Float]
@@ -74,6 +83,11 @@ final class PlaybackPCM: @unchecked Sendable {
     // Caller holds lock; positions are ordered by the admitted ADM track map.
     func setObjects(_ objects: [ADMObjectPosition], muted: Set<String>, solo: Set<String>, rate: Double,
                     spatialPan: Bool = true) {
+        #if BINAURAL_APP
+        binauralPositions = objects
+        objectMuted = muted
+        objectSolo = solo
+        #endif
         smoothWeights = spatialPan
         weightStep = Float(1 - exp(-1 / (rate * 0.08)))
         let gain = Float(1 / sqrt(Double(max(1, objects.count / 2))))
@@ -373,3 +387,82 @@ final class PlaybackPCM: @unchecked Sendable {
         frames += Int64(available)
     }
 }
+
+#if BINAURAL_APP
+extension PlaybackPCM {
+    // Only the producer touches the FFT state. Release the PCM lock before convolution.
+    func binauralBlock(_ count:Int, bank:ImpulseBank, config:BinauralSettingsConfig, speakers:Bool = false, queuedFrames:Int = 0)->[Float]? {
+        if convolver==nil {convolver=PlayerConvolver(names:names,rate:bank.rate,order:config.order)}
+        guard let processor=convolver else{return nil}
+        if processor.order != config.order {
+            processor.points=PlayerConvolver.speakers(names,config.order)
+            processor.order=config.order
+        }
+        let timed = count > 0 ? binauralTimeline?(lock.withLock { frames }) : nil
+        lock.lock()
+        guard !paused,!stopped,queued>=count*channels else{lock.unlock();return nil}
+        if timed != nil {
+            for i in 0..<channels { processor.active[i] = false }
+            if let lfeIndex {
+                let id = ADMObjectPosition.lfeID
+                processor.active[lfeIndex] = !objectMuted.contains(id) && (objectSolo.isEmpty || objectSolo.contains(id))
+            }
+        }
+        for p in (timed ?? binauralPositions) where p.ordinal>0 && p.ordinal<=channels {
+            let index=p.ordinal-1
+            if timed != nil {
+                processor.active[index] = !objectMuted.contains(p.id) && (objectSolo.isEmpty || objectSolo.contains(p.id))
+            }
+            processor.points[index]=BRPoint(x:Float(p.x),y:Float(p.y),z:Float(p.z),width:Float(p.extent.x),lfe:names[index].hasPrefix("LFE") ? 1:0)
+        }
+        // Preserve the original relative channel levels. Only respect the
+        // legacy mute gate; shared DSP applies headroom once across all inputs.
+        let scale: Float = outputGain == 0 ? 0 : volume
+        for c in 0..<channels {
+            let audible = timed != nil ? processor.active[c] : (leftWeights[c] != 0 || rightWeights[c] != 0)
+            let enabled = audible && !coreDisabledChannels.contains(c)
+            var peak:Float=0
+            for i in 0..<count {
+                let value=samples[(readIndex+i*channels+c)%capacity]
+                peak=max(peak,abs(value))
+                processor.input[i*channels+c]=enabled ? value*scale:0
+            }
+            processor.roomLevels[c] = enabled ? peak * abs(scale) : 0
+            peaks[c]=max(peaks[c],peak)
+        }
+        if count<512 {for i in count*channels..<processor.input.count {processor.input[i]=0}}
+        readIndex=(readIndex+count*channels)%capacity
+        queued-=count*channels
+        frames+=Int64(count)
+        let muted=outputMuted,solo=outputSolo
+        let fade=fadeInRemaining,total=max(1,fadeInFrames)
+        fadeInRemaining=max(0,fade-count)
+        lock.unlock()
+        var out=[Float](repeating:0,count:1024)
+        var controls = config.controls
+        controls.speakers = speakers ? 1 : 0
+        var renderedPoints = processor.points
+        if !speakers, let pose = HeadPose.live.current(lead: Double(queuedFrames)/Double(bank.rate)) {
+            HeadPose.rotate(&renderedPoints, by:pose)
+        }
+        brRender(processor.dsp,bank.pointer,processor.input,renderedPoints,controls,&out)
+        RoomFeed.publish(renderedPoints, processor.roomLevels, brRoomLevels(processor.dsp), bank.info.taps <= 4096, config: config)
+        processor.lastBank=bank
+        for ear in 0..<2 {
+            let enabled = !muted.contains(ear) && (solo.isEmpty || solo.contains(ear))
+            var peak:Float=0
+            for i in 0..<512 {
+                let index=i*2+ear
+                if !enabled {out[index]=0}
+                else if i<fade {out[index]*=Float(total-fade+i)/Float(total)}
+                peak=max(peak,abs(out[index]))
+            }
+            lock.withLock{
+                outputPeaks[ear]=max(outputPeaks[ear],peak)
+                if peak>=1 {outputAlarms.insert(ear)}
+            }
+        }
+        return out
+    }
+}
+#endif

@@ -308,6 +308,7 @@ struct AudioQueueItem: Identifiable, Equatable {
     var ac4MinimalCompatibilityLevel: Int?
     var ac4PresentationLevels: [Int?] = []
     var ac4PresentationLayouts: [String?] = []
+    var ac4PresentationLabels: [Int: String] = [:]
     var selectedAC4Presentations: Set<Int> = [0]
     var selectedAC4Presentation: Int { selectedAC4Presentations.min() ?? 0 }
     var isAC4PBDE: Bool { ac4PresentationLevels.count > 1 }
@@ -361,8 +362,6 @@ enum OutputLocation: String, CaseIterable, Identifiable {
 
 enum AtmosQueueFormat: String, CaseIterable {
     case ac3, eac3, eac3JOC, mlpFBA, mlpFBA16, ac4, ac4IMS, ac4L3L4, ac4PBDE
-
-    var limitsOutputToFivePointOne: Bool { self == .ac3 || self == .eac3 }
 
     static let trueHDLayouts = RenderLayout.supported.filter {
         ["2.0", "5.1", "7.1"].contains($0.name)
@@ -428,6 +427,7 @@ enum AtmosQueueFormat: String, CaseIterable {
 }
 
 struct AtmosDecodeProfile {
+    var automaticEAC3Layout = true
     var renderer: RenderEngine = .dolbyReferencePlayer
     var objectDecoder: ADMEngineMenuOption = .dolbyJOCCompatibility
     var layout = RenderLayout.supported.first { $0.name == "9.1.6" }!
@@ -448,7 +448,7 @@ final class ConversionModel: ObservableObject {
         let presentation: Int?
 
         func engine(for mode: RenderOutputMode) -> RenderEngine {
-            mode == .speakerLayout ? renderer : objectDecoder.renderEngine
+            mode == .speakerLayout || renderer == .dolbyTrueHD ? renderer : objectDecoder.renderEngine
         }
     }
 
@@ -477,14 +477,19 @@ final class ConversionModel: ObservableObject {
             : [.mlpFBA, .mlpFBA16].contains(format) ? .dolbyTrueHD
             : [.ac3, .eac3].contains(format) ? .dolbyReferencePlayer
             : profile.renderer
-        let standardSurround = format?.limitsOutputToFivePointOne == true
-        let layouts = standardSurround ? AtmosQueueFormat.standardSurroundLayouts
+        let standardSurround = format == .ac3 || format == .eac3
+        let eac3SevenOne = format == .eac3 && item.audioTracks.contains {
+            $0.index == item.preferredTrack && $0.channels == 8
+        }
+        let layouts = eac3SevenOne ? RenderLayout.supported.filter { $0.channels <= 6 || $0.name == "7.1" }
+            : standardSurround ? AtmosQueueFormat.standardSurroundLayouts
             : format == .mlpFBA ? AtmosQueueFormat.trueHDLayouts
             : cbi ? TrueHDInput.cbiLayouts
             : renderer == .openJOC ? RenderLayout.openJOCSupported : RenderLayout.supported
-        let defaultLayout = standardSurround ? "5.1" : format == .mlpFBA ? "7.1" : "7.1.4"
+        let defaultLayout = eac3SevenOne ? "7.1" : standardSurround ? "5.1" : format == .mlpFBA ? "7.1" : "7.1.4"
+        let requestedLayout = format == .eac3 && profile.automaticEAC3Layout ? defaultLayout : profile.layout.name
         let target = (ims || ac4PCM) ? RenderLayout.supported.first { $0.name == (ims ? "2.0" : ac4Layout) }!
-            : layouts.first { $0.name == profile.layout.name }
+            : layouts.first { $0.name == requestedLayout }
                 ?? layouts.first { $0.name == defaultLayout } ?? layouts[0]
         let outputs = enabledDecodeOutputs(for: item, presentation: presentation)
         let mono = outputs.contains(.channels) ? Array(target.exportChannelNames.indices) : []
@@ -511,9 +516,10 @@ final class ConversionModel: ObservableObject {
         guard item.isRenderable, let format = AtmosQueueFormat(item) else { return false }
         switch output {
         case .adm:
-            return format == .eac3JOC || format == .ac4L3L4
-                || (format == .ac4PBDE && (presentation.map { [3, 4].contains(item.ac4Level(for: $0) ?? -1) }
-                    ?? item.selectedAC4Presentations.contains { [3, 4].contains(item.ac4Level(for: $0) ?? -1) }))
+            if format == .mlpFBA16 {
+                return item.audioTracks.first { $0.index == item.preferredTrack }?.codec == TrueHDInput.atmosFormat
+            }
+            return [.eac3JOC, .ac4L3L4, .ac4PBDE].contains(format)
         case .channels:
             return ![.ac4, .ac4IMS, .ac4L3L4, .ac4PBDE].contains(format)
         case .wav:
@@ -1048,7 +1054,8 @@ final class ConversionModel: ObservableObject {
                         item.ac4MinimalCompatibilityLevel = info.ac4MinimalCompatibilityLevel
                         item.ac4PresentationLevels = info.ac4PresentationLevels
                         item.ac4PresentationLayouts = info.ac4PresentationLayouts
-                        if AtmosQueueFormat(item) == .ac4 || (item.isAC4PBDE && ![3, 4].contains(item.selectedAC4Level ?? -1)) {
+                        item.ac4PresentationLabels = info.ac4PresentationLabels
+                        if [.ac4, .ac4IMS].contains(AtmosQueueFormat(item)) {
                             item.disabledOutputs.remove(.wav)
                         }
                         item.durationSeconds = info.duration
@@ -1507,12 +1514,23 @@ final class ConversionModel: ObservableObject {
             return
         }
 
-        let isDolbyEngine = engine == .dolbyReferencePlayer || engine == .dolbyTrueHD
+        let trueHDADM = engine == .dolbyTrueHD && outputMode == .admBWFAtmos
+        let isDolbyEngine = engine == .dolbyReferencePlayer || (engine == .dolbyTrueHD && !trueHDADM)
 
         var engineInputURL = inputURL
         var engineOutputURL = stagedOutputURL
         let discDuration = engine == .dolbyJOC ? PlaybackMetadataReader.eb3Duration(inputURL) : nil
-        if isDolbyEngine {
+        if trueHDADM, let resources = Bundle.main.resourceURL {
+            // Capture the original object slots before any speaker rendering.
+            task.executableURL = URL(fileURLWithPath: "/bin/sh")
+            task.arguments = ["-ec", """
+                cd "$1"
+                export TMPDIR="$1"
+                "$2/truededecode" --truehd-atmos --truehd-objects-only --track "$3" --dolby-root "$2/DRPCore" --truehd-object-pcm slots.raw --truehd-object-metadata metadata.txt "$4" - 2.0 >/dev/null
+                "$2/SpecJOC/specjoc" truehd-positions metadata.txt >positions.ndjson
+                exec "$2/admbwfoutput" truehd slots.raw positions.ndjson "$5"
+                """, "TrueHD-ADM", transaction.path, resources.path, String(selectedTrack), inputURL.path, stagedOutputURL.path]
+        } else if isDolbyEngine {
             // The Dolby helper embeds paths in a GStreamer launch string. Give it
             // simple temporary paths so quotes/backslashes in user paths cannot
             // alter the pipeline. The original files remain untouched.
@@ -1570,6 +1588,7 @@ final class ConversionModel: ObservableObject {
                 return
             }
             var environment = ProcessInfo.processInfo.environment
+            environment["SPECAC4_QUEUE_PROGRESS"] = "1"
             environment["SPECAC4_FORGE"] = runtime.appendingPathComponent("forge").path
             task.environment = environment
             task.arguments = [runtime.appendingPathComponent("specac4.py").path, "decode",
@@ -1747,7 +1766,7 @@ final class ConversionModel: ObservableObject {
                 } else {
                     admMetadataIssue = nil
                 }
-                let specDurationIssue = isSpecADM && process.terminationStatus == 0
+                let specDurationIssue = (isSpecADM || trueHDADM) && process.terminationStatus == 0
                     ? Self.validateADMPCM(at: stagedOutputURL, duration: speakerDuration) : nil
                 let openJOCValidationIssue: String?
                 if isOpenJOCOutput, process.terminationStatus == 0,
@@ -1862,7 +1881,7 @@ final class ConversionModel: ObservableObject {
                     } else if isSpecADM && process.terminationStatus != 0 {
                         let engineDetails = engineLog.isEmpty ? "引擎未提供更多错误信息。" : engineLog
                         details = "错误代码：DOLBY_ADM_RENDER_FAILED（Dolby 公开规范实验引擎退出码 \(process.terminationStatus)，没有生成有效的 ADM 文件。）\n\(engineDetails)"
-                    } else if isSpecADM, let issue = admMetadataIssue ?? specDurationIssue {
+                    } else if isSpecADM || trueHDADM, let issue = admMetadataIssue ?? specDurationIssue {
                         details = "错误代码：DOLBY_ADM_INVALID（\(issue)）。已丢弃未通过校验的输出。"
                     } else if let imsConversionIssue {
                         details = imsConversionIssue
@@ -2437,6 +2456,7 @@ struct QueueAudioInspection: Sendable {
     let ac4MinimalCompatibilityLevel: Int?
     let ac4PresentationLevels: [Int?]
     var ac4PresentationLayouts: [String?] = []
+    var ac4PresentationLabels: [Int: String] = [:]
 
     static let unreadable = Self(codec: "编码未知", duration: 0, skipReason: "无法读取音轨信息",
                                  tracks: [], sampleRate: 0, preferredTrack: 0,
@@ -2475,7 +2495,7 @@ struct QueueAudioInspection: Sendable {
     static func inspect(_ url: URL, executable: URL?, acceptsDolbyDigital: Bool = false) async -> Self {
         await Task.detached(priority: .userInitiated) {
             let rawAC4 = url.pathExtension.lowercased() == "ac4"
-            let rawInspection = rawAC4 ? inspectAC4(url) : (presentations: [], duration: nil, layouts: [])
+            let rawInspection = rawAC4 ? inspectAC4(url) : (presentations: [], duration: nil, layouts: [], labels: [:])
             let rawPresentations = rawInspection.presentations
             func rawFallback() -> Self {
                 guard !rawPresentations.isEmpty else { return .unreadable }
@@ -2487,7 +2507,8 @@ struct QueueAudioInspection: Sendable {
                             tracks: [AudioTrackSummary(index: 0, channels: 0, codec: route.formatTitle)],
                             sampleRate: 0, preferredTrack: 0,
                             ac4MinimalCompatibilityLevel: level, ac4PresentationLevels: rawPresentations,
-                            ac4PresentationLayouts: rawInspection.layouts)
+                            ac4PresentationLayouts: rawInspection.layouts,
+                            ac4PresentationLabels: rawInspection.labels)
             }
 
             guard let executable, FileManager.default.isExecutableFile(atPath: executable.path) else { return rawFallback() }
@@ -2515,7 +2536,7 @@ struct QueueAudioInspection: Sendable {
                     ?? (acceptsDolbyDigital ? streams.firstIndex { $0.codec_name == "ac3" } : nil)
                 let track = streams.isEmpty ? nil : streams[preferred ?? 0]
                 let ac4Inspection = rawAC4 ? rawInspection
-                    : streams.contains(where: { $0.codec_name == "ac4" }) ? inspectAC4(url) : (presentations: [], duration: nil, layouts: [])
+                    : streams.contains(where: { $0.codec_name == "ac4" }) ? inspectAC4(url) : (presentations: [], duration: nil, layouts: [], labels: [:])
                 let ac4Presentations = ac4Inspection.presentations
                 let ac4Level = ac4Presentations.first ?? nil
                 let metadataDurations = [track?.duration, probe.format?.duration]
@@ -2556,7 +2577,8 @@ struct QueueAudioInspection: Sendable {
                             tracks: summaries, sampleRate: Int(track?.sample_rate ?? "") ?? 0,
                             preferredTrack: preferred ?? 0,
                             ac4MinimalCompatibilityLevel: preferred == nil ? ac4Level : nil,
-                            ac4PresentationLevels: ac4Presentations, ac4PresentationLayouts: ac4Inspection.layouts)
+                            ac4PresentationLevels: ac4Presentations, ac4PresentationLayouts: ac4Inspection.layouts,
+                            ac4PresentationLabels: ac4Inspection.labels)
             } catch { return rawFallback() }
         }.value
     }
@@ -2587,9 +2609,28 @@ struct QueueAudioInspection: Sendable {
         } catch { return nil }
     }
 
-    private static func inspectAC4(_ url: URL) -> (presentations: [Int?], duration: Double?, layouts: [String?]) {
+    private static func inspectAC4(_ url: URL) -> (presentations: [Int?], duration: Double?, layouts: [String?], labels: [Int: String]) {
+        func presentationLabels(_ levels: [Int?], entries: [[String: Any]]) -> [Int: String] {
+            guard levels.count > 1 else { return [:] }
+            let metadata = PlaybackMetadataReader.mediaInfoPresentations(url)
+            var names: [Int: String] = [:]
+            for index in levels.indices {
+                let entry = entries.indices.contains(index) ? entries[index] : [:]
+                let code = (entry["language"] as? [String: Any])?["value"] as? String
+                let language = PlaybackMetadataReader.languageName(code)
+                    ?? PlaybackMetadataReader.languageName(metadata[index]?.language) ?? "未知语言"
+                let format = metadata[index]?.format ?? ""
+                names[index] = format.isEmpty ? language : "\(language) ( \(format) )"
+            }
+            return names
+        }
+        func fallback() -> (presentations: [Int?], duration: Double?, layouts: [String?], labels: [Int: String]) {
+            let catalogue = inspectAC4Catalogue(url)
+            return (catalogue.presentations, catalogue.duration, catalogue.layouts,
+                    presentationLabels(catalogue.presentations, entries: []))
+        }
         guard let executable = Bundle.main.resourceURL?.appendingPathComponent("MacinDecodeAC4/macinac4"),
-              FileManager.default.isExecutableFile(atPath: executable.path) else { return inspectAC4Catalogue(url) }
+              FileManager.default.isExecutableFile(atPath: executable.path) else { return fallback() }
         let process = Process(), pipe = Pipe()
         process.executableURL = executable
         process.arguments = ["inspect", "--format", "json", url.path]
@@ -2606,7 +2647,7 @@ struct QueueAudioInspection: Sendable {
                   let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let result = root["result"] as? [String: Any],
                   let inspection = result["inspectResult"] as? [String: Any],
-                  let presentations = inspection["presentations"] as? [[String: Any]] else { return inspectAC4Catalogue(url) }
+                  let presentations = inspection["presentations"] as? [[String: Any]] else { return fallback() }
             let levels = presentations.map { presentation -> Int? in
                 guard let compatibility = presentation["minimal_compatibility_level"] as? [String: Any],
                       compatibility["status"] as? String == "present" else { return nil }
@@ -2623,11 +2664,11 @@ struct QueueAudioInspection: Sendable {
                 let catalogue = inspectAC4Catalogue(url)
                 if catalogue.presentations == levels {
                     return (levels, seconds ?? catalogue.duration,
-                            zip(layouts, catalogue.layouts).map { $0 ?? $1 })
+                            zip(layouts, catalogue.layouts).map { $0 ?? $1 }, presentationLabels(levels, entries: presentations))
                 }
             }
-            return (levels, seconds.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }, layouts)
-        } catch { return inspectAC4Catalogue(url) }
+            return (levels, seconds.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }, layouts, presentationLabels(levels, entries: presentations))
+        } catch { return fallback() }
     }
 
     static func inspectAC4Catalogue(_ url: URL, resources: URL? = Bundle.main.resourceURL) -> (presentations: [Int?], duration: Double?, layouts: [String?]) {
@@ -2659,7 +2700,10 @@ struct QueueAudioInspection: Sendable {
                 guard let channels = entry["channels"] as? [String] else { return nil }
                 return ["2.0", "5.1", "7.1", "5.1.2", "7.1.2", "5.1.4", "7.1.4"].first { name in
                     guard let layout = RenderLayout.supported.first(where: { $0.name == name }) else { return false }
-                    return Set(layout.exportChannelNames) == Set(channels)
+                    // Native AC-4 surround labels (Ls/Rs) can differ from export labels (Lrs/Rrs).
+                    guard layout.channels == channels.count else { return false }
+                    let source = Set(channels)
+                    return source == Set(layout.channelNames) || source == Set(layout.exportChannelNames)
                 }
             }
             return (levels, root["coded_duration_seconds"] as? Double, layouts)

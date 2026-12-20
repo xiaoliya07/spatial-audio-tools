@@ -2,11 +2,19 @@
 
 此工程移植自 `/Users/lichongxuan/Desktop/eac3decode`，使用原项目的 SwiftUI 页面、ConversionModel、PlaybackModel 和真实引擎。上一版简化实现已移除。原 Desktop 工程未改动。
 
+## 目录与验证入口
+
+- `Spatial Audio Tools/` 由 Xcode 自动同步。移动 Swift 文件时，同步检查 `script/` 中独立编译的测试源文件列表。
+- `EngineSources/` 保存引擎源码和补丁，`EngineRuntime/` 保存随应用分发的依赖，运行 `python3 script/verify_runtime.py` 校验。
+- `Tests/` 保存测试和样本，`script/` 保存执行入口。无需音频样本即可运行 `./script/playback_slider_values_test.sh`。
+- `build/` 包含本地应用、可选的 SpecAC4 后端和测试输出。清理前逐项核对备份和测试数据。需要重建 SpecAC4 时先运行 `bash EngineSources/Sources/SpecAC4/build_backend.sh`，再构建应用。
+
 ## 构建与运行
 
 打开 `Spatial Audio Tools.xcodeproj`，选择 `Spatial Audio Tools` → My Mac → Run，或：
 
 ```sh
+./script/build_and_run.sh --build  # 仅构建并同步应用
 ./script/build_and_run.sh
 ./script/build_and_run.sh --verify
 ./script/smoke_test.sh "/path/to/Atmos.m4a"

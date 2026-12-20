@@ -837,6 +837,14 @@ IA_ERRORCODE ia_core_coder_fd_frm_dec(ia_usac_data_struct *usac_data, WORD32 i_c
   WORD32 fac_apply = usac_data->fac_data_present[i_ch];
   WORD32 window_sequence = usac_data->window_sequence[i_ch];
 
+  if (usac_data->spectrum_frame)
+  {
+    const WORD32 info[8] = {i_ch, usac_data->ccfl, window_sequence,
+                            usac_data->window_shape_prev[i_ch], usac_data->window_shape[i_ch],
+                            usac_data->prev_aliasing_symmetry[i_ch],
+                            usac_data->curr_aliasing_symmetry[i_ch], fac_apply || td_frame_prev};
+    usac_data->spectrum_frame(info, usac_data->coef[i_ch]);
+  }
   FLOAT32 fac_time_sig[2 * FAC_LENGTH + 16];
 
   offset_lengths ia_core_coder_drc_offset;

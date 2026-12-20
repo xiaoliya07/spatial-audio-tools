@@ -16,6 +16,20 @@ import Foundation
     }
 
     @MainActor static func run() async throws {
+        let surround = ConversionModel()
+        surround.usesDecodeProfiles = true
+        var disc = AudioQueueItem(url: URL(fileURLWithPath: "/tmp/disc.eb3"))
+        disc.audioTracks = [
+            AudioTrackSummary(index: 0, channels: 6, codec: "E-AC-3"),
+            AudioTrackSummary(index: 1, channels: 8, codec: "E-AC-3")
+        ]
+        try check(surround.decodeLayoutName(for: disc) == "5.1", "Unexpected E-AC-3 upmix")
+        disc.preferredTrack = 1
+        try check(surround.decodeLayoutName(for: disc) == "7.1", "Lost Blu-ray E-AC-3 rear channels")
+        surround.decodeProfiles[.eac3] = AtmosDecodeProfile(automaticEAC3Layout: false,
+            layout: RenderLayout.supported.first { $0.name == "5.1" }!)
+        try check(surround.decodeLayoutName(for: disc) == "5.1", "Ignored explicit E-AC-3 downmix")
+
         // The order changes on mouseDragged, before mouseUp. Animated geometry
         // must not cause oscillation when the pointer pauses or reverses.
         let sorting = ListReorderState()

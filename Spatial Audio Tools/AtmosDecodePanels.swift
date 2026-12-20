@@ -70,7 +70,7 @@ struct AtmosDecodePanels: View {
             ?? decodePanelOrder.first { matches.contains($0) }
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                Text("解码与输出设置")
+                Text("解码设置")
                     .font(.headline)
                     .accessibilityAddTraits(.isHeader)
                     .fixedSize()
@@ -101,7 +101,13 @@ struct AtmosDecodePanels: View {
             ) {
                 ForEach(decodePanelOrder, id: \.self) { format in
                     decodeFormatSection(format)
-                        .anchorPreference(key: DecodeSelectionBounds<AtmosQueueFormat>.self, value: .bounds) { [format: $0] }
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 16)
+                                .strokeBorder(Color.accentColor, lineWidth: 2)
+                                .opacity(primaryMatch == format ? 1 : 0)
+                                .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: primaryMatch)
+                                .allowsHitTesting(false)
+                        }
                         .frame(maxWidth: .infinity, alignment: .topLeading)
                         .offset(neighborOffset(format))
                         .animation(neighborAnimation, value: neighborOffset(format))
@@ -115,7 +121,6 @@ struct AtmosDecodePanels: View {
                 }
             }
             .coordinateSpace(name: "decodePanels")
-            .decodeSelectionOutline(primaryMatch, radius: 16, lineWidth: 2, reduceMotion: reduceMotion)
         }
     }
 
@@ -154,7 +159,7 @@ struct AtmosDecodePanels: View {
                         }
                     }
             )
-            if !collapsed {
+            DecodeDisclosureBody(expanded: !collapsed) {
                 VStack(alignment: .leading, spacing: 0) {
                     AtmosDecodeCardDivider()
                     VStack(alignment: .leading, spacing: 8) {
@@ -194,6 +199,9 @@ struct AtmosDecodePanels: View {
                                 }
                             }
                         case .ac4, .ac4PBDE:
+                            if format == .ac4PBDE {
+                                fixedDecodeOption("对象解码", value: "自动识别 A-JOC")
+                            }
                             fixedDecodeOption("渲染解码", value: "Dolby AC-4")
                             fixedDecodeOption("导出呈现", value: format == .ac4PBDE ? "跟随队列选择" : "第一呈现")
                         case .ac4IMS:
@@ -218,7 +226,21 @@ struct AtmosDecodePanels: View {
                                 .disabled(true)
                             fixedDecodeOption("渲染布局", value: "暂不可用")
                                 .disabled(true)
-                        case .ac3, .eac3:
+                        case .eac3:
+                            fixedDecodeOption("渲染解码", value: RenderEngine.dolbyReferencePlayer.title)
+                            let layouts = AtmosQueueFormat.standardSurroundLayouts
+                            let selection = Binding<String>(
+                                get: { profile.wrappedValue.automaticEAC3Layout ? "auto" : profile.layout.wrappedValue.name },
+                                set: { name in
+                                    var updated = profile.wrappedValue
+                                    updated.automaticEAC3Layout = name == "auto"
+                                    if let layout = layouts.first(where: { $0.name == name }) { updated.layout = layout }
+                                    profile.wrappedValue = updated
+                                }
+                            )
+                            decodeOptionMenu(title: "渲染布局", selection: selection,
+                                items: [("auto", "自动（最高 7.1）")] + layouts.map { ($0.name, $0.name) })
+                        case .ac3:
                             VStack(alignment: .leading, spacing: 4) {
                                 fixedDecodeOption("渲染解码", value: RenderEngine.dolbyReferencePlayer.title)
                             }
@@ -234,7 +256,6 @@ struct AtmosDecodePanels: View {
                     }
                     .disabled(model.canCancelRender)
                 }
-                .transition(.identity)
             }
         }
         .atmosDecodeCard()

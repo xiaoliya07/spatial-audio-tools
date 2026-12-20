@@ -111,6 +111,10 @@ struct WorkspaceSettingsView: View {
                 }
             }
 
+            #if BINAURAL_APP
+            BinauralSettingsView(controller: .shared)
+            #endif
+
             Section("窗口与背景") {
                 LabeledContent("液态玻璃模糊度") {
                     HStack(spacing: 10) {

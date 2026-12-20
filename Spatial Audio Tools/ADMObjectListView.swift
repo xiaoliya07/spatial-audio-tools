@@ -63,7 +63,13 @@ struct ADMObjectListView: View {
                             control(object, solo: false, core: coreLFE)
                             control(object, solo: true, core: coreLFE)
                         } plot: {
-                            if let waveform {
+                            if object.id.hasPrefix("mpegH.") {
+                                let az = atan2(-object.x,object.y) * 180 / Double.pi
+                                let el = atan2(object.z,hypot(object.x,object.y)) * 180 / Double.pi
+                                Text(String(format: "方位 %+.1f°   仰角 %+.1f°", az, el))
+                                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                    .lineLimit(1).minimumScaleFactor(0.7)
+                            } else if let waveform {
                                 waveform(object)
                             }
                         }

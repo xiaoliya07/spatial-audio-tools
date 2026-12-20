@@ -24,6 +24,7 @@ struct ContentView: View {
     @State private var dolbyMonitorOrbit = SpeakerMonitorOrbitState()
     @State private var raMonitorOrbit = RAMonitorOrbitState()
     @State private var speakerLayoutState = SpeakerLayoutWorkspaceState()
+    @AppStorage("listeningRoom.layoutID") private var listeningRoomLayoutID = "5.1.2"
     @State private var monitorCanvas = MonitorCanvasReference()
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(OtherDecoders.storageKey) private var showsOtherDecoders = false
@@ -44,6 +45,10 @@ struct ContentView: View {
             .toolbarBackground(.automatic, for: .windowToolbar)
             .modifier(WorkspacePlaybackBackground(player: player))
             .background(PlaybackKeyboardBridge(player: player).frame(width: 0, height: 0))
+            .onReceive(NotificationCenter.default.publisher(for: .openWorkspacePreferences)) { _ in
+                navigation.objectMonitorFullscreen = false
+                navigation.page = .settings
+            }
             .background(MainWindowControls().frame(width: 0, height: 0))
             .onChange(of: showsOtherDecoders, initial: true) { _, enabled in
                 guard !enabled else { return }
@@ -216,6 +221,8 @@ struct ContentView: View {
                         .transition(AppMotion.pageTransition(reduceMotion: reduceMotion))
                 } else if navigation.page == .speakerLayout {
                     SpeakerLayoutWorkspaceView(state: speakerLayoutState)
+                        .onAppear { speakerLayoutState.layoutID = listeningRoomLayoutID }
+                        .onChange(of: speakerLayoutState.layoutID) { _, id in listeningRoomLayoutID = id }
                         .transition(AppMotion.pageTransition(reduceMotion: reduceMotion))
                 } else if navigation.page == .decode360RA {
                     RADecodeView(model: raDecoder, addToPlaylist: { player.addFiles([$0]) })
@@ -373,6 +380,7 @@ struct ContentView: View {
             return
         }
         if player.isMPEGH {
+            raDecoder.mpegHEngine = player.mpegHEngine
             raDecoder.speakerLayout = player.mpegHLayout
             raDecoder.addDroppedURL(url)
             navigation.page = .decode360RA
@@ -562,7 +570,10 @@ struct ContentView: View {
                 }
             }
             AtmosDecodePanels(model: model, showsOtherDecoders: showsOtherDecoders)
-            outputLogPanel
+            HStack(alignment: .top, spacing: 12) {
+                AtmosOutputSettingsPanel(model: model)
+                outputLogPanel
+            }
         }
         .animation(AppMotion.transition(reduceMotion: reduceMotion), value: model.outputMode)
         .animation(AppMotion.transition(reduceMotion: reduceMotion), value: model.engine)
@@ -617,8 +628,7 @@ struct ContentView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(item.displayTitle)
                             .font(.subheadline.weight(.medium))
-                            .lineLimit(showsFullDecodeQueue ? nil : 1)
-                            .fixedSize(horizontal: false, vertical: showsFullDecodeQueue)
+                            .lineLimit(1)
                             .truncationMode(.middle)
                         Text(item.durationText)
                             .font(.subheadline.monospacedDigit())
@@ -643,33 +653,55 @@ struct ContentView: View {
 
             HStack(spacing: 8) {
                 if item.isAC4PBDE {
-                    ScrollView(.horizontal) {
-                        LazyHGrid(rows: Array(repeating: GridItem(.fixed(17), spacing: 3), count: 2), spacing: 4) {
+                    ScrollView(.vertical) {
+                        VStack(spacing: 4) {
                             ForEach(item.ac4PresentationLevels.indices, id: \.self) { index in
-                                Toggle("呈现 #\(index + 1)", isOn: Binding(
+                                let label = item.ac4PresentationLabels[index] ?? "未知语言"
+                                let title = "呈现 #\(index + 1) - \(label)"
+                                Toggle(isOn: Binding(
                                     get: { item.selectedAC4Presentations.contains(index) },
                                     set: { _ in model.selectAC4Presentation(index, for: item.id) }
-                                ))
+                                )) {
+                                    Text(title)
+                                        .font(.system(size: 11, weight: .medium))
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
+                                        .frame(maxWidth: .infinity, minHeight: 20)
+                                        .contentShape(Rectangle())
+                                }
                                 .toggleStyle(DecodeQueueToggleStyle(outlined: true))
+                                .help(title)
                             }
                         }
-                        .controlSize(.mini)
+                        .padding(.vertical, 7)
+                        .padding(.trailing, 10)
                     }
-                    .frame(width: 148, height: 37)
+                    .frame(width: 264, height: 58)
+                    .mask {
+                        LinearGradient(stops: [
+                            .init(color: .clear, location: 0),
+                            .init(color: .black, location: 0.15),
+                            .init(color: .black, location: 0.85),
+                            .init(color: .clear, location: 1)
+                        ], startPoint: .top, endPoint: .bottom)
+                    }
                     .disabled(model.isBusy || model.canCancelRender)
                 }
                 VStack(alignment: .trailing, spacing: 4) {
                     Text(formatName)
                         .font(.caption)
-                        .lineLimit(showsFullDecodeQueue ? nil : 1)
-                        .fixedSize(horizontal: false, vertical: showsFullDecodeQueue)
+                        .lineLimit(1)
                         .multilineTextAlignment(.trailing)
                         .help(formatName)
                     HStack(spacing: 4) {
                         if model.supportsDecodeOutput(.adm, for: item) {
                             queueOutputToggle("ADM", output: .adm, for: item, help: "导出对象解码重构的 ADM BWF")
                         }
-                        queueOutputToggle(model.decodeLayoutName(for: item), output: .channels, for: item, help: "分别导出渲染布局的各个单声道 WAV")
+                        if model.supportsDecodeOutput(.channels, for: item) {
+                            queueOutputToggle(model.decodeLayoutName(for: item), output: .channels, for: item, help: "分别导出渲染布局的各个单声道 WAV")
+                        } else if model.supportsDecodeOutput(.wav, for: item) {
+                            queueOutputToggle(model.decodeLayoutName(for: item), output: .wav, for: item, help: "导出多声道 WAV")
+                        }
                     }
                     .toggleStyle(DecodeQueueToggleStyle())
                     .controlSize(.mini)
@@ -680,6 +712,7 @@ struct ContentView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                .frame(width: item.isAC4PBDE ? 84 : nil, alignment: .trailing)
                 HStack(spacing: 2) {
                     Button {
                         NSWorkspace.shared.open(model.outputFolder(for: item))
@@ -711,7 +744,7 @@ struct ContentView: View {
                 ZStack(alignment: .leading) {
                     WorkspacePanelSurface(fallback: Color(nsColor: .controlBackgroundColor), cornerRadius: 10)
                     Rectangle()
-                        .fill(Color(red: 0.70, green: 1.0, blue: 0.68).opacity(0.24))
+                        .fill(Color.accentColor.opacity(0.24))
                         .frame(width: geometry.size.width * itemProgress, height: geometry.size.height)
                         .animation(reduceMotion ? nil : .linear(duration: 0.3), value: itemProgress)
                 }
@@ -769,7 +802,7 @@ struct ContentView: View {
     private var outputLogPanel: some View {
         DecoderOutputLogPanel(text: model.outputLog, minimumLevel: $model.minimumLogLevel,
                               hasEntries: model.hasOutputLogEntries, clear: model.clearOutputLog,
-                              modulePage: .atmosRendering, usesDecodeCardStyle: true)
+                              modulePage: .atmosRendering, usesDecodeCardStyle: true, compactHeader: true)
     }
 
     private func queueArtwork(_ item: AudioQueueItem) -> some View {
@@ -866,8 +899,6 @@ private struct WorkspaceSidebarMaterial: NSViewRepresentable {
     }
 }
 
-let decodeButtonAccent = Color(red: 0.92, green: 0.18, blue: 0.15)
-
 private struct DecodeQueueToggleStyle: ToggleStyle {
     var outlined = false
 
@@ -887,23 +918,76 @@ struct DecodeQueueButtonStyle: ButtonStyle {
     var outlined = false
     var compact = false
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.colorScheme) private var colorScheme
 
     func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: outlined ? 5 : 4)
-        let foreground = colorScheme == .dark ? Color(red: 1, green: 0.36, blue: 0.32) : decodeButtonAccent
+        let shape = RoundedRectangle(cornerRadius: outlined ? 6 : 4)
         configuration.label
             .font(compact ? .system(size: 10, weight: .bold) : .callout.weight(.medium))
-            .foregroundStyle(selected ? Color.white : outlined ? Color.primary : foreground)
+            .foregroundStyle(selected ? Color.white : outlined ? Color.primary : Color.accentColor)
             .padding(.horizontal, compact ? 5 : 8)
             .frame(minHeight: compact ? 17 : 24)
-            .background(selected ? decodeButtonAccent : decodeButtonAccent.opacity(outlined ? 0.10 : 0.06), in: shape)
+            .background(Color.accentColor.opacity(selected ? 1 : outlined ? 0.10 : 0.06), in: shape)
             .overlay {
                 if outlined && !selected {
-                    shape.strokeBorder(decodeButtonAccent.opacity(0.28))
+                    shape.strokeBorder(Color.accentColor.opacity(0.48))
                 }
             }
             .contentShape(shape)
             .opacity(isEnabled ? (configuration.isPressed ? 0.74 : 1) : 0.44)
+    }
+}
+
+private struct AtmosOutputSettingsPanel: View {
+    @ObservedObject var model: ConversionModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            AtmosDecodeDisclosureButton(title: "输出设置", isExpanded: expanded) {
+                expanded.toggle()
+            }
+            .protectsWorkspaceLogoPattern()
+            DecodeDisclosureBody(expanded: expanded) {
+                AtmosDecodeCardDivider()
+                VStack(alignment: .leading, spacing: 10) {
+                    Picker("保存位置", selection: $model.outputLocation) {
+                        ForEach(OutputLocation.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    if model.outputLocation == .sourceFolder {
+                        Text("每个文件的解码结果保存在对应的原文件夹中。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else {
+                        Text(model.outputFolderURL?.path ?? "请选择输出文件夹")
+                            .font(.footnote).foregroundStyle(.secondary)
+                            .lineLimit(2).truncationMode(.middle).textSelection(.enabled)
+                        HStack {
+                            Button("选择文件夹…") {
+                                let panel = NSOpenPanel()
+                                panel.canChooseFiles = false
+                                panel.canChooseDirectories = true
+                                panel.canCreateDirectories = true
+                                panel.directoryURL = model.outputFolderURL
+                                if panel.runModal() == .OK, let url = panel.url {
+                                    model.chooseOutputFolder(url)
+                                }
+                            }
+                            Button("打开文件夹") {
+                                if let folder = model.outputFolderURL { NSWorkspace.shared.open(folder) }
+                            }
+                            .disabled(model.outputFolderURL == nil)
+                        }
+                    }
+                }
+                .controlSize(.small)
+                .disabled(model.isBusy || model.canCancelRender)
+                .protectsWorkspaceLogoPattern()
+            }
+        }
+        .atmosDecodeCard()
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .animation(atmosDecodeDisclosureAnimation(reduceMotion: reduceMotion), value: expanded)
     }
 }

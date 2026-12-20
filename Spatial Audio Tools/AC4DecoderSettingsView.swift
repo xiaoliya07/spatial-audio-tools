@@ -30,12 +30,11 @@ struct AC4DecoderSettingsView: View {
                             Button {
                                 options.presentationIndex = index
                             } label: {
-                                let number = "呈现#\(index + 1)"
                                 let label = presentationLabels[index]
                                 let prefix = "呈现 #\(index + 1)"
                                 Text(label.hasPrefix(prefix)
-                                     ? number + label.dropFirst(prefix.count)
-                                     : number + " · " + label)
+                                     ? label
+                                     : prefix + " · " + label)
                                     .lineLimit(1)
                                     .help(label)
                                     .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)

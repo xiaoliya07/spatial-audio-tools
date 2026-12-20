@@ -15,6 +15,7 @@ struct PlaybackView: View {
     @FocusState private var playbackFocused: Bool
     @State private var outputLogExpanded = false
     @State private var objectMonitorExpanded = true
+    @State private var showsRoom = false
     @State private var monitorFullscreen = false
     @State private var topFadeProgress = 0.0
     private let topFadeHeight: CGFloat = 22
@@ -225,14 +226,22 @@ struct PlaybackView: View {
     }
 
     private func monitorSection(fullscreen: Bool) -> some View {
-        PlaybackSection(title: usesSpeakerMonitor ? "3D 扬声器监视器" : "3D 对象监视器",
+        PlaybackSection(title: showsRoom ? "虚拟房间" : usesSpeakerMonitor ? "3D 扬声器监视器" : "3D 对象监视器",
                         expanded: fullscreen ? .constant(true) : $objectMonitorExpanded,
                         fullscreen: fullscreen,
                         toggleFullscreen: { monitorFullscreen.toggle() },
-                        reorderGesture: reorderGesture(for: .monitor), contentTopOverflow: 30) {
+                        reorderGesture: reorderGesture(for: .monitor),
+                        trailingAccessory: AnyView(Button {
+                            showsRoom.toggle()
+                        } label: {
+                            Label(showsRoom ? "返回监视器" : "虚拟房间", systemImage: showsRoom ? "cube" : "house")
+                        }.buttonStyle(.borderless).fixedSize()), contentTopOverflow: 30) {
             if fullscreen || !monitorFullscreen {
                 Group {
-                    if usesSpeakerMonitor {
+                    if showsRoom {
+                        ListeningRoomView(active: active && (fullscreen || objectMonitorExpanded))
+                            .frame(height: fullscreen ? nil : PlaybackMonitorMetrics.embeddedHeight)
+                    } else if usesSpeakerMonitor {
                         speakerMonitor(fullscreen: fullscreen)
                     } else {
                         objectMonitor(fullscreen: fullscreen)
@@ -272,6 +281,14 @@ struct PlaybackView: View {
                         reorderGesture: reorderGesture(for: .monitor)) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    if player.isMPEGH {
+                        Picker("解码引擎", selection: $player.mpegHEngine) {
+                            ForEach(MPEGHEngine.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        }
+                        Picker("扬声器布局", selection: $player.mpegHLayout) {
+                            ForEach(RASpeakerLayout.all, id: \.cicp) { Text($0.title).tag($0) }
+                        }
+                    }
                     if usesSpeakerMonitor && !player.usesDolbyChannelSettings {
                         let monitor = speakerMonitor()
                         Text("监视器选项").font(.callout.weight(.medium)).foregroundStyle(.secondary)

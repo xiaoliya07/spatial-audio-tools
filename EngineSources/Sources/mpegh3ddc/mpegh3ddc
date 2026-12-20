@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+import argparse
+import interaction
+from geometry import layouts
+import json
+import subprocess
+import tempfile
+import wave
+from pathlib import Path
+from transport import probe, demux, direct_timeline
+
+ROOT = Path(__file__).resolve().parents[3]
+CORE = 'ia_mpeghd_testbench'
+CHANNELS = {key:len(axes) for key,axes in layouts.items()}
+
+
+def decode(args, report, folder):
+    backend = args.backend or ROOT/'.build/libmpegh'/CORE
+    if not args.backend and not backend.exists():
+        backend = ROOT/'build/Spatial Audio Tools.app/Contents/Resources/MPEGH'/CORE
+    output = folder/'mix.wav'
+    source = args.source.resolve()
+    if report.get("native_demux"):
+        source = folder/"stream.mhas"
+        report["stream"] = demux(args.source, source)
+    stream = report.get("stream",report)
+    if stream.get("core",{}).get("object_metadata"):
+        report["direct_oam_frames"] = direct_timeline(source,folder/"direct-oam.csv")
+    if args.metadata_only:
+        if "direct_oam_frames" not in report:
+            raise ValueError(stream.get("core",{}).get("limit","no supported leading object metadata"))
+        (folder/"report.json").write_text(json.dumps(report,indent=2)+"\n")
+        return
+    if args.native:
+        from native import native_render
+        args.edit_spans = None
+        if args.apply_edits:
+            from edits import plan
+            if not report.get('native_demux'):
+                raise ValueError('--apply-edits requires a supported MP4')
+            cfg, = stream['configs'].values()
+            args.edit_spans = plan(report.get('track_timing'),{3:48000,4:44100}.get(cfg['frequency_index'],0),stream['frames'])
+            report['edit_spans'] = args.edit_spans
+        report.update(native_render(source,folder,stream,args))
+        (folder/'report.json').write_text(json.dumps(report,indent=2)+'\n')
+        return
+    from objects import extract
+    command = [str(backend.resolve()),f'-ifile:{source}',f'-ofile:{output}',
+               '-pcmsz:24',f'-cicp:{args.cicp}',f'-object-timeline:{folder}/timeline.csv',
+               f'-object-pcm:{folder}/objects.f32','-oam-spread']
+    if args.render_core:
+        command.append(f'-bed-pcm:{folder}/bed.pcm')
+    if args.synthesize:
+        command.append(f'-spectrum:{folder}/spectra.bin')
+    if args.dequantize:
+        command.append(f'-quantized:{folder}/quantized.bin')
+    # Explicit mono conversion drops the final 256 samples on native mono.
+    entries = report.get('entries') or list(report['configs'].values())
+    if args.cicp == 1 and all(e.get('reference_cicp') == 1 for e in entries):
+        command.remove('-cicp:1')
+    if any(len(arg.encode())>=255 for arg in command[1:]):
+        raise ValueError('path too long for backend')
+    with (folder/'decode.log').open('wb') as log:
+        status = subprocess.run(command,stdout=log,stderr=subprocess.STDOUT,cwd=folder)
+    with (folder/'decode.log').open('rb') as log:
+        for line in log:
+            if b'fatal error' in line.lower() or status.returncode:
+                raise ValueError(f'backend exit {status.returncode}: {line[:300]!r}')
+    status.check_returncode()
+    with wave.open(str(output)) as w:
+        if w.getnchannels()!=CHANNELS[args.cicp] or w.getsampwidth()!=3 or not w.getnframes():
+            raise ValueError('invalid rendered WAV')
+        w.setpos(w.getnframes()-1)
+        if len(w.readframes(1))!=3*w.getnchannels():
+            raise ValueError('short rendered WAV')
+        report.update(mix_samples=w.getnframes(),mix_hz=w.getframerate(),
+                      cicp=args.cicp,channels=w.getnchannels(),backend=backend.name)
+    speakers = json.loads(args.speakers.read_text()) if args.speakers else None
+    if args.render_core:
+        from render import layouts, render
+        configs = report.get('stream',report).get('configs',{})
+        if len(configs)!=1:
+            raise ValueError('core rendering requires a single MHAS configuration')
+        if args.synthesize:
+            from synthesis import synthesize
+            report['synthesis'] = synthesize(folder,next(iter(configs.values())),stream['frames'],args.dequantize,source)
+        if speakers is None:
+            speakers = layouts.get(args.cicp)
+        if not speakers:
+            raise ValueError('provide --speakers for this layout')
+        report.update(render(folder,next(iter(configs.values())),speakers,args.trims))
+    else:
+        report.update(extract(folder,speakers,trims=args.trims))
+    (folder/'report.json').write_text(json.dumps(report,indent=2)+'\n')
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Inspect MPEG-H or decode to a new directory')
+    parser.add_argument('source',type=Path)
+    parser.add_argument('-o','--output',type=Path)
+    level = parser.add_mutually_exclusive_group()
+    level.add_argument('--target-lufs',type=float,help='normalize final mix, -1 dBFS sample peak ceiling')
+    level.add_argument('--gain-db',type=float,default=0,help='native output gain in dB')
+    filters = parser.add_mutually_exclusive_group()
+    filters.add_argument('--calibration',type=Path,help='speaker distance, latency and gain JSON')
+    filters.add_argument('--sofa',type=Path,help='render virtual layout to stereo via measured HRIR')
+    filters.add_argument('--brir',type=Path,help='directory of stereo speaker-NNN.wav room responses')
+    parser.add_argument('--apply-edits',action='store_true',help='apply MP4 track edits to native WAV exports')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--reference',action='store_true',help='use the external reference decoder and write mix.wav')
+    mode.add_argument('--native',action='store_true',help='decode supported FD SCE/CPE/LFE streams without backend PCM (default for -o)')
+    parser.add_argument('--backend',type=Path)
+    parser.add_argument('--cicp',type=int,choices=CHANNELS,default=6)
+    parser.add_argument('--dequantize',action='store_true',help='reconstruct lines from quantized coefficients before local IMDCT')
+    parser.add_argument('--synthesize',action='store_true',help='use local IMDCT for --render-core and stems')
+    parser.add_argument('--render-core',action='store_true',help='render captured bed and objects to core-mix.wav')
+    parser.add_argument('--speakers',type=Path,help='custom core or object preview layout, JSON array of [az,el] or null for LFE')
+    parser.add_argument('--object-trim',action='append',nargs=2,metavar=('ID','DB'),
+                        help='offline object adjustment for core or custom render')
+    parser.add_argument('--metadata-only',action='store_true',
+                        help='export direct-oam.csv without decoding PCM (requires -o)')
+    interaction.controls(parser)
+    args = parser.parse_args()
+    if args.reference and (not args.output or args.metadata_only):
+        parser.error('--reference requires audio output with -o')
+    if args.output and not (args.reference or args.backend or args.metadata_only or
+                            args.render_core or args.synthesize or args.dequantize):
+        args.native = True
+    if args.apply_edits and not args.native:
+        parser.error('--apply-edits requires --native')
+    if args.scene and (not args.native or args.object_trim):
+        parser.error('--scene requires --native without offline object trims')
+    if (args.target_lufs is not None or args.calibration or args.sofa or args.brir or args.gain_db) and not args.native:
+        parser.error('calibration, headphone filters and mix gain require --native')
+    if args.native:
+        if not args.output or args.synthesize or args.dequantize or args.metadata_only:
+            parser.error('--native requires -o and cannot use other core modes')
+        args.render_core = True
+    if args.dequantize:
+        args.synthesize = True
+    if args.synthesize:
+        if not args.output:
+            parser.error('--synthesize requires -o')
+        args.render_core = True
+    if args.metadata_only and (not args.output or args.render_core or args.speakers or args.object_trim):
+        parser.error('--metadata-only requires -o and cannot render audio')
+    if args.object_trim and not (args.output and (args.render_core or args.speakers)):
+        parser.error('--object-trim requires -o and --render-core or --speakers')
+    from object_controls import parse_trims
+    args.trims = parse_trims(parser,args.object_trim)
+    try:
+        report = probe(args.source)
+        if args.output:
+            out = args.output.absolute()
+            if out.exists():
+                raise ValueError('output already exists')
+            with tempfile.TemporaryDirectory(dir=out.parent) as temp:
+                folder = Path(temp)
+                decode(args,report,folder)
+                folder.rename(out)
+        if args.native:
+            from render import warn_clipping
+            warn_clipping(report)
+        print(json.dumps(report,indent=2))
+    except (ValueError,OSError,wave.Error,EOFError,subprocess.CalledProcessError,
+            IndexError,TypeError,ImportError) as error:
+        parser.error(str(error))
+
+
+if __name__=='__main__':
+    main()

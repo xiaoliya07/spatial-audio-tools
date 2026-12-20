@@ -19,7 +19,7 @@ struct ADMBWFInput {
         private let stride: Int
         private let bits: Int
         private let codec: UInt16
-        private let orderedChannels: [Channel]
+        let orderedChannels: [Channel]
         private let reader: FileHandle
         private let readerLock = NSLock()
 
@@ -135,7 +135,7 @@ struct ADMBWFInput {
         let binding = ADMBWFBindings()
         // Resolve CHNA references and positions in one XML pass. Large BWFs
         // contain many thousands of blocks; a second parser delays first audio.
-        let all = try ADMObjectTimeline.read(data: xml, includingSpeakers: true, observing: binding)
+        let all = try ADMObjectTimeline.read(data: xml, includingSpeakers: true, observing: binding, sampleRate: Int(rate))
         let assignments = try payload("chna", limit: 65_536)
         guard assignments.count >= 4, Int(Self.u16(assignments, 0)) == count else { throw Self.invalid("CHNA 声道数量不匹配") }
         let entries = Int(Self.u16(assignments, 2))

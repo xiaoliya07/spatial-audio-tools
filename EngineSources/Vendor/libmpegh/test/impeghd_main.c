@@ -67,6 +67,7 @@ extern ia_error_info_struct impeghd_error_info;
 #define DISPLAY_MESSAGE
 /* Streaming protocol: LE int32 sample rate/channel count, then interleaved F32. */
 static WORD32 g_stream_pcm = 0;
+static WORD32 include_spread;
 static FILE *g_object_timeline;
 static FILE *g_object_pcm;
 static long long g_object_sample;
@@ -74,17 +75,79 @@ static WORD32 g_object_count;
 static WORD32 g_object_rate;
 static WORD32 g_object_error;
 
+static FILE *quantized_output;
+
+static VOID capture_codes(const WORD32 *info, const WORD16 *groups, const WORD16 *ends,
+                          const WORD16 *scales, const WORD32 *codes)
+{
+  if (!quantized_output || g_object_error) return;
+  WORD32 windows = info[1], count = info[2], stride = info[3], used = info[4];
+  if ((windows != 1 && windows != 8) || count < 1 || count > windows ||
+      stride < 1 || stride > 128 / windows || used < 0 || used > stride)
+  {
+    g_object_error = 1;
+    return;
+  }
+  WORD16 fields[8 + 128 + 128] = {0};
+  memcpy(fields, groups, count * sizeof(*groups));
+  memcpy(fields + 8, ends, used * sizeof(*ends));
+  for (WORD32 w = 0; w < windows; w++)
+    memcpy(fields + 136 + w * stride, scales + w * stride, used * sizeof(*scales));
+  if (fwrite(info, sizeof(*info), 6, quantized_output) != 6 ||
+      fwrite(fields, sizeof(fields), 1, quantized_output) != 1 ||
+      fwrite(codes, sizeof(*codes), 1024, quantized_output) != 1024)
+    g_object_error = 1;
+}
+
+static FILE *spectrum_output;
+
+static VOID capture_spectrum(const WORD32 *info, const FLOAT32 *data)
+{
+  if (!spectrum_output || g_object_error) return;
+  if (info[1] != 1024 || fwrite(info, sizeof(*info), 8, spectrum_output) != 8 ||
+      fwrite(data, sizeof(*data), 1024, spectrum_output) != 1024)
+    g_object_error = 1;
+}
+
+static FILE *bed_output;
+static WORD32 bed_rate, bed_count;
+
+static VOID capture_bed(WORD32 rate, WORD32 samples, WORD32 channels,
+                        const FLOAT32 *pcm, WORD32 stride)
+{
+  if (!bed_output || g_object_error) return;
+  if (channels < 1 || channels > 128 || samples < 1 || samples > stride || rate <= 0)
+  {
+    g_object_error = 1;
+    return;
+  }
+  if (!bed_count)
+  {
+    bed_rate = rate;
+    bed_count = channels;
+    if (fprintf(bed_output, "BED1,%d,%d\n", rate, channels) < 0) g_object_error = 1;
+  }
+  if (rate != bed_rate || channels != bed_count) g_object_error = 1;
+  FLOAT32 row[128];
+  for (WORD32 i = 0; i < samples && !g_object_error; ++i)
+  {
+    for (WORD32 c = 0; c < channels; ++c) row[c] = pcm[c * stride + i] / 32768.0f;
+    if (fwrite(row, sizeof(*row), channels, bed_output) != (size_t)channels) g_object_error = 1;
+  }
+}
+
 static VOID write_object_frame(WORD32 rate, WORD32 samples, WORD32 count, WORD32 step, WORD32 bed_channels,
                                const FLOAT32 *azimuth, const FLOAT32 *elevation,
                                const FLOAT32 *radius, const FLOAT32 *gain,
-                               const WORD32 *present, const FLOAT32 *pcm, WORD32 stride)
+                               const FLOAT32 *width, const FLOAT32 *height, const FLOAT32 *depth,
+                               WORD32 uniform, const WORD32 *present, const FLOAT32 *pcm, WORD32 stride)
 {
   if (g_object_sample == 0)
   {
     g_object_count = count;
     g_object_rate = rate;
     fprintf(g_object_timeline, "BED,%d\n", bed_channels);
-    fprintf(g_object_timeline, "MPEGH-OAM,1,%d,%d\n", rate, count);
+    fprintf(g_object_timeline, "MPEGH-OAM,%d,%d,%d\n", include_spread ? 2 : 1, rate, count);
   }
   if (count != g_object_count || rate != g_object_rate)
   {
@@ -98,8 +161,12 @@ static VOID write_object_frame(WORD32 rate, WORD32 samples, WORD32 count, WORD32
     for (WORD32 object = 0; object < count; object++)
     {
       WORD32 index = metadata_frame * count + object;
-      fprintf(g_object_timeline, "%lld,%d,%.6g,%.6g,%.6g,%.6g\n", g_object_sample + sample,
+      fprintf(g_object_timeline, "%lld,%d,%.6g,%.6g,%.6g,%.6g", g_object_sample + sample,
               object + 1, azimuth[index], elevation[index], radius[index], gain[index]);
+      if (include_spread)
+        fprintf(g_object_timeline, ",%d,%.9g,%.9g,%.9g", uniform, width[index],
+                uniform ? width[index] : height[index], uniform ? 0.0 : depth[index]);
+      if (fputc('\n', g_object_timeline) == EOF) g_object_error = 1;
     }
     metadata_frame++;
   }
@@ -454,6 +521,25 @@ IA_ERRORCODE impeghd_parse_config_param(WORD32 argc, pWORD8 argv[], pVOID ptr_de
       g_pf_sd_bs = NULL;
       pstr_dec_api->input_config.sd_info_flag = 1;
     }
+    if (!strncmp((const char *)argv[i], "-quantized:", 11))
+    {
+      quantized_output = fopen((const char *)argv[i] + 11, "wb");
+      if (quantized_output) pstr_dec_api->input_config.quantized_frame = capture_codes;
+      else g_object_error = 1;
+    }
+    if (!strncmp((const char *)argv[i], "-spectrum:", 10))
+    {
+      spectrum_output = fopen((const char *)argv[i] + 10, "wb");
+      if (spectrum_output) pstr_dec_api->input_config.spectrum_frame = capture_spectrum;
+      else g_object_error = 1;
+    }
+    if (!strncmp((const char *)argv[i], "-bed-pcm:", 9))
+    {
+      bed_output = fopen((const char *)argv[i] + 9, "wb");
+      if (bed_output) pstr_dec_api->input_config.bed_frame = capture_bed;
+      else g_object_error = 1;
+    }
+    if (!strcmp((const char *)argv[i], "-oam-spread")) include_spread = 1;
     if (!strncmp((const char *)argv[i], "-object-timeline:", 17))
     {
       g_object_timeline = fopen((const char *)argv[i] + 17, "w");
@@ -914,6 +1000,14 @@ IA_ERRORCODE impeghd_main_process(WORD32 argc, pWORD8 argv[])
     _IA_HANDLE_ERROR(p_proc_err_info, (pWORD8) "", err_code);
   }
 exit_path:
+  if (quantized_output && fclose(quantized_output)) g_object_error = 1;
+  quantized_output = NULL;
+  if (spectrum_output && fclose(spectrum_output)) g_object_error = 1;
+  spectrum_output = NULL;
+  if (bed_output && fclose(bed_output)) g_object_error = 1;
+  include_spread = 0;
+  bed_output = NULL;
+  bed_count = 0;
   if (g_object_timeline && fclose(g_object_timeline) != 0) g_object_error = 1;
   if (g_object_pcm && fclose(g_object_pcm) != 0) g_object_error = 1;
   g_object_timeline = NULL;

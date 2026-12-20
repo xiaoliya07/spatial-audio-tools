@@ -104,21 +104,22 @@ struct ADMObjectTimeline: Sendable {
     var tracks: [ADMObjectTrack]
     var availableUntil: Double
 
-    static func read(xml url: URL) throws -> Self {
+    static func read(xml url: URL, sampleRate: Int = 0) throws -> Self {
         guard let stream = InputStream(url: url) else { throw CocoaError(.fileReadUnknown) }
-        return try read(parser: XMLParser(stream: stream))
+        return try read(parser: XMLParser(stream: stream), sampleRate: sampleRate)
     }
 
     static func read(data: Data, includingSpeakers: Bool = false,
-                     observing observer: XMLParserDelegate? = nil) throws -> Self {
-        try read(parser: XMLParser(data: data), includingSpeakers: includingSpeakers, observing: observer)
+                     observing observer: XMLParserDelegate? = nil, sampleRate: Int = 0) throws -> Self {
+        try read(parser: XMLParser(data: data), includingSpeakers: includingSpeakers, observing: observer, sampleRate: sampleRate)
     }
 
     private static func read(parser: XMLParser, includingSpeakers: Bool = false,
-                             observing observer: XMLParserDelegate? = nil) throws -> Self {
+                             observing observer: XMLParserDelegate? = nil, sampleRate: Int = 0) throws -> Self {
         let delegate = ADMXMLReader()
         delegate.includingSpeakers = includingSpeakers
         delegate.observer = observer
+        delegate.sampleRate = sampleRate
         parser.shouldProcessNamespaces = false
         parser.shouldResolveExternalEntities = false
         parser.delegate = delegate
@@ -130,6 +131,7 @@ struct ADMObjectTimeline: Sendable {
 }
 
 private final class ADMXMLReader: NSObject, XMLParserDelegate {
+    var sampleRate = 0
     var includingSpeakers = false
     var observer: XMLParserDelegate?
     var tracks: [ADMObjectTrack] = []
@@ -205,7 +207,14 @@ private final class ADMXMLReader: NSObject, XMLParserDelegate {
         case "position" where inBlock:
             coordinate = attributes["coordinate"]
         case "jumpPosition" where inBlock:
-            jumpLength = attributes["interpolationLength"].map { Self.time($0) ?? .nan } ?? 0
+            let raw = attributes["interpolationLength"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            jumpLength = raw.map { Self.time($0) ?? .nan } ?? 0
+            // Match ADMOptimizer for legacy JOC carriers. A valid 250-second
+            // transition in a long ADM block remains in seconds.
+            let rate = sampleRate > 0 ? sampleRate : (trackName.hasPrefix("OpenJOC") ? 48000 : 0)
+            if raw == "250", duration < 250, rate > 0 {
+                jumpLength = min(duration, 250 / Double(rate))
+            }
         default: break
         }
     }

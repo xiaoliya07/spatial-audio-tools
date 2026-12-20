@@ -179,6 +179,12 @@ final class PlaybackDecodeSession: @unchecked Sendable {
     let isIntegerPCM: Bool
     let trueHDAtmos: Bool
     let audioTrackIndex: Int
+    private var objectSelection: (Set<String>,Set<String>) = ([],[])
+    func setNativeObjects(muted: Set<String>, solo: Set<String>) {
+        lock.withLock { objectSelection = (muted,solo) }
+    }
+    var selectedObjects: (Set<String>,Set<String>) { lock.withLock { objectSelection } }
+    let mpegHEngine: MPEGHEngine
     let mpegHLayout: RASpeakerLayout?
     let isAudioVivid: Bool
     let rawAudioVividSource: Bool
@@ -261,7 +267,7 @@ final class PlaybackDecodeSession: @unchecked Sendable {
 
     var startupTimings: [String: TimeInterval] { lock.withLock { timings } }
 
-    init(file: URL, decoder: RenderEngine, layout: RenderLayout, duration: Double, resources: URL, startSeconds: Double = 0, mpegHLayout: RASpeakerLayout? = nil, isAudioVivid: Bool = false, rawAudioVividSource: Bool = false, isAC4IMS: Bool = false, ac4OutputConfig: String? = nil, ac4PresentationIndex: Int = 0, channelAudioInfo: ChannelAudioInfo? = nil, trueHDAtmos: Bool = false, audioTrackIndex: Int = 0, qualityOfService: DispatchQoS.QoSClass = .userInitiated, onLog: (@Sendable (String, OutputLogLevel) -> Void)? = nil) {
+    init(file: URL, decoder: RenderEngine, layout: RenderLayout, duration: Double, resources: URL, startSeconds: Double = 0, mpegHLayout: RASpeakerLayout? = nil, mpegHEngine: MPEGHEngine = .libmpegh, isAudioVivid: Bool = false, rawAudioVividSource: Bool = false, isAC4IMS: Bool = false, ac4OutputConfig: String? = nil, ac4PresentationIndex: Int = 0, channelAudioInfo: ChannelAudioInfo? = nil, trueHDAtmos: Bool = false, audioTrackIndex: Int = 0, qualityOfService: DispatchQoS.QoSClass = .userInitiated, onLog: (@Sendable (String, OutputLogLevel) -> Void)? = nil) {
         requestedUntil = startSeconds + 15
         self.trueHDAtmos = trueHDAtmos
         self.audioTrackIndex = audioTrackIndex
@@ -272,6 +278,7 @@ final class PlaybackDecodeSession: @unchecked Sendable {
         self.ac4PresentationIndex = ac4PresentationIndex
         self.isAudioVivid = isAudioVivid
         self.rawAudioVividSource = rawAudioVividSource
+        self.mpegHEngine = mpegHEngine
         self.mpegHLayout = mpegHLayout
         self.startSeconds = startSeconds
         self.file = file
@@ -396,7 +403,7 @@ final class PlaybackDecodeSession: @unchecked Sendable {
             }
         }
         do {
-            guard decoder == .dolbyTrueHD || RenderEngine.speakerEngines.contains(decoder) else {
+            guard mpegHLayout != nil || decoder == .dolbyTrueHD || RenderEngine.speakerEngines.contains(decoder) else {
                 throw NSError(domain: "PlaybackDecodeSession", code: 1,
                               userInfo: [NSLocalizedDescriptionKey: "Dolby JOC 对象引擎用于 ADM 重构，请使用对象音频播放链路。"])
             }
@@ -406,7 +413,9 @@ final class PlaybackDecodeSession: @unchecked Sendable {
             }
             writer = try FileHandle(forWritingTo: pcmURL)
             let originURL = work.appendingPathComponent("audio-origin.json")
-            let source = try EB3Burst.decoderInput(file, in: work)
+            let source = try (isIntegerPCM || (decoder == .cavernRenderer && channelAudioInfo == nil)) && audioTrackIndex > 0
+                ? JOCTrackInput.extract(file, ordinal: audioTrackIndex, resources: resources, work: work)
+                : EB3Burst.decoderInput(file, in: work)
             if isAC4IMS {
                 task.executableURL = resources.appendingPathComponent("MacinDecodeAC4/macinac4")
                 task.arguments = ["stream-ims-pcm", source.path]
@@ -432,6 +441,11 @@ final class PlaybackDecodeSession: @unchecked Sendable {
                 task.arguments = ["stream", source.path, rawAudioVividSource ? "source" : layout.channelNames.joined(separator: ","),
                                   vividTimelineURL?.path ?? work.appendingPathComponent("vivid.timeline").path,
                                   vividSourcePCMURL?.path ?? work.appendingPathComponent("vivid-source.pcm").path]
+            } else if let mpegHLayout, mpegHEngine == .mpegh3ddc, let mpegHObjectTimeline {
+                task.executableURL = resources.appendingPathComponent(mpegHEngine.executable)
+                task.arguments = [source.path, "--layout", String(mpegHLayout.cicp),
+                                  "--timeline", mpegHObjectTimeline.url.path,
+                                  "--objects", work.appendingPathComponent("objects.f32").path]
             } else if let mpegHLayout {
                 task.executableURL = resources.appendingPathComponent("MPEGH/ia_mpeghd_testbench")
                 task.arguments = ["-ifile:\(source.path)", "-ofile:-", "-pcmsz:24", "-cicp:\(mpegHLayout.cicp)", "-stream:1"]
@@ -606,26 +620,29 @@ final class MPEGHObjectTimeline: @unchecked Sendable {
     private struct Keyframe {
         let sample: Int64
         let position: SIMD3<Double>
+        let peak: Float
     }
 
     let url: URL
     private let lock = NSLock()
     private var offset: UInt64 = 0
     private var rate = 0.0
+    private var nativeOAM = false
+    private var hasPeaks = false
     private var containsBed = false
     var hasBed: Bool { lock.withLock { containsBed } }
     private var tracks: [[Keyframe]] = []
 
     init(url: URL) { self.url = url }
 
-    func positions(at seconds: Double, history: Bool = false) -> [ADMObjectPosition] {
+    func positions(at seconds: Double) -> [ADMObjectPosition] {
         lock.withLock {
             guard seconds.isFinite, seconds >= 0 else { return [] }
             readUpdates()
             guard rate > 0, seconds * rate < Double(Int64.max) else { return [] }
             let sample = Int64(seconds * rate)
-            return tracks.enumerated().flatMap { index, track -> [ADMObjectPosition] in
-                guard let first = track.first, first.sample <= sample else { return [] }
+            return tracks.enumerated().compactMap { index, track -> ADMObjectPosition? in
+                guard let first = track.first, first.sample <= sample else { return nil }
                 var low = 0
                 var high = track.count
                 while low < high {
@@ -640,27 +657,8 @@ final class MPEGHObjectTimeline: @unchecked Sendable {
                     position += (next.position - position) * fraction
                 }
                 let number = index + 1
-                var result = [ADMObjectPosition(id: "mpegH.\(number)", name: "Object \(number)",
-                    x: position.x, y: position.y, z: position.z, ordinal: number, roomHeightIsAbsolute: true)]
-                if history {
-                    for marker in 1...6 {
-                        let target = sample - Int64(Double(marker) * rate / 10)
-                        guard target >= first.sample else { break }
-                        var lower = 0
-                        var upper = low
-                        while lower < upper {
-                            let middle = (lower + upper) / 2
-                            if track[middle].sample <= target { lower = middle + 1 } else { upper = middle }
-                        }
-                        let point = track[lower - 1].position
-                        guard point != position else { continue }
-                        let trail = ADMObjectPosition(id: "mpegH.\(number).trail.\(marker)", name: "",
-                            x: point.x, y: point.y, z: point.z, level: Float(7 - marker) / 14,
-                            ordinal: number, roomHeightIsAbsolute: true)
-                        result.append(trail)
-                    }
-                }
-                return result
+                return ADMObjectPosition(id: "mpegH.\(number)", name: "Object \(number)",
+                    x: position.x, y: position.y, z: position.z, level: current.peak, ordinal: number, roomHeightIsAbsolute: true)
             }
         }
     }
@@ -678,30 +676,99 @@ final class MPEGHObjectTimeline: @unchecked Sendable {
                     let fields = line.split(separator: ",")
                     if fields.first == "BED", fields.count == 2 { containsBed = (Int(fields[1]) ?? 0) > 0; continue }
                     if rate == 0 {
-                        guard fields.count == 4, fields[0] == "MPEGH-OAM", fields[1] == "1",
+                        guard fields.count == 4, fields[0] == "MPEGH-OAM", ["1","2","3"].contains(fields[1]),
                               let rate = Double(fields[2]), rate.isFinite, rate > 0,
                               let count = Int(fields[3]), (1...128).contains(count) else { return }
+                        nativeOAM = fields[1] != "1"
+                        hasPeaks = fields[1] == "3"
                         self.rate = rate
                         tracks = Array(repeating: [], count: count)
                         continue
                     }
-                    guard fields.count == 6, let sample = Int64(fields[0]), sample >= 0,
+                    guard fields.count == (hasPeaks ? 11 : nativeOAM ? 10 : 6), let sample = Int64(fields[0]), sample >= 0,
                           let object = Int(fields[1]), (1...tracks.count).contains(object),
                           let azimuth = Double(fields[2]), let elevation = Double(fields[3]),
                           let radius = Double(fields[4]), azimuth.isFinite, elevation.isFinite,
                           radius.isFinite, radius > 0 else { continue }
                     let az = azimuth * .pi / 180
                     let el = elevation * .pi / 180
-                    let distance = radius / 16
+                    let distance = nativeOAM ? radius : radius / 16
                     let position = SIMD3(-sin(az) * cos(el), cos(az) * cos(el), sin(el)) * distance
                     let index = object - 1
                     if tracks[index].last.map({ $0.sample < sample }) ?? true {
-                        tracks[index].append(Keyframe(sample: sample, position: position))
+                        tracks[index].append(Keyframe(sample: sample, position: position, peak: hasPeaks ? Float(fields[10]) ?? 0 : 1))
                     }
                 }
                 if bytes.count < 65_536 { break }
                 try file.seek(toOffset: offset)
             }
         } catch {}
+    }
+}
+
+extension PlaybackDecodeSession {
+    /// Work on the feeder queue. A published PCM range always has matching
+    /// object samples and the next interpolation endpoint on disk.
+    func applyObjectControls(_ mix: inout [Float], at start: Int64,
+                             muted: Set<String>, solo: Set<String>) throws {
+        guard mpegHEngine == .mpegh3ddc, mpegHLayout != nil,
+              !muted.isEmpty || !solo.isEmpty else { return }
+        let data = try Data(contentsOf: work.appendingPathComponent("objects.gains"), options: .alwaysMapped)
+        let channels = layout.channels
+        let frames = mix.count / channels
+        guard data.count >= 8, start >= 0 else { throw CocoaError(.fileReadCorruptFile) }
+        try data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            let count = Int(bytes.loadUnaligned(as: UInt32.self))
+            let stride = 8 + count * channels * 4
+            let records = (bytes.count - 8) / stride
+            guard (1...128).contains(count), bytes.loadUnaligned(fromByteOffset: 4, as: UInt32.self) == channels,
+                  records > 0 else { throw CocoaError(.fileReadCorruptFile) }
+            let chosen = (0..<count).filter { index in
+                let id = "mpegH.\(index+1)"
+                return solo.isEmpty ? muted.contains(id) : solo.contains(id) && !muted.contains(id)
+            }
+            func sample(_ i: Int) -> Int64 {
+                bytes.loadUnaligned(fromByteOffset: 8 + i * stride, as: Int64.self)
+            }
+            var lo = 0, hi = records
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if sample(mid) <= start { lo = mid + 1 } else { hi = mid }
+            }
+            guard lo > 0 else { throw CocoaError(.fileReadCorruptFile) }
+            let file = try FileHandle(forReadingFrom: work.appendingPathComponent("objects.f32"))
+            defer { try? file.close() }
+            try file.seek(toOffset: UInt64(start) * UInt64(count * 4))
+            let pcm = try file.read(upToCount: frames * count * 4) ?? Data()
+            guard pcm.count == frames * count * 4 else { throw CocoaError(.fileReadCorruptFile) }
+            if !solo.isEmpty { mix = Array(repeating: 0, count: mix.count) }
+            let sign: Float = solo.isEmpty ? -1 : 1
+            let gains = bytes.bindMemory(to: Float.self)
+            try pcm.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+                let values = raw.bindMemory(to: Float.self)
+                var offset = 0
+                while offset < frames {
+                    let first = sample(lo-1)
+                    let next = lo < records ? sample(lo) : start + Int64(frames)
+                    let end = Int(min(next-start,Int64(frames)))
+                    guard end > offset, next > first else { throw CocoaError(.fileReadCorruptFile) }
+                    for object in chosen {
+                        let a = (16 + (lo-1)*stride)/4 + object*channels
+                        let b = lo < records ? a + stride/4 : a
+                        for channel in 0..<channels {
+                            let gain = gains[a+channel]
+                            let step = (gains[b+channel]-gain) / Float(next-first)
+                            if gain == 0 && step == 0 { continue }
+                            for i in offset..<end {
+                                let g = gain + step * Float(start-first+Int64(i))
+                                mix[i*channels+channel] += sign * values[i*count+object] * g
+                            }
+                        }
+                    }
+                    offset = end
+                    lo += 1
+                }
+            }
+        }
     }
 }

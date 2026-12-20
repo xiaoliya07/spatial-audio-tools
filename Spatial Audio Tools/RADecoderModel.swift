@@ -255,6 +255,7 @@ final class RADecoderModel: ObservableObject {
             }
         }
     }
+    @Published var mpegHEngine: MPEGHEngine = .libmpegh
     @Published var workerCount = 2
     @Published var scanMessage: String?
     private var reservedOutputPaths = Set<String>()
@@ -591,7 +592,7 @@ final class RADecoderModel: ObservableObject {
             scanMessage = "内置 FFmpeg 缺失，请重新安装完整 App。"
             return
         }
-        let decoder = Bundle.main.resourceURL!.appendingPathComponent(format == .audioVivid ? "AudioVivid/vivid" : "MPEGH/ia_mpeghd_testbench")
+        let decoder = Bundle.main.resourceURL!.appendingPathComponent(format == .audioVivid ? "AudioVivid/vivid" : mpegHEngine.executable)
         guard FileManager.default.isExecutableFile(atPath: decoder.path) else {
             scanMessage = "内置 \(format.title) 解码器缺失，请重新安装完整 App。"
             return
@@ -1036,7 +1037,7 @@ final class RADecoderModel: ObservableObject {
             let header = String(decoding: try file.read(upToCount: 128) ?? Data(), as: UTF8.self)
                 .split(separator: "\n").first?.split(separator: ",") ?? []
             let size = (try FileManager.default.attributesOfItem(atPath: pcm.path)[.size] as? NSNumber)?.int64Value ?? 0
-            guard header.count == 4, header[0] == "MPEGH-OAM", header[1] == "1",
+            guard header.count == 4, header[0] == "MPEGH-OAM", ["1","2"].contains(header[1]),
                   let rate = Int(header[2]), (8_000...192_000).contains(rate),
                   let count = Int(header[3]), (1...128).contains(count),
                   size > 0, size % Int64(count * 4) == 0
@@ -1076,9 +1077,16 @@ final class RADecoderModel: ObservableObject {
             defer { if scoped { input.stopAccessingSecurityScopedResource() } }
             let process = Process()
             process.executableURL = decoder
-            process.arguments = cicp < 0 ? ["decode", input.path, rawSource ? "source" : channelOrder, output.path] : ["-ifile:\(input.path)", "-ofile:\(output.path)", "-pcmsz:24", "-cicp:\(cicp)"]
-            if let objectTimeline, let objectPCM {
-                process.arguments?.append(contentsOf: ["-object-timeline:\(objectTimeline.path)", "-object-pcm:\(objectPCM.path)"])
+            if decoder.lastPathComponent == "mpegh3ddc" {
+                process.arguments = [input.path, "--layout", String(cicp), "--wave", output.path]
+                if let objectTimeline, let objectPCM {
+                    process.arguments?.append(contentsOf: ["--timeline", objectTimeline.path, "--objects", objectPCM.path])
+                }
+            } else {
+                process.arguments = cicp < 0 ? ["decode", input.path, rawSource ? "source" : channelOrder, output.path] : ["-ifile:\(input.path)", "-ofile:\(output.path)", "-pcmsz:24", "-cicp:\(cicp)"]
+                if let objectTimeline, let objectPCM {
+                    process.arguments?.append(contentsOf: ["-object-timeline:\(objectTimeline.path)", "-object-pcm:\(objectPCM.path)"])
+                }
             }
             let pipe = Pipe()
             process.standardOutput = pipe
@@ -1239,5 +1247,12 @@ private extension URL {
     func appendingPathExtensionIfPresent(_ ext: String?) -> URL {
         guard let ext else { return self }
         return appendingPathExtension(ext)
+    }
+}
+
+enum MPEGHEngine: String, CaseIterable, Sendable {
+    case libmpegh, mpegh3ddc
+    var executable: String {
+        self == .mpegh3ddc ? "MPEGH3DDC/mpegh3ddc" : "MPEGH/ia_mpeghd_testbench"
     }
 }

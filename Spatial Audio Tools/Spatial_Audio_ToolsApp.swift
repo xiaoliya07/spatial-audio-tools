@@ -114,5 +114,16 @@ struct Spatial_Audio_ToolsApp: App {
         .windowResizability(.contentMinSize)
         .windowStyle(.hiddenTitleBar)
         .windowToolbarStyle(.unifiedCompact)
+        .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("设置…") {
+                    NotificationCenter.default.post(name: .openWorkspacePreferences, object: nil)
+                }.keyboardShortcut(",", modifiers: .command)
+            }
+        }
     }
+}
+
+extension Notification.Name {
+    static let openWorkspacePreferences = Notification.Name("SpatialAudioTools.openWorkspacePreferences")
 }
