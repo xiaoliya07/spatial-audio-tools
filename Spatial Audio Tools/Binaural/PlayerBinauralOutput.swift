@@ -159,6 +159,7 @@
     var points: [BRPoint]
     var order: Int
     var lastBank: ImpulseBank?
+    var previousPlaybackGain: Float?
     init(names: [String], rate: Int, order: Int) {
       self.order = order
       dsp = brStart(Int32(rate), Int32(names.count))!

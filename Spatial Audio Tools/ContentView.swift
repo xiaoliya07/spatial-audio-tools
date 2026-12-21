@@ -3,6 +3,13 @@ import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 
+enum WorkspaceToolbar {
+    static let height: CGFloat = 36
+    static let top: CGFloat = 9
+    static let spacing: CGFloat = 8
+    static let collapsedInset: CGFloat = 114
+}
+
 struct ContentView: View {
     @ObservedObject private var musicPlayback = MusicPlaybackBridge.shared
     @ObservedObject var model: ConversionModel
@@ -19,6 +26,7 @@ struct ContentView: View {
     @StateObject private var admOptimization = RecoverySession()
     // 下载器状态提升到这里：切换页面时视图会被销毁重建，模型必须活在更外层，
     // 否则搜索结果与专辑详情会丢失。
+    @State private var lightAlbumSurface: Color?
     @StateObject private var musicDownload = AppleMusicDownloadModel()
     @StateObject private var monitorExportQueue = MonitorVideoExportQueue.shared
     @State private var dolbyMonitorOrbit = SpeakerMonitorOrbitState()
@@ -33,32 +41,36 @@ struct ContentView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        SplitColumnHost(content: workspace.modifier(AppThemeModifier()),
-                        idealSize: CGSize(width: 980, height: 680),
-                        extendsUnderTitlebar: true)
-            .frame(minWidth: sidebarWidth + 480 + visibleInspectorWidth, minHeight: 540)
-            .ignoresSafeArea(.container, edges: .top)
+        workspace
+            .frame(minWidth: minimumWindowSize.width, minHeight: minimumWindowSize.height)
             .modifier(FileImportDropTarget(title: "播放列表",
                 showsFeedback: false,
                 itemCounts: player.$files.map(\.count).eraseToAnyPublisher(), accept: acceptPlaylistDrop))
+            .focusedSceneObject(navigation)
             .toolbar(.visible, for: .windowToolbar)
-            .toolbarBackground(.automatic, for: .windowToolbar)
+            .toolbarBackground(.hidden, for: .windowToolbar)
             .modifier(WorkspacePlaybackBackground(player: player))
             .background(PlaybackKeyboardBridge(player: player).frame(width: 0, height: 0))
             .onReceive(NotificationCenter.default.publisher(for: .openWorkspacePreferences)) { _ in
                 navigation.objectMonitorFullscreen = false
                 navigation.page = .settings
             }
-            .background(MainWindowControls().frame(width: 0, height: 0))
+            .background(MainWindowControls(onAttach: { window in
+                panelWindow.window = window
+                updatePanels(initial: true)
+            }).frame(width: 0, height: 0))
             .onChange(of: showsOtherDecoders, initial: true) { _, enabled in
                 guard !enabled else { return }
                 restoreStandardDecoders()
             }
             .accessibilityHidden(navigation.objectMonitorFullscreen)
             .modifier(AppThemeModifier())
+            .ignoresSafeArea(.container, edges: .top)
     }
 
     private func restoreStandardDecoders() {
+        raDecoder.mpegHEngine = .mpegh3ddc
+        player.mpegHEngine = .mpegh3ddc
         if model.engine == .cavernRenderer || model.engine == .openJOC {
             model.engine = .dolbyReferencePlayer
         }
@@ -75,7 +87,7 @@ struct ContentView: View {
         if player.ac4ObjectRenderer == .macindecodeAC4 { player.ac4ObjectRenderer = .dolbyAJOC }
     }
 
-    private func playbackInspector(selected: WorkspaceNavigation.Inspector) -> some View {
+    private func playbackInspector(selected: WorkspaceNavigation.Inspector, available: Bool) -> some View {
         ZStack {
             PlaybackPlaylistView(player: player, isPresented: $navigation.playlistPresented)
                 .padding(.top, titlebarClearance + 12)
@@ -83,7 +95,7 @@ struct ContentView: View {
                 .opacity(selected == .playlist ? 1 : 0)
                 .allowsHitTesting(navigation.inspector == .playlist)
                 .accessibilityHidden(navigation.inspector != .playlist)
-            PlaybackLyricsView(player: player, isPresented: navigation.inspector == .lyrics && !navigation.objectMonitorFullscreen)
+            PlaybackLyricsView(player: player, isPresented: available && navigation.inspector == .lyrics && !navigation.objectMonitorFullscreen)
                 // Let departing lyrics use the titlebar area instead of being
                 // cut off at the hosting view's inherited safe-area boundary.
                 .ignoresSafeArea(.container, edges: .top)
@@ -98,13 +110,31 @@ struct ContentView: View {
     }
 
     private let titlebarClearance: CGFloat = 36
-    private let sidebarWidth: CGFloat = 220
+    @AppStorage("workspace.sidebarCollapsed") private var sidebarCollapsed = false
+    private let navigationWidth: CGFloat = 220
+    private let contentMinimum: CGFloat = 460
+    @State private var sidebarWidth: CGFloat = 0
+    @State private var displayedInspectorWidth: CGFloat = 0
+    @State private var panelWindow = PanelWindow()
+
+
+    private var sidebarToggle: some View {
+        let label = sidebarCollapsed ? "显示边栏" : "隐藏边栏"
+        return WorkspaceToolbarButton(label: label, symbol: "sidebar.left") {
+            sidebarCollapsed.toggle()
+        }
+        .help(label + " (⌃⌘S)")
+        .padding(.leading, 92)
+        .padding(.top, WorkspaceToolbar.top)
+    }
     private let inspectorWidth: CGFloat = 260
 
     private var isMusicWorkspace: Bool { navigation.page == .appleMusicDownload }
     @AppStorage(WorkspacePlaybackBackground.storageKey) private var followsPlaybackBackground = false
 
-    private var visibleInspectorWidth: CGFloat { navigation.inspectorPresented ? inspectorWidth : 0 }
+    private var minimumWindowSize: CGSize {
+        CGSize(width: contentMinimum + sidebarWidth + displayedInspectorWidth, height: 679)
+    }
 
     private var sidebarColorScheme: ColorScheme {
         switch appAppearance {
@@ -115,18 +145,39 @@ struct ContentView: View {
     }
 
     private var workspace: some View {
-        WorkspaceInspectorAnimation(
-            width: visibleInspectorWidth,
-            inspector: navigation.inspector,
-            animation: reduceMotion ? nil : .easeInOut(duration: 0.3)
-        ) { width, selected in
-            workspaceContent(inspectorWidth: width, selected: selected)
+        workspaceContent(inspectorWidth: displayedInspectorWidth, selected: navigation.inspector ?? navigation.lastInspector,
+                         inspectorAvailable: true)
+            .clipped()
+            .onChange(of: sidebarCollapsed) { updatePanels() }
+            .onChange(of: navigation.inspector) { updatePanels() }
+    }
+
+    private func updatePanels(initial: Bool = false) {
+        let left = sidebarCollapsed ? 0 : navigationWidth
+        let right = navigation.inspectorPresented ? inspectorWidth : 0
+        let minimum = contentMinimum + left + right
+        let openingLeft = left > sidebarWidth && !initial
+        let closingLeft = left < sidebarWidth
+        let closingRight = right < displayedInspectorWidth
+        let grew = panelWindow.expand(to: minimum, left: initial ? !sidebarCollapsed : openingLeft)
+        let animation: Animation? = initial || grew || reduceMotion ? nil : .easeInOut(duration: 0.26)
+        withAnimation(animation, completionCriteria: .removed) {
+            sidebarWidth = left
+            displayedInspectorWidth = right
+        } completion: {
+            guard sidebarWidth == left, displayedInspectorWidth == right else { return }
+            if closingLeft || closingRight {
+                panelWindow.restore(left: closingLeft, right: closingRight, minimum: minimum)
+            }
         }
     }
 
-    private func workspaceContent(inspectorWidth visibleWidth: CGFloat, selected: WorkspaceNavigation.Inspector) -> some View {
-        detailContent
-            .padding(.top, isMusicWorkspace ? 0 : titlebarClearance)
+    private func workspaceContent(inspectorWidth visibleWidth: CGFloat, selected: WorkspaceNavigation.Inspector,
+                                  inspectorAvailable: Bool) -> some View {
+        GeometryReader { viewport in
+            detailContent(in: viewport.size, inspectorAvailable: inspectorAvailable, visibleWidth: visibleWidth)
+        }
+            .padding(.top, isMusicWorkspace ? 0 : WorkspaceToolbar.top)
             .background {
                 if colorScheme == .light {
                     WorkspaceLightContentBackground(player: player, followsPlayback: followsPlaybackBackground)
@@ -138,21 +189,29 @@ struct ContentView: View {
             .padding(.trailing, visibleWidth)
             .overlay(alignment: .leading) {
                 sidebarContent
+                    .environment(\.colorScheme, albumOpen ? (lightAlbumSurface == nil ? .dark : .light) : sidebarColorScheme)
                     .padding(.top, titlebarClearance)
-                    .frame(width: sidebarWidth)
+                    .frame(width: navigationWidth)
                     .frame(maxHeight: .infinity, alignment: .topLeading)
                     .background { workspacePanelBackground() }
                     .overlay(alignment: .trailing) { if !isMusicWorkspace { panelSeparator } }
+                    .offset(x: sidebarWidth - navigationWidth)
+                    .allowsHitTesting(!sidebarCollapsed)
+                    .accessibilityHidden(sidebarCollapsed)
+            }
+            .overlay(alignment: .topLeading) {
+                sidebarToggle
+                    .environment(\.colorScheme, albumOpen ? (lightAlbumSurface == nil ? .dark : .light) : sidebarColorScheme)
             }
             .overlay(alignment: .trailing) {
-                playbackInspector(selected: selected)
+                playbackInspector(selected: selected, available: inspectorAvailable)
                     .frame(width: inspectorWidth)
                     .frame(maxHeight: .infinity, alignment: .topLeading)
                     .background { workspacePanelBackground(isInspector: true) }
                     .overlay(alignment: .leading) { if !isMusicWorkspace { panelSeparator } }
                     .offset(x: inspectorWidth - visibleWidth)
-                    .allowsHitTesting(navigation.inspectorPresented)
-                    .accessibilityHidden(!navigation.inspectorPresented)
+                    .allowsHitTesting(inspectorAvailable && navigation.inspectorPresented)
+                    .accessibilityHidden(!inspectorAvailable || !navigation.inspectorPresented)
             }
     }
 
@@ -164,9 +223,19 @@ struct ContentView: View {
             .accessibilityHidden(true)
     }
 
+    private var albumOpen: Bool {
+        isMusicWorkspace && musicDownload.section == .search && (musicDownload.openedAlbum != nil || musicDownload.openedPlaylist != nil)
+    }
+
     private func workspacePanelBackground(isInspector: Bool = false) -> some View {
         Group {
-            if reduceTransparency {
+            if albumOpen, !isInspector, let lightAlbumSurface {
+                lightAlbumSurface.overlay(Color.white.opacity(0.24))
+            } else if albumOpen && !isInspector && !reduceTransparency {
+                Rectangle().fill(.ultraThinMaterial)
+                    .environment(\.colorScheme, .dark)
+                    .overlay(Color.black.opacity(0.26))
+            } else if reduceTransparency {
                 Color(white: sidebarColorScheme == .dark ? 0.15 : 0.88)
             } else {
                 WorkspaceSidebarMaterial(colorScheme: sidebarColorScheme)
@@ -183,17 +252,23 @@ struct ContentView: View {
             .allowsHitTesting(false)
     }
 
-    private var detailContent: some View {
-        VStack(alignment: .leading, spacing: 12) {
+    private func detailContent(in viewport: CGSize, inspectorAvailable: Bool, visibleWidth: CGFloat) -> some View {
+        let toolbarInset = sidebarCollapsed ? WorkspaceToolbar.collapsedInset : 0
+        return VStack(alignment: .leading, spacing: 12) {
             if navigation.page != .speakerLayout && navigation.page != .appleMusicDownload && navigation.page != .spatialPlayback {
-                HStack(alignment: .top) {
+                let stackActions = navigation.page == .atmosRendering && viewport.width - toolbarInset < 600
+                let header = stackActions
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+                    : AnyLayout(HStackLayout(alignment: .center, spacing: WorkspaceToolbar.spacing))
+                header {
                     if navigation.page != .home && navigation.page != .appleMusicDownload {
                         Text(pageTitle)
+                            .lineLimit(1).minimumScaleFactor(0.72)
                             .font(.largeTitle.weight(.semibold))
                             .contentTransition(.opacity)
                             .transition(.opacity)
                     }
-                    Spacer(minLength: 12)
+                    if !stackActions { Spacer(minLength: 12) }
                     if navigation.page == .atmosRendering {
                         decodeQueueActions
                     } else if navigation.page == .decode360RA {
@@ -202,11 +277,12 @@ struct ContentView: View {
                         RADecodeActions(model: vividDecoder)
                     }
                 }
-                .frame(minHeight: 41)
+                .frame(minHeight: WorkspaceToolbar.height)
+                .padding(.leading, toolbarInset)
                 .animation(AppMotion.transition(reduceMotion: reduceMotion), value: navigation.page)
             }
             ZStack(alignment: .topLeading) {
-                PlaybackView(player: player, exportCurrentFile: exportPlaybackFile,
+                PlaybackView(toolbarInset: toolbarInset, player: player, exportCurrentFile: exportPlaybackFile,
                              active: !navigation.objectMonitorFullscreen && navigation.page == .spatialPlayback,
                              dolbyOrbit: dolbyMonitorOrbit, raOrbit: raMonitorOrbit,
                              monitorCanvas: monitorCanvas)
@@ -217,10 +293,10 @@ struct ContentView: View {
                     WorkspaceHomeView { navigation.page = $0 }
                         .transition(AppMotion.pageTransition(reduceMotion: reduceMotion))
                 } else if navigation.page == .settings {
-                    WorkspaceSettingsView()
+                    WorkspaceSettingsView(player: player)
                         .transition(AppMotion.pageTransition(reduceMotion: reduceMotion))
                 } else if navigation.page == .speakerLayout {
-                    SpeakerLayoutWorkspaceView(state: speakerLayoutState)
+                    SpeakerLayoutWorkspaceView(toolbarInset: toolbarInset, state: speakerLayoutState)
                         .onAppear { speakerLayoutState.layoutID = listeningRoomLayoutID }
                         .onChange(of: speakerLayoutState.layoutID) { _, id in listeningRoomLayoutID = id }
                         .transition(AppMotion.pageTransition(reduceMotion: reduceMotion))
@@ -243,7 +319,7 @@ struct ContentView: View {
                                            queue: monitorExportQueue)
                         .transition(AppMotion.pageTransition(reduceMotion: reduceMotion))
                 } else if navigation.page == .appleMusicDownload {
-                    appleMusicDownloadContent(inspectorWidth: visibleInspectorWidth)
+                    appleMusicDownloadContent(inspectorWidth: visibleWidth, compact: viewport.width <= 540 && viewport.width <= viewport.height * 0.72)
                 } else if navigation.page == .atmosRendering {
                     decodingContent
                         .transition(AppMotion.pageTransition(reduceMotion: reduceMotion))
@@ -253,19 +329,20 @@ struct ContentView: View {
             // Crossfade pages while retaining the player's native 3D host.
             .animation(AppMotion.transition(reduceMotion: reduceMotion), value: navigation.page)
         }
-        .padding(.top, isMusicWorkspace ? 0 : -12)
+
         .modifier(WorkspaceScrollEdgeVisibility(edges: .bottom))
         .padding(.horizontal, 24)
+        .frame(width: viewport.width, height: viewport.height, alignment: .topLeading)
         .overlay(alignment: .bottom) {
             GeometryReader { geometry in
-                transport
+                transport(inspectorAvailable: inspectorAvailable)
                     .frame(width: min(geometry.size.width, max(420, geometry.size.width * 0.88)))
                     .frame(width: geometry.size.width, height: PlaybackTransportView.height)
                     .background {
                         MonitorWindowReveal(presented: navigation.objectMonitorFullscreen, reduceMotion: reduceMotion,
                             fillsWindow: true,
                             monitor: fullWindowPlayback.modifier(AppThemeModifier(appliesAppearance: false)),
-                            transport: transport.modifier(AppThemeModifier(appliesAppearance: false)))
+                            transport: transport(inspectorAvailable: inspectorAvailable).modifier(AppThemeModifier(appliesAppearance: false)))
                     }
             }
             .frame(height: PlaybackTransportView.height)
@@ -325,27 +402,32 @@ struct ContentView: View {
         }
     }
 
-    private func appleMusicDownloadContent(inspectorWidth: CGFloat) -> some View {
+    private func appleMusicDownloadContent(inspectorWidth: CGFloat, compact: Bool) -> some View {
         AppleMusicDownloadView(
             model: musicDownload,
+            compactBrowser: compact,
+            sidebarCollapsed: sidebarCollapsed,
             transportBottomInset: PlaybackTransportView.contentClearance,
             titlebarClearance: titlebarClearance,
             shelfInsets: EdgeInsets(top: 0, leading: sidebarWidth + 24,
                                     bottom: 0, trailing: inspectorWidth + 24)
         )
+        .onPreferenceChange(LightAlbumSurfaceKey.self) { lightAlbumSurface = $0 }
         .transition(AppMotion.pageTransition(reduceMotion: reduceMotion))
     }
 
-    private var transport: some View {
-        PlaybackTransportView(player: player, playlistPresented: Binding(
-            get: { navigation.playlistPresented && !navigation.objectMonitorFullscreen },
+    private func transport(inspectorAvailable: Bool) -> some View {
+        PlaybackTransportView(player: player, inspectorAvailable: inspectorAvailable, playlistPresented: Binding(
+            get: { inspectorAvailable && navigation.playlistPresented && !navigation.objectMonitorFullscreen },
             set: { presented in
+                guard inspectorAvailable else { return }
                 if presented { navigation.objectMonitorFullscreen = false }
                 navigation.playlistPresented = presented
             }
         ), lyricsPresented: Binding(
-            get: { navigation.lyricsPresented && !navigation.objectMonitorFullscreen },
+            get: { inspectorAvailable && navigation.lyricsPresented && !navigation.objectMonitorFullscreen },
             set: { presented in
+                guard inspectorAvailable else { return }
                 if presented { navigation.objectMonitorFullscreen = false }
                 navigation.lyricsPresented = presented
             }
@@ -400,17 +482,24 @@ struct ContentView: View {
 
     private var sidebarContent: some View {
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 22) {
-                VStack(spacing: 0) {
-                    sidebarButton(.home)
-                    sidebarButton(.appleMusicDownload)
+            GeometryReader { area in
+                let compact = area.size.height < 566
+                ScrollView {
+                    VStack(alignment: .leading, spacing: compact ? 8 : 22) {
+                        VStack(spacing: 0) {
+                            sidebarButton(.home, compact: compact)
+                            sidebarButton(.appleMusicDownload, compact: compact)
+                        }
+                        sidebarSection("播放器", compact: compact, pages: [.spatialPlayback])
+                        sidebarSection("解码", compact: compact, pages: [.atmosRendering, .decode360RA, .decodeAudioVivid])
+                        sidebarSection("渲染", compact: compact, pages: [.admRendering])
+                        sidebarSection("其他", compact: compact, pages: [.admOptimization, .monitorVideoExport, .speakerLayout, .settings])
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                sidebarSection("播放器", pages: [.spatialPlayback])
-                sidebarSection("解码", pages: [.atmosRendering, .decode360RA, .decodeAudioVivid])
-                sidebarSection("渲染", pages: [.admRendering])
-                sidebarSection("其他", pages: [.admOptimization, .monitorVideoExport, .speakerLayout, .settings])
+                .scrollBounceBehavior(.basedOnSize)
             }
-            Spacer()
+            .padding(.bottom, 8)
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {
                 Text(buildInformation)
@@ -438,20 +527,20 @@ struct ContentView: View {
         .padding(.vertical, 12)
     }
 
-    private func sidebarSection(_ title: String, pages: [WorkspacePage]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+    private func sidebarSection(_ title: String, compact: Bool, pages: [WorkspacePage]) -> some View {
+        VStack(alignment: .leading, spacing: compact ? 3 : 6) {
             Text(title)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 9)
                 .accessibilityAddTraits(.isHeader)
-            VStack(spacing: 4) {
-                ForEach(pages) { tab in sidebarButton(tab) }
+            VStack(spacing: compact ? 1 : 4) {
+                ForEach(pages) { tab in sidebarButton(tab, compact: compact) }
             }
         }
     }
 
-    private func sidebarButton(_ tab: WorkspacePage) -> some View {
+    private func sidebarButton(_ tab: WorkspacePage, compact: Bool) -> some View {
         Button {
             navigation.page = tab
         } label: {
@@ -463,7 +552,7 @@ struct ContentView: View {
                 WorkspaceSidebarIcon(page: tab)
             }
             .padding(.leading, 12)
-            .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: compact ? 27 : 34, alignment: .leading)
             .padding(.horizontal, 9)
             .contentShape(Rectangle())
         }
@@ -570,7 +659,7 @@ struct ContentView: View {
                 }
             }
             AtmosDecodePanels(model: model, showsOtherDecoders: showsOtherDecoders)
-            HStack(alignment: .top, spacing: 12) {
+            DecodePanelLayout(minimum: 320, maximumColumns: 2) {
                 AtmosOutputSettingsPanel(model: model)
                 outputLogPanel
             }
@@ -581,11 +670,13 @@ struct ContentView: View {
     }
 
     private var decodeQueueActions: some View {
-        HStack(alignment: .center, spacing: 16) {
+        HStack(alignment: .center, spacing: WorkspaceToolbar.spacing) {
             Button("这些格式都是什么东东") {
                 showsDecoderFormatGuide.toggle()
             }
-            .buttonStyle(DecodeQueueButtonStyle())
+            .workspaceButton()
+            .buttonBorderShape(.capsule)
+            .controlSize(.large)
             .popover(isPresented: $showsDecoderFormatGuide, arrowEdge: .bottom) {
                 DolbyDecoderGuideView()
             }
@@ -859,29 +950,50 @@ private final class QueueArtworkImageCache {
     }
 }
 
-/// Keep the animated state inside the hosting view's SwiftUI transaction.
-private struct WorkspaceInspectorAnimation<Content: View>: View {
-    let width: CGFloat
-    let inspector: WorkspaceNavigation.Inspector?
-    let animation: Animation?
-    @ViewBuilder let content: (CGFloat, WorkspaceNavigation.Inspector) -> Content
+/// Preserve the opposite window edge and undo only automatic growth.
+@MainActor
+private final class PanelWindow {
+    weak var window: NSWindow?
+    private var automaticWidth: CGFloat?
+    private var leftGrowth: CGFloat = 0
+    private var rightGrowth: CGFloat = 0
 
-    @State private var displayedWidth: CGFloat?
-    @State private var lastInspector: WorkspaceNavigation.Inspector = .playlist
+    func expand(to minimum: CGFloat, left: Bool) -> Bool {
+        guard let window, !window.styleMask.contains(.fullScreen) else { return false }
+        var frame = window.frame
+        if automaticWidth != frame.width { leftGrowth = 0; rightGrowth = 0 }
+        let screen = window.screen?.visibleFrame
+        let width = min(minimum, screen?.width ?? minimum)
+        let growth = width - frame.width
+        guard growth > 0 else { return false }
+        frame.size.width = width
+        if left { frame.origin.x -= growth }
+        if let screen {
+            frame.origin.x = min(max(frame.minX, screen.minX), screen.maxX - width)
+        }
+        window.setFrame(frame, display: true)
+        if left { leftGrowth += growth } else { rightGrowth += growth }
+        automaticWidth = window.frame.width
+        return true
+    }
 
-    var body: some View {
-        content(displayedWidth ?? width, inspector ?? lastInspector)
-            .onChange(of: inspector, initial: true) { _, selection in
-                if let selection { lastInspector = selection }
-            }
-            .onChange(of: width, initial: true) { _, target in
-                withAnimation(displayedWidth == nil ? nil : animation) {
-                    displayedWidth = target
-                }
-            }
+    func restore(left: Bool, right: Bool, minimum: CGFloat) {
+        let leftAmount = left ? leftGrowth : 0
+        let rightAmount = right ? rightGrowth : 0
+        if left { leftGrowth = 0 }
+        if right { rightGrowth = 0 }
+        guard let window, !window.styleMask.contains(.fullScreen),
+              automaticWidth == window.frame.width, leftAmount + rightAmount > 0 else { return }
+        var frame = window.frame
+        let shrink = min(leftAmount + rightAmount, frame.width - minimum)
+        guard shrink > 0 else { return }
+        frame.size.width -= shrink
+        let leftShare = leftAmount + rightAmount > 0 ? leftAmount / (leftAmount + rightAmount) : 0
+        frame.origin.x += min(leftAmount, shrink * leftShare)
+        window.setFrame(frame, display: true)
+        automaticWidth = window.frame.width
     }
 }
-
 
 private struct WorkspaceSidebarMaterial: NSViewRepresentable {
     let colorScheme: ColorScheme

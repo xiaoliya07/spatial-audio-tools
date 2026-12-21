@@ -255,7 +255,7 @@ final class RADecoderModel: ObservableObject {
             }
         }
     }
-    @Published var mpegHEngine: MPEGHEngine = .libmpegh
+    @Published var mpegHEngine: MPEGHEngine = .mpegh3ddc
     @Published var workerCount = 2
     @Published var scanMessage: String?
     private var reservedOutputPaths = Set<String>()
@@ -1251,7 +1251,14 @@ private extension URL {
 }
 
 enum MPEGHEngine: String, CaseIterable, Sendable {
-    case libmpegh, mpegh3ddc
+    case mpegh3ddc, libmpegh
+
+    var title: String { self == .mpegh3ddc ? "MPEG-H 3D" : "libmpegh" }
+
+    static func menuOptions(showingOtherDecoders: Bool) -> [Self] {
+        showingOtherDecoders ? allCases : [.mpegh3ddc]
+    }
+
     var executable: String {
         self == .mpegh3ddc ? "MPEGH3DDC/mpegh3ddc" : "MPEGH/ia_mpeghd_testbench"
     }

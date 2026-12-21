@@ -267,7 +267,7 @@ final class PlaybackDecodeSession: @unchecked Sendable {
 
     var startupTimings: [String: TimeInterval] { lock.withLock { timings } }
 
-    init(file: URL, decoder: RenderEngine, layout: RenderLayout, duration: Double, resources: URL, startSeconds: Double = 0, mpegHLayout: RASpeakerLayout? = nil, mpegHEngine: MPEGHEngine = .libmpegh, isAudioVivid: Bool = false, rawAudioVividSource: Bool = false, isAC4IMS: Bool = false, ac4OutputConfig: String? = nil, ac4PresentationIndex: Int = 0, channelAudioInfo: ChannelAudioInfo? = nil, trueHDAtmos: Bool = false, audioTrackIndex: Int = 0, qualityOfService: DispatchQoS.QoSClass = .userInitiated, onLog: (@Sendable (String, OutputLogLevel) -> Void)? = nil) {
+    init(file: URL, decoder: RenderEngine, layout: RenderLayout, duration: Double, resources: URL, startSeconds: Double = 0, mpegHLayout: RASpeakerLayout? = nil, mpegHEngine: MPEGHEngine = .mpegh3ddc, isAudioVivid: Bool = false, rawAudioVividSource: Bool = false, isAC4IMS: Bool = false, ac4OutputConfig: String? = nil, ac4PresentationIndex: Int = 0, channelAudioInfo: ChannelAudioInfo? = nil, trueHDAtmos: Bool = false, audioTrackIndex: Int = 0, qualityOfService: DispatchQoS.QoSClass = .userInitiated, onLog: (@Sendable (String, OutputLogLevel) -> Void)? = nil) {
         requestedUntil = startSeconds + 15
         self.trueHDAtmos = trueHDAtmos
         self.audioTrackIndex = audioTrackIndex

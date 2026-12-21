@@ -24,7 +24,7 @@ struct DecodeStartButton: View {
         Button(action: action) {
             Label(cancels ? "取消队列" : "开始解码", systemImage: cancels ? "stop.fill" : "waveform")
         }
-        .buttonStyle(.borderedProminent)
+        .workspaceButton(prominent: true)
         .buttonBorderShape(.capsule)
         .controlSize(.large)
         .disabled(!cancels && !canStart)
@@ -36,7 +36,7 @@ struct DecodeStartButton: View {
 
 struct DecodeQueueCard<Item: Identifiable, Row: View>: View where Item.ID == UUID {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var decodeQueueColumns = 2
+    @State private var decodeQueueColumns = 1
     let items: [Item]
     let selection: UUID?
     let completed, active, pending, skipped, failed: Int
@@ -54,35 +54,43 @@ struct DecodeQueueCard<Item: Identifiable, Row: View>: View where Item.ID == UUI
         let rowSpacing: CGFloat = 8
         let previewHeight = CGFloat(previewRows) * cardHeight + CGFloat(previewRows - 1) * rowSpacing
         return VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                AtmosDecodeDisclosureButton(title: "处理队列", isExpanded: showsDecodeQueue) {
-                    showsDecodeQueue.toggle()
-                }
-                Spacer()
-                Text("完成 \(completed) · 进行中 \(active) · 等待 \(pending)")
-                    .foregroundStyle(.secondary)
-                if skipped > 0 {
-                    Text("跳过 \(skipped)").foregroundStyle(.secondary)
-                }
-                if failed > 0 {
-                    Text("失败 \(failed)")
-                        .foregroundStyle(.red)
-                }
-                Button("清除列表", action: clear)
-                    .buttonStyle(DecodeQueueButtonStyle())
-                    .disabled(!canClear)
-                Button("清除已完成", action: clearFinished)
-                    .buttonStyle(DecodeQueueButtonStyle())
-                    .disabled(!canClearFinished)
-                Button(showsFullDecodeQueue && showsDecodeQueue ? "收起列表" : "展开列表") {
-                    withAnimation(atmosDecodeDisclosureAnimation(reduceMotion: reduceMotion)) {
-                        showsFullDecodeQueue = !showsDecodeQueue || !showsFullDecodeQueue
-                        showsDecodeQueue = true
+            let compact = decodeQueueColumns == 1
+            let header = compact
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+                : AnyLayout(HStackLayout(spacing: 8))
+            header {
+                HStack {
+                    AtmosDecodeDisclosureButton(title: "处理队列", isExpanded: showsDecodeQueue) {
+                        showsDecodeQueue.toggle()
+                    }
+                    Spacer()
+                    Text("完成 \(completed) · 进行中 \(active) · 等待 \(pending)")
+                        .foregroundStyle(.secondary)
+                    if skipped > 0 {
+                        Text("跳过 \(skipped)").foregroundStyle(.secondary)
+                    }
+                    if failed > 0 {
+                        Text("失败 \(failed)")
+                            .foregroundStyle(.red)
                     }
                 }
-                .buttonStyle(DecodeQueueButtonStyle())
-                .disabled(items.isEmpty)
-                .transaction { $0.animation = nil }
+                HStack(spacing: 8) {
+                    Button("清除列表", action: clear)
+                        .buttonStyle(DecodeQueueButtonStyle())
+                        .disabled(!canClear)
+                    Button("清除已完成", action: clearFinished)
+                        .buttonStyle(DecodeQueueButtonStyle())
+                        .disabled(!canClearFinished)
+                    Button(showsFullDecodeQueue && showsDecodeQueue ? "收起列表" : "展开列表") {
+                        withAnimation(atmosDecodeDisclosureAnimation(reduceMotion: reduceMotion)) {
+                            showsFullDecodeQueue = !showsDecodeQueue || !showsFullDecodeQueue
+                            showsDecodeQueue = true
+                        }
+                    }
+                    .buttonStyle(DecodeQueueButtonStyle())
+                    .disabled(items.isEmpty)
+                    .transaction { $0.animation = nil }
+                }
             }
             .controlSize(.small)
             .protectsWorkspaceLogoPattern()
@@ -106,7 +114,7 @@ struct DecodeQueueCard<Item: Identifiable, Row: View>: View where Item.ID == UUI
                             .buttonStyle(.plain)
                             .disabled(locked)
                         } else {
-                            let columns = showsFullDecodeQueue ? decodeQueueColumns : 2
+                            let columns = showsFullDecodeQueue ? decodeQueueColumns : min(2, decodeQueueColumns)
                             let rows = decodeQueueRows(columns: columns)
                             let contentHeight = rows.reduce(CGFloat.zero) { height, row in
                                 height + (row.items.first.map(fullWidth) == true ? presentationHeight : cardHeight)
@@ -138,15 +146,15 @@ struct DecodeQueueCard<Item: Identifiable, Row: View>: View where Item.ID == UUI
                             .modifier(QueueViewportHeight(height: showsFullDecodeQueue ? contentHeight : previewHeight))
                         }
                     }
-                    .onGeometryChange(for: Bool.self) { $0.size.width >= 900 } action: {
-                        decodeQueueColumns = $0 ? 3 : 2
-                    }
                 }
             }
             .clipped()
             .allowsHitTesting(showsDecodeQueue)
             .accessibilityHidden(!showsDecodeQueue)
         }
+        .onGeometryChange(for: Int.self) {
+            $0.size.width >= 900 ? 3 : ($0.size.width >= 600 ? 2 : 1)
+        } action: { decodeQueueColumns = $0 }
         .atmosDecodeCard()
         .clipShape(RoundedRectangle(cornerRadius: 16))
         .animation(atmosDecodeDisclosureAnimation(reduceMotion: reduceMotion), value: showsDecodeQueue)
@@ -216,5 +224,43 @@ private struct DecodeDisclosureLayout: Layout {
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         subviews.first?.place(at: bounds.origin, anchor: .topLeading,
                               proposal: ProposedViewSize(width: bounds.width, height: nil))
+    }
+}
+
+// Measure and place each row at the same width, including during live resizing.
+struct DecodePanelLayout: Layout {
+    var minimum: CGFloat = 262
+    var maximumColumns = 3
+    private let spacing: CGFloat = 12
+
+    private func arrange(width: CGFloat, subviews: Subviews, origin: CGPoint? = nil) -> CGFloat {
+        let capacity = (width + spacing) / (minimum + spacing)
+        let columns = max(1, Int(min(CGFloat(maximumColumns), capacity)))
+        let cell = (width + spacing) / CGFloat(columns) - spacing
+        let proposal = ProposedViewSize(width: cell, height: nil)
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        for (index, view) in subviews.enumerated() {
+            let column = index % columns
+            if index > 0 && column == 0 {
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            rowHeight = max(rowHeight, view.sizeThatFits(proposal).height)
+            if let origin {
+                view.place(at: CGPoint(x: origin.x + CGFloat(column) * (cell + spacing), y: origin.y + y),
+                           anchor: .topLeading, proposal: proposal)
+            }
+        }
+        return y + rowHeight
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? minimum
+        return CGSize(width: width, height: arrange(width: width, subviews: subviews))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        _ = arrange(width: bounds.width, subviews: subviews, origin: bounds.origin)
     }
 }

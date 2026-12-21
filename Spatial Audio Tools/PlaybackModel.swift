@@ -393,7 +393,7 @@ final class PlaybackModel: ObservableObject {
     private var classificationID = UUID()
     @Published private(set) var classifiedAudioTrackIndex = 0
     private var pendingClassifiedPlayback: (position: Double?, paused: Bool)?
-    @Published var mpegHEngine: MPEGHEngine = .libmpegh {
+    @Published var mpegHEngine: MPEGHEngine = .mpegh3ddc {
         didSet {
             guard oldValue != mpegHEngine else { return }
             if isMPEGH {
@@ -503,15 +503,14 @@ final class PlaybackModel: ObservableObject {
         supportsAtmosPassthrough && audioOutput == .atmosPassthrough
     }
 
-    @Published private var preferredAudioOutput = UserDefaults.standard
-        .string(forKey: "playbackDefaultAudioOutput")
-        .flatMap(PlaybackAudioOutput.init(rawValue:)) ?? .atmosPassthrough {
+    @Published private var preferredAudioOutput = PlaybackOutputMode.saved(
+        UserDefaults.standard.string(forKey: "playbackDefaultAudioOutput")) {
         didSet { UserDefaults.standard.set(preferredAudioOutput.rawValue, forKey: "playbackDefaultAudioOutput") }
     }
 
     @Published private var currentOutputOverride: PlaybackAudioOutput?
 
-    var defaultAudioOutput: PlaybackAudioOutput {
+    var defaultAudioOutput: PlaybackOutputMode {
         get { preferredAudioOutput }
         set {
             guard preferredAudioOutput != newValue else { return }
@@ -521,16 +520,22 @@ final class PlaybackModel: ObservableObject {
             if audioOutput != previousOutput { reconcileOutputPath(audioOutput) }
         }
     }
+    var outputMode: PlaybackOutputMode {
+        get { audioOutput.mode }
+        set {
+            guard newValue != outputMode else { return }
+            audioOutput = newValue.route(supportsPassthrough: supportsAtmosPassthrough, objectInput: isADMObjectInput)
+        }
+    }
+
     var audioOutput: PlaybackAudioOutput {
         get {
-            if isADMBWF { return .admBWF }
-            let requestedOutput = currentOutputOverride ?? preferredAudioOutput
-            // Effective output fallback: JOC system passthrough, layout PCM, then object PCM.
-            // An explicit supported output still takes precedence over this fallback.
-            if isAC4AJOC { return .admBWF }
-            if requestedOutput == .atmosPassthrough && !supportsAtmosPassthrough { return .speakerLayout }
-            if requestedOutput == .admBWF && (isChannelAudio || isMPEGH || isTrueHDInput) { return .speakerLayout }
-            return requestedOutput
+            if isADMObjectInput { return .admBWF }
+            if let override = currentOutputOverride {
+                if override == .admBWF && (isChannelAudio || isMPEGH || isTrueHDInput) { return .speakerLayout }
+                if override != .atmosPassthrough || supportsAtmosPassthrough { return override }
+            }
+            return preferredAudioOutput.route(supportsPassthrough: supportsAtmosPassthrough, objectInput: false)
         }
         set {
             if audioOutput != newValue { switchOutput(to: newValue) }
@@ -646,6 +651,19 @@ final class PlaybackModel: ObservableObject {
     private var passthroughClock = 0.0
     private var passthroughStatusLabel = ""
     private var playingWithoutLayoutPCM = false
+    @Published var gainTest = PlaybackGainTest.playbackDefaults {
+        didSet {
+            pcm?.applyGainTest(gainTest)
+            objectPCM?.applyGainTest(gainTest)
+        }
+    }
+
+    var activeGainSource: BinauralPlaybackSource? {
+        guard let pcm, playing else { return nil }
+        if pcm.lock.withLock({ pcm.followsADM }), let objectPCM { return objectPCM.playbackSource }
+        return pcm.playbackSource
+    }
+
     private var pcm: PlaybackPCM?
     private var objectPCM: PlaybackPCM?
     private var timer: Timer?
@@ -2490,7 +2508,7 @@ final class PlaybackModel: ObservableObject {
         paused = initiallyPaused
         seeking = start > 0
         let id = generation
-        let state = PlaybackPCM(names: names)
+        let state = PlaybackPCM(names: names, playbackSource: .rendered)
         state.setChannels(muted: muted, solo: solo)
         state.volume = Float(volume)
         state.outputGain = PlaybackAudioOutput.playbackGain(for: audioOutput)
@@ -2596,7 +2614,7 @@ final class PlaybackModel: ObservableObject {
                 }
                 if admPCM == nil {
                     let names = Array(repeating: "Object", count: objectAudio.channels - (objectAudio.hasLFE ? 1 : 0)) + (objectAudio.hasLFE ? ["LFE"] : [])
-                    let stream = PlaybackPCM(names: names)
+                    let stream = PlaybackPCM(names: names, playbackSource: .objects)
                     #if BINAURAL_APP
                     let origin = cursor
                     let rate = snapshot.rate
@@ -3345,7 +3363,7 @@ final class PlaybackModel: ObservableObject {
     }
 
     private func playTrueHDHeadphones(from start: Double, initiallyPaused: Bool) {
-        let state = PlaybackPCM(names: ["L", "R"])
+        let state = PlaybackPCM(names: ["L", "R"], playbackSource: .rendered)
         state.volume = Float(volume)
         state.outputMuted = outputMuted
         state.outputSolo = outputSolo
@@ -3411,7 +3429,7 @@ final class PlaybackModel: ObservableObject {
     }
 
     private func startCorePlayback(_ samples: CoreMeterSamples, at start: Double, paused initiallyPaused: Bool, elementMonitoring: Bool = false) {
-        let state = PlaybackPCM(names: samples.names)
+        let state = PlaybackPCM(names: samples.names, playbackSource: elementMonitoring ? .objects : .core)
         let muted = elementMonitoring ? effectiveTrueHDElementMute : coreMask(objectMonitor.coreMuted, names: samples.names)
         let solo = elementMonitoring ? trueHDElementSolo : coreMask(objectMonitor.coreSolo, names: samples.names)
         state.setChannels(muted: muted, solo: solo)
@@ -3471,7 +3489,7 @@ final class PlaybackModel: ObservableObject {
                                    using decoder: RenderEngine? = nil) {
         guard let session = decodedSession(for: file, at: start, using: decoder) else { status = "内置空间音频解码引擎缺失。"; return }
         session.requestPlayback(until: start + pcmPlaybackLookahead)
-        let state = PlaybackPCM(names: names)
+        let state = PlaybackPCM(names: names, playbackSource: .rendered)
         state.setChannels(muted: muted, solo: solo)
         state.volume = Float(volume)
         state.paused = initiallyPaused
@@ -3533,7 +3551,7 @@ final class PlaybackModel: ObservableObject {
                           !sourceNames.isEmpty else {
                         Thread.sleep(forTimeInterval: 0.005); continue
                     }
-                    let source = PlaybackPCM(names: sourceNames)
+                    let source = PlaybackPCM(names: sourceNames, playbackSource: .objects)
                     source.setChannels(muted: initialMuted, solo: initialSolo)
                     source.volume = initialVolume
                     source.paused = initiallyPaused
@@ -3684,6 +3702,8 @@ final class PlaybackModel: ObservableObject {
             isDecoding = false
             return
         }
+        state.applyGainTest(gainTest)
+        objects?.applyGainTest(gainTest)
         objectPCM = objects
         objects?.lock.withLock {
             objects?.paused = paused; objects?.volume = Float(volume)

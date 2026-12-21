@@ -75,15 +75,18 @@ struct AtmosDecodePanels: View {
                     .accessibilityAddTraits(.isHeader)
                     .fixedSize()
                 Spacer(minLength: 8)
-                Picker("模块名称", selection: $nameStyle) {
+                let names = Picker("模块名称", selection: $nameStyle) {
                     Text("中文常用").tag(NameStyle.chinese)
                     Text("常用名").tag(NameStyle.common)
                     Text("格式名").tag(NameStyle.format)
                     Text("传播名").tag(NameStyle.marketing)
                 }
                 .labelsHidden()
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 320)
+                ViewThatFits(in: .horizontal) {
+                    names.pickerStyle(.segmented).fixedSize()
+                    names.pickerStyle(.menu).fixedSize()
+                }
+                .frame(maxWidth: 320, alignment: .trailing)
 
                 let allCollapsed = collapsedDecodePanels.count == AtmosQueueFormat.allCases.count
                 Button(allCollapsed ? "全部展开" : "全部折叠") {
@@ -94,11 +97,7 @@ struct AtmosDecodePanels: View {
                 .fixedSize()
                 .transaction { $0.animation = nil }
             }
-            LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 12, alignment: .top), count: 3),
-                alignment: .leading,
-                spacing: 12
-            ) {
+            DecodePanelLayout {
                 ForEach(decodePanelOrder, id: \.self) { format in
                     decodeFormatSection(format)
                         .overlay {

@@ -5,6 +5,17 @@ import simd
 @main enum PlayerBinauralSmoke {
   @MainActor static func main() async throws {
     let _ = NSApplication.shared
+    precondition(PlaybackOutputOptions.outputs.map(\.title) == ["杜比全景声直通", "双耳渲染"])
+    precondition(PlaybackOutputMode.saved(nil) == .atmosPassthrough)
+    for route in PlaybackAudioOutput.allCases {
+      precondition(PlaybackOutputMode.saved(route.rawValue) == route.mode)
+    }
+    for mode in PlaybackOutputMode.allCases {
+      precondition(mode.route(supportsPassthrough: false, objectInput: false) == .speakerLayout)
+      precondition(mode.route(supportsPassthrough: false, objectInput: true) == .admBWF)
+      precondition(mode.route(supportsPassthrough: true, objectInput: false).mode == mode)
+    }
+    print("PASS playback modes, legacy preferences and automatic routing")
     if let folder = ProcessInfo.processInfo.environment["JOC_DUAL_DIR"] {
       let base = URL(fileURLWithPath: folder)
       let file = base.appendingPathComponent("dual.mp4")
@@ -247,6 +258,45 @@ import simd
     }
     precondition(impulse(0).allSatisfy { $0 == 0 })
     print("PASS legacy settings, gain bypass and mute")
+    var calibrated = BinauralSettingsConfig()
+    calibrated.selectProfile(BinauralSettingsConfig.musicPath)
+    let musicBank = try ImpulseBank(calibrated.sofa, 48000)
+    var testGain = PlaybackGainTest()
+    func peak(_ source: BinauralPlaybackSource?, _ amplitude: Float, volume: Float = 1) -> Float {
+      let pcm = PlaybackPCM(names: ["L", "R"], playbackSource: source)
+      pcm.volume = volume
+      pcm.applyGainTest(testGain)
+      precondition(pcm.push([amplitude] + Array(repeating: 0, count: 1023)))
+      let block = pcm.binauralBlock(512, bank: musicBank, config: calibrated)!
+      return block.map { abs($0) }.max()!
+    }
+    let referencePeak = peak(nil, 0.04)
+    precondition(referencePeak > 0)
+    testGain = PlaybackModel().gainTest
+    for (source, db) in [(BinauralPlaybackSource.core, 3.5), (.objects, 3.0), (.rendered, 14.0)] {
+      let measured = 20 * log10(Double(peak(source, 0.04) / referencePeak))
+      precondition(abs(measured - db) < 0.01)
+      precondition(peak(source, 100) <= 0.9441)
+    }
+    testGain = PlaybackGainTest(enabled: true)
+    precondition(BinauralPlaybackSource.allCases.allSatisfy { testGain.gain(for: $0) == 1 })
+    print("PASS playback defaults +3.5/+3/+14 dB and reset")
+    testGain[.core] = -3
+    testGain[.objects] = 6
+    testGain[.rendered] = 1.5
+    for (source, db) in [(BinauralPlaybackSource.core, -3.0), (.objects, 6.0), (.rendered, 1.5)] {
+      let measured = 20 * log10(Double(peak(source, 0.04) / referencePeak))
+      precondition(abs(measured - db) < 0.01)
+      precondition(peak(source, 0.04, volume: 0) == 0)
+      precondition(peak(source, 100) <= 0.9441)
+    }
+    testGain.enabled = false
+    precondition(peak(.objects, 0.04) == referencePeak)
+    testGain.enabled = true
+    precondition(testGain[.objects] == 6)
+    testGain[.objects] = 22
+    precondition(testGain[.objects] == 18)
+    print("PASS gain test, bypass, independent trims, mute and linked limiting")
     let state = PlaybackPCM(names: ["L", "R"])
     let object = PlaybackPCM(names: ["Object"])
     object.setObjects(

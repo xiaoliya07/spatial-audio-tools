@@ -1,21 +1,40 @@
 import Foundation
 import Accelerate
 
+enum PlaybackOutputMode: String, CaseIterable {
+    case atmosPassthrough = "杜比全景声直通"
+    case binaural = "双耳渲染"
+
+    var title: String { rawValue }
+
+    static func saved(_ value: String?) -> Self {
+        if value == PlaybackAudioOutput.speakerLayout.rawValue || value == PlaybackAudioOutput.admBWF.rawValue {
+            return .binaural
+        }
+        return value.flatMap(Self.init(rawValue:)) ?? .atmosPassthrough
+    }
+
+    func route(supportsPassthrough: Bool, objectInput: Bool) -> PlaybackAudioOutput {
+        if objectInput { return .admBWF }
+        return self == .atmosPassthrough && supportsPassthrough ? .atmosPassthrough : .speakerLayout
+    }
+
+    var helpText: String {
+        switch self {
+        case .atmosPassthrough: "仅 E-AC-3 JOC 可交给系统直通播放，无法直通时自动使用双耳渲染。"
+        case .binaural: "根据音源的声道或对象位置渲染为双耳立体声。"
+        }
+    }
+}
+
+// The two PCM sources retain their own controls and gain before binaural rendering.
 enum PlaybackAudioOutput: String, CaseIterable, Identifiable {
-    /// 直通：把原始 E-AC-3 JOC 音轨交给系统解码器（AVPlayer），
-    /// 不做自研渲染。与文件预览 / QuickTime / Apple Music 的行为一致，
-    /// 由 macOS 输出到已配置的 Atmos 设备。排在首位并作为默认值。
     case atmosPassthrough = "杜比全景声直通"
     case speakerLayout = "跟随扬声器布局"
     case admBWF = "跟随ADM BWF"
 
-    var title: String {
-        switch self {
-        case .atmosPassthrough: rawValue
-        case .speakerLayout: "跟随通道列表"
-        case .admBWF: "跟随监视器"
-        }
-    }
+    var mode: PlaybackOutputMode { self == .atmosPassthrough ? .atmosPassthrough : .binaural }
+    var title: String { mode.title }
 
     // 输出补偿：每种模式只有「一个」变量，单位 dB，直接换算成线性增益。
     //
@@ -47,17 +66,7 @@ enum PlaybackAudioOutput: String, CaseIterable, Identifiable {
     }
     var id: Self { self }
 
-    /// 按钮悬浮提示，说明每条路径的解码方式。
-    var helpText: String {
-        switch self {
-        case .speakerLayout:
-            return "按当前扬声器布局自行渲染下混"
-        case .admBWF:
-            return "跟随 ADM BWF 的对象声道直接输出"
-        case .atmosPassthrough:
-            return "把原始 E-AC-3 JOC 交给系统解码器，与 QuickTime / Apple Music 一致"
-        }
-    }
+
 }
 
 /// Incremental PCM sidecar paired with the admitted ADM timeline. Peak windows

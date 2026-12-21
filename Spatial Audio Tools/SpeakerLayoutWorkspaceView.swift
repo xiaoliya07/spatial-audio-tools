@@ -18,13 +18,14 @@ final class SpeakerLayoutWorkspaceState {
 
 /// Keep layout and mode changes inside one SwiftUI hosting root.
 struct SpeakerLayoutWorkspaceView: View {
+    var toolbarInset: CGFloat = 0
     @Bindable var state: SpeakerLayoutWorkspaceState
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center) {
                 SpeakerLayoutModePicker(selection: $state.mode)
-                    .frame(width: 244, height: 40)
+                    .frame(minWidth: 154, idealWidth: 244, maxWidth: 244, minHeight: WorkspaceToolbar.height, maxHeight: WorkspaceToolbar.height)
                 Spacer(minLength: 12)
                 Group {
                     if state.mode == .room {
@@ -45,11 +46,13 @@ struct SpeakerLayoutWorkspaceView: View {
                 .font(.caption)
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .fixedSize()
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 264, alignment: .trailing)
                 .frame(height: 36)
                 .accessibilityIdentifier("speakerLayoutPicker")
             }
-            .frame(minHeight: 41)
+            .frame(minHeight: WorkspaceToolbar.height)
+                .padding(.leading, toolbarInset)
 
             SpeakerLayoutGuideView(viewMode: state.mode, selectedLayoutID: $state.layoutID,
                                    rendererStyle: $state.rendererStyle)

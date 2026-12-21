@@ -32,7 +32,24 @@ struct PlaybackSection<Content: View>: View {
         }
     }
 
-    private var header: some View {
+    @ViewBuilder private var header: some View {
+        if expanded, let headerAccessory {
+            ViewThatFits(in: .horizontal) {
+                ZStack {
+                    disclosureRow
+                    headerAccessory.padding(.horizontal, 148)
+                }
+                VStack(spacing: 0) {
+                    disclosureRow
+                    headerAccessory.padding(.bottom, moduleVerticalInset)
+                }
+            }
+        } else {
+            disclosureRow
+        }
+    }
+
+    private var disclosureRow: some View {
         Button {
             guard !fullscreen else { return }
             withAnimation(AppMotion.transition(reduceMotion: reduceMotion)) { expanded.toggle() }
@@ -66,11 +83,6 @@ struct PlaybackSection<Content: View>: View {
                              including: fullscreen || reorderGesture == nil ? .none : .all)
         .accessibilityLabel(title)
         .accessibilityValue(fullscreen || expanded ? "已展开" : "已折叠")
-        .overlay {
-            if expanded, let headerAccessory {
-                headerAccessory
-            }
-        }
         .overlay(alignment: .trailing) {
             HStack(spacing: 12) {
                 if expanded, let trailingAccessory {

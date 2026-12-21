@@ -89,68 +89,146 @@ struct WorkspaceHomeView: View {
 
 }
 
+private struct PlaybackGainSettings: View {
+    @ObservedObject var player: PlaybackModel
+
+    var body: some View {
+        Section {
+            Toggle("双耳音量补偿测试", isOn: $player.gainTest.enabled)
+                .toggleStyle(.switch)
+            if player.gainTest.enabled {
+                ForEach(BinauralPlaybackSource.allCases, id: \.self) { source in
+                    let db = player.gainTest[source]
+                    HStack(spacing: 8) {
+                        Text(source.rawValue)
+                            .foregroundStyle(player.activeGainSource == source ? Color.accentColor : Color.primary)
+                        Spacer(minLength: 2)
+                        Button { player.gainTest[source] -= 0.5 } label: { Image(systemName: "minus") }
+                            .buttonStyle(.bordered)
+                            .disabled(db <= -18)
+                            .accessibilityLabel("降低" + source.rawValue + "音量")
+                        Text(String(format: "%+.1f dB", db))
+                            .monospacedDigit().frame(width: 66)
+                        Button { player.gainTest[source] += 0.5 } label: { Image(systemName: "plus") }
+                            .buttonStyle(.bordered)
+                            .disabled(db >= 18)
+                            .accessibilityLabel("提高" + source.rawValue + "音量")
+                    }
+                }
+                HStack {
+                    Text(player.activeGainSource.map { "当前播放 · " + $0.rawValue } ?? "仅双耳播放生效")
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("全部归零") { player.gainTest = PlaybackGainTest(enabled: true) }
+                }
+                .font(.caption)
+            }
+        }
+    }
+}
+
 struct WorkspaceSettingsView: View {
+    let player: PlaybackModel
     @AppStorage(OtherDecoders.storageKey) private var showsOtherDecoders = false
     @AppStorage(WorkspacePlaybackBackground.storageKey) private var followsPlaybackBackground = false
     @AppStorage(AppAppearance.storageKey) private var appearance = AppAppearance.system
     @AppStorage(AppThemeAccent.storageKey) private var accent = AppThemeAccent.system
     @AppStorage("workspaceGlassBlur") private var glassBlur = 0.5
 
+    #if BINAURAL_APP
+    @SceneStorage("workspace.settings.category") private var category = SettingsCategory.general
+    #endif
+
     var body: some View {
-        Form {
-            Section("外观") {
-                Picker("外观模式", selection: $appearance) {
-                    ForEach(AppAppearance.allCases) { option in
-                        Text(option.title).tag(option)
-                    }
-                }
-                Picker("主题色", selection: $accent) {
-                    ForEach(AppThemeAccent.allCases) { option in
-                        Text(option.title).tag(option)
-                    }
-                }
-            }
-
+        VStack(spacing: 0) {
             #if BINAURAL_APP
-            BinauralSettingsView(controller: .shared)
-            #endif
-
-            Section("窗口与背景") {
-                LabeledContent("液态玻璃模糊度") {
-                    HStack(spacing: 10) {
-                        Slider(value: $glassBlur, in: 0...1) {
-                            Text("液态玻璃模糊度")
-                        }
-                        .labelsHidden()
-                        .frame(maxWidth: 150)
-                        .accessibilityValue(blurPercentage)
-                        Text(blurPercentage)
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                            .frame(width: 42, alignment: .trailing)
-                            .accessibilityHidden(true)
-                    }
-                }
-                Toggle("全局背景跟随播放页", isOn: $followsPlaybackBackground)
+            ViewThatFits(in: .horizontal) {
+                categories.pickerStyle(.segmented).fixedSize(horizontal: true, vertical: false)
+                categories.pickerStyle(.menu)
             }
-
-            Section("实验功能") {
-                Toggle(isOn: $showsOtherDecoders) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("其他解码器")
-                        Text("在解码页和播放器中显示 Cavern、OpenJOC 和 MacindecodeAC4。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+            #endif
+            Form {
+                #if BINAURAL_APP
+                if category == .general {
+                    general
+                } else {
+                    if category == .binaural {
+                        PlaybackGainSettings(player: player)
                     }
+                    BinauralSettingsView(controller: .shared, category: category)
+                }
+                #else
+                general
+                #endif
+            }
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+            .toggleStyle(.switch)
+            .contentMargins(.bottom, PlaybackTransportView.contentClearance + 16, for: .scrollContent)
+            #if BINAURAL_APP
+            .id(category)
+            #endif
+        }
+        .frame(maxWidth: 760)
+        .frame(maxWidth: .infinity)
+    }
+
+    #if BINAURAL_APP
+    private var categories: some View {
+        Picker("设置分类", selection: $category) {
+            ForEach(SettingsCategory.allCases, id: \.self) { item in
+                Text(item.rawValue).tag(item)
+            }
+        }
+        .labelsHidden()
+        .accessibilityLabel("设置分类")
+    }
+    #endif
+
+    @ViewBuilder private var general: some View {
+        Section("外观") {
+            Picker("外观模式", selection: $appearance) {
+                ForEach(AppAppearance.allCases) { option in
+                    Text(option.title).tag(option)
+                }
+            }
+            Picker("主题色", selection: $accent) {
+                ForEach(AppThemeAccent.allCases) { option in
+                    Text(option.title).tag(option)
                 }
             }
         }
-        .formStyle(.grouped)
-        .toggleStyle(.switch)
-        .contentMargins(.bottom, PlaybackTransportView.contentClearance, for: .scrollContent)
-        .frame(maxWidth: 680)
-        .frame(maxWidth: .infinity)
+        Section("窗口与背景") {
+            LabeledContent("液态玻璃模糊度") {
+                HStack(spacing: 10) {
+                    Slider(value: $glassBlur, in: 0...1) {
+                        Text("液态玻璃模糊度")
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 150)
+                    .accessibilityValue(blurPercentage)
+                    Text(blurPercentage)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .frame(width: 42, alignment: .trailing)
+                        .accessibilityHidden(true)
+                }
+            }
+            Toggle("全局背景跟随播放页", isOn: $followsPlaybackBackground)
+        }
+        Section("实验功能") {
+            Toggle(isOn: $showsOtherDecoders) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("其他解码器")
+                    Text("在解码页和播放器中显示 Cavern、OpenJOC 和 MacindecodeAC4。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
     }
 
     private var blurPercentage: String {

@@ -281,10 +281,29 @@ struct PlaybackArtworkPalette {
         NSColor(white: 0.12, alpha: 1), NSColor(white: 0.25, alpha: 1)])
     static let empty = PlaybackArtworkPalette(colors: Array(repeating: NSColor(white: 0.35, alpha: 1), count: 3))
     private let prefersBackground: Bool
+    private let dominantColor: NSColor
+    private var pastelSurface: NSColor? = nil
+
+    // Keep the original edge hue before the playback palette adjusts it for lyrics.
+    var albumSurfaceColor: NSColor {
+        if let pastelSurface { return pastelSurface }
+        let base = dominantColor.usingColorSpace(.sRGB)!
+        let saturation = base.saturationComponent
+        let value = min(0.27, max(0.10, base.brightnessComponent * 0.34))
+        let chroma = saturation < 0.08 ? 0 : min(0.63, saturation * 2.15)
+        let peak = max(0.001, base.brightnessComponent)
+        func channel(_ component: CGFloat) -> CGFloat {
+            guard chroma > 0 else { return value }
+            return value * (1 - chroma * (1 - component / peak) / saturation)
+        }
+        return NSColor(srgbRed: channel(base.redComponent), green: channel(base.greenComponent),
+                       blue: channel(base.blueComponent), alpha: 1)
+    }
 
     private init(colors: [NSColor]) {
         self.colors = colors
         prefersBackground = false
+        dominantColor = colors[0]
     }
 
     init?(backgroundHex: String) {
@@ -334,6 +353,8 @@ struct PlaybackArtworkPalette {
             var color: NSColor { NSColor(srgbRed: r / weight, green: g / weight, blue: b / weight, alpha: 1) }
         }
         var buckets = Array(repeating: Cluster(), count: 25)
+        var brightEdges = Cluster()
+        var edgeArea = 0.0
         for index in stride(from: 0, to: pixels.count, by: 4) {
             let alpha = Double(pixels[index + 3]) / 255
             guard alpha > 0.1 else { continue }
@@ -346,6 +367,16 @@ struct PlaybackArtworkPalette {
             let x = index / 4 % side
             let y = index / 4 / side
             let distanceToEdge = min(x, y, side - 1 - x, side - 1 - y)
+            // Bright, softly colored edges can span several hue buckets.
+            if prefersBackground && distanceToEdge < side / 5 {
+                edgeArea += alpha
+                if min(r, g, b) > 0.64 && brightness > 0.82 && saturation < 0.34 {
+                    brightEdges.r += r * alpha
+                    brightEdges.g += g * alpha
+                    brightEdges.b += b * alpha
+                    brightEdges.weight += alpha
+                }
+            }
             let edgeWeight = prefersBackground && distanceToEdge < side / 5 ? 5.0 : 1.0
             // Favor colors that extend to the frame over bright central
             // subjects and white lettering. Preserve grayscale covers.
@@ -372,6 +403,17 @@ struct PlaybackArtworkPalette {
         }
         while chosen.count < 3 { chosen.append(chosen[0]) }
         self.prefersBackground = prefersBackground
+        dominantColor = first.element.color
+        if brightEdges.weight > edgeArea * 0.55 {
+            let tint = brightEdges.color
+            if tint.saturationComponent > 0.035 {
+                func shade(_ component: CGFloat) -> CGFloat {
+                    0.925 - (tint.brightnessComponent - component) * 0.65
+                }
+                pastelSurface = NSColor(srgbRed: shade(tint.redComponent), green: shade(tint.greenComponent),
+                                        blue: shade(tint.blueComponent), alpha: 1)
+            }
+        }
         colors = chosen.enumerated().map { index, color in
             let saturation = min(0.60, color.saturationComponent * 0.90)
             // Bright yellows need a warm amber shade under white text;

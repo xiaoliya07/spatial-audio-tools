@@ -3,12 +3,18 @@ import SwiftUI
 
 /// Position the native controls in their existing titlebar responder hierarchy.
 struct MainWindowControls: NSViewRepresentable {
-    func makeNSView(context: Context) -> WindowControlsAnchor { WindowControlsAnchor() }
+    var onAttach: ((NSWindow) -> Void)?
+    func makeNSView(context: Context) -> WindowControlsAnchor {
+        let anchor = WindowControlsAnchor()
+        anchor.onAttach = onAttach
+        return anchor
+    }
     func updateNSView(_ view: WindowControlsAnchor, context: Context) { view.install() }
     static func dismantleNSView(_ view: WindowControlsAnchor, coordinator: ()) { view.detach() }
 }
 
 final class WindowControlsAnchor: NSView {
+    var onAttach: ((NSWindow) -> Void)?
     private var observers: [NSObjectProtocol] = []
     private var geometryObservers: [NSObjectProtocol] = []
     private var observedGeometry: Set<ObjectIdentifier> = []
@@ -23,7 +29,11 @@ final class WindowControlsAnchor: NSView {
         detach()
         guard let window else { return }
         install()
-        DispatchQueue.main.async { [weak self] in self?.install() }
+        DispatchQueue.main.async { [weak self, weak window] in
+            guard let self, let window, self.window === window else { return }
+            self.install()
+            self.onAttach?(window)
+        }
         for name in [NSWindow.didUpdateNotification, NSWindow.didResizeNotification, NSWindow.didEndLiveResizeNotification, NSWindow.didExitFullScreenNotification] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
@@ -80,12 +90,7 @@ final class WindowControlsAnchor: NSView {
             let origin = NSPoint(x: center.x - button.frame.width / 2,
                 y: center.y - button.frame.height / 2)
             if button.frame.origin != origin { button.setFrameOrigin(origin) }
-            // Keep the native titlebar above the full-window content sibling.
-            var titlebar: NSView = parent
-            while let ancestor = titlebar.superview, ancestor !== frameView { titlebar = ancestor }
-            if titlebar.superview === frameView, frameView.subviews.last !== titlebar {
-                frameView.addSubview(titlebar, positioned: .above, relativeTo: nil)
-            }
+
         }
     }
 
@@ -103,5 +108,59 @@ final class WindowControlsAnchor: NSView {
         observers.removeAll()
         restore()
         suspendedForFullscreen = false
+    }
+}
+
+/// Keep titlebar clicks in AppKit's button tracking loop, including the
+/// click that activates the window. Empty titlebar space remains draggable.
+struct WorkspaceToolbarButton: NSViewRepresentable {
+    let label: String
+    var symbol: String? = nil
+    var symbolColor: NSColor? = nil
+    var selected = false
+    var shortcut = ""
+    var modifiers: NSEvent.ModifierFlags = []
+    let action: () -> Void
+
+    final class Control: NSButton {
+        var invoke: (() -> Void)?
+        override var mouseDownCanMoveWindow: Bool { false }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        @objc func activateButton() { invoke?() }
+    }
+
+    func makeNSView(context: Context) -> Control {
+        let button = Control()
+        button.setButtonType(.momentaryPushIn)
+        button.controlSize = .large
+        if #available(macOS 26, *) {
+            button.bezelStyle = .glass
+            button.borderShape = symbol == nil ? .capsule : .circle
+        } else {
+            button.bezelStyle = .flexiblePush
+        }
+        button.target = button
+        button.action = #selector(Control.activateButton)
+        button.imagePosition = symbol == nil ? .noImage : .imageOnly
+        button.symbolConfiguration = .init(pointSize: 15, weight: .medium)
+        return button
+    }
+
+    func updateNSView(_ button: Control, context: Context) {
+        button.invoke = action
+        button.isEnabled = context.environment.isEnabled
+        button.title = symbol == nil ? label : ""
+        button.image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: label) }
+        button.contentTintColor = symbolColor
+        button.bezelColor = selected ? NSColor(Color.accentColor) : nil
+        button.setAccessibilityLabel(label)
+        button.setAccessibilitySelected(selected)
+        button.keyEquivalent = shortcut
+        button.keyEquivalentModifierMask = modifiers
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Control, context: Context) -> CGSize? {
+        CGSize(width: symbol == nil ? max(58, nsView.intrinsicContentSize.width) : WorkspaceToolbar.height,
+               height: WorkspaceToolbar.height)
     }
 }

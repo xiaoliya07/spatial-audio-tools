@@ -32,7 +32,7 @@ import Combine
         let mhas = suite.appendingPathComponent("inp/sine_1khz_cicp6.mhas")
         let layout = RASpeakerLayout.all.first { $0.cicp == 6 }!
         let session = PlaybackDecodeSession(file: mhas, decoder: .dolbyReferencePlayer,
-            layout: layout.playbackLayout, duration: 0, resources: resources, mpegHLayout: layout)
+            layout: layout.playbackLayout, duration: 0, resources: resources, mpegHLayout: layout, mpegHEngine: .libmpegh)
         defer { session.cancel() }
         session.requestPlayback(until: 0.1)
         try await wait { session.snapshot.frames > 0 || session.snapshot.error != nil }
@@ -59,6 +59,7 @@ import Combine
         let rawInfo = await PlaybackMetadataReader.read(mhas)
         try require(info.audioFormat == "MPEG-H 3D" && rawInfo.audioFormat == "MPEG-H 3D", "MPEG-H input format not recognized")
         let player = PlaybackModel()
+        player.mpegHEngine = .libmpegh
         var pageChanges = 0, meterChanges = 0
         let pageObserver = player.objectWillChange.sink { pageChanges += 1 }
         let meterObserver = player.meters.objectWillChange.sink { meterChanges += 1 }

@@ -1,6 +1,36 @@
 import AVFoundation
 import Accelerate
 
+enum BinauralPlaybackSource: String, CaseIterable, Sendable {
+    case core = "基础层"
+    case objects = "对象解码"
+    case rendered = "渲染解码"
+}
+
+struct PlaybackGainTest: Sendable {
+    static let playbackDefaults: Self = {
+        var settings = Self(enabled: true)
+        settings[.core] = 3.5
+        settings[.objects] = 3
+        settings[.rendered] = 14
+        return settings
+    }()
+
+    var enabled: Bool
+    init(enabled: Bool = false) { self.enabled = enabled }
+    private var levels: [BinauralPlaybackSource: Double] = [:]
+
+    subscript(source: BinauralPlaybackSource) -> Double {
+        get { levels[source] ?? 0 }
+        set { levels[source] = newValue.isFinite ? min(18, max(-18, newValue)) : 0 }
+    }
+
+    func gain(for source: BinauralPlaybackSource?) -> Float {
+        guard enabled, let source else { return 1 }
+        return Float(pow(10, self[source] / 20))
+    }
+}
+
 /// Fixed-capacity ring buffer. The audio callback never grows or compacts arrays,
 /// and speaker weights are computed when controls change, not per sample.
 final class PlaybackPCM: @unchecked Sendable {
@@ -64,7 +94,14 @@ final class PlaybackPCM: @unchecked Sendable {
     var drained: Bool { queued == 0 }
     var availableFrames: Int { lock.withLock { queued / channels } }
 
-    init(names: [String]) {
+    private var testGain: Float = 1
+    func applyGainTest(_ settings: PlaybackGainTest) {
+        let gain = settings.gain(for: playbackSource)
+        lock.withLock { testGain = gain }
+    }
+    let playbackSource: BinauralPlaybackSource?
+    init(names: [String], playbackSource: BinauralPlaybackSource? = nil) {
+        self.playbackSource = playbackSource
         self.names = names
         channels = names.count
         lfeIndex = names.firstIndex(of: "LFE")
@@ -401,6 +438,10 @@ extension PlaybackPCM {
         let timed = count > 0 ? binauralTimeline?(lock.withLock { frames }) : nil
         lock.lock()
         guard !paused,!stopped,queued>=count*channels else{lock.unlock();return nil}
+        // One block ramp prevents clicks during live A/B changes.
+        let target = testGain
+        let previous = processor.previousPlaybackGain ?? target
+        let step = (target - previous) / Float(max(count, 1))
         if timed != nil {
             for i in 0..<channels { processor.active[i] = false }
             if let lfeIndex {
@@ -415,8 +456,7 @@ extension PlaybackPCM {
             }
             processor.points[index]=BRPoint(x:Float(p.x),y:Float(p.y),z:Float(p.z),width:Float(p.extent.x),lfe:names[index].hasPrefix("LFE") ? 1:0)
         }
-        // Preserve the original relative channel levels. Only respect the
-        // legacy mute gate; shared DSP applies headroom once across all inputs.
+        // Legacy outputGain is only a mute gate. Apply test gain once before the linked limiter.
         let scale: Float = outputGain == 0 ? 0 : volume
         for c in 0..<channels {
             let audible = timed != nil ? processor.active[c] : (leftWeights[c] != 0 || rightWeights[c] != 0)
@@ -425,11 +465,12 @@ extension PlaybackPCM {
             for i in 0..<count {
                 let value=samples[(readIndex+i*channels+c)%capacity]
                 peak=max(peak,abs(value))
-                processor.input[i*channels+c]=enabled ? value*scale:0
+                processor.input[i*channels+c] = enabled ? value * scale * (previous + Float(i+1) * step) : 0
             }
             processor.roomLevels[c] = enabled ? peak * abs(scale) : 0
             peaks[c]=max(peaks[c],peak)
         }
+        if count > 0 { processor.previousPlaybackGain = target }
         if count<512 {for i in count*channels..<processor.input.count {processor.input[i]=0}}
         readIndex=(readIndex+count*channels)%capacity
         queued-=count*channels

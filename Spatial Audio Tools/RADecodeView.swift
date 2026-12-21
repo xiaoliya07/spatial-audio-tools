@@ -4,7 +4,7 @@ struct RADecodeActions: View {
     @ObservedObject var model: RADecoderModel
 
     var body: some View {
-        HStack(spacing: 16) {
+        HStack(spacing: WorkspaceToolbar.spacing) {
             if model.failedCount > 0 {
                 Button("仅重试失败项（\(model.failedCount)）") { model.startBatch(failedOnly: true) }
                     .disabled(model.isProcessing || model.startBlockReason != nil)

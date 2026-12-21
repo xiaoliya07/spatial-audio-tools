@@ -643,6 +643,22 @@ struct BRDSP {
           v.mix[1] = bank->neighbors(az - width, el, bank->volumeGrid ? filterRadius : max(.01f, filterRadius));
           v.mix[2] = bank->neighbors(az + width, el, bank->volumeGrid ? filterRadius : max(.01f, filterRadius));
         }
+        // B+ headphone balance. Ease from front wide to side, then rear.
+        // Scale both ears together before the existing filter crossfade.
+        if (bank->volumeGrid && !c.speakers && !p.lfe) {
+          const float angle = fabsf(az)*(180.f/float(M_PI));
+          const float sector = clamp((angle-60.f)/30.f,0.f,1.f);
+          const float rear = clamp((angle-90.f)/45.f,0.f,1.f);
+          const auto ease = [](float t) { return t*t*(3.f-2.f*t); };
+          const float horizontal = cosf(el);
+          const float db = (.6f*ease(sector) + .4f*ease(rear)) *
+                           horizontal*horizontal*lateralWeight*(1.f-clamp(p.width,0.f,1.f));
+          if (db > 0) {
+            const float trim = expf(.11512925465f*db);
+            for (int k=0; k<(width ? 3 : 1); ++k)
+              v.mix[k].responseGain *= trim;
+          }
+        }
       }
       bool fade = update && !v.filter.empty();
       float boost = c.distance ? max(0.f, 1 - radius) : 0;

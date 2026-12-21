@@ -7,9 +7,11 @@ struct PlaybackAnimatedArtwork: NSViewRepresentable {
     let url: URL
     let playing: Bool
     var fadesIn = true
+    var waitForFrame = false
 
     func makeNSView(context: Context) -> AnimatedArtworkSurface { AnimatedArtworkSurface() }
     func updateNSView(_ view: AnimatedArtworkSurface, context: Context) {
+        view.waitForFrame = waitForFrame
         view.update(url: url, playing: playing, fadesIn: fadesIn)
     }
     static func dismantleNSView(_ view: AnimatedArtworkSurface, coordinator: ()) { view.stop() }
@@ -20,6 +22,7 @@ final class AnimatedArtworkSurface: NSView {
     private(set) var player: AVQueuePlayer?
     private(set) var looper: AVPlayerLooper?
     private let videoLayer = AVPlayerLayer()
+    var waitForFrame = false
     private var readiness: NSKeyValueObservation?
     private var shouldPlay = false
 
@@ -29,6 +32,7 @@ final class AnimatedArtworkSurface: NSView {
         videoLayer.videoGravity = .resizeAspectFill
         videoLayer.opacity = 0
         videoLayer.masksToBounds = true
+        layer?.masksToBounds = true
         layer?.addSublayer(videoLayer)
         setAccessibilityElement(false)
     }
@@ -40,6 +44,7 @@ final class AnimatedArtworkSurface: NSView {
         super.layout()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        videoLayer.contentsScale = window?.backingScaleFactor ?? 2
         videoLayer.frame = bounds
         CATransaction.commit()
     }
@@ -54,7 +59,12 @@ final class AnimatedArtworkSurface: NSView {
             queue.preventsDisplaySleepDuringVideoPlayback = false
             player = queue
             videoLayer.player = queue
-            looper = AVPlayerLooper(player: queue, templateItem: AVPlayerItem(url: url))
+            let item = AVPlayerItem(url: url)
+            if waitForFrame { item.preferredForwardBufferDuration = 2 }
+            looper = AVPlayerLooper(player: queue, templateItem: item)
+            if waitForFrame {
+                for copy in queue.items() { copy.preferredForwardBufferDuration = 2 }
+            }
             readiness = videoLayer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] _, _ in
                 Task { @MainActor [weak self] in
                     guard let self, sourceURL == url else { return }
@@ -63,6 +73,7 @@ final class AnimatedArtworkSurface: NSView {
                     CATransaction.setAnimationDuration(0.3)
                     videoLayer.opacity = videoLayer.isReadyForDisplay ? 1 : 0
                     CATransaction.commit()
+                    if waitForFrame { updatePlayback() }
                 }
             }
         }
@@ -72,11 +83,12 @@ final class AnimatedArtworkSurface: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        needsLayout = true
         updatePlayback()
     }
 
     private func updatePlayback() {
-        if shouldPlay && window != nil { player?.play() }
+        if shouldPlay && window != nil && (!waitForFrame || videoLayer.isReadyForDisplay) { player?.play() }
         else { player?.pause() }
     }
 

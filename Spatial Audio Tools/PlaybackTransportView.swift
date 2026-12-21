@@ -21,7 +21,15 @@ struct WorkspaceGlass<Surface: Shape>: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-    func body(content: Content) -> some View {
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(macOS 26.0, *), !reduceTransparency {
+            content.glassEffect(blur < 0.25 ? Glass.clear : Glass.regular, in: shape)
+        } else {
+            fallback(content)
+        }
+    }
+
+    private func fallback(_ content: Content) -> some View {
         let isLight = colorScheme == .light
         let amount = min(max(blur, 0), 1)
         // Finish the transition from clear glass early so the default
@@ -30,16 +38,11 @@ struct WorkspaceGlass<Surface: Shape>: ViewModifier {
         let strongerFrost = min(1, amount * 1.75)
         let tintOpacity = isLight ? 0.34 : (darkTint ? 0.49 : 0)
 
-        content.background {
+        return content.background {
             if reduceTransparency {
                 shape.fill(Color(white: isLight ? 0.88 : 0.15))
             } else {
                 ZStack {
-                    if #available(macOS 26.0, *), materialOpacity < 1 {
-                        Color.clear
-                            .glassEffect(Glass.regular.interactive(interactive), in: shape)
-                            .opacity(1 - materialOpacity)
-                    }
                     shape.fill(.regularMaterial)
                         .opacity(materialOpacity)
                     shape.fill(.thickMaterial)
@@ -48,6 +51,18 @@ struct WorkspaceGlass<Surface: Shape>: ViewModifier {
                         .opacity(tintOpacity * (0.82 + 0.36 * amount))
                 }
             }
+        }
+    }
+}
+
+extension View {
+    @ViewBuilder @MainActor func workspaceButton(prominent: Bool = false) -> some View {
+        if #available(macOS 26.0, *) {
+            if prominent { buttonStyle(.glassProminent).buttonBorderShape(.capsule).allowsWindowActivationEvents(true) }
+            else { buttonStyle(.glass).buttonBorderShape(.capsule).tint(nil as Color?).accentColor(nil).allowsWindowActivationEvents(true) }
+        } else {
+            if prominent { buttonStyle(.borderedProminent) }
+            else { buttonStyle(.bordered) }
         }
     }
 }
@@ -64,6 +79,7 @@ struct PlaybackTransportView: View {
     static let contentClearance: CGFloat = height + 32
     @ObservedObject var player: PlaybackModel
     @ObservedObject private var clock: PlaybackClockState
+    let inspectorAvailable: Bool
     @Binding var playlistPresented: Bool
     @Binding var lyricsPresented: Bool
     var showFullscreenMonitor: () -> Void = {}
@@ -77,16 +93,25 @@ struct PlaybackTransportView: View {
     /// 歌名与副标题共用同一条位移曲线。
     @StateObject private var scrollSync = ScrollingTextSync()
 
-    init(player: PlaybackModel, playlistPresented: Binding<Bool>, lyricsPresented: Binding<Bool>, showFullscreenMonitor: @escaping () -> Void = {}) {
+    init(player: PlaybackModel, inspectorAvailable: Bool = true, playlistPresented: Binding<Bool>, lyricsPresented: Binding<Bool>, showFullscreenMonitor: @escaping () -> Void = {}) {
         self.player = player
         self.clock = player.clock
+        self.inspectorAvailable = inspectorAvailable
         self._playlistPresented = playlistPresented
         self._lyricsPresented = lyricsPresented
         self.showFullscreenMonitor = showFullscreenMonitor
     }
 
     var body: some View {
-        HStack(spacing: 14) {
+        GeometryReader { geometry in
+            controls(compact: geometry.size.width < 550)
+                .frame(width: geometry.size.width, height: geometry.size.height)
+        }
+        .frame(height: Self.height)
+    }
+
+    private func controls(compact: Bool) -> some View {
+        HStack(spacing: compact ? 8 : 14) {
             HStack(spacing: 4) {
                 transportButton("上一首", symbol: "backward.fill", action: player.previousTrack)
                     .disabled(player.file == nil)
@@ -116,10 +141,10 @@ struct PlaybackTransportView: View {
                 trackProgress
                     // Keep the transport and seek track geometry independent
                     // of the format label appearing or changing on selection.
-                    .padding(.trailing, 88)
+                    .padding(.trailing, compact ? 0 : 88)
                     .frame(maxWidth: .infinity)
                     .overlay(alignment: .trailing) {
-                        if let format = player.playbackDisplayFormat {
+                        if !compact, let format = player.playbackDisplayFormat {
                             VStack(spacing: 2) {
                                 if let logo = formatLogo {
                                     Image(logo.asset)
@@ -162,7 +187,8 @@ struct PlaybackTransportView: View {
                 }
                 .buttonStyle(AppPressButtonStyle())
                 .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: lyricsPresented)
-                .help("显示或隐藏歌词")
+                .disabled(!inspectorAvailable)
+                .help(inspectorAvailable ? "显示或隐藏歌词" : "拉宽窗口后可显示歌词")
                 .accessibilityLabel("歌词")
                 .accessibilityValue(lyricsPresented ? "已展开" : "已隐藏")
 
@@ -179,7 +205,8 @@ struct PlaybackTransportView: View {
                 }
                 .buttonStyle(AppPressButtonStyle())
                 .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: playlistPresented)
-                .help("显示或隐藏播放列表")
+                .disabled(!inspectorAvailable)
+                .help(inspectorAvailable ? "显示或隐藏播放列表" : "拉宽窗口后可显示播放列表")
                 .accessibilityLabel("播放列表")
                 .accessibilityValue(playlistPresented ? "已展开" : "已隐藏")
                 .keyboardShortcut("l", modifiers: [.command, .option])
@@ -199,7 +226,7 @@ struct PlaybackTransportView: View {
                 .popover(isPresented: $volumePresented, arrowEdge: .top) { volumeControl }
             }
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, compact ? 12 : 18)
         .frame(height: Self.height - 4)
         .padding(.vertical, 2)
         .modifier(WorkspaceGlass(shape: Capsule(), interactive: true, darkTint: false))

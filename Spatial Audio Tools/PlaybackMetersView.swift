@@ -178,27 +178,20 @@ struct PlaybackOutputOptions: View {
 
     private var outputSelector: some View {
         let selection = Binding(
-            get: { Self.outputs.firstIndex(of: player.audioOutput) ?? 1 },
-            set: { player.audioOutput = Self.outputs[$0] }
+            get: { Self.outputs.firstIndex(of: player.outputMode) ?? 1 },
+            set: { player.outputMode = Self.outputs[$0] }
         )
-        let enabled = [player.supportsAtmosPassthrough, player.supportsSpeakerLayoutPlayback,
-                       !player.isChannelAudio && !player.isMPEGH]
-        let help = ["仅 E-AC-3 JOC 支持直通。", Self.outputs[1].helpText, Self.outputs[2].helpText]
-        return Group {
-            if #available(macOS 26.0, *) {
-                PlaybackOutputCapsule(selection: selection, outputs: Self.outputs, enabled: enabled, help: help)
-            } else {
-                WorkspaceModePicker(
-                    selection: selection, labels: Self.outputs.map { $0.title }, toolTips: help,
-                    accessibilityLabel: "音频输出", identifier: "playbackOutputModePicker",
-                    enabledSegments: enabled, compact: true
-                )
-            }
-        }
-        .frame(width: 300, height: 28)
+        let enabled = Self.outputs.map { $0 == .binaural || player.supportsAtmosPassthrough }
+        let help = Self.outputs.map(\.helpText)
+        return WorkspaceModePicker(
+            selection: selection, labels: Self.outputs.map(\.title), toolTips: help,
+            accessibilityLabel: "音频输出", identifier: "playbackOutputModePicker",
+            enabledSegments: enabled, compact: true
+        )
+        .frame(width: 232)
     }
 
-    static let outputs: [PlaybackAudioOutput] = [.atmosPassthrough, .speakerLayout, .admBWF]
+    static let outputs = PlaybackOutputMode.allCases
 
     @ViewBuilder private var ac4PresentationControl: some View {
         Group {
@@ -241,67 +234,4 @@ struct PlaybackOutputOptions: View {
         .help(player.playing ? player.filmRoomResult.label : "播放时检查是否生效")
     }
 
-}
-
-@available(macOS 26.0, *)
-private struct PlaybackOutputCapsule: View {
-    @Binding var selection: Int
-    let outputs: [PlaybackAudioOutput]
-    let enabled: [Bool]
-    let help: [String]
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @GestureState private var dragX: CGFloat?
-
-    var body: some View {
-        GeometryReader { geometry in
-            let segmentWidth = geometry.size.width / CGFloat(outputs.count)
-            let center = segmentWidth * (CGFloat(selection) + 0.5)
-            let position = dragX.map {
-                min(max($0, segmentWidth / 2), geometry.size.width - segmentWidth / 2)
-            } ?? center
-            HStack(spacing: 0) {
-                ForEach(outputs.indices, id: \.self) { index in
-                    Button {
-                        selection = index
-                    } label: {
-                        Text(outputs[index].title)
-                            .lineLimit(1)
-                            .font(.system(size: 12, weight: .medium))
-                            .frame(width: segmentWidth, height: geometry.size.height)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!enabled[index])
-                    .accessibilityAddTraits(selection == index ? .isSelected : [])
-                    .help(help[index])
-                }
-            }
-            .background(alignment: .leading) {
-                Color.clear
-                    .frame(width: segmentWidth - 4, height: geometry.size.height - 4)
-                    .glassEffect(.regular, in: Capsule())
-                    .offset(x: position - segmentWidth / 2 + 2)
-                    .animation(reduceMotion || dragX != nil ? nil : .smooth(duration: 0.26), value: position)
-                    .allowsHitTesting(false)
-            }
-            .background(.primary.opacity(0.08), in: Capsule())
-            .contentShape(Capsule())
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 5)
-                    .updating($dragX) { value, location, _ in
-                        guard abs(value.startLocation.x - center) <= segmentWidth / 2 else { return }
-                        location = center + value.translation.width
-                    }
-                    .onEnded { value in
-                        guard abs(value.startLocation.x - center) <= segmentWidth / 2 else { return }
-                        let x = center + value.translation.width
-                        let index = Int(max(0, min(x / segmentWidth, CGFloat(outputs.count - 1))))
-                        if enabled[index] { selection = index }
-                    }
-            )
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("音频输出")
-        .accessibilityIdentifier("playbackOutputModePicker")
-    }
 }

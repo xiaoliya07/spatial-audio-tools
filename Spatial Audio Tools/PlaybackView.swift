@@ -2,6 +2,8 @@ import SwiftUI
 import Combine
 
 struct PlaybackView: View {
+    var toolbarInset: CGFloat = 0
+    @AppStorage(OtherDecoders.storageKey) private var showsOtherDecoders = false
     @ObservedObject var player: PlaybackModel
     var exportCurrentFile: (URL) -> Void = { _ in }
     var active = true
@@ -144,7 +146,8 @@ struct PlaybackView: View {
 
     private var modules: some View {
         VStack(alignment: .leading, spacing: 12) {
-            title.frame(minHeight: 41)
+            title.frame(minHeight: WorkspaceToolbar.height)
+                .padding(.leading, toolbarInset)
             GeometryReader { _ in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
@@ -216,13 +219,25 @@ struct PlaybackView: View {
     }
 
     private var title: some View {
-        HStack(spacing: 16) {
-            Text("空间音频播放器").font(.largeTitle.weight(.semibold)).fixedSize()
-            Spacer(minLength: 0)
-            PlaybackOutputOptions(player: player)
-                .font(.callout)
-                .controlSize(.small)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: WorkspaceToolbar.spacing) {
+                playbackTitle
+                Spacer(minLength: 0)
+                outputOptions
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                playbackTitle
+                outputOptions
+            }
         }
+    }
+
+    private var playbackTitle: some View {
+        Text("空间音频播放器").font(.largeTitle.weight(.semibold)).fixedSize()
+    }
+
+    private var outputOptions: some View {
+        PlaybackOutputOptions(player: player).font(.callout).controlSize(.small)
     }
 
     private func monitorSection(fullscreen: Bool) -> some View {
@@ -283,7 +298,7 @@ struct PlaybackView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     if player.isMPEGH {
                         Picker("解码引擎", selection: $player.mpegHEngine) {
-                            ForEach(MPEGHEngine.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                            ForEach(MPEGHEngine.menuOptions(showingOtherDecoders: showsOtherDecoders), id: \.self) { Text($0.title).tag($0) }
                         }
                         Picker("扬声器布局", selection: $player.mpegHLayout) {
                             ForEach(RASpeakerLayout.all, id: \.cicp) { Text($0.title).tag($0) }
@@ -393,20 +408,29 @@ enum PlaybackMonitorMetrics {
 private struct PlaybackMonitorSettingsLayout: Layout {
     private let spacing: CGFloat = 16
 
+    private func frames(width: CGFloat, subviews: Subviews) -> (monitor: CGRect, settings: CGRect) {
+        let stacked = width < 700
+        let settingsWidth = stacked ? width : max(260, (width - spacing) / 3)
+        let monitorWidth = stacked ? width : width - spacing - settingsWidth
+        let height = subviews[0].sizeThatFits(.init(width: monitorWidth, height: nil)).height
+        let monitor = CGRect(x: 0, y: 0, width: monitorWidth, height: height)
+        let settings = stacked
+            ? CGRect(x: 0, y: height + spacing, width: width, height: min(280, height))
+            : CGRect(x: monitorWidth + spacing, y: 0, width: settingsWidth, height: height)
+        return (monitor, settings)
+    }
+
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let width = proposal.width ?? (subviews[0].sizeThatFits(.unspecified).width
-                                      + spacing + subviews[1].sizeThatFits(.unspecified).width)
-        let column = max(0, width - spacing) / 3
-        let monitor = subviews[0].sizeThatFits(ProposedViewSize(width: column * 2, height: nil))
-        return CGSize(width: width, height: monitor.height)
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 900
+        return CGSize(width: width, height: frames(width: width, subviews: subviews).settings.maxY)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let column = max(0, bounds.width - spacing) / 3
-        subviews[0].place(at: bounds.origin, anchor: .topLeading,
-                          proposal: ProposedViewSize(width: column * 2, height: nil))
-        subviews[1].place(at: CGPoint(x: bounds.minX + column * 2 + spacing, y: bounds.minY),
-                          anchor: .topLeading, proposal: ProposedViewSize(width: column, height: bounds.height))
+        let slots = frames(width: bounds.width, subviews: subviews)
+        for (view, frame) in zip(subviews, [slots.monitor, slots.settings]) {
+            view.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                       anchor: .topLeading, proposal: ProposedViewSize(frame.size))
+        }
     }
 }
 

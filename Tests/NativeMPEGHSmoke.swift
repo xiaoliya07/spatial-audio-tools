@@ -26,7 +26,9 @@ import Foundation
         let destination = URL(fileURLWithPath: CommandLine.arguments[2])
         let layout = RASpeakerLayout.all.first { $0.cicp == 6 }!
         let model = RADecoderModel()
-        model.mpegHEngine = .mpegh3ddc
+        try check(model.mpegHEngine == .mpegh3ddc, "export default")
+        try check(MPEGHEngine.menuOptions(showingOtherDecoders: false).map { $0.title } == ["MPEG-H 3D"], "standard menu")
+        try check(MPEGHEngine.menuOptions(showingOtherDecoders: true) == [.mpegh3ddc, .libmpegh], "extended menu")
         model.exportLocation = .custom
         model.customFolder = destination
         model.speakerLayout = layout
@@ -43,7 +45,7 @@ import Foundation
         print("PASS native object WAV + OAM and multichannel export")
         let session = PlaybackDecodeSession(file: input, decoder: .dolbyReferencePlayer,
             layout: layout.playbackLayout, duration: 0, resources: Bundle.main.resourceURL!,
-            mpegHLayout: layout, mpegHEngine: .mpegh3ddc)
+            mpegHLayout: layout)
         defer { session.cancel() }
         session.requestPlayback(until: .infinity)
         try await wait { session.snapshot.finished }
@@ -102,7 +104,7 @@ import Foundation
         player.volume = 0
         player.files = [input]
         player.mpegHLayout = layout
-        player.mpegHEngine = .mpegh3ddc
+        try check(player.mpegHEngine == .mpegh3ddc, "player default")
         defer { player.stop(); player.cancelDecodedSessions() }
         player.select(input)
         try await wait { player.elapsed > 0.15 && !player.objectMonitor.positions.isEmpty }

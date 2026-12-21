@@ -131,7 +131,10 @@ final class WorkspaceNavigation: ObservableObject {
     @Published var page: WorkspacePage = .home
     @Published var atmosOutputMode: RenderOutputMode = .speakerLayout
     @Published var creditTaps = 0
-    @Published var inspector: Inspector? = .playlist
+    private(set) var lastInspector: Inspector = .playlist
+    @Published var inspector: Inspector? = .playlist {
+        didSet { if let inspector { lastInspector = inspector } }
+    }
     var inspectorPresented: Bool {
         get { inspector != nil }
         set { if !newValue { inspector = nil } }

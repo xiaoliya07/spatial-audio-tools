@@ -115,6 +115,7 @@ struct Spatial_Audio_ToolsApp: App {
         .windowStyle(.hiddenTitleBar)
         .windowToolbarStyle(.unifiedCompact)
         .commands {
+            WorkspacePanelCommands()
             CommandGroup(replacing: .appSettings) {
                 Button("设置…") {
                     NotificationCenter.default.post(name: .openWorkspacePreferences, object: nil)
@@ -126,4 +127,23 @@ struct Spatial_Audio_ToolsApp: App {
 
 extension Notification.Name {
     static let openWorkspacePreferences = Notification.Name("SpatialAudioTools.openWorkspacePreferences")
+}
+
+private struct WorkspacePanelCommands: Commands {
+    @FocusedObject private var navigation: WorkspaceNavigation?
+    @AppStorage("workspace.sidebarCollapsed") private var collapsed = false
+
+    var body: some Commands {
+        CommandGroup(after: .sidebar) {
+            Button(collapsed ? "显示边栏" : "隐藏边栏") { collapsed.toggle() }
+                .keyboardShortcut("s", modifiers: [.control, .command])
+                .disabled(navigation == nil)
+            Button(navigation?.inspectorPresented == true ? "隐藏检查器" : "显示检查器") {
+                guard let navigation else { return }
+                navigation.inspector = navigation.inspectorPresented ? nil : navigation.lastInspector
+            }
+            .keyboardShortcut("i", modifiers: [.option, .command])
+            .disabled(navigation == nil)
+        }
+    }
 }

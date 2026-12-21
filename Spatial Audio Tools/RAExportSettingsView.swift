@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 
 struct RAExportSettingsView: View {
+    @AppStorage(OtherDecoders.storageKey) private var showsOtherDecoders = false
     @ObservedObject var model: RADecoderModel
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -52,8 +53,7 @@ struct RAExportSettingsView: View {
                     }
                 }
             }
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 12, alignment: .top), count: 3),
-                      alignment: .leading, spacing: 12) {
+            DecodePanelLayout {
                 ForEach(Section.allCases, id: \.self) { section in
                     VStack(alignment: .leading, spacing: 0) {
                         AtmosDecodeDisclosureButton(title: section.rawValue, isExpanded: !collapsed.contains(section)) {
@@ -131,7 +131,7 @@ struct RAExportSettingsView: View {
                     Text("AVS3 Audio").foregroundStyle(.secondary)
                 } else {
                     Picker("解码引擎", selection: $model.mpegHEngine) {
-                        ForEach(MPEGHEngine.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        ForEach(MPEGHEngine.menuOptions(showingOtherDecoders: showsOtherDecoders), id: \.self) { Text($0.title).tag($0) }
                     }.labelsHidden().disabled(model.isProcessing)
                 }
             }
