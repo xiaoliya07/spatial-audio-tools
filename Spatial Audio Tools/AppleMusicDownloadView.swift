@@ -5537,7 +5537,9 @@ struct AppleMusicDownloadView: View {
         .background {
             Group {
                 if hasBanner {
-                    ArtistBanner(poster: media?.banner, video: media?.video) { video, palette in
+                    ArtistBanner(poster: media?.banner, video: media?.video,
+                                 leadingExtension: max(0, shelfInsets.leading - 24),
+                                 trailingExtension: max(0, shelfInsets.trailing - 24)) { video, palette in
                         guard showsArtistPage, visiblePage.artist?.id == artist.id,
                               visiblePage.artist?.headerMedia?.video == video, detailPaletteNeedsVideo else { return }
                         withAnimation(detailAnimation) {
@@ -8501,6 +8503,8 @@ enum AlbumArtworkCache {
 private struct ArtistBanner: View {
     let poster: URL?
     let video: URL?
+    let leadingExtension: CGFloat
+    let trailingExtension: CGFloat
     let onVideoPalette: (URL, PlaybackArtworkPalette) -> Void
 
     private static let frameContext = CIContext()
@@ -8538,8 +8542,22 @@ private struct ArtistBanner: View {
 
     var body: some View {
         GeometryReader { geometry in
-            bannerMedia(size: geometry.size)
+            let size = CGSize(width: max(1, geometry.size.width - leadingExtension - trailingExtension),
+                              height: geometry.size.height)
+            ZStack(alignment: .leading) {
+                bannerMedia(size: size)
+                    .scaleEffect(x: -1, y: 1, anchor: .leading)
+                    .blur(radius: 12)
+                    .mask { Rectangle().offset(x: -size.width) }
+                bannerMedia(size: size)
+                    .scaleEffect(x: -1, y: 1, anchor: .trailing)
+                    .blur(radius: 12)
+                    .mask { Rectangle().offset(x: size.width) }
+                bannerMedia(size: size)
+            }
+            .offset(x: leadingExtension)
         }
+        .clipped()
         .accessibilityHidden(true)
         .allowsHitTesting(false)
         .task(id: reduceMotion ? nil : video) {
