@@ -8345,6 +8345,30 @@ private struct AlbumArtworkView: View {
                 }
 
                 if let videoURL, let resolvedVideo, resolvedVideo.source == videoURL {
+                    if reflectionWidth > 0 {
+                        PlaybackAnimatedArtwork(url: resolvedVideo.playback, playing: true,
+                                                fadesIn: isAlbum, waitForFrame: isAlbum)
+                            .frame(width: geometry.size.width, height: geometry.size.height)
+                            .scaleEffect(x: -1, y: 1, anchor: .leading)
+                            .blur(radius: 28)
+                            .mask { Rectangle().offset(x: -geometry.size.width) }
+                            .allowsHitTesting(false)
+                    }
+                    if trailingReflectionWidth > 0 {
+                        PlaybackAnimatedArtwork(url: resolvedVideo.playback, playing: true,
+                                                fadesIn: isAlbum, waitForFrame: isAlbum)
+                            .frame(width: geometry.size.width, height: geometry.size.height)
+                            .scaleEffect(x: -1, y: 1, anchor: .trailing)
+                            .blur(radius: 12)
+                            .mask {
+                                LinearGradient(stops: [
+                                    .init(color: .black, location: 0.58),
+                                    .init(color: .clear, location: 0.88)
+                                ], startPoint: .top, endPoint: .bottom)
+                                    .offset(x: geometry.size.width)
+                            }
+                            .allowsHitTesting(false)
+                    }
                     PlaybackAnimatedArtwork(url: resolvedVideo.playback, playing: true, fadesIn: isAlbum, waitForFrame: isAlbum)
                         .frame(width: geometry.size.width, height: geometry.size.height)
                         .allowsHitTesting(false)
