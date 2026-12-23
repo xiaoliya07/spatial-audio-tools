@@ -8329,6 +8329,7 @@ private struct AlbumArtworkView: View {
                     }
                     if trailingReflectionWidth > 0 {
                         cover.scaleEffect(x: -1, y: 1, anchor: .trailing)
+                            .blur(radius: 12)
                             .mask {
                                 LinearGradient(stops: [
                                     .init(color: .black, location: 0.58),

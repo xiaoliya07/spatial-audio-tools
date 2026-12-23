@@ -235,15 +235,19 @@ struct ContentView: View {
                 let isLight = lightAlbumSurface != nil
                 (isLight ? Color.white : Color.black).opacity(isLight ? 0.24 : 0.28)
             } else {
-                Rectangle().fill(.ultraThinMaterial)
-                    .environment(\.colorScheme, sidebarColorScheme)
-                    .overlay {
-                        if sidebarColorScheme == .dark {
-                            Color.black.opacity(isInspector ? 0.08 : 0.04)
-                        } else {
-                            Color.white.opacity(isInspector ? 0.14 : 0.06)
-                        }
+                let isDark = sidebarColorScheme == .dark
+                let tint = (isDark ? Color.black : Color.white)
+                    .opacity(isDark ? 0.18 : 0.22)
+                Group {
+                    if #available(macOS 26.0, *) {
+                        Rectangle().fill(.clear)
+                            .glassEffect(.regular.tint(tint), in: Rectangle())
+                    } else {
+                        Rectangle().fill(.ultraThinMaterial)
+                            .overlay(tint)
                     }
+                }
+                .environment(\.colorScheme, sidebarColorScheme)
             }
         }
             .ignoresSafeArea(.container, edges: .vertical)
