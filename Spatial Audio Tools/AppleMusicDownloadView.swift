@@ -7417,6 +7417,19 @@ private struct CuratorItemCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
+            if item.isHero {
+                Text(item.title)
+                    .font(.callout.weight(.medium))
+                    .lineLimit(1)
+                    .frame(width: cardWidth, alignment: .leading)
+                if !item.subtitle.isEmpty {
+                    Text(item.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .frame(width: cardWidth, alignment: .leading)
+                }
+            }
             ZStack {
                 AsyncImage(url: item.artworkURL(side: side)) { phase in
                     if let image = phase.image {
@@ -7448,22 +7461,37 @@ private struct CuratorItemCard: View {
                         .font(.system(size: 16, weight: .bold))
                         .foregroundStyle(.white)
                 }
+
+                if item.isHero && !item.description.isEmpty {
+                    VStack {
+                        Spacer()
+                        Text(item.description)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(10)
+                            .background(.black.opacity(0.48))
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
             }
             .shadow(color: .black.opacity(hovering ? 0.22 : 0),
                     radius: hovering ? 9 : 0, y: hovering ? 3 : 0)
 
-            Text(item.title)
-                .font(.callout.weight(.medium))
-                .lineLimit(1)
-                .frame(width: cardWidth, alignment: item.isCircular ? .center : .leading)
-                .padding(.top, 4)
-
-            if !item.subtitle.isEmpty {
-                Text(item.subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            if !item.isHero {
+                Text(item.title)
+                    .font(.callout.weight(.medium))
                     .lineLimit(1)
                     .frame(width: cardWidth, alignment: item.isCircular ? .center : .leading)
+                    .padding(.top, 4)
+
+                if !item.subtitle.isEmpty {
+                    Text(item.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .frame(width: cardWidth, alignment: item.isCircular ? .center : .leading)
+                }
             }
         }
         .contentShape(Rectangle())

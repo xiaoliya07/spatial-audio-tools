@@ -25,6 +25,7 @@ struct CuratorItem: Identifiable {
     /// 完整封面模板，含 `{w}x{h}` 占位符与 Apple 自己的后缀（如 `mv`、`SC.FPESS05`）。
     /// 不能只截到 `/{w}` 之前再用统一后缀，否则视频、艺人图会被换成错误格式。
     let artwork: String
+    var description: String = ""
     var audioTraits: [String] = []
     /// 是否属于顶部「新品推荐」大横幅（flowcaseLockup）。这类封面是宽幅图。
     var isHero: Bool = false
@@ -303,6 +304,7 @@ enum CuratorScraper {
 
         return CuratorItem(kind: kind, title: title, subtitle: subtitle,
                            url: urlString, itemID: itemID, artwork: artwork,
+                           description: item["description"] as? String ?? "",
                            isHero: isHero)
     }
 
