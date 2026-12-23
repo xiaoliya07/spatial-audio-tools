@@ -7693,7 +7693,7 @@ private struct PlaylistTrackRow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: narrow ? 6 : 10) {
             AsyncImage(url: track.artworkURL) { phase in
                 if let image = phase.image {
                     image.resizable().scaledToFill()
@@ -7708,14 +7708,14 @@ private struct PlaylistTrackRow: View {
                 (Text(track.title) + Text(track.isExplicit ? " 🅴" : ""))
                     .font(.body)
                     .foregroundStyle(track.isPlayable ? Color.primary : Color(nsColor: .disabledControlTextColor))
-                    .lineLimit(nil)
+                    .lineLimit(narrow ? 1 : nil)
                     .fixedSize(horizontal: false, vertical: true)
                 if narrow {
                     ArtistCreditLinks(credits: track.artistCredits, fallbackName: track.artistName ?? "", open: openArtist)
                         .font(.caption)
                 }
 
-                if let album = track.collectionName, !album.isEmpty {
+                if !narrow, let album = track.collectionName, !album.isEmpty {
                     Button(action: openAlbum) {
                         Text(album)
                             .font(.callout)
@@ -7736,7 +7736,7 @@ private struct PlaylistTrackRow: View {
                     .frame(width: Self.artistWidth, alignment: .leading)
             }
 
-            HStack(spacing: Self.durationSpacing) {
+            HStack(spacing: narrow ? 5 : Self.durationSpacing) {
                 ZStack(alignment: .trailing) {
                     Color.clear
                         .frame(height: 1)
@@ -7746,18 +7746,18 @@ private struct PlaylistTrackRow: View {
                     } else {
                         HStack(spacing: 4) {
                             ForEach(badges, id: \.self) { badge in
-                                QualityBadgeIcon(badge: badge, height: 19, symbolOnly: true)
+                                QualityBadgeIcon(badge: badge, height: narrow ? 15 : 19, symbolOnly: true)
                             }
                         }
                     }
                 }
-                .frame(width: narrow ? (showsBestQuality ? 108 : 58) : Self.qualityWidth, alignment: .trailing)
+                .frame(width: narrow ? (showsBestQuality ? 82 : 48) : Self.qualityWidth, alignment: .trailing)
 
                 Text(durationText)
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                    .frame(width: Self.durationWidth, alignment: .leading)
+                    .frame(width: narrow ? 40 : Self.durationWidth, alignment: .leading)
             }
 
             Button(action: download) {
