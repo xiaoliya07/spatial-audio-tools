@@ -158,8 +158,19 @@ enum CuratorScraper {
     }
 
     static func fetchBrowseCategories(storefront: String) async -> [BrowseCategory]? {
-        guard storefront.count == 2, storefront.utf8.allSatisfy({ (97...122).contains($0) }),
-              let url = URL(string: "https://music.apple.com/\(storefront)/search"),
+        let isValidStorefront = storefront.count == 2 && storefront.utf8.allSatisfy { (97...122).contains($0) }
+        let storefronts = isValidStorefront && storefront != "cn" ? [storefront, "cn"] : ["cn"]
+
+        // Apple can redirect a storefront's search page to its home page without any category tiles.
+        for region in storefronts {
+            guard !Task.isCancelled else { return nil }
+            if let categories = await browseCategories(in: region) { return categories }
+        }
+        return nil
+    }
+
+    private static func browseCategories(in storefront: String) async -> [BrowseCategory]? {
+        guard let url = URL(string: "https://music.apple.com/\(storefront)/search"),
               let html = await fetchHTML(url, reload: true),
               let sections = sections(from: html) else { return nil }
 

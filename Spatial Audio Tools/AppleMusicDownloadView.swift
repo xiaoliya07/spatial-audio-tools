@@ -2697,6 +2697,27 @@ final class AppleMusicDownloadModel: ObservableObject {
         return nil
     }
 
+    func browseStorefront(configured: String) async -> String {
+        guard let developerToken = catalogToken(),
+              let userToken = configValue("media-user-token"), !userToken.isEmpty,
+              let url = URL(string: "https://api.music.apple.com/v1/me/storefront") else { return configured }
+
+        var request = URLRequest(url: url, timeoutInterval: 5)
+        request.setValue("Bearer \(developerToken)", forHTTPHeaderField: "Authorization")
+        request.setValue(userToken, forHTTPHeaderField: "Music-User-Token")
+
+        struct StorefrontResponse: Decodable {
+            struct Storefront: Decodable { let id: String }
+            let data: [Storefront]
+        }
+
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let storefront = try? JSONDecoder().decode(StorefrontResponse.self, from: data).data.first?.id,
+              storefront.count == 2, storefront.utf8.allSatisfy({ (97...122).contains($0) }) else { return configured }
+        return storefront
+    }
+
     private func authorizationToken() -> String? { configValue("authorization-token") }
 
     enum EditorialResource: String {
@@ -4739,7 +4760,9 @@ struct AppleMusicDownloadView: View {
                Date().timeIntervalSince(lastBrowseLoad.date) < 300 { return }
             if lastBrowseLoad?.storefront != storefront { browseCategories = nil }
             browseLoadFailed = false
-            let categories = await CuratorScraper.fetchBrowseCategories(storefront: storefront)
+            let preferredStorefront = await model.browseStorefront(configured: storefront)
+            guard !Task.isCancelled else { return }
+            let categories = await CuratorScraper.fetchBrowseCategories(storefront: preferredStorefront)
             guard !Task.isCancelled else { return }
             if let categories {
                 browseCategories = categories
