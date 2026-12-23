@@ -26,6 +26,7 @@ struct CuratorItem: Identifiable {
     /// 不能只截到 `/{w}` 之前再用统一后缀，否则视频、艺人图会被换成错误格式。
     let artwork: String
     var description: String = ""
+    var heading: String = ""
     var audioTraits: [String] = []
     /// 是否属于顶部「新品推荐」大横幅（flowcaseLockup）。这类封面是宽幅图。
     var isHero: Bool = false
@@ -305,6 +306,7 @@ enum CuratorScraper {
         return CuratorItem(kind: kind, title: title, subtitle: subtitle,
                            url: urlString, itemID: itemID, artwork: artwork,
                            description: item["description"] as? String ?? "",
+                           heading: item["heading"] as? String ?? "",
                            isHero: isHero)
     }
 

@@ -4740,7 +4740,15 @@ struct AppleMusicDownloadView: View {
     /// 编辑推荐页：标题 + 多个横向滑动分区，和 music.apple.com 的 curator 页一致。
     private func curatorDetailView(_ category: BrowseCategory, sections: [CuratorSection]) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            categoryHeader(category)
+            if category.isCharts {
+                categoryHeader(category)
+            } else {
+                Text(category.name)
+                    .font(.system(size: 34, weight: .bold))
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.top, 12)
+                    .padding(.bottom, 20)
+            }
 
             if category.isCharts && model.isLoadingCategory {
                 ProgressView("正在加载排行榜…")
@@ -4757,15 +4765,17 @@ struct AppleMusicDownloadView: View {
                 LazyVStack(alignment: .leading, spacing: 22) {
                     ForEach(sections) { section in
                         VStack(alignment: .leading, spacing: 8) {
-                            artistSectionHeading(section.title, onViewAll: category.isCharts
-                                ? section.seeAllURL.map { url in { NSWorkspace.shared.open(url) } }
-                                : nil)
+                            if section.items.first?.isHero != true {
+                                artistSectionHeading(section.title, onViewAll: category.isCharts
+                                    ? section.seeAllURL.map { url in { NSWorkspace.shared.open(url) } }
+                                    : nil)
+                            }
                             browseHorizontalScrollView(key: "\(visiblePage.identity)-curator-\(section.id)-\(model.chartGenre)") {
                                 Group {
                                     if category.isCharts && section.items.first?.kind == .song {
                                         chartSongGrid(section.items)
                                     } else {
-                                        LazyHStack(alignment: .top, spacing: 14) {
+                                        LazyHStack(alignment: .top, spacing: section.items.first?.isHero == true ? 20 : 14) {
                                             ForEach(section.items) { item in
                                                 CuratorItemCard(item: item) { openCuratorItem(item) }
                                             }
@@ -7514,6 +7524,7 @@ private struct CuratorItemCard: View {
 
     /// 卡片高度：艺人圆形略窄，MV 稍矮，其余 140pt。
     private var side: CGFloat {
+        if item.isHero { return 227 }
         if item.isCircular { return 124 }
         if isVideo && !item.isHero { return 120 }
         return 140
@@ -7529,17 +7540,19 @@ private struct CuratorItemCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             if item.isHero {
-                Text(item.title)
-                    .font(.callout.weight(.medium))
+                Text(item.heading.uppercased())
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
-                    .frame(width: cardWidth, alignment: .leading)
-                if !item.subtitle.isEmpty {
-                    Text(item.subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .frame(width: cardWidth, alignment: .leading)
-                }
+                    .opacity(item.heading.isEmpty ? 0 : 1)
+                Text(item.title)
+                    .font(.system(size: 15, weight: .medium))
+                    .lineLimit(1)
+                Text(item.subtitle)
+                    .font(.system(size: 15))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .padding(.bottom, 6)
             }
             ZStack {
                 AsyncImage(url: item.artworkURL(side: side)) { phase in
@@ -7573,19 +7586,23 @@ private struct CuratorItemCard: View {
                         .foregroundStyle(.white)
                 }
 
+            }
+            .overlay(alignment: .bottomLeading) {
                 if item.isHero && !item.description.isEmpty {
-                    VStack {
-                        Spacer()
-                        Text(item.description)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(10)
-                            .background(.black.opacity(0.48))
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    Text(item.description)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background {
+                            LinearGradient(colors: [.clear, .black.opacity(0.65)],
+                                           startPoint: .top, endPoint: .bottom)
+                        }
+                        .allowsHitTesting(false)
                 }
             }
+            .clipShape(RoundedRectangle(cornerRadius: item.isCircular ? side / 2 : 7))
             .shadow(color: .black.opacity(hovering ? 0.22 : 0),
                     radius: hovering ? 9 : 0, y: hovering ? 3 : 0)
 
@@ -7605,6 +7622,7 @@ private struct CuratorItemCard: View {
                 }
             }
         }
+        .frame(width: cardWidth, alignment: .leading)
         .contentShape(Rectangle())
         .onTapGesture(perform: action)
         .contextMenu {
