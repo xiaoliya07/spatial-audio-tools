@@ -232,13 +232,13 @@ struct ContentView: View {
             if reduceTransparency {
                 Color(white: sidebarColorScheme == .dark ? 0.15 : 0.88)
             } else {
-                Rectangle().fill(.regularMaterial)
+                Rectangle().fill(.ultraThinMaterial)
                     .environment(\.colorScheme, sidebarColorScheme)
                     .overlay {
                         if sidebarColorScheme == .dark {
-                            Color.black.opacity(isInspector ? 0.17 : 0.07)
+                            Color.black.opacity(isInspector ? 0.08 : 0.04)
                         } else {
-                            Color.white.opacity(isInspector ? 0.30 : 0.10)
+                            Color.white.opacity(isInspector ? 0.14 : 0.06)
                         }
                     }
             }

@@ -5537,9 +5537,7 @@ struct AppleMusicDownloadView: View {
         .background {
             Group {
                 if hasBanner {
-                    ArtistBanner(poster: media?.banner, video: media?.video,
-                                 leadingReflection: max(0, shelfInsets.leading - 24),
-                                 trailingReflection: max(0, shelfInsets.trailing - 24)) { video, palette in
+                    ArtistBanner(poster: media?.banner, video: media?.video) { video, palette in
                         guard showsArtistPage, visiblePage.artist?.id == artist.id,
                               visiblePage.artist?.headerMedia?.video == video, detailPaletteNeedsVideo else { return }
                         withAnimation(detailAnimation) {
@@ -5554,6 +5552,8 @@ struct AppleMusicDownloadView: View {
                                 .init(color: .black.opacity(0.30), location: 1)
                             ], startPoint: .top, endPoint: .bottom)
                         }
+                        .padding(.leading, -max(0, shelfInsets.leading - 24))
+                        .padding(.trailing, -max(0, shelfInsets.trailing - 24))
 
                 }
             }
@@ -6124,7 +6124,9 @@ struct AppleMusicDownloadView: View {
         return VStack(spacing: 16) {
             layout {
                 if immersiveAlbum {
-                    AlbumArtworkView(album: album, tall: true, reflectionWidth: max(0, shelfInsets.leading - 24))
+                    AlbumArtworkView(album: album, tall: true,
+                                     reflectionWidth: max(0, shelfInsets.leading - 24),
+                                     trailingReflectionWidth: max(0, shelfInsets.trailing - 24))
                         .id(album.id)
                         .frame(height: height)
                         // Keep the original 3:4 composition and trim the lower fade beneath the title.
@@ -6139,7 +6141,11 @@ struct AppleMusicDownloadView: View {
                             ], startPoint: .top, endPoint: .bottom)
                             .allowsHitTesting(false)
                         }
-                        .mask { Rectangle().padding(.leading, -shelfInsets.leading) }
+                        .mask {
+                            Rectangle()
+                                .padding(.leading, -shelfInsets.leading)
+                                .padding(.trailing, -shelfInsets.trailing)
+                        }
                 } else {
                     AlbumArtworkView(album: album)
                         .id(album.id)
@@ -8267,6 +8273,7 @@ private struct AlbumArtworkView: View {
     let motionURL: URL?
     let placeholder: String
     let reflectionWidth: CGFloat
+    let trailingReflectionWidth: CGFloat
     let fillsHeader: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -8280,14 +8287,17 @@ private struct AlbumArtworkView: View {
     let fallbackURL: URL?
     let isAlbum: Bool
 
-    init(album: MusicAlbumDetail, tall: Bool = false, reflectionWidth: CGFloat = 0) {
+    init(album: MusicAlbumDetail, tall: Bool = false, reflectionWidth: CGFloat = 0,
+         trailingReflectionWidth: CGFloat = 0) {
         self.init(id: album.id, artworkURL: album.poster(tall: tall),
                   motionURL: album.motion(tall: tall), reflectionWidth: reflectionWidth,
+                  trailingReflectionWidth: trailingReflectionWidth,
                   fallbackURL: album.stillArtworkURL ?? album.artworkURL, isAlbum: true, fillsHeader: tall)
     }
 
     init(id: String, artworkURL: URL?, motionURL: URL?, placeholder: String = "square.stack",
-         reflectionWidth: CGFloat = 0, fallbackURL: URL? = nil, isAlbum: Bool = false, fillsHeader: Bool = false) {
+         reflectionWidth: CGFloat = 0, trailingReflectionWidth: CGFloat = 0,
+         fallbackURL: URL? = nil, isAlbum: Bool = false, fillsHeader: Bool = false) {
         self.fillsHeader = fillsHeader
         self.fallbackURL = fallbackURL
         self.isAlbum = isAlbum
@@ -8296,6 +8306,7 @@ private struct AlbumArtworkView: View {
         self.motionURL = motionURL
         self.placeholder = placeholder
         self.reflectionWidth = reflectionWidth
+        self.trailingReflectionWidth = trailingReflectionWidth
         // 命中缓存就直接用，切回页面不闪占位图。
         _staticImage = State(initialValue: artworkURL.flatMap { AlbumArtworkCache.image(for: $0) })
     }
@@ -8316,6 +8327,14 @@ private struct AlbumArtworkView: View {
                             .mask { Rectangle().offset(x: -geometry.size.width) }
                             .allowsHitTesting(false)
                     }
+                    if trailingReflectionWidth > 0 {
+                        cover.scaleEffect(x: -1, y: 1, anchor: .trailing)
+                            .blur(radius: 20)
+                            .mask {
+                                Rectangle().offset(x: geometry.size.width)
+                            }
+                            .allowsHitTesting(false)
+                    }
                 } else {
                     Rectangle().fill(.quaternary)
                     Image(systemName: placeholder).foregroundStyle(.secondary)
@@ -8332,6 +8351,7 @@ private struct AlbumArtworkView: View {
         .mask {
             RoundedRectangle(cornerRadius: fillsHeader || reflectionWidth > 0 ? 0 : 8)
                 .padding(.leading, -reflectionWidth)
+                .padding(.trailing, -trailingReflectionWidth)
         }
         .animation(.easeInOut(duration: 0.3), value: id)
         .task(id: artworkURL) { await loadStaticArtwork() }
@@ -8453,8 +8473,6 @@ enum AlbumArtworkCache {
 private struct ArtistBanner: View {
     let poster: URL?
     let video: URL?
-    let leadingReflection: CGFloat
-    let trailingReflection: CGFloat
     let onVideoPalette: (URL, PlaybackArtworkPalette) -> Void
 
     private static let frameContext = CIContext()
@@ -8463,22 +8481,11 @@ private struct ArtistBanner: View {
     @State private var player: AVPlayer?
     @State private var hasVideoFrame = false
 
-    @ViewBuilder
-    private func reflection(width: CGFloat, size: CGSize, leading: Bool) -> some View {
-        if width > 0 {
-            bannerMedia(size: size, observesVideoReadiness: false)
-                .scaleEffect(x: -1, y: 1)
-                .frame(width: width, alignment: leading ? .trailing : .leading)
-                .clipped()
-                .offset(x: leading ? -width : width)
-        }
-    }
-
     private func bannerImage(_ image: Image, size: CGSize) -> some View {
         image.resizable().scaledToFill().frame(width: size.width, height: size.height).clipped()
     }
 
-    private func bannerMedia(size: CGSize, observesVideoReadiness: Bool) -> some View {
+    private func bannerMedia(size: CGSize) -> some View {
         ZStack {
             Rectangle().fill(.quaternary)
             if let poster, let cached = AlbumArtworkCache.image(for: poster) {
@@ -8490,7 +8497,7 @@ private struct ArtistBanner: View {
             }
             if let player, !reduceMotion {
                 AnimatedArtworkPlayer(player: player, onReady: {
-                    guard observesVideoReadiness, self.player === player else { return }
+                    guard self.player === player else { return }
                     withAnimation(.easeInOut(duration: 0.24)) { hasVideoFrame = true }
                 })
                 .id(ObjectIdentifier(player))
@@ -8503,14 +8510,7 @@ private struct ArtistBanner: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let size = geometry.size
-            bannerMedia(size: size, observesVideoReadiness: true)
-                .overlay(alignment: .leading) {
-                    reflection(width: leadingReflection, size: size, leading: true)
-                }
-                .overlay(alignment: .trailing) {
-                    reflection(width: trailingReflection, size: size, leading: false)
-                }
+            bannerMedia(size: geometry.size)
         }
         .accessibilityHidden(true)
         .allowsHitTesting(false)
