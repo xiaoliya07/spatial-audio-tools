@@ -1180,6 +1180,16 @@ final class AppleMusicDownloadModel: ObservableObject {
             }
 
             // 1) curator 页面：分区内容，不需要 token。
+            // K-Pop 的中国大陆编辑页使用独立的 curator ID。
+            if category.genreID == "51",
+               let sections = await CuratorScraper.fetch(
+                   pageURL: "https://music.apple.com/cn/curator/apple-music-k-pop/1019399551?l=zh-Hans-CN"
+               ) {
+                guard !Task.isCancelled, generation == detailGeneration, openedCategory == category else { return }
+                categorySections = sections
+                return
+            }
+            guard !Task.isCancelled else { return }
             if !category.curatorURL.isEmpty,
                let sections = await CuratorScraper.fetch(pageURL: category.curatorURL) {
                 guard !Task.isCancelled, generation == detailGeneration, openedCategory == category else { return }
@@ -4744,7 +4754,7 @@ struct AppleMusicDownloadView: View {
                 categoryHeader(category)
             } else {
                 Text(category.name)
-                    .font(.system(size: 34, weight: .bold))
+                    .font(.system(size: 30, weight: .bold))
                     .accessibilityAddTraits(.isHeader)
                     .padding(.top, 12)
                     .padding(.bottom, 20)
@@ -7524,7 +7534,7 @@ private struct CuratorItemCard: View {
 
     /// 卡片高度：艺人圆形略窄，MV 稍矮，其余 140pt。
     private var side: CGFloat {
-        if item.isHero { return 227 }
+        if item.isHero { return 190 }
         if item.isCircular { return 124 }
         if isVideo && !item.isHero { return 120 }
         return 140
@@ -7588,18 +7598,33 @@ private struct CuratorItemCard: View {
 
             }
             .overlay(alignment: .bottomLeading) {
-                if item.isHero && !item.description.isEmpty {
-                    Text(item.description)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.white)
-                        .lineLimit(2)
+                if item.isHero {
+                    let coverSide: CGFloat = 50
+                    let coverURL = item.coverArtworkURL(side: coverSide)
+                    if !item.description.isEmpty || coverURL != nil {
+                        HStack(alignment: .bottom, spacing: 10) {
+                            Text(item.description)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.white)
+                                .lineLimit(2)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                            if let coverURL {
+                                AsyncImage(url: coverURL) { phase in
+                                    phase.image?.resizable().interpolation(.high).scaledToFill()
+                                }
+                                .frame(width: coverSide, height: coverSide)
+                                .clipShape(RoundedRectangle(cornerRadius: 5))
+                                .accessibilityHidden(true)
+                            }
+                        }
                         .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
                         .background {
                             LinearGradient(colors: [.clear, .black.opacity(0.65)],
                                            startPoint: .top, endPoint: .bottom)
                         }
                         .allowsHitTesting(false)
+                    }
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: item.isCircular ? side / 2 : 7))

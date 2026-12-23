@@ -25,6 +25,7 @@ struct CuratorItem: Identifiable {
     /// 完整封面模板，含 `{w}x{h}` 占位符与 Apple 自己的后缀（如 `mv`、`SC.FPESS05`）。
     /// 不能只截到 `/{w}` 之前再用统一后缀，否则视频、艺人图会被换成错误格式。
     let artwork: String
+    var coverArtwork: String = ""
     var description: String = ""
     var heading: String = ""
     var audioTraits: [String] = []
@@ -79,6 +80,15 @@ struct CuratorItem: Identifiable {
                 .replacingOccurrences(of: "{f}", with: "jpg"))
         }
         return URL(string: "\(artwork)/\(size.w)x\(size.h)bb.jpg")
+    }
+
+    func coverArtworkURL(side: CGFloat) -> URL? {
+        guard !coverArtwork.isEmpty else { return nil }
+        let pixels = String(Int((side * 2).rounded()))
+        return URL(string: coverArtwork
+            .replacingOccurrences(of: "{w}", with: pixels)
+            .replacingOccurrences(of: "{h}", with: pixels)
+            .replacingOccurrences(of: "{f}", with: "jpg"))
     }
 
     /// 艺人卡片用圆形；其余方形。
@@ -147,7 +157,10 @@ enum CuratorScraper {
             + "(KHTML, like Gecko) Version/18.5 Safari/605.1.15",
             forHTTPHeaderField: "User-Agent"
         )
-        request.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
+        let language = url.pathComponents.dropFirst().first == "cn"
+            ? "zh-Hans-CN,zh-Hans;q=0.9"
+            : "en-US,en;q=0.9"
+        request.setValue(language, forHTTPHeaderField: "Accept-Language")
 
         guard let (data, response) = try? await MusicCatalogRequests.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
@@ -305,6 +318,7 @@ enum CuratorScraper {
 
         return CuratorItem(kind: kind, title: title, subtitle: subtitle,
                            url: urlString, itemID: itemID, artwork: artwork,
+                           coverArtwork: ((item["coverArtwork"] as? [String: Any])?["dictionary"] as? [String: Any])?["url"] as? String ?? "",
                            description: item["description"] as? String ?? "",
                            heading: item["heading"] as? String ?? "",
                            isHero: isHero)
