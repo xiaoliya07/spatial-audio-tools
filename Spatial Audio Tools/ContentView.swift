@@ -231,13 +231,10 @@ struct ContentView: View {
         Group {
             if reduceTransparency {
                 Color(white: sidebarColorScheme == .dark ? 0.15 : 0.88)
-            } else if isInspector && albumOpen {
-                let isLight = lightAlbumSurface != nil
-                (isLight ? Color.white : Color.black).opacity(isLight ? 0.24 : 0.28)
             } else {
-                let isDark = sidebarColorScheme == .dark
+                let isDark = albumOpen && isInspector ? lightAlbumSurface == nil : sidebarColorScheme == .dark
                 let tint = (isDark ? Color.black : Color.white)
-                    .opacity(isDark ? 0.18 : 0.22)
+                    .opacity(isDark ? (isInspector ? 0.10 : 0.14) : (isInspector ? 0.14 : 0.18))
                 Group {
                     if #available(macOS 26.0, *) {
                         Rectangle().fill(.clear)
