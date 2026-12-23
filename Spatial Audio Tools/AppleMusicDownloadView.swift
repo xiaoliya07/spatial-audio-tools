@@ -187,6 +187,7 @@ struct PlaylistDetail: Identifiable {
     let artworkURL: URL?
     let description: String?
     var tracks: [MusicSearchResult]
+    var hasMoreTracks = false
     var animatedArtwork: URL? = nil
     var tallMotion: URL? = nil
     var tallPoster: URL? = nil
@@ -1376,7 +1377,7 @@ final class AppleMusicDownloadModel: ObservableObject {
         playlistError = nil
     }
 
-    /// 拉取播放列表：include=tracks 一次带回全部曲目（最多 100 首）。
+    /// 拉取播放列表及首批曲目（目录歌单每页最多 300 首）。
     private func fetchPlaylist(id: String, storefront: String, token: String) async -> PlaylistDetail? {
         var components = URLComponents(string: "https://amp-api.music.apple.com/v1/catalog/\(storefront)/playlists/\(id)")!
         components.queryItems = [
@@ -1384,7 +1385,7 @@ final class AppleMusicDownloadModel: ObservableObject {
             URLQueryItem(name: "extend", value: "editorialVideo"),
             URLQueryItem(name: "extend[songs]", value: "editorialVideo"),
             URLQueryItem(name: "include", value: "tracks,albums,artists"),
-            URLQueryItem(name: "limit[tracks]", value: "100"),
+            URLQueryItem(name: "limit[tracks]", value: "300"),
             URLQueryItem(name: "l", value: "en-US"),
         ]
         var request = URLRequest(url: components.url!, timeoutInterval: 25)
@@ -1409,10 +1410,10 @@ final class AppleMusicDownloadModel: ObservableObject {
         let artworkPoster = artworkTemplate(motion?["previewFrame"] ?? motion?["preview"], size: 1200).flatMap { URL(string: $0) } ?? artwork
         let notes = (attributes["description"] as? [String: Any])?["standard"] as? String
 
+        let relationships = entry["relationships"] as? [String: Any]
+        let trackRel = relationships?["tracks"] as? [String: Any]
         var tracks: [MusicSearchResult] = []
-        if let relationships = entry["relationships"] as? [String: Any],
-           let trackRel = relationships["tracks"] as? [String: Any],
-           let trackEntries = trackRel["data"] as? [[String: Any]] {
+        if let trackEntries = trackRel?["data"] as? [[String: Any]] {
             let hasPlaybackMetadata = trackEntries.contains {
                 ($0["attributes"] as? [String: Any])?["playParams"] is [String: Any]
             }
@@ -1454,6 +1455,7 @@ final class AppleMusicDownloadModel: ObservableObject {
 
         return PlaylistDetail(id: id, name: name, curator: curator,
                               artworkURL: artworkPoster, description: notes, tracks: tracks,
+                              hasMoreTracks: (trackRel?["next"] as? String)?.isEmpty == false,
                               animatedArtwork: animatedArtwork,
                               tallMotion: (tall?["video"] as? String).flatMap { URL(string: $0) },
                               tallPoster: artworkTemplate(tall?["previewFrame"] ?? tall?["preview"], size: 1200,
@@ -2693,7 +2695,14 @@ final class AppleMusicDownloadModel: ObservableObject {
                 return notes
             }
         }
+        if resource == .playlist, let fallback, isPlaylistPageSummary(fallback) { return nil }
         return fallback
+    }
+
+    private func isPlaylistPageSummary(_ text: String) -> Bool {
+        let summary = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return summary.hasPrefix("在 Apple Music 上收听歌单")
+            || summary.range(of: #"(?is)^listen to .+ on apple music[.!]"#, options: .regularExpression) != nil
     }
 
     private func webNotes(id: String, resource: EditorialResource, storefront: String) async -> String? {
@@ -2710,7 +2719,8 @@ final class AppleMusicDownloadModel: ObservableObject {
             guard let item = try? JSONSerialization.jsonObject(with: json) as? [String: Any],
                   (item["@type"] as? String) == resource.schemaType,
                   let description = item["description"] as? String,
-                  isLocalizedNote(description, storefront: storefront) else { continue }
+                  isLocalizedNote(description, storefront: storefront),
+                  resource != .playlist || !isPlaylistPageSummary(description) else { continue }
             return description
         }
         return nil
@@ -2733,7 +2743,10 @@ final class AppleMusicDownloadModel: ObservableObject {
               let notes = attributes[resource == .playlist ? "description" : "editorialNotes"] as? [String: String] else { return nil }
         return [notes["standard"], notes["short"]].compactMap { note in
             note?.trimmingCharacters(in: .whitespacesAndNewlines)
-        }.first { isLocalizedNote($0, storefront: storefront) }
+        }.first {
+            isLocalizedNote($0, storefront: storefront)
+                && (resource != .playlist || !isPlaylistPageSummary($0))
+        }
     }
 
     private func isLocalizedNote(_ text: String, storefront: String) -> Bool {
@@ -5886,7 +5899,10 @@ struct AppleMusicDownloadView: View {
             .font(anchored ? .system(size: 20, weight: .regular) : (wide ? .system(size: 20) : .title3.weight(.medium)))
             .padding(.bottom, anchored ? 2 : 0)
             if let playlist {
-                Text("\(playlist.tracks.count) 首歌曲").font(anchored ? .system(size: 14, weight: .semibold) : .callout).foregroundStyle(.secondary)
+                let count = playlist.tracks.count
+                Text(playlist.hasMoreTracks ? "已加载 \(count) 首歌曲" : "\(count) 首歌曲")
+                    .font(anchored ? .system(size: 14, weight: .semibold) : .callout)
+                    .foregroundStyle(.secondary)
             } else {
                 albumMetaRow(album)
             }
