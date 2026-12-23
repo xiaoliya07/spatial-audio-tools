@@ -231,6 +231,9 @@ struct ContentView: View {
         Group {
             if reduceTransparency {
                 Color(white: sidebarColorScheme == .dark ? 0.15 : 0.88)
+            } else if isInspector && albumOpen {
+                let isLight = lightAlbumSurface != nil
+                (isLight ? Color.white : Color.black).opacity(isLight ? 0.24 : 0.28)
             } else {
                 Rectangle().fill(.ultraThinMaterial)
                     .environment(\.colorScheme, sidebarColorScheme)
