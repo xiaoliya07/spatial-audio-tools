@@ -5538,6 +5538,7 @@ struct AppleMusicDownloadView: View {
             Group {
                 if hasBanner {
                     ArtistBanner(poster: media?.banner, video: media?.video,
+                                 mirrorSides: !compactBrowser && media?.video != nil && !reduceMotion,
                                  leadingExtension: max(0, shelfInsets.leading - 24),
                                  trailingExtension: max(0, shelfInsets.trailing - 24)) { video, palette in
                         guard showsArtistPage, visiblePage.artist?.id == artist.id,
@@ -8503,6 +8504,7 @@ enum AlbumArtworkCache {
 private struct ArtistBanner: View {
     let poster: URL?
     let video: URL?
+    let mirrorSides: Bool
     let leadingExtension: CGFloat
     let trailingExtension: CGFloat
     let onVideoPalette: (URL, PlaybackArtworkPalette) -> Void
@@ -8542,20 +8544,26 @@ private struct ArtistBanner: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let size = CGSize(width: max(1, geometry.size.width - leadingExtension - trailingExtension),
+            let left = mirrorSides ? leadingExtension : 0
+            let right = mirrorSides ? trailingExtension : 0
+            let size = CGSize(width: max(1, geometry.size.width - left - right),
                               height: geometry.size.height)
             ZStack(alignment: .leading) {
-                bannerMedia(size: size)
-                    .scaleEffect(x: -1, y: 1, anchor: .leading)
-                    .blur(radius: 12)
-                    .mask { Rectangle().offset(x: -size.width) }
-                bannerMedia(size: size)
-                    .scaleEffect(x: -1, y: 1, anchor: .trailing)
-                    .blur(radius: 12)
-                    .mask { Rectangle().offset(x: size.width) }
+                if left > 0 {
+                    bannerMedia(size: size)
+                        .scaleEffect(x: -1, y: 1)
+                        .blur(radius: 12)
+                        .offset(x: -size.width)
+                }
+                if right > 0 {
+                    bannerMedia(size: size)
+                        .scaleEffect(x: -1, y: 1)
+                        .blur(radius: 12)
+                        .offset(x: size.width)
+                }
                 bannerMedia(size: size)
             }
-            .offset(x: leadingExtension)
+            .offset(x: left)
         }
         .clipped()
         .accessibilityHidden(true)
