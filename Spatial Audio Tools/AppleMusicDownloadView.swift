@@ -3973,6 +3973,9 @@ struct AppleMusicDownloadView: View {
     private var showsArtistPage: Bool { model.section == .search && visiblePage.artist != nil }
 
     private var showsAlbumPage: Bool { model.section == .search && (visiblePage.album != nil || visiblePage.playlist != nil) }
+    private var usesFeaturedCategoryHeader: Bool {
+        model.section == .search && visiblePage.category?.isFeatured == true
+    }
     private var detailAppearance: ColorScheme {
         if showsAlbumPage {
             let surface = (detailPalette ?? .fallback).albumSurfaceColor
@@ -4059,9 +4062,14 @@ struct AppleMusicDownloadView: View {
         .safeAreaInset(edge: .top, spacing: (immersiveAlbum || artistHeaderUnderToolbar || scrollsBehindToolbar) ? -(headerEdgeInset + headerControlHeight) : 16) {
             TimelineView(.periodic(from: .now, by: 30)) { context in
                 let catalogExpired = model.catalogAuthorizationExpired(at: context.date)
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: usesFeaturedCategoryHeader ? 0 : 8) {
                     headerBar(catalogExpired: catalogExpired)
                         .padding(.leading, sidebarCollapsed ? WorkspaceToolbar.collapsedInset : 0)
+                    if usesFeaturedCategoryHeader {
+                        Divider()
+                            .padding(.horizontal, -24)
+                            .padding(.top, 8)
+                    }
                     if catalogExpired {
                         Label("Apple Music 目录授权已过期。音质徽标、排行榜和部分搜索结果可能缺失。请查看右上角的「登录与插件状态」。",
                               systemImage: "exclamationmark.triangle")
@@ -4230,9 +4238,19 @@ struct AppleMusicDownloadView: View {
             let iconsOnly = bounds.size.width < 390
             HStack(spacing: iconsOnly ? 6 : WorkspaceToolbar.spacing) {
                 browseNavigationButton
-                searchField
-                    .frame(minWidth: 0, maxWidth: 320)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
+                if usesFeaturedCategoryHeader, let category = visiblePage.category {
+                    Text(category.name)
+                        .font(.system(size: 16, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: 260, alignment: .leading)
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 4)
+                } else {
+                    searchField
+                        .frame(minWidth: 0, maxWidth: 320)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
                 sectionToggle(iconsOnly: iconsOnly)
                     .id(iconsOnly)
                 statusControl(catalogExpired: catalogExpired)
@@ -4747,7 +4765,9 @@ struct AppleMusicDownloadView: View {
     /// 分类页加载态：保留标题，内容区显示进度。
     private func categoryLoadingView(_ category: BrowseCategory) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            categoryHeader(category)
+            if !category.isFeatured {
+                categoryHeader(category)
+            }
             ProgressView("正在载入分类内容…")
                 .controlSize(.small)
                 .frame(maxWidth: .infinity, alignment: .center)
@@ -4792,7 +4812,7 @@ struct AppleMusicDownloadView: View {
         VStack(alignment: .leading, spacing: 0) {
             if category.isCharts {
                 categoryHeader(category)
-            } else {
+            } else if !category.isFeatured {
                 Text(category.name)
                     .font(.system(size: 30, weight: .bold))
                     .accessibilityAddTraits(.isHeader)
@@ -4827,7 +4847,11 @@ struct AppleMusicDownloadView: View {
                                     } else {
                                         LazyHStack(alignment: .top, spacing: section.items.first?.isHero == true ? 20 : 14) {
                                             ForEach(section.items) { item in
-                                                CuratorItemCard(item: item) { openCuratorItem(item) }
+                                                CuratorItemCard(
+                                                    item: item,
+                                                    heroArtworkSide: category.isFeatured ? 228 : 190,
+                                                    showsHeroDescriptionOverlay: !category.isFeatured
+                                                ) { openCuratorItem(item) }
                                             }
                                         }
                                     }
@@ -4839,6 +4863,7 @@ struct AppleMusicDownloadView: View {
                         }
                     }
                 }
+                .padding(.top, category.isFeatured ? 20 : 0)
                 .padding(.bottom, transportBottomInset)
             }
             .modifier(MusicShelfUnderlay(insets: shelfInsets))
@@ -4920,23 +4945,9 @@ struct AppleMusicDownloadView: View {
     /// 没有编辑推荐数据时的兜底：按 genre 排行榜展示专辑网格。
     private func categoryGenreView(_ category: BrowseCategory) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 12) {
-                // 分类色块缩略图，让页面顶部保留该分类的识别色。
-                AsyncImage(url: category.artworkURL(width: 88)) { phase in
-                    if let image = phase.image {
-                        image.resizable().scaledToFill()
-                    } else {
-                        category.backgroundColor
-                    }
-                }
-                .frame(width: 88, height: 50)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-
-                Text(category.name)
-                    .font(.title.weight(.bold))
-                Spacer()
+            if !category.isFeatured {
+                categoryHeader(category)
             }
-            .padding(.bottom, 14)
 
             if model.isLoadingCategory {
                 ProgressView("正在载入分类内容…")
@@ -5014,9 +5025,13 @@ struct AppleMusicDownloadView: View {
                             browseHorizontalScrollView(key: "playlist-\(playlist.id)-featured-artists") {
                                 LazyHStack(alignment: .top, spacing: 14) {
                                     ForEach(playlist.featuredArtists) { artist in
-                                        CuratorItemCard(item: artist) { openCuratorItem(artist) }
+                                        CuratorItemCard(item: artist, artistArtworkSide: 144) {
+                                            openCuratorItem(artist)
+                                        }
                                     }
                                 }
+                                .padding(.horizontal, 2)
+                                .padding(.vertical, 2)
                             }
                             .modifier(MusicShelfUnderlay(insets: shelfInsets))
                         }
@@ -7602,6 +7617,9 @@ private struct MusicVideoPlayerSurface: NSViewRepresentable {
 
 private struct CuratorItemCard: View {
     let item: CuratorItem
+    var heroArtworkSide: CGFloat = 190
+    var showsHeroDescriptionOverlay = true
+    var artistArtworkSide: CGFloat = 124
     var action: () -> Void
 
     @State private var hovering = false
@@ -7612,8 +7630,8 @@ private struct CuratorItemCard: View {
 
     /// 卡片高度：艺人圆形略窄，MV 稍矮，其余 140pt。
     private var side: CGFloat {
-        if item.isHero { return 190 }
-        if item.isCircular { return 124 }
+        if item.isHero { return heroArtworkSide }
+        if item.isCircular { return artistArtworkSide }
         if isVideo && !item.isHero { return 120 }
         return 140
     }
@@ -7676,7 +7694,7 @@ private struct CuratorItemCard: View {
 
             }
             .overlay(alignment: .bottomLeading) {
-                if item.isHero {
+                if item.isHero && showsHeroDescriptionOverlay {
                     let coverSide: CGFloat = 50
                     let coverURL = item.coverArtworkURL(side: coverSide)
                     if !item.description.isEmpty || coverURL != nil {

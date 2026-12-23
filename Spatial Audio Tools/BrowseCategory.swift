@@ -17,6 +17,8 @@ struct BrowseCategory: Identifiable, Hashable {
     var curatorURL: String = ""
 
     var id: String { curatorURL }
+    var isFeatured: Bool { query == "Essentials" || query == "精选" }
+
     var isCharts: Bool {
         query == "Charts" || query == "Top Charts"
             || URL(string: curatorURL)?.path.hasSuffix("/viewTop") == true
