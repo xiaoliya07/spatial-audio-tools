@@ -3930,7 +3930,7 @@ struct AppleMusicDownloadView: View {
         let key = explicitKey ?? (page == "list" ? "list-\(model.lastSearchedTerm)" : page)
         return ScrollView {
             content()
-                .padding(.top, scrollsBehindToolbar ? headerEdgeInset + headerControlHeight + 16 : 0)
+                .padding(.top, scrollsBehindToolbar || usesScrollingCategoryTitle ? headerEdgeInset + headerControlHeight + 16 : 0)
                 .background(alignment: .topLeading) {
                     BrowseScrollRestoration(offsets: browseScrollOffsets, key: key)
                         .frame(width: 0, height: 0)
@@ -3973,7 +3973,12 @@ struct AppleMusicDownloadView: View {
     private var showsArtistPage: Bool { model.section == .search && visiblePage.artist != nil }
 
     private var showsAlbumPage: Bool { model.section == .search && (visiblePage.album != nil || visiblePage.playlist != nil) }
-    @State private var scrolledCategoryTitle: String?
+    @State private var categoryTitleScroll: (id: String, progress: CGFloat)?
+
+    private var categoryTitleProgress: CGFloat {
+        guard usesScrollingCategoryTitle, categoryTitleScroll?.id == visiblePage.category?.id else { return 0 }
+        return categoryTitleScroll?.progress ?? 0
+    }
 
     private var usesScrollingCategoryTitle: Bool {
         model.section == .search && visiblePage.category?.usesScrollingTitle == true
@@ -4040,7 +4045,6 @@ struct AppleMusicDownloadView: View {
             case .settings: settingsSection
             }
         }
-        // Let the inset reserve space within the viewport, including on category pages.
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .mask {
             VStack(spacing: 0) {
@@ -4061,17 +4065,12 @@ struct AppleMusicDownloadView: View {
         .transition(AppMotion.pageTransition(reduceMotion: reduceMotion))
         .id(model.section)
         .animation(detailAnimation, value: model.section)
-        .safeAreaInset(edge: .top, spacing: (immersiveAlbum || artistHeaderUnderToolbar || scrollsBehindToolbar) ? -(headerEdgeInset + headerControlHeight) : 16) {
+        .safeAreaInset(edge: .top, spacing: (immersiveAlbum || artistHeaderUnderToolbar || scrollsBehindToolbar || usesScrollingCategoryTitle) ? -(headerEdgeInset + headerControlHeight) : 16) {
             TimelineView(.periodic(from: .now, by: 30)) { context in
                 let catalogExpired = model.catalogAuthorizationExpired(at: context.date)
-                VStack(alignment: .leading, spacing: usesScrollingCategoryTitle ? 0 : 8) {
+                VStack(alignment: .leading, spacing: 8) {
                     headerBar(catalogExpired: catalogExpired)
                         .padding(.leading, sidebarCollapsed ? WorkspaceToolbar.collapsedInset : 0)
-                    if usesScrollingCategoryTitle {
-                        Divider()
-                            .padding(.horizontal, -24)
-                            .padding(.top, 8)
-                    }
                     if catalogExpired {
                         Label("Apple Music 目录授权已过期。音质徽标、排行榜和部分搜索结果可能缺失。请查看右上角的「登录与插件状态」。",
                               systemImage: "exclamationmark.triangle")
@@ -4084,7 +4083,13 @@ struct AppleMusicDownloadView: View {
             }
             .padding(.top, headerEdgeInset)
             .background {
-                if immersiveAlbum {
+                if usesScrollingCategoryTitle {
+                    Rectangle()
+                        .fill(.ultraThinMaterial)
+                        .padding(.horizontal, -24)
+                        .opacity(categoryTitleProgress)
+                        .allowsHitTesting(false)
+                } else if immersiveAlbum {
                     LinearGradient(colors: detailAppearance == .light ? [.white.opacity(0.22), .clear] : [.black.opacity(0.42), .black.opacity(0.16), .clear],
                                    startPoint: .top, endPoint: .bottom)
                         .padding(.horizontal, -24).padding(.bottom, -18)
@@ -4240,20 +4245,24 @@ struct AppleMusicDownloadView: View {
             let iconsOnly = bounds.size.width < 390
             HStack(spacing: iconsOnly ? 6 : WorkspaceToolbar.spacing) {
                 browseNavigationButton
-                if usesScrollingCategoryTitle, let category = visiblePage.category,
-                   scrolledCategoryTitle == category.id {
-                    Text(category.name)
-                        .font(.system(size: 16, weight: .semibold))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .frame(maxWidth: 260, alignment: .leading)
-                        .accessibilityAddTraits(.isHeader)
-                    Spacer(minLength: 4)
-                } else {
-                    searchField
-                        .frame(minWidth: 0, maxWidth: 320)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                }
+                searchField
+                    .frame(minWidth: 0, maxWidth: 320)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .opacity(1 - categoryTitleProgress)
+                    .allowsHitTesting(categoryTitleProgress < 0.5)
+                    .accessibilityHidden(categoryTitleProgress >= 0.5)
+                    .overlay(alignment: .leading) {
+                        if usesScrollingCategoryTitle, let category = visiblePage.category {
+                            Text(category.name)
+                                .font(.system(size: 16, weight: .semibold))
+                                .lineLimit(1)
+                                .offset(y: reduceMotion ? 0 : 6 * (1 - categoryTitleProgress))
+                                .opacity(categoryTitleProgress)
+                                .allowsHitTesting(false)
+                                .accessibilityAddTraits(.isHeader)
+                                .accessibilityHidden(categoryTitleProgress < 0.5)
+                        }
+                    }
                 sectionToggle(iconsOnly: iconsOnly)
                     .id(iconsOnly)
                 statusControl(catalogExpired: catalogExpired)
@@ -4770,6 +4779,7 @@ struct AppleMusicDownloadView: View {
         VStack(alignment: .leading, spacing: 0) {
             if category.usesScrollingTitle {
                 categoryPageTitle(category)
+                    .padding(.top, headerEdgeInset + headerControlHeight + 16)
             } else {
                 categoryHeader(category)
             }
@@ -4885,12 +4895,16 @@ struct AppleMusicDownloadView: View {
     }
 
     private func scrollingCategoryTitle(_ category: BrowseCategory) -> some View {
-        categoryPageTitle(category)
-            .onGeometryChange(for: Bool.self) { geometry in
-                geometry.frame(in: .named(category.id)).maxY <= 0
-            } action: { scrolledPastTitle in
+        let toolbarBottom = headerEdgeInset + headerControlHeight
+        return categoryPageTitle(category)
+            .opacity(1 - categoryTitleProgress)
+            .accessibilityHidden(categoryTitleProgress >= 0.5)
+            .onGeometryChange(for: CGFloat.self) { geometry in
+                let title = geometry.frame(in: .named(category.id))
+                return min(1, max(0, (toolbarBottom - title.minY) / max(1, title.height)))
+            } action: { progress in
                 guard visiblePage.category?.id == category.id else { return }
-                scrolledCategoryTitle = scrolledPastTitle ? category.id : nil
+                categoryTitleScroll = (category.id, progress)
             }
     }
 
@@ -4970,6 +4984,7 @@ struct AppleMusicDownloadView: View {
         VStack(alignment: .leading, spacing: 0) {
             if category.usesScrollingTitle {
                 categoryPageTitle(category)
+                    .padding(.top, headerEdgeInset + headerControlHeight + 16)
             } else {
                 categoryHeader(category)
             }

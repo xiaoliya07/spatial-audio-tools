@@ -229,24 +229,17 @@ struct ContentView: View {
 
     private func workspacePanelBackground(isInspector: Bool = false) -> some View {
         Group {
-            if !isInspector, !reduceTransparency, isMusicWorkspace, musicDownload.section == .search,
-               musicDownload.openedPlaylist != nil || musicDownload.openedCategory?.usesScrollingTitle == true {
-                Rectangle().fill(.ultraThinMaterial)
-            } else if albumOpen, !isInspector, let lightAlbumSurface {
-                lightAlbumSurface.overlay(Color.white.opacity(0.24))
-            } else if albumOpen && !isInspector && !reduceTransparency {
-                Rectangle().fill(.ultraThinMaterial)
-                    .environment(\.colorScheme, .dark)
-                    .overlay(Color.black.opacity(0.26))
-            } else if reduceTransparency {
+            if reduceTransparency {
                 Color(white: sidebarColorScheme == .dark ? 0.15 : 0.88)
+            } else if !isInspector {
+                Rectangle().fill(.ultraThinMaterial)
             } else {
                 WorkspaceSidebarMaterial(colorScheme: sidebarColorScheme)
                     .overlay {
                         if sidebarColorScheme == .dark {
-                            Color.black.opacity(isInspector ? 0.17 : 0.15)
+                            Color.black.opacity(0.17)
                         } else {
-                            Color.white.opacity(isInspector ? 0.30 : 0.34)
+                            Color.white.opacity(0.30)
                         }
                     }
             }
