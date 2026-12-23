@@ -231,15 +231,14 @@ struct ContentView: View {
         Group {
             if reduceTransparency {
                 Color(white: sidebarColorScheme == .dark ? 0.15 : 0.88)
-            } else if !isInspector {
-                Rectangle().fill(.ultraThinMaterial)
             } else {
-                WorkspaceSidebarMaterial(colorScheme: sidebarColorScheme)
+                Rectangle().fill(.regularMaterial)
+                    .environment(\.colorScheme, sidebarColorScheme)
                     .overlay {
                         if sidebarColorScheme == .dark {
-                            Color.black.opacity(0.17)
+                            Color.black.opacity(isInspector ? 0.17 : 0.07)
                         } else {
-                            Color.white.opacity(0.30)
+                            Color.white.opacity(isInspector ? 0.30 : 0.10)
                         }
                     }
             }
@@ -1017,22 +1016,6 @@ private final class PanelWindow {
         frame.origin.x += min(leftAmount, shrink * leftShare)
         window.setFrame(frame, display: true)
         automaticWidth = window.frame.width
-    }
-}
-
-private struct WorkspaceSidebarMaterial: NSViewRepresentable {
-    let colorScheme: ColorScheme
-
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let view = NSVisualEffectView()
-        view.material = .hudWindow
-        view.blendingMode = .withinWindow
-        view.state = .active
-        return view
-    }
-
-    func updateNSView(_ view: NSVisualEffectView, context: Context) {
-        view.appearance = NSAppearance(named: colorScheme == .dark ? .darkAqua : .aqua)
     }
 }
 

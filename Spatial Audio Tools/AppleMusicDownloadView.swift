@@ -4198,6 +4198,15 @@ struct AppleMusicDownloadView: View {
                 presentedPage = requestedPage
             }
         }
+        .onChange(of: visiblePage.identity) { oldIdentity, newIdentity in
+            guard oldIdentity != newIdentity else { return }
+            categoryTitleScroll = nil
+            searchFocused = false
+        }
+        .onChange(of: model.section) { _, section in
+            guard section != .search else { return }
+            searchFocused = false
+        }
         .onChange(of: detailArtwork) {
             if visiblePage.identity == presentedPage.identity { presentedPage = visiblePage }
         }
@@ -4224,6 +4233,7 @@ struct AppleMusicDownloadView: View {
         } message: {
             Text(artistSaveError ?? "")
         }
+        .modifier(WorkspaceScrollEdgeVisibility(edges: usesScrollingCategoryTitle ? [] : .top))
         .onAppear {
             model.refresh(checkWrapper: false)
             model.loadLibrary()
@@ -4264,31 +4274,44 @@ struct AppleMusicDownloadView: View {
         GeometryReader { bounds in
             // Measure after reserving the traffic lights and sidebar toggle.
             let iconsOnly = bounds.size.width < 390
+            let searchFits = bounds.size.width >= 650
             HStack(spacing: iconsOnly ? 6 : WorkspaceToolbar.spacing) {
                 browseNavigationButton
-                searchField
-                    .frame(minWidth: 0, maxWidth: 320)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .opacity(1 - categoryTitleProgress)
-                    .allowsHitTesting(categoryTitleProgress < 0.5)
-                    .accessibilityHidden(categoryTitleProgress >= 0.5)
-                    .overlay(alignment: .leading) {
-                        if usesScrollingCategoryTitle, let category = visiblePage.category {
-                            Text(category.name)
-                                .font(.system(size: 16, weight: .semibold))
-                                .lineLimit(1)
-                                .offset(y: reduceMotion ? 0 : 6 * (1 - categoryTitleProgress))
-                                .opacity(categoryTitleProgress)
-                                .allowsHitTesting(false)
-                                .accessibilityAddTraits(.isHeader)
-                                .accessibilityHidden(categoryTitleProgress < 0.5)
+                if usesScrollingCategoryTitle, let category = visiblePage.category {
+                    Text(category.name)
+                        .font(.system(size: 16, weight: .semibold))
+                        .lineLimit(1)
+                        .offset(y: reduceMotion ? 0 : 6 * (1 - categoryTitleProgress))
+                        .opacity(categoryTitleProgress)
+                        .layoutPriority(1)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityHidden(categoryTitleProgress < 0.5)
+                }
+                Spacer(minLength: 0)
+                if searchExpanded || searchFits {
+                    searchField
+                        .frame(minWidth: 0, maxWidth: 320)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                } else {
+                    WorkspaceToolbarButton(label: "打开搜索", symbol: "magnifyingglass") {
+                        withAnimation(detailAnimation) {
+                            searchExpanded = true
+                            searchFocused = true
                         }
                     }
+                    .transition(.opacity)
+                }
                 sectionToggle(iconsOnly: iconsOnly)
                     .id(iconsOnly)
                 statusControl(catalogExpired: catalogExpired)
             }
             .frame(width: bounds.size.width, height: headerControlHeight)
+            .onChange(of: searchFits, initial: true) { _, fits in
+                searchCanExpand = fits
+                withAnimation(detailAnimation) { searchExpanded = fits }
+                if !fits { searchFocused = false }
+            }
+            .animation(detailAnimation, value: searchFits)
         }
         .frame(height: headerControlHeight)
         .padding(.leading, sidebarCollapsed ? 0 : -12)
@@ -4334,7 +4357,7 @@ struct AppleMusicDownloadView: View {
         return HStack(spacing: segmentSpacing) {
             ForEach([MusicSection.download, .settings]) { section in
                 WorkspaceToolbarButton(label: section.rawValue,
-                                       symbol: iconsOnly ? (section == .download ? "arrow.down.circle" : "gearshape") : nil,
+                                       symbol: section == .download ? "arrow.down.circle" : "gearshape",
                                        selected: model.section == section) {
                     model.section = section
                 }
@@ -4343,6 +4366,10 @@ struct AppleMusicDownloadView: View {
         }
         .animation(AppMotion.transition(reduceMotion: reduceMotion), value: model.section)
     }
+
+    @State private var searchExpanded = false
+    @State private var searchCanExpand = false
+    @FocusState private var searchFocused: Bool
 
     /// 居中搜索框：回车或点放大镜发起搜索。
     private var searchField: some View {
@@ -4362,6 +4389,7 @@ struct AppleMusicDownloadView: View {
             TextField("搜索 Apple Music", text: $model.searchText, prompt: Text("Apple Music"))
                 .textFieldStyle(.plain)
                 .frame(minWidth: 0, maxWidth: .infinity)
+                .focused($searchFocused)
                 .onSubmit { submitSearch() }
                 .onChange(of: model.searchText) { _, newValue in
                     // 关键词清空时复位上一次搜索状态，避免残留错误挡住浏览分类。
@@ -4389,6 +4417,8 @@ struct AppleMusicDownloadView: View {
 
     /// 从顶部搜索框发起搜索，并确保停留在搜索页。
     private func submitSearch() {
+        searchFocused = false
+        withAnimation(detailAnimation) { searchExpanded = searchCanExpand }
         model.section = .search
         model.searchCatalog()
     }
@@ -4744,6 +4774,8 @@ struct AppleMusicDownloadView: View {
                     ) {
                         ForEach(browseCategories ?? []) { category in
                             BrowseCategoryCard(category: category) {
+                                browseScrollOffsets["category-\(category.id)"] = nil
+                                categoryTitleScroll = nil
                                 model.openCategory(category)
                             }
                         }
@@ -4872,6 +4904,7 @@ struct AppleMusicDownloadView: View {
                 LazyVStack(alignment: .leading, spacing: 22) {
                     if category.usesScrollingTitle {
                         scrollingCategoryTitle(category)
+                            .padding(.top, 12)
                     }
                     ForEach(sections) { section in
                         VStack(alignment: .leading, spacing: 8) {
@@ -4917,13 +4950,12 @@ struct AppleMusicDownloadView: View {
     }
 
     private func scrollingCategoryTitle(_ category: BrowseCategory) -> some View {
-        let toolbarBottom = headerEdgeInset + headerControlHeight
-        return categoryPageTitle(category)
+        categoryPageTitle(category)
             .opacity(1 - categoryTitleProgress)
             .accessibilityHidden(categoryTitleProgress >= 0.5)
             .onGeometryChange(for: CGFloat.self) { geometry in
                 let title = geometry.frame(in: .named(category.id))
-                return min(1, max(0, (toolbarBottom - title.minY) / max(1, title.height)))
+                return min(1, max(0, -title.maxY / max(1, title.height)))
             } action: { progress in
                 guard visiblePage.category?.id == category.id else { return }
                 categoryTitleScroll = (category.id, progress)
@@ -6757,11 +6789,10 @@ private struct MusicBrowseHeader<Header: View>: ViewModifier {
         if #available(macOS 26.0, *), usesNativeBar {
             content
                 .safeAreaBar(edge: .top, spacing: 8) { header }
-                .scrollEdgeEffectStyle(.hard, for: .top)
+                .scrollEdgeEffectStyle(.soft, for: .top)
         } else {
             content
                 .safeAreaInset(edge: .top, spacing: insetSpacing) { header }
-                .modifier(WorkspaceScrollEdgeVisibility(edges: .top))
         }
     }
 }
@@ -7704,6 +7735,8 @@ private struct CuratorItemCard: View {
     var action: () -> Void
 
     @State private var hovering = false
+    @State private var catalogDescription: String?
+    @Environment(\.musicCardModel) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// 音乐视频是 16:9 宽幅，其余按方形处理。
@@ -7712,9 +7745,12 @@ private struct CuratorItemCard: View {
     /// 卡片高度：艺人圆形略窄，MV 稍矮，其余 140pt。
     private var side: CGFloat {
         if item.isHero { return 190 }
-        if item.isCircular { return 124 }
-        if isVideo && !item.isHero { return 120 }
         return 140
+    }
+
+    private var displayDescription: String {
+        let supplied = item.description.trimmingCharacters(in: .whitespacesAndNewlines)
+        return supplied.isEmpty ? (catalogDescription ?? "") : supplied
     }
 
     /// 卡片宽度按内容比例：顶部横幅 1000:670，MV 16:9，其余方形。
@@ -7735,7 +7771,7 @@ private struct CuratorItemCard: View {
                 Text(item.title)
                     .font(.system(size: 15, weight: .medium))
                     .lineLimit(1)
-                Text(item.subtitle)
+                Text(item.subtitle.isEmpty ? " " : item.subtitle)
                     .font(.system(size: 15))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -7778,30 +7814,29 @@ private struct CuratorItemCard: View {
                 if item.isHero && showsHeroDescriptionOverlay {
                     let coverSide: CGFloat = 50
                     let coverURL = item.coverArtworkURL(side: coverSide)
-                    if !item.description.isEmpty || coverURL != nil {
-                        HStack(alignment: .bottom, spacing: 10) {
-                            Text(item.description)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(.white)
-                                .lineLimit(2)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(alignment: .bottom, spacing: 10) {
+                        Text(displayDescription)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.white)
+                            .lineLimit(2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(height: 34, alignment: .bottomLeading)
 
-                            if let coverURL {
-                                AsyncImage(url: coverURL) { phase in
-                                    phase.image?.resizable().interpolation(.high).scaledToFill()
-                                }
-                                .frame(width: coverSide, height: coverSide)
-                                .clipShape(RoundedRectangle(cornerRadius: 5))
-                                .accessibilityHidden(true)
+                        if let coverURL {
+                            AsyncImage(url: coverURL) { phase in
+                                phase.image?.resizable().interpolation(.high).scaledToFill()
                             }
+                            .frame(width: coverSide, height: coverSide)
+                            .clipShape(RoundedRectangle(cornerRadius: 5))
+                            .accessibilityHidden(true)
                         }
-                        .padding(10)
-                        .background {
-                            LinearGradient(colors: [.clear, .black.opacity(0.65)],
-                                           startPoint: .top, endPoint: .bottom)
-                        }
-                        .allowsHitTesting(false)
                     }
+                    .padding(10)
+                    .background {
+                        LinearGradient(colors: [.clear, .black.opacity(0.65)],
+                                       startPoint: .top, endPoint: .bottom)
+                    }
+                    .allowsHitTesting(false)
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: item.isCircular ? side / 2 : 7))
@@ -7815,13 +7850,12 @@ private struct CuratorItemCard: View {
                     .frame(width: cardWidth, alignment: item.isCircular ? .center : .leading)
                     .padding(.top, 4)
 
-                if !item.subtitle.isEmpty {
-                    Text(item.subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .frame(width: cardWidth, alignment: item.isCircular ? .center : .leading)
-                }
+                Text(item.subtitle.isEmpty ? " " : item.subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(width: cardWidth, alignment: item.isCircular ? .center : .leading)
+                    .frame(height: 14)
             }
         }
         .frame(width: cardWidth, alignment: .leading)
@@ -7834,6 +7868,17 @@ private struct CuratorItemCard: View {
         }
         .onHover { hovering = $0 }
         .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: hovering)
+        .task(id: item.id) {
+            guard item.isHero, item.description.isEmpty, catalogDescription == nil,
+                  let model, !item.itemID.isEmpty else { return }
+            let resource: AppleMusicDownloadModel.EditorialResource
+            switch item.kind {
+            case .playlist: resource = .playlist
+            case .album: resource = .album
+            default: return
+            }
+            catalogDescription = await model.editorialNotes(id: item.itemID, resource: resource)
+        }
         .accessibilityLabel("\(item.title) \(item.subtitle)")
     }
 
@@ -8214,23 +8259,6 @@ enum ArtworkVideoSource {
     }
 }
 
-private extension View {
-    func toolbarReflection(size: CGSize) -> some View {
-        scaleEffect(x: 1, y: -1, anchor: .top)
-            .offset(y: 2 * ToolbarReflection.axis)
-            .frame(width: size.width, height: ToolbarReflection.depth, alignment: .top)
-            .clipped()
-            .blur(radius: ToolbarReflection.blur, opaque: true)
-            .mask {
-                LinearGradient(stops: [.init(color: .black, location: 0.38),
-                                       .init(color: .clear, location: 1)],
-                               startPoint: .top, endPoint: .bottom)
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-    }
-}
-
 private struct AlbumArtworkView: View {
     @State private var resolvedVideo: (source: URL, playback: URL)?
 
@@ -8239,7 +8267,7 @@ private struct AlbumArtworkView: View {
     let motionURL: URL?
     let placeholder: String
     let reflectionWidth: CGFloat
-    let reflectsToolbar: Bool
+    let fillsHeader: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var videoURL: URL? {
@@ -8255,12 +8283,12 @@ private struct AlbumArtworkView: View {
     init(album: MusicAlbumDetail, tall: Bool = false, reflectionWidth: CGFloat = 0) {
         self.init(id: album.id, artworkURL: album.poster(tall: tall),
                   motionURL: album.motion(tall: tall), reflectionWidth: reflectionWidth,
-                  fallbackURL: album.stillArtworkURL ?? album.artworkURL, isAlbum: true, reflectsToolbar: tall)
+                  fallbackURL: album.stillArtworkURL ?? album.artworkURL, isAlbum: true, fillsHeader: tall)
     }
 
     init(id: String, artworkURL: URL?, motionURL: URL?, placeholder: String = "square.stack",
-         reflectionWidth: CGFloat = 0, fallbackURL: URL? = nil, isAlbum: Bool = false, reflectsToolbar: Bool = false) {
-        self.reflectsToolbar = reflectsToolbar
+         reflectionWidth: CGFloat = 0, fallbackURL: URL? = nil, isAlbum: Bool = false, fillsHeader: Bool = false) {
+        self.fillsHeader = fillsHeader
         self.fallbackURL = fallbackURL
         self.isAlbum = isAlbum
         self.id = id
@@ -8281,9 +8309,7 @@ private struct AlbumArtworkView: View {
                         .scaledToFill()
                         .frame(width: geometry.size.width, height: geometry.size.height)
                         .clipped()
-                    cover.overlay(alignment: .top) {
-                        if reflectsToolbar { cover.toolbarReflection(size: geometry.size) }
-                    }
+                    cover
                     if reflectionWidth > 0 {
                         cover.scaleEffect(x: -1, y: 1, anchor: .leading)
                             .blur(radius: 28)
@@ -8296,7 +8322,7 @@ private struct AlbumArtworkView: View {
                 }
 
                 if let videoURL, let resolvedVideo, resolvedVideo.source == videoURL {
-                    PlaybackAnimatedArtwork(url: resolvedVideo.playback, playing: true, fadesIn: isAlbum, waitForFrame: isAlbum, reflectsToolbar: reflectsToolbar)
+                    PlaybackAnimatedArtwork(url: resolvedVideo.playback, playing: true, fadesIn: isAlbum, waitForFrame: isAlbum)
                         .frame(width: geometry.size.width, height: geometry.size.height)
                         .allowsHitTesting(false)
                 }
@@ -8304,7 +8330,7 @@ private struct AlbumArtworkView: View {
             .frame(width: geometry.size.width, height: geometry.size.height)
         }
         .mask {
-            RoundedRectangle(cornerRadius: reflectsToolbar || reflectionWidth > 0 ? 0 : 8)
+            RoundedRectangle(cornerRadius: fillsHeader || reflectionWidth > 0 ? 0 : 8)
                 .padding(.leading, -reflectionWidth)
         }
         .animation(.easeInOut(duration: 0.3), value: id)
@@ -8477,25 +8503,14 @@ private struct ArtistBanner: View {
 
     var body: some View {
         GeometryReader { geometry in
-            // Keep the extension inside the scrolling header and its fade mask.
-            let gap = min(ToolbarReflection.axis, geometry.size.height / 2)
-            let size = CGSize(width: geometry.size.width, height: geometry.size.height - gap)
-            VStack(spacing: 0) {
-                bannerMedia(size: size, observesVideoReadiness: false)
-                    .frame(width: size.width, height: gap, alignment: .top)
-                    .clipped()
-                    .scaleEffect(x: 1, y: -1)
-                    .compositingGroup()
-                    .blur(radius: 10, opaque: true)
-                    .clipped()
-                bannerMedia(size: size, observesVideoReadiness: true)
-                    .overlay(alignment: .leading) {
-                        reflection(width: leadingReflection, size: size, leading: true)
-                    }
-                    .overlay(alignment: .trailing) {
-                        reflection(width: trailingReflection, size: size, leading: false)
-                    }
-            }
+            let size = geometry.size
+            bannerMedia(size: size, observesVideoReadiness: true)
+                .overlay(alignment: .leading) {
+                    reflection(width: leadingReflection, size: size, leading: true)
+                }
+                .overlay(alignment: .trailing) {
+                    reflection(width: trailingReflection, size: size, leading: false)
+                }
         }
         .accessibilityHidden(true)
         .allowsHitTesting(false)

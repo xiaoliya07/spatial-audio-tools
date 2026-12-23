@@ -17,13 +17,18 @@ struct WorkspaceGlass<Surface: Shape>: ViewModifier {
     let shape: Surface
     var interactive = false
     var darkTint = true
+    var surfaceTint: Double = 0
     @AppStorage("workspaceGlassBlur") private var blur = 0.5
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     @ViewBuilder func body(content: Content) -> some View {
         if #available(macOS 26.0, *), !reduceTransparency {
-            content.glassEffect(blur < 0.25 ? Glass.clear : Glass.regular, in: shape)
+            let glass = blur < 0.25 && surfaceTint == 0 ? Glass.clear : Glass.regular
+            content.glassEffect(
+                surfaceTint == 0 ? glass : glass.tint((colorScheme == .light ? Color.white : Color.black).opacity(surfaceTint)),
+                in: shape
+            )
         } else {
             fallback(content)
         }
@@ -48,7 +53,7 @@ struct WorkspaceGlass<Surface: Shape>: ViewModifier {
                     shape.fill(.thickMaterial)
                         .opacity(strongerFrost)
                     shape.fill(isLight ? Color.white : Color.black)
-                        .opacity(tintOpacity * (0.82 + 0.36 * amount))
+                        .opacity(max(surfaceTint, tintOpacity * (0.82 + 0.36 * amount)))
                 }
             }
         }
@@ -230,7 +235,7 @@ struct PlaybackTransportView: View {
         .padding(.horizontal, compact ? 12 : 18)
         .frame(height: Self.height - 4)
         .padding(.vertical, 2)
-        .modifier(WorkspaceGlass(shape: Capsule(), interactive: true, darkTint: false))
+        .modifier(WorkspaceGlass(shape: Capsule(), interactive: true, darkTint: false, surfaceTint: 0.28))
         .onChange(of: player.file) { _, _ in
             hoveredPosition = nil
             // 换曲时重开滚动周期，新标题从原位开始。
