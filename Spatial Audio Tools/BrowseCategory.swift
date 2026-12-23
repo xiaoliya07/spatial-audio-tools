@@ -17,6 +17,7 @@ struct BrowseCategory: Identifiable, Hashable {
     var curatorURL: String = ""
 
     var id: String { curatorURL }
+    var usesScrollingTitle: Bool { isFeatured || query == "K-Pop" }
     var isFeatured: Bool { query == "Essentials" || query == "精选" }
 
     var isCharts: Bool {

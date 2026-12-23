@@ -229,7 +229,10 @@ struct ContentView: View {
 
     private func workspacePanelBackground(isInspector: Bool = false) -> some View {
         Group {
-            if albumOpen, !isInspector, let lightAlbumSurface {
+            if !isInspector, !reduceTransparency, isMusicWorkspace, musicDownload.section == .search,
+               musicDownload.openedPlaylist != nil || musicDownload.openedCategory?.usesScrollingTitle == true {
+                Rectangle().fill(.ultraThinMaterial)
+            } else if albumOpen, !isInspector, let lightAlbumSurface {
                 lightAlbumSurface.overlay(Color.white.opacity(0.24))
             } else if albumOpen && !isInspector && !reduceTransparency {
                 Rectangle().fill(.ultraThinMaterial)

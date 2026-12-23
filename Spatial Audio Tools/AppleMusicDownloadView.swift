@@ -3973,8 +3973,10 @@ struct AppleMusicDownloadView: View {
     private var showsArtistPage: Bool { model.section == .search && visiblePage.artist != nil }
 
     private var showsAlbumPage: Bool { model.section == .search && (visiblePage.album != nil || visiblePage.playlist != nil) }
-    private var usesFeaturedCategoryHeader: Bool {
-        model.section == .search && visiblePage.category?.isFeatured == true
+    @State private var scrolledCategoryTitle: String?
+
+    private var usesScrollingCategoryTitle: Bool {
+        model.section == .search && visiblePage.category?.usesScrollingTitle == true
     }
     private var detailAppearance: ColorScheme {
         if showsAlbumPage {
@@ -4062,10 +4064,10 @@ struct AppleMusicDownloadView: View {
         .safeAreaInset(edge: .top, spacing: (immersiveAlbum || artistHeaderUnderToolbar || scrollsBehindToolbar) ? -(headerEdgeInset + headerControlHeight) : 16) {
             TimelineView(.periodic(from: .now, by: 30)) { context in
                 let catalogExpired = model.catalogAuthorizationExpired(at: context.date)
-                VStack(alignment: .leading, spacing: usesFeaturedCategoryHeader ? 0 : 8) {
+                VStack(alignment: .leading, spacing: usesScrollingCategoryTitle ? 0 : 8) {
                     headerBar(catalogExpired: catalogExpired)
                         .padding(.leading, sidebarCollapsed ? WorkspaceToolbar.collapsedInset : 0)
-                    if usesFeaturedCategoryHeader {
+                    if usesScrollingCategoryTitle {
                         Divider()
                             .padding(.horizontal, -24)
                             .padding(.top, 8)
@@ -4238,7 +4240,8 @@ struct AppleMusicDownloadView: View {
             let iconsOnly = bounds.size.width < 390
             HStack(spacing: iconsOnly ? 6 : WorkspaceToolbar.spacing) {
                 browseNavigationButton
-                if usesFeaturedCategoryHeader, let category = visiblePage.category {
+                if usesScrollingCategoryTitle, let category = visiblePage.category,
+                   scrolledCategoryTitle == category.id {
                     Text(category.name)
                         .font(.system(size: 16, weight: .semibold))
                         .lineLimit(1)
@@ -4765,7 +4768,9 @@ struct AppleMusicDownloadView: View {
     /// 分类页加载态：保留标题，内容区显示进度。
     private func categoryLoadingView(_ category: BrowseCategory) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            if !category.isFeatured {
+            if category.usesScrollingTitle {
+                categoryPageTitle(category)
+            } else {
                 categoryHeader(category)
             }
             ProgressView("正在载入分类内容…")
@@ -4812,7 +4817,7 @@ struct AppleMusicDownloadView: View {
         VStack(alignment: .leading, spacing: 0) {
             if category.isCharts {
                 categoryHeader(category)
-            } else if !category.isFeatured {
+            } else if !category.usesScrollingTitle {
                 Text(category.name)
                     .font(.system(size: 30, weight: .bold))
                     .accessibilityAddTraits(.isHeader)
@@ -4833,6 +4838,9 @@ struct AppleMusicDownloadView: View {
             } else {
             browseScrollView {
                 LazyVStack(alignment: .leading, spacing: 22) {
+                    if category.usesScrollingTitle {
+                        scrollingCategoryTitle(category)
+                    }
                     ForEach(sections) { section in
                         VStack(alignment: .leading, spacing: 8) {
                             if section.items.first?.isHero != true {
@@ -4849,7 +4857,6 @@ struct AppleMusicDownloadView: View {
                                             ForEach(section.items) { item in
                                                 CuratorItemCard(
                                                     item: item,
-                                                    heroArtworkSide: category.isFeatured ? 228 : 190,
                                                     showsHeroDescriptionOverlay: !category.isFeatured
                                                 ) { openCuratorItem(item) }
                                             }
@@ -4863,12 +4870,28 @@ struct AppleMusicDownloadView: View {
                         }
                     }
                 }
-                .padding(.top, category.isFeatured ? 20 : 0)
                 .padding(.bottom, transportBottomInset)
             }
+            .coordinateSpace(name: category.id)
             .modifier(MusicShelfUnderlay(insets: shelfInsets))
             }
         }
+    }
+
+    private func categoryPageTitle(_ category: BrowseCategory) -> some View {
+        Text(category.name)
+            .font(.system(size: 30, weight: .bold))
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func scrollingCategoryTitle(_ category: BrowseCategory) -> some View {
+        categoryPageTitle(category)
+            .onGeometryChange(for: Bool.self) { geometry in
+                geometry.frame(in: .named(category.id)).maxY <= 0
+            } action: { scrolledPastTitle in
+                guard visiblePage.category?.id == category.id else { return }
+                scrolledCategoryTitle = scrolledPastTitle ? category.id : nil
+            }
     }
 
     private func chartSongGrid(_ items: [CuratorItem]) -> some View {
@@ -4945,7 +4968,9 @@ struct AppleMusicDownloadView: View {
     /// 没有编辑推荐数据时的兜底：按 genre 排行榜展示专辑网格。
     private func categoryGenreView(_ category: BrowseCategory) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            if !category.isFeatured {
+            if category.usesScrollingTitle {
+                categoryPageTitle(category)
+            } else {
                 categoryHeader(category)
             }
 
@@ -5025,7 +5050,7 @@ struct AppleMusicDownloadView: View {
                             browseHorizontalScrollView(key: "playlist-\(playlist.id)-featured-artists") {
                                 LazyHStack(alignment: .top, spacing: 14) {
                                     ForEach(playlist.featuredArtists) { artist in
-                                        CuratorItemCard(item: artist, artistArtworkSide: 144) {
+                                        CuratorItemCard(item: artist) {
                                             openCuratorItem(artist)
                                         }
                                     }
@@ -5043,6 +5068,10 @@ struct AppleMusicDownloadView: View {
             .padding(.horizontal, 24)
             .padding(.bottom, transportBottomInset)
         }
+        .modifier(MusicShelfUnderlay(insets: EdgeInsets(
+            top: 0, leading: max(0, shelfInsets.leading - 24),
+            bottom: 0, trailing: max(0, shelfInsets.trailing - 24)
+        )))
         .padding(.horizontal, -24)
         .sheet(isPresented: $model.downloadVariantsPresented) {
             // 播放列表复用专辑的档位面板：用一个临时上下文承接曲目信息。
@@ -7617,9 +7646,7 @@ private struct MusicVideoPlayerSurface: NSViewRepresentable {
 
 private struct CuratorItemCard: View {
     let item: CuratorItem
-    var heroArtworkSide: CGFloat = 190
     var showsHeroDescriptionOverlay = true
-    var artistArtworkSide: CGFloat = 124
     var action: () -> Void
 
     @State private var hovering = false
@@ -7630,8 +7657,8 @@ private struct CuratorItemCard: View {
 
     /// 卡片高度：艺人圆形略窄，MV 稍矮，其余 140pt。
     private var side: CGFloat {
-        if item.isHero { return heroArtworkSide }
-        if item.isCircular { return artistArtworkSide }
+        if item.isHero { return 190 }
+        if item.isCircular { return 124 }
         if isVideo && !item.isHero { return 120 }
         return 140
     }
