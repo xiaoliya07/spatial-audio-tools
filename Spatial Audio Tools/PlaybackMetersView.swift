@@ -83,6 +83,9 @@ private struct PlaybackMetersView: View {
                 }
             } else if player.isTrueHDInput {
                 Text(RenderEngine.dolbyTrueHD.title).foregroundStyle(.secondary)
+            } else if player.isALAC {
+                Text(player.usesSystemALACPlayback ? "ALAC · 系统解码" : "ALAC · FFmpeg")
+                    .foregroundStyle(.secondary)
             } else if player.isChannelAudio {
                 Text("普通播放 · FFmpeg").foregroundStyle(.secondary)
             } else if player.isAudioVivid {
@@ -176,19 +179,26 @@ struct PlaybackOutputOptions: View {
         ac4PresentationControl
     }
 
-    private var outputSelector: some View {
-        let selection = Binding(
-            get: { Self.outputs.firstIndex(of: player.outputMode) ?? 1 },
-            set: { player.outputMode = Self.outputs[$0] }
-        )
-        let enabled = Self.outputs.map { $0 == .binaural || player.supportsAtmosPassthrough }
-        let help = Self.outputs.map(\.helpText)
-        return WorkspaceModePicker(
-            selection: selection, labels: Self.outputs.map(\.title), toolTips: help,
-            accessibilityLabel: "音频输出", identifier: "playbackOutputModePicker",
-            enabledSegments: enabled, compact: true
-        )
-        .frame(width: 232)
+    @ViewBuilder private var outputSelector: some View {
+        if player.usesSystemALACPlayback {
+            Text("ALAC · 系统播放")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .frame(width: 232)
+        } else {
+            let selection = Binding(
+                get: { Self.outputs.firstIndex(of: player.outputMode) ?? 1 },
+                set: { player.outputMode = Self.outputs[$0] }
+            )
+            let enabled = Self.outputs.map { $0 == .binaural || player.supportsAtmosPassthrough }
+            let help = Self.outputs.map(\.helpText)
+            WorkspaceModePicker(
+                selection: selection, labels: Self.outputs.map(\.title), toolTips: help,
+                accessibilityLabel: "音频输出", identifier: "playbackOutputModePicker",
+                enabledSegments: enabled, compact: true
+            )
+            .frame(width: 232)
+        }
     }
 
     static let outputs = PlaybackOutputMode.allCases

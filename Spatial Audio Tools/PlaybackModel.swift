@@ -411,6 +411,11 @@ final class PlaybackModel: ObservableObject {
         if isAC4ChannelBased { return "AC-4 CB" }
         return PlaybackFormatLogo.displayTitle(inputFormat)
     }
+    var isALAC: Bool { inputFormat == "ALAC" }
+    var usesSystemALACPlayback: Bool {
+        isALAC && currentOutputOverride != .speakerLayout &&
+            classifiedAudioTrackIndex == 0 && file.map(passthroughSourceURL) == true
+    }
     var inputFormat: String? {
         guard let file else { return nil }
         return isADMBWF ? "ADM BWF" : (isAudioVivid ? "AV3A" : (isMPEGH ? "MPEG-H 3D" : (isAC4 ? ac4PresentationRoute.formatTitle : classifiedAudioFormat ?? metadata[file]?.audioFormat)))
@@ -496,6 +501,7 @@ final class PlaybackModel: ObservableObject {
     }
 
     var supportsAtmosPassthrough: Bool { inputFormat == "E-AC-3 JOC" }
+    var audioOutputTitle: String { usesSystemALACPlayback ? "系统播放" : audioOutput.title }
 
     var supportsSpeakerLayoutPlayback: Bool { !isADMBWF && !isAC4AJOC }
 
@@ -1829,6 +1835,8 @@ final class PlaybackModel: ObservableObject {
             }
             return
         }
+        if metadata[next]?.audioFormat == "ALAC", metadata[next]?.audioTrackIndex == 0,
+           passthroughSourceURL(next) { return }
         if metadata[next]?.audioFormat == "E-AC-3 JOC" {
             // Selecting a new track clears the per-track override. Prepare
             // PCM only when the next track will actually use a PCM output.
@@ -2469,7 +2477,7 @@ final class PlaybackModel: ObservableObject {
         stop(preservingObjects: preservingObjects); elapsed = start; clearPeaks(); clearAlarms()
         fadeInNextEngine = fadeIn
         startupTimings = ["requested": Date.timeIntervalSinceReferenceDate]
-        logPlayback(String(format: "请求播放 · 起点 %.2f 秒 · %@", start, audioOutput.title))
+        logPlayback(String(format: "请求播放 · 起点 %.2f 秒 · %@", start, audioOutputTitle))
         if isAC4 { logPlayback("AC-4 呈现 #\(activeAC4PresentationIndex + 1)") }
         if isTrueHDAtmos, let capture = trueHDCompleteCapture, usesTrueHDElementListening {
             startCorePlayback(capture.elements, at: start, paused: initiallyPaused, elementMonitoring: true)
@@ -2487,6 +2495,17 @@ final class PlaybackModel: ObservableObject {
             return
         }
         #endif
+        if usesSystemALACPlayback {
+            playing = true
+            isDecoding = true
+            status = "正在准备 ALAC 系统播放…"
+            startPassthroughAudio(file: file, start: start, initiallyPaused: initiallyPaused)
+            return
+        }
+        if isALAC {
+            playSpeakerStream(file: file, start: start, initiallyPaused: initiallyPaused)
+            return
+        }
         if audioOutput == .atmosPassthrough && !isADMObjectInput && !isSpeakerOnly {
             paused = initiallyPaused
             playing = true
@@ -2781,6 +2800,7 @@ final class PlaybackModel: ObservableObject {
 
     /// 按目标模式对齐实际引擎状态（系统播放器 / AVAudioEngine 二选一）。
     private func reconcileOutputPath(_ mode: PlaybackAudioOutput) {
+        guard !isALAC else { return }
         let wasPassthrough = passthroughRenderer != nil || isPreparingPassthrough
         let willPassthrough = mode == .atmosPassthrough
 
@@ -2857,6 +2877,12 @@ final class PlaybackModel: ObservableObject {
     /// 直通模式的全部驱动：系统播放器出声，ADM 可视化会话供电平与对象位置。
     /// 不启动 AVAudioEngine，避免引擎的 frames 比实际出声跑得快。
     private func fallBackFromPassthrough(_ reason: String) {
+        if isALAC {
+            logPlayback(reason)
+            currentOutputOverride = .speakerLayout
+            play(from: elapsed, initiallyPaused: paused, preservingObjects: true)
+            return
+        }
         guard audioOutput == .atmosPassthrough else { return }
         logPlayback(reason)
         currentOutputOverride = .speakerLayout
@@ -2973,10 +2999,17 @@ final class PlaybackModel: ObservableObject {
 
     private func queueNextPassthroughTrack(on renderer: PlayerAudioPlayback) {
         let next: URL?
-        if preferredAudioOutput == .atmosPassthrough,
-           let file, let index = files.firstIndex(of: file), index + 1 < files.count,
-           metadata[files[index + 1]]?.audioFormat == "E-AC-3 JOC" {
+        if let file, let index = files.firstIndex(of: file), index + 1 < files.count {
             let candidate = files[index + 1]
+            let format = metadata[candidate]?.audioFormat
+            let isSystemALAC = format == "ALAC" && metadata[candidate]?.audioTrackIndex == 0 &&
+                passthroughSourceURL(candidate)
+            let isPassthroughAtmos = preferredAudioOutput == .atmosPassthrough && format == "E-AC-3 JOC"
+            guard isSystemALAC || isPassthroughAtmos else {
+                renderer.queueNext(nil)
+                clearNextPassthroughContainer()
+                return
+            }
             guard candidate == renderer.queuedSuccessor || candidate == passthroughWrapFile ||
                     candidate == nextTrackForPreparation else {
                 renderer.queueNext(nil)
@@ -3063,7 +3096,7 @@ final class PlaybackModel: ObservableObject {
                 self.activatePassthroughRenderer(renderer, start: start)
             } catch {
                 guard let self, self.generation == id, !Task.isCancelled else { return }
-                self.fallBackFromPassthrough("杜比全景声直通失败：" + error.localizedDescription)
+                self.fallBackFromPassthrough((self.isALAC ? "ALAC 系统播放失败：" : "杜比全景声直通失败：") + error.localizedDescription)
             }
         }
     }
@@ -3073,6 +3106,7 @@ final class PlaybackModel: ObservableObject {
         renderer.setVolume(Float(volume))
         passthroughRenderer = renderer
         seeking = false
+        isDecoding = false
         objectMonitor.isPreparingSeek = false
         decodeProgress = 1
         // 时钟起点与播放位置对齐：定时器第一拍之前 UI 就会读这个值，
@@ -3081,7 +3115,7 @@ final class PlaybackModel: ObservableObject {
         elapsed = start
         if !paused { renderer.play() }
         queueNextPassthroughTrack(on: renderer)
-        if let file {
+        if !isALAC, let file {
             let id = generation
             Task { [weak self, weak renderer] in
                 guard let self, let renderer, self.generation == id,
@@ -3099,7 +3133,7 @@ final class PlaybackModel: ObservableObject {
                     return
                 }
                 if let error = current.failure {
-                    self.fallBackFromPassthrough("杜比全景声直通失败：" + error.localizedDescription)
+                    self.fallBackFromPassthrough((self.isALAC ? "ALAC 系统播放失败：" : "杜比全景声直通失败：") + error.localizedDescription)
                     return
                 }
                 if self.supportsFilmRoomSelection,
@@ -3123,7 +3157,7 @@ final class PlaybackModel: ObservableObject {
                 self.meterDecodeSession?.requestPlayback(until: seconds + self.pcmPlaybackLookahead)
                 // 没有引擎就不再有 render 回调更新 peaks，电平在这里直接按
                 // 播放位置从可视化会话取，并推动对象位置。
-                self.refreshPassthroughVisuals(at: seconds)
+                if !self.isALAC { self.refreshPassthroughVisuals(at: seconds) }
                 let now = CACurrentMediaTime()
                 if now - self.lastPlaybackMaintenance >= 0.25 {
                     self.lastPlaybackMaintenance = now
@@ -3138,6 +3172,8 @@ final class PlaybackModel: ObservableObject {
 
         if inputFormat == "E-AC-3 JOC" {
             outputLayoutNote = "Dolby Atmos · 系统空间音频"
+        } else if inputFormat == "ALAC" {
+            outputLayoutNote = "ALAC · 系统解码"
         } else {
             switch renderer.channelCount {
             case 1: outputLayoutNote = "单声道 · 系统解码"

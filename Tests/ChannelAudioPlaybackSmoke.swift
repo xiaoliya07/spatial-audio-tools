@@ -1,5 +1,24 @@
 import AppKit
 import AVFoundation
+import SwiftUI
+
+enum WorkspaceToolbar {
+    static let height: CGFloat = 36
+    static let top: CGFloat = 9
+    static let spacing: CGFloat = 8
+    static let collapsedInset: CGFloat = 114
+}
+
+struct DecodeQueueButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+    }
+}
+
+struct ListeningRoomView: View {
+    let active: Bool
+    var body: some View { EmptyView() }
+}
 
 @main struct ChannelAudioPlaybackSmoke {
     static func require(_ value: Bool, _ message: String) throws {
@@ -151,6 +170,7 @@ import AVFoundation
         player.clearPlaylist()
         let queue = ConversionModel()
         let alac = root.appendingPathComponent("alac.m4a")
+        player.defaultAudioOutput = .binaural
         queue.loadInput(alac)
         try await wait("Queue ALAC inspection timed out") { !queue.isFilteringInputs && !queue.isBusy }
         guard let item = queue.queueItems.first else { throw CocoaError(.fileReadUnknown) }
@@ -164,13 +184,14 @@ import AVFoundation
         try await wait("Queue transfer did not play: \(player.status)") {
             !player.isImporting && player.playing && !player.isDecoding && player.elapsed > 0.15
         }
-        try require(player.files == [alac] && player.isChannelAudio && player.names == ["L", "R"],
-                    "Queue ALAC did not play as ordinary L/R audio")
+        try require(player.files == [alac] && player.isChannelAudio && player.names == ["L", "R"] &&
+                    player.status.contains("ALAC · 系统解码") && player.outputLog.text.contains("系统播放器已就绪"),
+                    "Queue ALAC did not use system decoding for L/R playback")
         queue.clearQueue()
         try require(player.files == [alac] && player.playing && FileManager.default.fileExists(atPath: alac.path),
                     "Clearing processing queue altered playback or source audio")
         player.clearPlaylist()
-        print("PASS queue ALAC file-URL transfer → playlist import → actual L/R playback; clearing queue preserves playlist and source")
+        print("PASS queue ALAC file-URL transfer → system-decoded L/R playback; clearing queue preserves playlist and source")
 
         for (format, filename, type) in [(SpatialDecodeFormat.mpegH, "transfer.mhas", "com.xiaoliya.spatools.mpegh-queue-item"),
                                           (.audioVivid, "transfer.av3a", "com.xiaoliya.spatools.vivid-queue-item")] {

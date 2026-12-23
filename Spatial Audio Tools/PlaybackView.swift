@@ -314,8 +314,8 @@ struct PlaybackView: View {
                     } else {
                         objectMonitor().workspaceSettings(channelBased: usesSpeakerMonitor) {
                             defaultOutputSetting
-                                .disabled(!player.supportsAtmosPassthrough && !player.isAudioVivid)
-                                .opacity(player.supportsAtmosPassthrough || player.isAudioVivid ? 1 : 0.5)
+                                .disabled(!player.supportsAtmosPassthrough && !player.isAudioVivid && !player.usesSystemALACPlayback)
+                                .opacity(player.supportsAtmosPassthrough || player.isAudioVivid || player.usesSystemALACPlayback ? 1 : 0.5)
                         }
                     }
                 }
