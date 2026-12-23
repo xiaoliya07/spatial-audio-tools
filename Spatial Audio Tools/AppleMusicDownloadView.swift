@@ -5136,6 +5136,7 @@ struct AppleMusicDownloadView: View {
                                                        title: $0.title, artist: $0.artistName, collectionID: $0.albumID,
                                                        artworkURL: $0.playbackArtworkURL ?? $0.artworkURL,
                                                        animatedArtworkURL: $0.animatedArtworkURL,
+                                                       audioTraits: $0.audioTraits,
                                                        portrait: .init(poster: $0.portraitPoster, video: $0.portraitVideo))
                     })
     }
@@ -8741,7 +8742,7 @@ private struct MusicArtworkTile: View {
         .onHover { hovering = $0 && !busy }
         .onTapGesture(perform: play)
         .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: hovering)
-        .help(stage?.summary ?? "以杜比全景声播放")
+        .help(stage?.summary ?? "播放这首歌曲")
         .accessibilityLabel(stage?.summary ?? "播放这首歌曲")
         .accessibilityAddTraits(.isButton)
     }
