@@ -8,7 +8,7 @@ struct WorkspaceSidebarIcon: View {
         switch page {
         case .speakerLayout: nil
         case .spatialPlayback: "SpatialAudioLogo"
-        case .atmosRendering: "SidebarAtmos"
+        case .atmosRendering: nil
         case .decode360RA: "Sidebar360RA"
         case .decodeAudioVivid: "SidebarAudioVivid"
         default: nil
@@ -17,7 +17,9 @@ struct WorkspaceSidebarIcon: View {
 
     var body: some View {
         Group {
-            if page == .appleMusicDownload {
+            if page == .atmosRendering {
+                Image(systemName: "waveform.circle").font(.system(size: 16))
+            } else if page == .appleMusicDownload {
                 Image("SidebarAppleMusic")
                     .renderingMode(.template)
                     .resizable()

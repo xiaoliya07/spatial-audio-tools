@@ -124,7 +124,7 @@ struct ContentView: View {
             sidebarCollapsed.toggle()
         }
         .help(label + " (⌃⌘S)")
-        .padding(.leading, 92)
+        .padding(.leading, max(92, sidebarWidth - WorkspaceToolbar.height - 8))
         .padding(.top, WorkspaceToolbar.top)
     }
     private let inspectorWidth: CGFloat = 260
@@ -256,12 +256,14 @@ struct ContentView: View {
         let toolbarInset = sidebarCollapsed ? WorkspaceToolbar.collapsedInset : 0
         return VStack(alignment: .leading, spacing: 12) {
             if navigation.page != .speakerLayout && navigation.page != .appleMusicDownload && navigation.page != .spatialPlayback {
-                let stackActions = navigation.page == .atmosRendering && viewport.width - toolbarInset < 600
+                let stackActions = navigation.page.isDecoder && viewport.width - toolbarInset < decoderHeaderWidth
                 let header = stackActions
                     ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
                     : AnyLayout(HStackLayout(alignment: .center, spacing: WorkspaceToolbar.spacing))
                 header {
-                    if navigation.page != .home && navigation.page != .appleMusicDownload {
+                    if navigation.page.isDecoder {
+                        decoderPicker
+                    } else if navigation.page != .home && navigation.page != .appleMusicDownload {
                         Text(pageTitle)
                             .lineLimit(1).minimumScaleFactor(0.72)
                             .font(.largeTitle.weight(.semibold))
@@ -282,15 +284,17 @@ struct ContentView: View {
                 .animation(AppMotion.transition(reduceMotion: reduceMotion), value: navigation.page)
             }
             ZStack(alignment: .topLeading) {
-                PlaybackView(toolbarInset: toolbarInset, player: player, exportCurrentFile: exportPlaybackFile,
+                GeometryReader { _ in
+                    PlaybackView(toolbarInset: toolbarInset, player: player, exportCurrentFile: exportPlaybackFile,
                              active: !navigation.objectMonitorFullscreen && navigation.page == .spatialPlayback,
                              dolbyOrbit: dolbyMonitorOrbit, raOrbit: raMonitorOrbit,
                              monitorCanvas: monitorCanvas)
+                }
                     .opacity(navigation.page == .spatialPlayback ? 1 : 0)
                     .allowsHitTesting(navigation.page == .spatialPlayback)
                     .accessibilityHidden(navigation.page != .spatialPlayback)
                 if navigation.page == .home {
-                    WorkspaceHomeView { navigation.page = $0 }
+                    WorkspaceHomeView { navigation.page = $0.isDecoder ? navigation.lastDecoder : $0 }
                         .transition(AppMotion.pageTransition(reduceMotion: reduceMotion))
                 } else if navigation.page == .settings {
                     WorkspaceSettingsView(player: player)
@@ -319,7 +323,8 @@ struct ContentView: View {
                                            queue: monitorExportQueue)
                         .transition(AppMotion.pageTransition(reduceMotion: reduceMotion))
                 } else if navigation.page == .appleMusicDownload {
-                    appleMusicDownloadContent(inspectorWidth: visibleWidth, compact: viewport.width <= 540 && viewport.width <= viewport.height * 0.72)
+                    appleMusicDownloadContent(inspectorWidth: visibleWidth, viewport: viewport)
+                        .frame(width: max(0, viewport.width - 48), height: viewport.height)
                 } else if navigation.page == .atmosRendering {
                     decodingContent
                         .transition(AppMotion.pageTransition(reduceMotion: reduceMotion))
@@ -336,6 +341,7 @@ struct ContentView: View {
         .overlay(alignment: .bottom) {
             GeometryReader { geometry in
                 transport(inspectorAvailable: inspectorAvailable)
+                    .environment(\.colorScheme, albumOpen ? (lightAlbumSurface == nil ? .dark : .light) : colorScheme)
                     .frame(width: min(geometry.size.width, max(420, geometry.size.width * 0.88)))
                     .frame(width: geometry.size.width, height: PlaybackTransportView.height)
                     .background {
@@ -346,8 +352,8 @@ struct ContentView: View {
                     }
             }
             .frame(height: PlaybackTransportView.height)
-            .padding(.horizontal, 24)
-            .padding(.bottom, 20)
+            .padding(.horizontal, viewport.width < 668 ? 16 : 24)
+            .padding(.bottom, PlaybackTransportView.bottomMargin)
         }
         .alert("Apple Music", isPresented: Binding(
             get: { musicPlayback.failureMessage != nil },
@@ -402,17 +408,19 @@ struct ContentView: View {
         }
     }
 
-    private func appleMusicDownloadContent(inspectorWidth: CGFloat, compact: Bool) -> some View {
+    private func appleMusicDownloadContent(inspectorWidth: CGFloat, viewport: CGSize) -> some View {
         AppleMusicDownloadView(
             model: musicDownload,
-            compactBrowser: compact,
+            browserSize: viewport,
             sidebarCollapsed: sidebarCollapsed,
             transportBottomInset: PlaybackTransportView.contentClearance,
             titlebarClearance: titlebarClearance,
             shelfInsets: EdgeInsets(top: 0, leading: sidebarWidth + 24,
                                     bottom: 0, trailing: inspectorWidth + 24)
         )
-        .onPreferenceChange(LightAlbumSurfaceKey.self) { lightAlbumSurface = $0 }
+        .onPreferenceChange(LightAlbumSurfaceKey.self) { surface in
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) { lightAlbumSurface = surface }
+        }
         .transition(AppMotion.pageTransition(reduceMotion: reduceMotion))
     }
 
@@ -491,7 +499,7 @@ struct ContentView: View {
                             sidebarButton(.appleMusicDownload, compact: compact)
                         }
                         sidebarSection("播放器", compact: compact, pages: [.spatialPlayback])
-                        sidebarSection("解码", compact: compact, pages: [.atmosRendering, .decode360RA, .decodeAudioVivid])
+                        sidebarSection("解码", compact: compact, pages: [.atmosRendering])
                         sidebarSection("渲染", compact: compact, pages: [.admRendering])
                         sidebarSection("其他", compact: compact, pages: [.admOptimization, .monitorVideoExport, .speakerLayout, .settings])
                     }
@@ -541,12 +549,13 @@ struct ContentView: View {
     }
 
     private func sidebarButton(_ tab: WorkspacePage, compact: Bool) -> some View {
-        Button {
-            navigation.page = tab
+        let selected = tab.isDecoder ? navigation.page.isDecoder : navigation.page == tab
+        return Button {
+            navigation.page = tab.isDecoder ? navigation.lastDecoder : tab
         } label: {
             Label {
                 Text(tab.title)
-                    .font(.system(size: 14, weight: navigation.page == tab ? .semibold : .regular))
+                    .font(.system(size: 14, weight: selected ? .semibold : .regular))
                     .lineLimit(1)
             } icon: {
                 WorkspaceSidebarIcon(page: tab)
@@ -558,12 +567,12 @@ struct ContentView: View {
         }
         .buttonStyle(AppPressButtonStyle())
         .background {
-            if navigation.page == tab {
+            if selected {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(Color.primary.opacity(0.11))
             }
         }
-        .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: navigation.page == tab)
+        .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: selected)
     }
 
     private func acceptPlaylistDrop(_ providers: [NSItemProvider]) -> Bool {
@@ -669,14 +678,34 @@ struct ContentView: View {
         .animation(AppMotion.transition(reduceMotion: reduceMotion), value: model.queueItems.map(\.id))
     }
 
+    private var decoderHeaderWidth: CGFloat {
+        let retry: Bool
+        switch navigation.page {
+        case .decode360RA: retry = raDecoder.failedCount > 0
+        case .decodeAudioVivid: retry = vividDecoder.failedCount > 0
+        default: retry = model.failedTaskCount > 0
+        }
+        return retry ? 540 : (navigation.page == .atmosRendering ? 354 : 310)
+    }
+
+    private var decoderPicker: some View {
+        let formats = WorkspacePage.decoderFormats
+        let titles = ["杜比全景声", "360RA", "菁彩声（Audio Vivid）"]
+        return WorkspaceModePicker(selection: Binding(
+            get: { formats.firstIndex(of: navigation.page) ?? 0 },
+            set: { navigation.page = formats[$0] }),
+            labels: titles, toolTips: titles,
+            accessibilityLabel: "解码格式", identifier: "decoderFormatPicker",
+            imageNames: ["SidebarAtmos", "Sidebar360RA", "SidebarAudioVivid"])
+            .frame(width: 180, height: WorkspaceToolbar.height)
+    }
+
     private var decodeQueueActions: some View {
         HStack(alignment: .center, spacing: WorkspaceToolbar.spacing) {
-            Button("这些格式都是什么东东") {
+            WorkspaceToolbarButton(label: "解码格式说明", symbol: "questionmark") {
                 showsDecoderFormatGuide.toggle()
             }
-            .workspaceButton()
-            .buttonBorderShape(.capsule)
-            .controlSize(.large)
+            .help("解码格式说明")
             .popover(isPresented: $showsDecoderFormatGuide, arrowEdge: .bottom) {
                 DolbyDecoderGuideView()
             }

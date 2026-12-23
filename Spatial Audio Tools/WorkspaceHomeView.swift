@@ -27,9 +27,7 @@ struct WorkspaceHomeView: View {
                 }
 
                 tools("解码") {
-                    destination(.atmosRendering, "解码 Dolby Atmos 和 AC-4，导出 PCM 或 ADM BWF。")
-                    destination(.decode360RA, "将 MPEG-H 3D Audio 解码为扬声器通道。")
-                    destination(.decodeAudioVivid, "将 AV3A 解码为所选扬声器布局。")
+                    destination(.atmosRendering, "解码杜比全景声、360RA 和菁彩声（Audio Vivid）。")
                 }
 
                 tools("渲染与制作") {

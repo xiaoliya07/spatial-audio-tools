@@ -52,6 +52,8 @@ struct MusicSearchResult: Identifiable, Decodable {
     var isPlayable = true
     var playbackArtworkURL: URL? = nil
     var animatedArtworkURL: URL? = nil
+    var portraitPoster: URL? = nil
+    var portraitVideo: URL? = nil
 
     /// 把 "IVE & Saweetie" 这类合作串拆成多个艺人名。
     /// 艺人实体本身（如 "Wu Bai & China Blue"）由调用方决定不拆。
@@ -457,6 +459,7 @@ final class AppleMusicDownloadModel: ObservableObject {
     /// 详情请求代次：每次清空层级或发起新搜索都自增。
     /// 异步请求返回时若代次已变，说明用户已经离开该页面，丢弃结果，
     /// 否则会把刚清空的详情又写回来，表现为「搜索后仍停在原页面」。
+    private var artistRequest: Task<Void, Never>?
     private var detailGeneration = 0
     private var albumRequest: Task<Void, Never>?
     private var playlistRequest: Task<Void, Never>?
@@ -532,11 +535,11 @@ final class AppleMusicDownloadModel: ObservableObject {
         return FileManager.default.isExecutableFile(atPath: url.path) ? url : nil
     }
 
-    func refresh() {
+    func refresh(checkWrapper: Bool = true) {
         loginCached = FileManager.default.fileExists(atPath: wrapperData.appendingPathComponent("token_cache.json").path)
             || !(configValue("authorization-token") ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         ffmpegAvailable = bundledFFmpeg != nil
-        wrapperRunning = false
+        guard checkWrapper else { return }
         Task {
             var request = URLRequest(url: wrapperAddress, timeoutInterval: 2)
             request.httpMethod = "GET"
@@ -544,9 +547,9 @@ final class AppleMusicDownloadModel: ObservableObject {
                 let (_, response) = try await URLSession.shared.data(for: request)
                 wrapperRunning = (response as? HTTPURLResponse).map { $0.statusCode < 500 } ?? false
             } catch { wrapperRunning = false }
+            if coreURL == nil { statusMessage = "未找到 amdl 核心" }
+            else { statusMessage = wrapperRunning ? "wrapper-lite 已连接" : loginCached ? "已登录，可启动 wrapper-lite" : "需要登录 Apple Music" }
         }
-        if coreURL == nil { statusMessage = "未找到 amdl 核心" }
-        else { statusMessage = wrapperRunning ? "wrapper-lite 已连接" : loginCached ? "已登录，可启动 wrapper-lite" : "需要登录 Apple Music" }
     }
 
     func loadLibrary() {
@@ -648,7 +651,7 @@ final class AppleMusicDownloadModel: ObservableObject {
         guard let token = catalogToken() else {
             searchResults = []
             searchError = loginCached
-                ? "登录状态已存在，但没有找到 Apple Music Catalog token。请重新启动 wrapper-lite 后重试。"
+                ? "登录状态已存在，但没有找到 Apple Music Catalog token。请检查目录授权配置。"
                 : "请先登录 Apple Music，登录后会自动保存登录 token。"
             return
         }
@@ -741,7 +744,7 @@ final class AppleMusicDownloadModel: ObservableObject {
         request.setValue("https://music.apple.com", forHTTPHeaderField: "Origin")
         request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
 
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = try? await MusicCatalogRequests.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let results = root["results"] as? [String: Any] else { return nil }
@@ -888,7 +891,7 @@ final class AppleMusicDownloadModel: ObservableObject {
             URLQueryItem(name: "country", value: "us"),
         ]
         guard let url = components.url,
-              let (data, response) = try? await URLSession.shared.data(from: url),
+              let (data, response) = try? await MusicCatalogRequests.shared.data(for: URLRequest(url: url)),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let decoded = try? JSONDecoder().decode(MusicSearchResponse.self, from: data) else { return nil }
         let hits = decoded.results.map { result -> MusicSearchHit in
@@ -928,7 +931,7 @@ final class AppleMusicDownloadModel: ObservableObject {
             request.setValue("https://music.apple.com", forHTTPHeaderField: "Origin")
             request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
 
-            guard let (data, response) = try? await URLSession.shared.data(for: request),
+            guard let (data, response) = try? await MusicCatalogRequests.shared.data(for: request),
                   (response as? HTTPURLResponse)?.statusCode == 200,
                   let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let entries = root["data"] as? [[String: Any]] else { continue }
@@ -1158,11 +1161,9 @@ final class AppleMusicDownloadModel: ObservableObject {
             }
 
             if category.isCharts {
-                let sections: [CuratorSection]?
-                if genre == "34" {
+                var sections = await fetchChartSections(genre: genre, storefront: storefront)
+                if genre == "34", sections?.isEmpty != false, !Task.isCancelled {
                     sections = await CuratorScraper.fetchCharts(storefront: storefront)
-                } else {
-                    sections = await fetchFilteredChartSections(genre: genre, storefront: storefront)
                 }
                 guard !Task.isCancelled, generation == detailGeneration, openedCategory == category else { return }
                 categorySections = sections ?? []
@@ -1241,21 +1242,23 @@ final class AppleMusicDownloadModel: ObservableObject {
         }
     }
 
-    private func fetchFilteredChartSections(genre: String, storefront: String) async -> [CuratorSection]? {
+    private func fetchChartSections(genre: String, storefront: String) async -> [CuratorSection]? {
         guard let token = catalogToken(),
               storefront.count == 2, storefront.utf8.allSatisfy({ (97...122).contains($0) }) else { return nil }
         var components = URLComponents(string: "https://amp-api.music.apple.com/v1/catalog/\(storefront)/charts")!
         components.queryItems = [
             URLQueryItem(name: "types", value: "songs,playlists,albums,music-videos"),
             URLQueryItem(name: "chart", value: "most-played"),
-            URLQueryItem(name: "genre", value: genre),
             URLQueryItem(name: "limit", value: "50"),
         ]
+        if genre != "34" {
+            components.queryItems?.append(URLQueryItem(name: "genre", value: genre))
+        }
         guard let url = components.url else { return nil }
         var request = URLRequest(url: url, timeoutInterval: 15)
         request.setValue("Bearer \(token.replacingOccurrences(of: "Bearer ", with: ""))", forHTTPHeaderField: "Authorization")
         request.setValue("https://music.apple.com", forHTTPHeaderField: "Origin")
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = try? await MusicCatalogRequests.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
         return CuratorScraper.parseGenreCharts(data: data)
     }
@@ -1282,13 +1285,19 @@ final class AppleMusicDownloadModel: ObservableObject {
         openedAlbum = nil
         openedPlaylist = nil
         pushDetail(DetailSnapshot(level: .artist, artist: openedArtist))
+        loadArtistCatalog(artistID: artistID)
+    }
+
+    func loadArtistCatalog(artistID: String) {
+        guard openedArtist?.id == artistID else { return }
         artistError = nil
         isLoadingArtist = true
 
         let storefront = configValue("storefront") ?? "us"
         let generation = detailGeneration
-        Task {
-            defer { if generation == detailGeneration { isLoadingArtist = false } }
+        artistRequest?.cancel()
+        artistRequest = Task {
+            defer { if generation == detailGeneration, !Task.isCancelled { isLoadingArtist = false } }
             guard let token = catalogToken() else {
                 if generation == detailGeneration {
                     artistError = "需要先登录 Apple Music 才能查看艺人。"
@@ -1296,10 +1305,10 @@ final class AppleMusicDownloadModel: ObservableObject {
                 return
             }
             if let profile = await fetchArtistProfile(artistID: artistID, storefront: storefront, token: token, generation: generation) {
-                guard generation == detailGeneration else { return }
+                guard generation == detailGeneration, !Task.isCancelled else { return }
                 openedArtist = profile
                 refreshTopSnapshot()
-            } else if generation == detailGeneration, openedArtist != nil {
+            } else if generation == detailGeneration, !Task.isCancelled, openedArtist != nil {
                 artistError = "艺人资料加载失败，请稍后重试。"
             }
         }
@@ -1373,7 +1382,7 @@ final class AppleMusicDownloadModel: ObservableObject {
         request.setValue("https://music.apple.com", forHTTPHeaderField: "Origin")
         request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
 
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = try? await MusicCatalogRequests.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let entries = root["data"] as? [[String: Any]],
@@ -1400,6 +1409,7 @@ final class AppleMusicDownloadModel: ObservableObject {
             for track in trackEntries {
                 guard let a = track["attributes"] as? [String: Any],
                       let trackName = a["name"] as? String else { continue }
+                let portrait = (a["editorialVideo"] as? [String: [String: Any]])?["motionDetailTall"]
                 tracks.append(MusicSearchResult(
                     trackId: Int(track["id"] as? String ?? ""),
                     collectionId: nil,
@@ -1424,7 +1434,10 @@ final class AppleMusicDownloadModel: ObservableObject {
                         size: 1200
                     ).flatMap { URL(string: $0) },
                     animatedArtworkURL: ((a["editorialVideo"] as? [String: [String: Any]])?["motionDetailSquare"]?["video"] as? String)
-                        .flatMap { URL(string: $0) }
+                        .flatMap { URL(string: $0) },
+                    portraitPoster: artworkTemplate(portrait?["previewFrame"] ?? portrait?["preview"], size: 1200,
+                                                    aspect: 0.75).flatMap { URL(string: $0) },
+                    portraitVideo: (portrait?["video"] as? String).flatMap { URL(string: $0) }
                 ))
             }
         }
@@ -1466,6 +1479,7 @@ final class AppleMusicDownloadModel: ObservableObject {
         categoryRequest?.cancel()
         albumRequest?.cancel()
         playlistRequest?.cancel()
+        artistRequest?.cancel()
         detailGeneration &+= 1
         detailStack.removeAll()
         openedPlaylist = nil
@@ -1479,6 +1493,7 @@ final class AppleMusicDownloadModel: ObservableObject {
     }
 
     func goBackFromDetail() {
+        artistRequest?.cancel()
         detailGeneration &+= 1
         albumRequest?.cancel()
         playlistRequest?.cancel()
@@ -1506,6 +1521,7 @@ final class AppleMusicDownloadModel: ObservableObject {
         isLoadingPlaylist = false
         isLoadingCategory = false
         if let category = snapshot.category { reloadCategory(category) }
+        if let artist = snapshot.artist, !artist.catalogLoadComplete { loadArtistCatalog(artistID: artist.id) }
     }
 
     /// 数据加载完成后回填栈顶快照，保证返回时能恢复完整内容。
@@ -1521,6 +1537,7 @@ final class AppleMusicDownloadModel: ObservableObject {
 
     /// 每次进入详情都保留上一页，包括同类型详情。
     private func pushDetail(_ snapshot: DetailSnapshot) {
+        artistRequest?.cancel()
         detailGeneration &+= 1
         albumRequest?.cancel()
         playlistRequest?.cancel()
@@ -1536,13 +1553,12 @@ final class AppleMusicDownloadModel: ObservableObject {
             URLQueryItem(name: "limit", value: "24"),
             URLQueryItem(name: "l", value: "en-US"),
         ]
-        var request = URLRequest(url: components.url!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-        request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        var request = URLRequest(url: components.url!, timeoutInterval: 15)
         request.setValue("Bearer \(token.replacingOccurrences(of: "Bearer ", with: ""))", forHTTPHeaderField: "Authorization")
         request.setValue("https://music.apple.com", forHTTPHeaderField: "Origin")
         request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
 
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = try? await MusicCatalogRequests.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let results = root["results"] as? [String: Any],
@@ -1581,13 +1597,12 @@ final class AppleMusicDownloadModel: ObservableObject {
             URLQueryItem(name: "limit", value: "24"),
             URLQueryItem(name: "l", value: "en-US"),
         ]
-        var request = URLRequest(url: components.url!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-        request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        var request = URLRequest(url: components.url!, timeoutInterval: 15)
         request.setValue("Bearer \(token.replacingOccurrences(of: "Bearer ", with: ""))", forHTTPHeaderField: "Authorization")
         request.setValue("https://music.apple.com", forHTTPHeaderField: "Origin")
         request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
 
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = try? await MusicCatalogRequests.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let results = root["results"] as? [String: Any],
@@ -1636,7 +1651,7 @@ final class AppleMusicDownloadModel: ObservableObject {
         request.setValue("https://music.apple.com", forHTTPHeaderField: "Origin")
         request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
 
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = try? await MusicCatalogRequests.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let entries = root["data"] as? [[String: Any]],
@@ -1804,54 +1819,33 @@ final class AppleMusicDownloadModel: ObservableObject {
                 }
             }
 
-            let extraAlbums = addedAlbums
+            // Merge paginated views with the catalog relationship, which also contains EPs.
+            let catalog = catalogAlbums ?? []
+            let singles = viewData("singles") + addedSingles
+            let singleIDs = Set(singles.compactMap { $0["id"] as? String })
+            func isShortRelease(_ entry: [String: Any]) -> Bool {
+                guard let attributes = entry["attributes"] as? [String: Any] else { return false }
+                let title = attributes["name"] as? String ?? ""
+                return singleIDs.contains(entry["id"] as? String ?? "")
+                    || attributes["isSingle"] as? Bool == true
+                    || title.hasSuffix(" - EP") || title.hasSuffix(" - Single")
+            }
+            let otherIDs = Set((viewData("live-albums") + viewData("compilation-albums") + addedCompilations)
+                .compactMap { $0["id"] as? String })
+            let extraAlbums = addedAlbums + catalog.filter {
+                !isShortRelease($0) && !otherIDs.contains($0["id"] as? String ?? "")
+            }
             let fullAlbumEntries = viewData("full-albums") + extraAlbums
             let fullAlbums = newestFirst(albumItems("full-albums", extra: extraAlbums), fullAlbumEntries)
-
-            // EP 与单曲：views=singles 只给 10 条且不含 EP，需要从全量专辑里按名称补。
-            // Apple 把 EP 标成 isSingle=false，名称后缀是唯一可靠依据。
-            var singleEP: [MusicSearchResult] = []
-            var seen = Set<String>()
-            func addSingleEP(_ items: [MusicSearchResult]) {
-                for item in items where !seen.contains(item.id) {
-                    seen.insert(item.id)
-                    singleEP.append(item)
-                }
-            }
-            let extraSingles = addedSingles
-            let allAlbums = catalogAlbums
-            addSingleEP(albumItems("singles", extra: extraSingles))
-            if let allAlbums {
-                let epItems = allAlbums.compactMap { entry -> MusicSearchResult? in
-                    guard let a = entry["attributes"] as? [String: Any],
-                          let albumName = a["name"] as? String else { return nil }
-                    // 只收名称明确标为 Single / EP 的条目。
-                    guard albumName.contains(" - Single") || albumName.contains(" - EP") else { return nil }
-                    return MusicSearchResult(
-                        trackId: nil,
-                        collectionId: Int(entry["id"] as? String ?? ""),
-                        trackName: nil,
-                        collectionName: albumName,
-                        artistName: a["artistName"] as? String,
-                        artworkUrl100: artworkTemplate(a["artwork"], size: 300),
-                        trackViewUrl: nil,
-                        collectionViewUrl: a["url"] as? String,
-                        kind: "album",
-                        primaryGenreName: (a["genreNames"] as? [String])?.first,
-                        audioTraits: (a["audioTraits"] as? [String] ?? []).map { $0.lowercased() },
-                        isExplicit: (a["contentRating"] as? String)?.lowercased() == "explicit",
-                        releaseYear: (a["releaseDate"] as? String).map { String($0.prefix(4)) }
-                    )
-                }
-                addSingleEP(epItems)
-            }
-            let singlesAndEPs = newestFirst(singleEP, viewData("singles") + extraSingles + (allAlbums ?? []))
+            let extraSingles = addedSingles + catalog.filter(isShortRelease)
+            let singlesAndEPs = newestFirst(albumItems("singles", extra: extraSingles), singles + catalog)
+            let additionalEntries = addedAlbums + addedSingles + catalog
 
             let liveAlbums = albumItems("live-albums")
             let catalogFeatured = albumItems("featured-albums")
             var albumTraits: [Int: [String]] = [:]
             let catalogEntries = entryViews.values.compactMap { ($0 as? [String: Any])?["data"] as? [[String: Any]] }
-            for entry in catalogEntries.flatMap({ $0 }) + extraAlbums + addedCompilations + (allAlbums ?? []) {
+            for entry in catalogEntries.flatMap({ $0 }) + additionalEntries + addedCompilations {
                 guard entry["type"] as? String == "albums",
                       let id = (entry["id"] as? String).flatMap(Int.init),
                       let attributes = entry["attributes"] as? [String: Any],
@@ -1890,7 +1884,7 @@ final class AppleMusicDownloadModel: ObservableObject {
                 appearsOn: appearsOn,
                 headerMedia: headerMedia,
                 latestRelease: page?.featured.map(withCatalogTraits) ?? albumItems("latest-release").first ?? newestFirst(fullAlbums + singlesAndEPs,
-                    fullAlbumEntries + viewData("singles") + extraSingles + (allAlbums ?? [])).first,
+                    fullAlbumEntries + viewData("singles") + extraSingles).first,
                 musicVideos: videos,
                 moreToSee: page?.moreToSee ?? [],
                 similarArtists: page?.similar ?? artistShelfItems(viewData("similar-artists"), isVideo: false),
@@ -1899,14 +1893,14 @@ final class AppleMusicDownloadModel: ObservableObject {
             )
         }
 
-        guard generation == detailGeneration else { return nil }
+        guard !Task.isCancelled, generation == detailGeneration else { return nil }
         openedArtist = makeProfile(page: nil, topSongs: parseTopSongs(firstSongPage))
         isLoadingArtist = false
         refreshTopSnapshot()
 
         let songPages = Task {
-            _ = await fetchArtistPages(next: nextPage("top-songs"), request: request) { entries in
-                guard generation == self.detailGeneration, var profile = self.openedArtist,
+            _ = await fetchArtistPages(next: nextPage("top-songs"), request: request, onPage: { entries in
+                guard !Task.isCancelled, generation == self.detailGeneration, var profile = self.openedArtist,
                       profile.id == artistID else { return false }
                 let songs = parseTopSongs(firstSongPage + entries)
                 if songs.count > profile.topSongs.count {
@@ -1915,17 +1909,44 @@ final class AppleMusicDownloadModel: ObservableObject {
                     self.refreshTopSnapshot()
                 }
                 return true
-            }
+            })
         }
         defer { songPages.cancel() }
 
+        var incomplete = false
+        // Each collection has its own pagination cursor. Only pages within a collection are serial.
+        var addedSingles: [[String: Any]] = []
+        var catalogAlbums: [[String: Any]]?
+        let singlesTask = Task {
+            addedSingles = await fetchArtistPages(next: nextPage("singles"), request: request, onFailure: { incomplete = true })
+        }
+        let catalogTask = Task {
+            catalogAlbums = await fetchAllArtistAlbums(artistID: artistID, storefront: storefront, token: token)
+        }
+        defer { singlesTask.cancel(); catalogTask.cancel() }
+        let addedAlbums = await fetchArtistPages(next: nextPage("full-albums"), request: request, onFailure: { incomplete = true })
+        guard !Task.isCancelled, generation == detailGeneration else { return nil }
+        await singlesTask.value
+        guard !Task.isCancelled, generation == detailGeneration else { return nil }
+        if let songs = openedArtist?.topSongs {
+            openedArtist = makeProfile(page: nil, topSongs: songs, addedAlbums: addedAlbums, addedSingles: addedSingles)
+            refreshTopSnapshot()
+        }
+        await catalogTask.value
+        guard !Task.isCancelled, generation == detailGeneration else { return nil }
+        guard let currentSongs = openedArtist?.topSongs else { return nil }
+        openedArtist = makeProfile(page: nil, topSongs: currentSongs, addedAlbums: addedAlbums,
+                                   addedSingles: addedSingles, catalogAlbums: catalogAlbums)
+        refreshTopSnapshot()
+
         let page = await webPage
-        guard generation == detailGeneration, let songs = openedArtist?.topSongs else { return nil }
-        openedArtist = makeProfile(page: page, topSongs: songs)
+        guard !Task.isCancelled, generation == detailGeneration, let songs = openedArtist?.topSongs else { return nil }
+        openedArtist = makeProfile(page: page, topSongs: songs, addedAlbums: addedAlbums,
+                                   addedSingles: addedSingles, catalogAlbums: catalogAlbums)
         refreshTopSnapshot()
 
         let localizedPage = await chinesePage
-        guard generation == detailGeneration else { return nil }
+        guard !Task.isCancelled, generation == detailGeneration else { return nil }
         if let localized = localizedPage?.essentials {
             var summaries: [Int: String] = [:]
             for album in localized {
@@ -1947,21 +1968,15 @@ final class AppleMusicDownloadModel: ObservableObject {
 
         let addedCompilations = page?.compilations == nil
             ? await fetchArtistPages(next: nextPage("compilation-albums"), request: request) : []
-        guard generation == detailGeneration else { return nil }
-        let addedAlbums = await fetchArtistPages(next: nextPage("full-albums"), request: request)
-        guard generation == detailGeneration else { return nil }
-        let addedSingles = await fetchArtistPages(next: nextPage("singles"), request: request)
-        guard generation == detailGeneration else { return nil }
+        guard !Task.isCancelled, generation == detailGeneration else { return nil }
         var videosURL = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!
         videosURL.path += "/music-videos"
         videosURL.queryItems = [URLQueryItem(name: "limit", value: "100"),
                                 URLQueryItem(name: "l", value: "en-US")]
         let addedVideos = await fetchArtistPages(next: videosURL.url?.absoluteString, request: request)
-        guard generation == detailGeneration else { return nil }
-        let catalogAlbums = await fetchAllArtistAlbums(artistID: artistID, storefront: storefront, token: token)
-        guard generation == detailGeneration else { return nil }
+        guard !Task.isCancelled, generation == detailGeneration else { return nil }
         await songPages.value
-        guard generation == detailGeneration, let currentArtist = openedArtist else { return nil }
+        guard !Task.isCancelled, generation == detailGeneration, let currentArtist = openedArtist else { return nil }
         var profile = makeProfile(page: page, addedCompilations: addedCompilations, topSongs: currentArtist.topSongs,
                                   addedAlbums: addedAlbums, addedSingles: addedSingles, addedVideos: addedVideos, catalogAlbums: catalogAlbums)
         let localizedSummaries = Dictionary(currentArtist.featuredAlbums.compactMap { album in
@@ -1972,7 +1987,8 @@ final class AppleMusicDownloadModel: ObservableObject {
             album.editorialSummary = localizedSummaries[album.id] ?? album.editorialSummary
             return album
         }
-        profile.catalogLoadComplete = true
+        profile.catalogLoadComplete = !incomplete
+        if incomplete { artistError = "部分作品加载失败" }
         return profile
     }
 
@@ -2040,7 +2056,7 @@ final class AppleMusicDownloadModel: ObservableObject {
 
     private func webSections(_ url: URL) async -> [[String: Any]]? {
         let request = URLRequest(url: url, timeoutInterval: 8)
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = try? await MusicCatalogRequests.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let html = String(data: data, encoding: .utf8),
               let script = html.range(of: #"id="serialized-server-data">"#),
@@ -2165,26 +2181,30 @@ final class AppleMusicDownloadModel: ObservableObject {
 
     private func fetchArtistPages(
         next: String?, request: URLRequest,
+        onFailure: (() -> Void)? = nil,
         onPage: (([[String: Any]]) -> Bool)? = nil
     ) async -> [[String: Any]] {
         guard let baseURL = request.url else { return [] }
         var next = next
+        var pageBase = baseURL
         var visited = Set<URL>()
         var collected: [[String: Any]] = []
         while !Task.isCancelled, let path = next,
-              let url = URL(string: path, relativeTo: baseURL)?.absoluteURL,
+              let url = URL(string: path, relativeTo: pageBase)?.absoluteURL,
               url.scheme == baseURL.scheme, url.host == baseURL.host,
               visited.insert(url).inserted {
             var pageRequest = request
             pageRequest.url = url
-            guard let (data, response) = try? await URLSession.shared.data(for: pageRequest),
+            guard let (data, response) = try? await MusicCatalogRequests.shared.data(for: pageRequest),
                   (response as? HTTPURLResponse)?.statusCode == 200,
                   let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let entries = root["data"] as? [[String: Any]] else { break }
+            pageBase = url
             collected.append(contentsOf: entries)
             if onPage?(collected) == false { break }
             next = root["next"] as? String
         }
+        if next != nil && !Task.isCancelled { onFailure?() }
         return collected
     }
 
@@ -2311,7 +2331,7 @@ final class AppleMusicDownloadModel: ObservableObject {
         request.setValue("https://music.apple.com", forHTTPHeaderField: "Origin")
         request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
 
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = try? await MusicCatalogRequests.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let entries = root["data"] as? [[String: Any]],
@@ -2453,7 +2473,7 @@ final class AppleMusicDownloadModel: ObservableObject {
         request.setValue("https://music.apple.com", forHTTPHeaderField: "Origin")
         request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
 
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = try? await MusicCatalogRequests.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return [] }
@@ -2494,7 +2514,7 @@ final class AppleMusicDownloadModel: ObservableObject {
         request.setValue("https://music.apple.com", forHTTPHeaderField: "Origin")
         request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
 
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = try? await MusicCatalogRequests.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let entries = root["data"] as? [[String: Any]],
@@ -2531,7 +2551,7 @@ final class AppleMusicDownloadModel: ObservableObject {
             URLQueryItem(name: "limit", value: "200"),
         ]
         guard let url = components.url,
-              let (data, _) = try? await URLSession.shared.data(from: url),
+              let (data, _) = try? await MusicCatalogRequests.shared.data(for: URLRequest(url: url)),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let results = root["results"] as? [[String: Any]] else { return nil }
 
@@ -2600,7 +2620,7 @@ final class AppleMusicDownloadModel: ObservableObject {
         request.setValue("Bearer \(token.replacingOccurrences(of: "Bearer ", with: ""))", forHTTPHeaderField: "Authorization")
         request.setValue("https://music.apple.com", forHTTPHeaderField: "Origin")
         request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
-        guard let (data, response) = try? await URLSession.shared.data(for: request) else { return }
+        guard let (data, response) = try? await MusicCatalogRequests.shared.data(for: request) else { return }
         guard (response as? HTTPURLResponse)?.statusCode == 200 else {
             if (response as? HTTPURLResponse)?.statusCode == 401 { output = "Apple Music authorization-token 已失效，请重新登录。" }
             return
@@ -2670,7 +2690,7 @@ final class AppleMusicDownloadModel: ObservableObject {
         guard !Task.isCancelled else { return nil }
         let url = URL(string: "https://music.apple.com/\(storefront)")!
             .appendingPathComponent(resource.rawValue).appendingPathComponent(id)
-        guard let (data, response) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 8)),
+        guard let (data, response) = try? await MusicCatalogRequests.shared.data(for: URLRequest(url: url, timeoutInterval: 8)),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let html = String(data: data, encoding: .utf8) else { return nil }
         let scripts = try! NSRegularExpression(pattern: #"<script\b[^>]*type="application/ld\+json"[^>]*>([\s\S]*?)</script>"#)
@@ -2695,7 +2715,7 @@ final class AppleMusicDownloadModel: ObservableObject {
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("https://music.apple.com", forHTTPHeaderField: "Origin")
         request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = try? await MusicCatalogRequests.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let entry = (root["data"] as? [[String: Any]])?.first,
@@ -2757,7 +2777,7 @@ final class AppleMusicDownloadModel: ObservableObject {
         request.setValue("https://music.apple.com", forHTTPHeaderField: "Origin")
         request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
 
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = try? await MusicCatalogRequests.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let entries = root["data"] as? [[String: Any]],
@@ -2799,7 +2819,7 @@ final class AppleMusicDownloadModel: ObservableObject {
         var request = URLRequest(url: url, timeoutInterval: 15)
         request.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36", forHTTPHeaderField: "User-Agent")
 
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = try? await MusicCatalogRequests.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let html = String(data: data, encoding: .utf8) else { return nil }
 
@@ -2842,7 +2862,7 @@ final class AppleMusicDownloadModel: ObservableObject {
             request.setValue("Bearer \(token.replacingOccurrences(of: "Bearer ", with: ""))", forHTTPHeaderField: "Authorization")
             request.setValue("https://music.apple.com", forHTTPHeaderField: "Origin")
             request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
-            if let (data, response) = try? await URLSession.shared.data(for: request),
+            if let (data, response) = try? await MusicCatalogRequests.shared.data(for: request),
                (response as? HTTPURLResponse)?.statusCode == 200,
                let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                let entries = root["data"] as? [[String: Any]] {
@@ -3369,7 +3389,7 @@ final class AppleMusicDownloadModel: ObservableObject {
         request.setValue("https://music.apple.com", forHTTPHeaderField: "Origin")
         request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
 
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = try? await MusicCatalogRequests.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let entries = root["data"] as? [[String: Any]],
@@ -3783,7 +3803,12 @@ struct AppleMusicDownloadView: View {
 
     @State private var editorialModal: MusicEditorialModal?
     @ObservedObject var model: AppleMusicDownloadModel
-    var compactBrowser = false
+    let browserSize: CGSize
+    private var compactBrowser: Bool { browserSize.width < 668 }
+    private var prefersPortrait: Bool {
+        // Keep room for actions and the floating transport below the 3:4 image.
+        browserSize.width < 560 && browserSize.width * 4 / 3 + 64 + transportBottomInset <= browserSize.height
+    }
     var sidebarCollapsed = false
     var transportBottomInset: CGFloat = 0
     var titlebarClearance: CGFloat = 0
@@ -3825,14 +3850,25 @@ struct AppleMusicDownloadView: View {
     @State private var browseScrollOffsets = BrowseScrollOffsets()
     private let headerEdgeInset = WorkspaceToolbar.top
     private var immersiveAlbum: Bool {
-        guard compactBrowser, showsAlbumPage,
+        guard prefersPortrait, showsAlbumPage,
               let item = visiblePage.album ?? visiblePage.playlist?.asAlbumContext else { return false }
         return item.tallPosterURL != nil || (!reduceMotion && item.animatedTallURL != nil)
     }
 
+    // Artist headers already reserve room for controls inside the banner.
+    private var artistHeaderUnderToolbar: Bool {
+        guard showsArtistPage, let artist = visiblePage.artist else { return false }
+        return artistSelection?.artistID != artist.id
+    }
+
+    // Category details have a fixed heading below the toolbar.
+    private var scrollsBehindToolbar: Bool {
+        model.section == .search && visiblePage.category == nil && !immersiveAlbum && !artistHeaderUnderToolbar
+    }
+
     private var missingPoster: String? {
         guard showsAlbumPage, let item = visiblePage.album ?? visiblePage.playlist?.asAlbumContext else { return nil }
-        if compactBrowser {
+        if prefersPortrait {
             return item.tallPosterURL == nil ? "tall/\(visiblePage.identity)" : nil
         }
         return visiblePage.album != nil && item.squarePosterURL == nil ? "square/\(item.id)" : nil
@@ -3844,6 +3880,7 @@ struct AppleMusicDownloadView: View {
         let key = explicitKey ?? (page == "list" ? "list-\(model.lastSearchedTerm)" : page)
         return ScrollView {
             content()
+                .padding(.top, scrollsBehindToolbar ? headerEdgeInset + headerControlHeight + 16 : 0)
                 .background(alignment: .topLeading) {
                     BrowseScrollRestoration(offsets: browseScrollOffsets, key: key)
                         .frame(width: 0, height: 0)
@@ -3900,7 +3937,8 @@ struct AppleMusicDownloadView: View {
 
     private var detailArtwork: URL? {
         guard model.section == .search else { return nil }
-        return (visiblePage.album ?? visiblePage.playlist?.asAlbumContext)?.poster(tall: immersiveAlbum) ?? visiblePage.artwork
+        guard let item = visiblePage.album ?? visiblePage.playlist?.asAlbumContext else { return visiblePage.artwork }
+        return item.stillArtworkURL ?? item.artworkURL ?? item.squarePosterURL ?? item.tallPosterURL
     }
 
     private var blurredArtistPortrait: URL? {
@@ -3910,6 +3948,7 @@ struct AppleMusicDownloadView: View {
     }
 
     private var detailPalette: PlaybackArtworkPalette? {
+        if showsAlbumPage, let artworkTheme { return artworkTheme.palette }
         if let url = detailArtwork, let palette = AlbumArtworkCache.cachedPalette(for: url) { return palette }
         if let artworkTheme, artworkTheme.url == detailArtwork { return artworkTheme.palette }
         guard showsArtistPage, let artist = visiblePage.artist else { return nil }
@@ -3946,16 +3985,33 @@ struct AppleMusicDownloadView: View {
             case .settings: settingsSection
             }
         }
+        // Let the inset reserve space within the viewport, including on category pages.
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .mask {
+            VStack(spacing: 0) {
+                if scrollsBehindToolbar {
+                    LinearGradient(colors: [.clear, .black.opacity(0.14), .black],
+                                   startPoint: .top, endPoint: .bottom)
+                        .frame(height: headerEdgeInset + headerControlHeight + 16)
+                }
+                Color.black
+                if compactBrowser && model.section == .search && transportBottomInset > 0 {
+                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                        .frame(height: PlaybackTransportView.height)
+                    Color.clear.frame(height: PlaybackTransportView.bottomMargin)
+                }
+            }
+            .padding(.horizontal, -max(shelfInsets.leading, shelfInsets.trailing))
+        }
         .transition(AppMotion.pageTransition(reduceMotion: reduceMotion))
         .id(model.section)
         .animation(detailAnimation, value: model.section)
-        .safeAreaInset(edge: .top, spacing: immersiveAlbum ? -(headerEdgeInset + headerControlHeight) : 16) {
+        .safeAreaInset(edge: .top, spacing: (immersiveAlbum || artistHeaderUnderToolbar || scrollsBehindToolbar) ? -(headerEdgeInset + headerControlHeight) : 16) {
             TimelineView(.periodic(from: .now, by: 30)) { context in
                 let catalogExpired = model.catalogAuthorizationExpired(at: context.date)
                 VStack(alignment: .leading, spacing: 8) {
                     headerBar(catalogExpired: catalogExpired)
-                        .padding(.leading, sidebarCollapsed ? WorkspaceToolbar.collapsedInset + 15 : 0)
+                        .padding(.leading, sidebarCollapsed ? WorkspaceToolbar.collapsedInset : 0)
                     if catalogExpired {
                         Label("Apple Music 目录授权已过期。音质徽标、排行榜和部分搜索结果可能缺失。请查看右上角的「登录与插件状态」。",
                               systemImage: "exclamationmark.triangle")
@@ -3976,6 +4032,7 @@ struct AppleMusicDownloadView: View {
                 }
             }
         }
+        .frame(width: max(0, browserSize.width - 48), height: browserSize.height, alignment: .topLeading)
         .background(alignment: .top) {
             if showsArtistPage, let portrait = blurredArtistPortrait {
                 GeometryReader { geometry in
@@ -4086,7 +4143,7 @@ struct AppleMusicDownloadView: View {
         }
         .task(id: missingPoster) {
             if missingPoster != nil, let item = visiblePage.album ?? visiblePage.playlist?.asAlbumContext {
-                await model.loadCollectionPoster(for: item.id, playlist: visiblePage.playlist != nil, tall: compactBrowser)
+                await model.loadCollectionPoster(for: item.id, playlist: visiblePage.playlist != nil, tall: prefersPortrait)
             }
         }
         .task(id: detailArtwork) {
@@ -4094,11 +4151,7 @@ struct AppleMusicDownloadView: View {
                 withAnimation(detailAnimation) { artworkTheme = nil }
                 return
             }
-            // 详情页直接请求完整海报，封面视图与取色共用同一份缓存。
-            if showsAlbumPage {
-                _ = await AlbumArtworkCache.load(url)
-                guard !Task.isCancelled, detailArtwork == url else { return }
-            }
+
             let palette = await AlbumArtworkCache.palette(for: url)
             guard !Task.isCancelled, detailArtwork == url else { return }
             withAnimation(detailAnimation) { artworkTheme = palette.map { (url, $0) } }
@@ -4113,7 +4166,7 @@ struct AppleMusicDownloadView: View {
         }
         .modifier(WorkspaceScrollEdgeVisibility(edges: .top))
         .onAppear {
-            model.refresh()
+            model.refresh(checkWrapper: false)
             model.loadLibrary()
             if let category = model.openedCategory { model.reloadCategory(category) }
         }
@@ -4122,14 +4175,23 @@ struct AppleMusicDownloadView: View {
 
     /// 顶部栏：返回（仅详情页显示）+ 居中搜索框 + 右侧下载/设置。
     private func headerBar(catalogExpired: Bool) -> some View {
-        HStack(spacing: WorkspaceToolbar.spacing) {
-            browseNavigationButton
-            Spacer(minLength: 0)
-            searchField.frame(maxWidth: 320)
-            sectionToggle
-            statusControl(catalogExpired: catalogExpired)
+        GeometryReader { bounds in
+            // Measure after reserving the traffic lights and sidebar toggle.
+            let iconsOnly = bounds.size.width < 390
+            HStack(spacing: iconsOnly ? 6 : WorkspaceToolbar.spacing) {
+                browseNavigationButton
+                searchField
+                    .frame(minWidth: 0, maxWidth: 320)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                sectionToggle(iconsOnly: iconsOnly)
+                    .id(iconsOnly)
+                statusControl(catalogExpired: catalogExpired)
+            }
+            .frame(width: bounds.size.width, height: headerControlHeight)
         }
-        .padding(.horizontal, -15)
+        .frame(height: headerControlHeight)
+        .padding(.leading, sidebarCollapsed ? 0 : -12)
+        .padding(.trailing, -12)
     }
 
     /// 有详情层级时顶部左侧才出现返回按钮。
@@ -4166,13 +4228,16 @@ struct AppleMusicDownloadView: View {
 
     /// 右侧「下载 / 设置」分段按钮。
     /// 搜索页没有单独的切换按钮：点左侧返回或直接输入关键词即可回到搜索。
-    private var sectionToggle: some View {
+    private func sectionToggle(iconsOnly: Bool) -> some View {
         let segmentSpacing: CGFloat = 6
         return HStack(spacing: segmentSpacing) {
             ForEach([MusicSection.download, .settings]) { section in
-                WorkspaceToolbarButton(label: section.rawValue, selected: model.section == section) {
+                WorkspaceToolbarButton(label: section.rawValue,
+                                       symbol: iconsOnly ? (section == .download ? "arrow.down.circle" : "gearshape") : nil,
+                                       selected: model.section == section) {
                     model.section = section
                 }
+                .help(section.rawValue)
             }
         }
         .animation(AppMotion.transition(reduceMotion: reduceMotion), value: model.section)
@@ -4195,6 +4260,7 @@ struct AppleMusicDownloadView: View {
 
             TextField("搜索 Apple Music", text: $model.searchText, prompt: Text("Apple Music"))
                 .textFieldStyle(.plain)
+                .frame(minWidth: 0, maxWidth: .infinity)
                 .onSubmit { submitSearch() }
                 .onChange(of: model.searchText) { _, newValue in
                     // 关键词清空时复位上一次搜索状态，避免残留错误挡住浏览分类。
@@ -4227,16 +4293,15 @@ struct AppleMusicDownloadView: View {
     }
 
     private func statusControl(catalogExpired: Bool) -> some View {
-        let ready = model.wrapperRunning && model.coreURL != nil && !catalogExpired
+        let ready = model.loginCached && !catalogExpired
         return WorkspaceToolbarButton(label: "登录与插件状态",
-                                      symbol: ready ? "checkmark" : "exclamationmark",
-                                      symbolColor: ready ? .systemGreen : .systemOrange) {
+                                      symbol: ready ? "checkmark" : "exclamationmark") {
             model.statusExpanded.toggle()
-            model.refresh()
+            if model.statusExpanded { model.refresh() }
         }
         .help("登录与插件状态")
         .accessibilityLabel("登录与插件状态")
-        .accessibilityValue(catalogExpired ? "目录授权已过期" : ready ? "核心就绪" : "核心未就绪")
+        .accessibilityValue(catalogExpired ? "目录授权已过期" : ready ? "目录已配置" : "目录未配置")
         .popover(isPresented: $model.statusExpanded, arrowEdge: .top) {
             VStack(alignment: .leading, spacing: 12) {
                 statusRow("Apple Music", value: model.loginCached ? "已登录" : "未登录", good: model.loginCached)
@@ -4548,6 +4613,7 @@ struct AppleMusicDownloadView: View {
     @State private var browseCategories: [BrowseCategory]?
     @State private var browseLoadFailed = false
     @State private var browseReloadID = 0
+    @State private var lastBrowseLoad: (storefront: String, reload: Int, date: Date)?
 
     private var browseCategoriesGrid: some View {
         GeometryReader { proxy in
@@ -4586,13 +4652,20 @@ struct AppleMusicDownloadView: View {
             }
         }
         .task(id: browseReloadID) {
-            browseCategories = nil
-            browseLoadFailed = false
             let storefront = (model.configValue("storefront") ?? "us").lowercased()
+            let reload = browseReloadID
+            if let lastBrowseLoad, lastBrowseLoad.storefront == storefront,
+               lastBrowseLoad.reload == reload, browseCategories != nil,
+               Date().timeIntervalSince(lastBrowseLoad.date) < 300 { return }
+            if lastBrowseLoad?.storefront != storefront { browseCategories = nil }
+            browseLoadFailed = false
             let categories = await CuratorScraper.fetchBrowseCategories(storefront: storefront)
             guard !Task.isCancelled else { return }
-            browseCategories = categories
-            browseLoadFailed = categories == nil
+            if let categories {
+                browseCategories = categories
+                lastBrowseLoad = (storefront, reload, Date())
+            }
+            browseLoadFailed = browseCategories == nil
         }
     }
 
@@ -4883,13 +4956,13 @@ struct AppleMusicDownloadView: View {
 
     /// 播放列表头部的批量操作按钮：与专辑页同构。
     private func playlistActionButtons(_ playlist: PlaylistDetail) -> some View {
-        HStack(spacing: 10) {
+        collectionButtons {
             Button("播放", systemImage: "play.fill") {
                 if let first = playlist.tracks.first(where: \.isPlayable) { playPlaylistTrack(first, playlist: playlist) }
             }
             .workspaceButton(prominent: true)
             .disabled(!playlist.tracks.contains(where: \.isPlayable))
-
+        } download: {
             Menu {
                 if playlist.supportsAtmos {
                     Button("下载杜比全景声") { model.enqueuePlaylist(playlist, kind: .atmos) }
@@ -4907,14 +4980,18 @@ struct AppleMusicDownloadView: View {
                     }
                 }
             } label: {
-                Label("下载", systemImage: "arrow.down.circle")
+                if compactBrowser { Text("下载") }
+                else { Label("下载", systemImage: "arrow.down.circle") }
             }
+            .modifier(CollectionDownloadGlass(compact: compactBrowser))
             .fixedSize()
             .disabled(playlist.tracks.isEmpty)
-
-            Button(model.detectBestQuality ? "显示全部音质" : "检测最高品质") {
+        } quality: {
+            Button(model.detectBestQuality ? "全部" : "检测") {
                 model.toggleDetectBestQuality()
             }
+            .help(model.detectBestQuality ? "显示全部音质" : "检测最高品质")
+            .accessibilityLabel(model.detectBestQuality ? "显示全部音质" : "检测最高品质")
             .workspaceButton()
             .disabled(playlist.tracks.isEmpty)
         }
@@ -4965,7 +5042,8 @@ struct AppleMusicDownloadView: View {
                         MusicPlaybackBridge.QueueTrack(id: $0.trackId.map(String.init) ?? $0.id, url: $0.url,
                                                        title: $0.title, artist: $0.artistName, collectionID: $0.albumID,
                                                        artworkURL: $0.playbackArtworkURL ?? $0.artworkURL,
-                                                       animatedArtworkURL: $0.animatedArtworkURL)
+                                                       animatedArtworkURL: $0.animatedArtworkURL,
+                                                       portrait: .init(poster: $0.portraitPoster, video: $0.portraitVideo))
                     })
     }
 
@@ -5045,9 +5123,13 @@ struct AppleMusicDownloadView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(alignment: .topTrailing) {
+                if !artist.catalogLoadComplete && model.artistError == nil {
+                    ProgressView().controlSize(.small)
+                }
+            }
             .padding(.bottom, transportBottomInset)
         }
-        .modifier(MusicShelfUnderlay(insets: shelfInsets))
         .id(collection)
     }
 
@@ -5061,6 +5143,14 @@ struct AppleMusicDownloadView: View {
             } else {
                 artistOverview(artist)
                     .transition(.opacity)
+            }
+        }
+        .safeAreaInset(edge: .top) {
+            if let error = model.artistError {
+                HStack {
+                    Text(error)
+                    Button("重试") { model.loadArtistCatalog(artistID: artist.id) }
+                }.padding(8)
             }
         }
         .animation(artistPageAnimation, value: collection)
@@ -5648,14 +5738,31 @@ struct AppleMusicDownloadView: View {
 
     // MARK: - 专辑详情
 
+    @ViewBuilder
+    private func collectionButtons<Play: View, Download: View, Quality: View>(
+        @ViewBuilder play: () -> Play, @ViewBuilder download: () -> Download,
+        @ViewBuilder quality: () -> Quality
+    ) -> some View {
+        if compactBrowser {
+            HStack(spacing: 12) {
+                download().menuIndicator(.hidden).frame(minWidth: 0, maxWidth: .infinity, alignment: .trailing)
+                play().fixedSize()
+                quality().fixedSize().frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            }
+            .controlSize(.large)
+        } else {
+            HStack(spacing: 12) { play(); download(); quality() }
+        }
+    }
+
     private func albumActionButtons(_ album: MusicAlbumDetail) -> some View {
-        HStack(spacing: 12) {
+        collectionButtons {
             Button("播放", systemImage: "play.fill") {
                 if let first = album.tracks.first(where: \.isPlayable) { playAlbumTrack(first, album: album) }
             }
             .workspaceButton(prominent: true)
             .disabled(!album.tracks.contains(where: \.isPlayable))
-
+        } download: {
             Menu {
                 if supportsAtmos(album) {
                     Button("下载杜比全景声") { model.enqueueAlbum(album: album, kind: .atmos) }
@@ -5679,20 +5786,20 @@ struct AppleMusicDownloadView: View {
                     }
                 }
             } label: {
-                Label("下载", systemImage: "arrow.down.circle")
+                if compactBrowser { Text("下载") }
+                else { Label("下载", systemImage: "arrow.down.circle") }
             }
-            .menuStyle(.button)
-            .workspaceButton()
+            .modifier(CollectionDownloadGlass(compact: compactBrowser))
             .fixedSize()
-
-            Button(model.detectBestQuality ? "显示全部音质" : "检测最高品质") {
+        } quality: {
+            Button(model.detectBestQuality ? "全部" : "检测") {
                 model.toggleDetectBestQuality()
             }
+            .help(model.detectBestQuality ? "显示全部音质" : "检测最高品质")
+            .accessibilityLabel(model.detectBestQuality ? "显示全部音质" : "检测最高品质")
             .workspaceButton()
             .disabled(album.tracks.isEmpty)
         }
-        .controlSize(compactBrowser ? .large : .regular)
-        .labelStyle(.titleAndIcon)
     }
 
     private func playAlbumTrack(_ track: MusicAlbumDetail.Track, album: MusicAlbumDetail) {
@@ -5743,7 +5850,7 @@ struct AppleMusicDownloadView: View {
     }
 
     private func collectionInfo(_ album: MusicAlbumDetail, playlist: PlaylistDetail?, width: CGFloat, wide: Bool) -> some View {
-        let anchored = !wide && immersiveAlbum && playlist == nil
+        let anchored = !wide && compactBrowser
         // The header is bottom-aligned. Only the title grows upward when it wraps.
         return VStack(alignment: wide ? .leading : .center, spacing: anchored ? 4 : (wide ? 6 : 5)) {
             Text(album.name + (album.isExplicit ? " 🅴" : ""))
@@ -5756,10 +5863,10 @@ struct AppleMusicDownloadView: View {
             ArtistCreditLinks(credits: album.artistCredits, fallbackName: album.artist, prominent: true) { artist in
                 model.openArtist(artistID: artist.id, fallbackName: artist.name, artworkURL: nil)
             }
-            .font(anchored ? .system(size: 18, weight: .regular) : (wide ? .system(size: 20) : .title3.weight(.medium)))
+            .font(anchored ? .system(size: 20, weight: .regular) : (wide ? .system(size: 20) : .title3.weight(.medium)))
             .padding(.bottom, anchored ? 2 : 0)
             if let playlist {
-                Text("\(playlist.tracks.count) 首歌曲").font(.callout).foregroundStyle(.secondary)
+                Text("\(playlist.tracks.count) 首歌曲").font(anchored ? .system(size: 14, weight: .semibold) : .callout).foregroundStyle(.secondary)
             } else {
                 albumMetaRow(album)
             }
@@ -5779,7 +5886,7 @@ struct AppleMusicDownloadView: View {
 
     @ViewBuilder
     private func collectionHeader(_ album: MusicAlbumDetail, viewport: CGSize, playlist: PlaylistDetail? = nil) -> some View {
-        if viewport.width >= 620 {
+        if !compactBrowser {
             let cover = min(220, viewport.width * 0.33)
             HStack(alignment: .center, spacing: 32) {
                 AlbumArtworkView(album: album)
@@ -5799,18 +5906,19 @@ struct AppleMusicDownloadView: View {
     }
 
     private func stackedCollectionHeader(_ album: MusicAlbumDetail, viewport: CGSize, playlist: PlaylistDetail?) -> some View {
-        let width = viewport.width + 48
+        let width = browserSize.width
         let height = width * 4 / 3
+        let fadeTrim = min(20, width * 0.04) + min(40, width * 0.09)
         let side = min(300, width * 0.645, max(200, viewport.height * 0.44))
         let layout = immersiveAlbum ? AnyLayout(ZStackLayout(alignment: .bottom)) : AnyLayout(VStackLayout(spacing: 20))
-        return VStack(spacing: playlist == nil ? 16 : 10) {
+        return VStack(spacing: 16) {
             layout {
                 if immersiveAlbum {
                     AlbumArtworkView(album: album, tall: true, reflectionWidth: max(0, shelfInsets.leading - 24))
                         .id(album.id)
                         .frame(height: height)
                         // Keep the original 3:4 composition and trim the lower fade beneath the title.
-                        .frame(height: playlist == nil ? height - min(20, width * 0.04) : height, alignment: .top)
+                        .frame(height: height - fadeTrim, alignment: .top)
                         .overlay {
                             LinearGradient(stops: [
                                 .init(color: albumSurface.opacity(0), location: 0.58),
@@ -5834,7 +5942,7 @@ struct AppleMusicDownloadView: View {
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.primary)
                 .padding(.horizontal, 24)
-                .padding(.bottom, immersiveAlbum ? (playlist == nil ? 0 : 8) : 2)
+                .padding(.bottom, immersiveAlbum ? 0 : 2)
                 .frame(maxWidth: .infinity)
             }
             .background(albumSurface)
@@ -5843,13 +5951,13 @@ struct AppleMusicDownloadView: View {
             collectionActions(album, playlist: playlist)
         }
         .frame(maxWidth: .infinity)
-        .padding(.bottom, playlist == nil ? 16 : 8)
+        .padding(.bottom, 16)
     }
 
     private func albumDetailView(_ album: MusicAlbumDetail, viewport: CGSize) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             if model.isLoadingAlbum || model.albumError != nil {
-                ScrollView {
+                browseScrollView {
                     collectionHeader(album, viewport: viewport)
                     if model.isLoadingAlbum { ProgressView("正在载入曲目…") }
                 }
@@ -5902,9 +6010,8 @@ struct AppleMusicDownloadView: View {
                     .padding(.horizontal, 24)
                     .padding(.top, immersiveAlbum ? 0 : 4)
                     .padding(.bottom, 2)
-                    .padding(.bottom, compactBrowser ? 0 : transportBottomInset)
+                    .padding(.bottom, transportBottomInset)
                 }
-                .padding(.bottom, compactBrowser ? transportBottomInset : 0)
                 .contentMargins(.leading, shelfInsets.leading, for: .scrollContent)
                 .contentMargins(.trailing, shelfInsets.trailing, for: .scrollContent)
                 .mask(alignment: .top) {
@@ -6249,8 +6356,10 @@ struct AppleMusicDownloadView: View {
         let ordered = qualityBadges(for: album.audioTraits)
         let words = [album.genre, album.releaseYear].compactMap { $0 }.filter { !$0.isEmpty }
 
-        // At 12 pt the visible year digits span 8.88 pt, including the rounded numeral overshoot.
-        let logoHeight = (MusicEditorialNotesView.metadataFontSize * 0.74).rounded()
+        let fontSize: CGFloat = compactBrowser ? 14 : MusicEditorialNotesView.metadataFontSize
+        // Center the artwork on the Latin cap height, allowing for the SVG's optical margins.
+        let capHeight = NSFont.systemFont(ofSize: fontSize, weight: .semibold).capHeight
+        let logoHeight = (fontSize * 0.86).rounded()
         return HStack(alignment: .firstTextBaseline, spacing: 3) {
             ForEach(Array(words.enumerated()), id: \.offset) { index, word in
                 if index > 0 { Text("·").foregroundStyle(.tertiary) }
@@ -6259,11 +6368,12 @@ struct AppleMusicDownloadView: View {
             ForEach(ordered, id: \.self) { badge in
                 if !words.isEmpty || badge != ordered.first { Text("·").foregroundStyle(.tertiary) }
                 qualityBadgeView(badge, height: logoHeight)
-                    .alignmentGuide(.firstTextBaseline) { $0[.bottom] }
+                    .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + capHeight / 2 }
             }
         }
-        .font(.system(size: MusicEditorialNotesView.metadataFontSize, weight: .semibold))
+        .font(.system(size: fontSize, weight: .semibold))
         .lineLimit(1)
+        .minimumScaleFactor(0.85)
     }
 
     /// 「2024年5月17日」；只有年份就只显示年份。
@@ -6598,6 +6708,7 @@ private struct SearchSectionCard: View {
                         .font(.system(size: 16, weight: .bold))
                         .foregroundStyle(.white)
                 }
+
             }
             .overlay(alignment: .bottomTrailing) {
                 // 音质标记贴在封面右下角，不额外占高度。
@@ -7857,7 +7968,7 @@ private struct AlbumTrackRow: View {
 /// 专辑封面：有动态封面时循环播放 HLS，否则显示高清静态图。
 /// 静态图用 Image(nsImage:) 渲染 → 跟随 SwiftUI 所有几何变换（包括页面切换动画）。
 /// 动态图用 NSViewRepresentable → 只在页面稳定后挂上，避免它跳过过渡。
-private enum ArtworkVideoSource {
+enum ArtworkVideoSource {
     static func best(for source: URL) async throws -> URL {
         if source.pathExtension.lowercased() == "m3u8" {
             let (data, response) = try await URLSession.shared.data(for: URLRequest(url: source, timeoutInterval: 10))
@@ -7883,6 +7994,23 @@ private enum ArtworkVideoSource {
     }
 }
 
+private extension View {
+    func toolbarReflection(size: CGSize) -> some View {
+        scaleEffect(x: 1, y: -1, anchor: .top)
+            .offset(y: 2 * ToolbarReflection.axis)
+            .frame(width: size.width, height: ToolbarReflection.depth, alignment: .top)
+            .clipped()
+            .blur(radius: ToolbarReflection.blur, opaque: true)
+            .mask {
+                LinearGradient(stops: [.init(color: .black, location: 0.38),
+                                       .init(color: .clear, location: 1)],
+                               startPoint: .top, endPoint: .bottom)
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
 private struct AlbumArtworkView: View {
     @State private var resolvedVideo: (source: URL, playback: URL)?
 
@@ -7891,6 +8019,7 @@ private struct AlbumArtworkView: View {
     let motionURL: URL?
     let placeholder: String
     let reflectionWidth: CGFloat
+    let reflectsToolbar: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var videoURL: URL? {
@@ -7906,11 +8035,12 @@ private struct AlbumArtworkView: View {
     init(album: MusicAlbumDetail, tall: Bool = false, reflectionWidth: CGFloat = 0) {
         self.init(id: album.id, artworkURL: album.poster(tall: tall),
                   motionURL: album.motion(tall: tall), reflectionWidth: reflectionWidth,
-                  fallbackURL: album.stillArtworkURL ?? album.artworkURL, isAlbum: true)
+                  fallbackURL: album.stillArtworkURL ?? album.artworkURL, isAlbum: true, reflectsToolbar: tall)
     }
 
     init(id: String, artworkURL: URL?, motionURL: URL?, placeholder: String = "square.stack",
-         reflectionWidth: CGFloat = 0, fallbackURL: URL? = nil, isAlbum: Bool = false) {
+         reflectionWidth: CGFloat = 0, fallbackURL: URL? = nil, isAlbum: Bool = false, reflectsToolbar: Bool = false) {
+        self.reflectsToolbar = reflectsToolbar
         self.fallbackURL = fallbackURL
         self.isAlbum = isAlbum
         self.id = id
@@ -7931,7 +8061,9 @@ private struct AlbumArtworkView: View {
                         .scaledToFill()
                         .frame(width: geometry.size.width, height: geometry.size.height)
                         .clipped()
-                    cover
+                    cover.overlay(alignment: .top) {
+                        if reflectsToolbar { cover.toolbarReflection(size: geometry.size) }
+                    }
                     if reflectionWidth > 0 {
                         cover.scaleEffect(x: -1, y: 1, anchor: .leading)
                             .blur(radius: 28)
@@ -7944,7 +8076,7 @@ private struct AlbumArtworkView: View {
                 }
 
                 if let videoURL, let resolvedVideo, resolvedVideo.source == videoURL {
-                    PlaybackAnimatedArtwork(url: resolvedVideo.playback, playing: true, fadesIn: isAlbum, waitForFrame: isAlbum)
+                    PlaybackAnimatedArtwork(url: resolvedVideo.playback, playing: true, fadesIn: isAlbum, waitForFrame: isAlbum, reflectsToolbar: reflectsToolbar)
                         .frame(width: geometry.size.width, height: geometry.size.height)
                         .allowsHitTesting(false)
                 }
@@ -7952,7 +8084,7 @@ private struct AlbumArtworkView: View {
             .frame(width: geometry.size.width, height: geometry.size.height)
         }
         .mask {
-            RoundedRectangle(cornerRadius: reflectionWidth > 0 ? 0 : 8)
+            RoundedRectangle(cornerRadius: reflectsToolbar || reflectionWidth > 0 ? 0 : 8)
                 .padding(.leading, -reflectionWidth)
         }
         .animation(.easeInOut(duration: 0.3), value: id)
@@ -7975,6 +8107,16 @@ private struct AlbumArtworkView: View {
         }
         staticImage = AlbumArtworkCache.image(for: artworkURL)
             ?? fallbackURL.flatMap { AlbumArtworkCache.image(for: $0) }
+        if staticImage == nil, let fallbackURL, fallbackURL != artworkURL {
+            async let preferred = AlbumArtworkCache.load(artworkURL)
+            let fallback = await AlbumArtworkCache.load(fallbackURL)
+            guard !Task.isCancelled else { return }
+            staticImage = fallback
+            let poster = await preferred
+            guard !Task.isCancelled else { return }
+            staticImage = poster ?? fallback
+            return
+        }
         var image = await AlbumArtworkCache.load(artworkURL)
         if image == nil, !Task.isCancelled, let fallbackURL, fallbackURL != artworkURL {
             image = await AlbumArtworkCache.load(fallbackURL)
@@ -8086,17 +8228,19 @@ private struct ArtistBanner: View {
         }
     }
 
+    private func bannerImage(_ image: Image, size: CGSize) -> some View {
+        image.resizable().scaledToFill().frame(width: size.width, height: size.height).clipped()
+    }
+
     private func bannerMedia(size: CGSize, observesVideoReadiness: Bool) -> some View {
         ZStack {
             Rectangle().fill(.quaternary)
             if let poster, let cached = AlbumArtworkCache.image(for: poster) {
-                Image(nsImage: cached).resizable().scaledToFill()
+                bannerImage(Image(nsImage: cached), size: size)
             } else {
                 AsyncImage(url: poster) { image in
-                    image.resizable().scaledToFill()
-                } placeholder: {
-                    Color.clear
-                }
+                    bannerImage(image, size: size)
+                } placeholder: { Color.clear }
             }
             if let player, !reduceMotion {
                 AnimatedArtworkPlayer(player: player, onReady: {
@@ -8113,14 +8257,25 @@ private struct ArtistBanner: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let size = geometry.size
-            bannerMedia(size: size, observesVideoReadiness: true)
-                .overlay(alignment: .leading) {
-                    reflection(width: leadingReflection, size: size, leading: true)
-                }
-                .overlay(alignment: .trailing) {
-                    reflection(width: trailingReflection, size: size, leading: false)
-                }
+            // Keep the extension inside the scrolling header and its fade mask.
+            let gap = min(ToolbarReflection.axis, geometry.size.height / 2)
+            let size = CGSize(width: geometry.size.width, height: geometry.size.height - gap)
+            VStack(spacing: 0) {
+                bannerMedia(size: size, observesVideoReadiness: false)
+                    .frame(width: size.width, height: gap, alignment: .top)
+                    .clipped()
+                    .scaleEffect(x: 1, y: -1)
+                    .compositingGroup()
+                    .blur(radius: 10, opaque: true)
+                    .clipped()
+                bannerMedia(size: size, observesVideoReadiness: true)
+                    .overlay(alignment: .leading) {
+                        reflection(width: leadingReflection, size: size, leading: true)
+                    }
+                    .overlay(alignment: .trailing) {
+                        reflection(width: trailingReflection, size: size, leading: false)
+                    }
+            }
         }
         .accessibilityHidden(true)
         .allowsHitTesting(false)
@@ -8306,7 +8461,6 @@ private struct AnimatedArtworkPlayer: NSViewRepresentable {
 
     private final class PlayerLayerView: NSView {
         var displayObservation: NSKeyValueObservation?
-
         override func makeBackingLayer() -> CALayer {
             let layer = AVPlayerLayer()
             layer.videoGravity = .resizeAspectFill
@@ -8390,6 +8544,24 @@ private struct DetectedQualityLabel: View {
 }
 
 /// 音质 logo。当前先用内置英文素材，等中文/官方素材到位后替换即可。
+private struct CollectionDownloadGlass: ViewModifier {
+    let compact: Bool
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .padding(.horizontal, compact ? 14 : 12)
+                .frame(height: compact ? 28 : 22)
+                .glassEffect(.regular.interactive(), in: Capsule())
+        } else {
+            content.menuStyle(.button).workspaceButton()
+        }
+    }
+}
+
 private struct QualityBadgeIcon: View {
     let badge: QualityBadge
     /// 目标渲染高度；素材 viewBox 高 15，按此高度等比缩放。

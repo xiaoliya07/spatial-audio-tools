@@ -89,6 +89,9 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
 
     var id: Self { self }
 
+    static let decoderFormats: [Self] = [.atmosRendering, .decode360RA, .decodeAudioVivid]
+    var isDecoder: Bool { Self.decoderFormats.contains(self) }
+
     var title: String {
         switch self {
         case .home: "主页"
@@ -97,7 +100,7 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
         case .spatialPlayback: "空间音频播放器"
         case .decode360RA: "360RA 解码"
         case .decodeAudioVivid: "Audio Vivid 解码"
-        case .atmosRendering: "Dolby Atmos 解码"
+        case .atmosRendering: "空间音频解码"
         case .admRendering: "Dolby Atmos 渲染器"
         case .monitorVideoExport: "导出监视器视频"
         case .admOptimization: "ADM 优化"
@@ -128,7 +131,10 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
 final class WorkspaceNavigation: ObservableObject {
     enum Inspector { case playlist, lyrics }
 
-    @Published var page: WorkspacePage = .home
+    private(set) var lastDecoder: WorkspacePage = .atmosRendering
+    @Published var page: WorkspacePage = .home {
+        didSet { if page.isDecoder { lastDecoder = page } }
+    }
     @Published var atmosOutputMode: RenderOutputMode = .speakerLayout
     @Published var creditTaps = 0
     private(set) var lastInspector: Inspector = .playlist

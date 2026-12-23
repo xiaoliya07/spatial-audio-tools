@@ -76,7 +76,8 @@ struct WorkspaceGlassCapsule: ViewModifier {
 /// Shared transport for the real decoder; dragging seeks once on release.
 struct PlaybackTransportView: View {
     static let height: CGFloat = 54
-    static let contentClearance: CGFloat = height + 32
+    static let bottomMargin: CGFloat = 20
+    static let contentClearance: CGFloat = height + bottomMargin + 12
     @ObservedObject var player: PlaybackModel
     @ObservedObject private var clock: PlaybackClockState
     let inspectorAvailable: Bool
@@ -104,7 +105,7 @@ struct PlaybackTransportView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            controls(compact: geometry.size.width < 550)
+            controls(compact: geometry.size.width < 650)
                 .frame(width: geometry.size.width, height: geometry.size.height)
         }
         .frame(height: Self.height)

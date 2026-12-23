@@ -54,6 +54,7 @@ final class PlaybackArtworkColorFieldView: NSView {
     private let clouds = (0..<4).map { _ in CAGradientLayer() }
     private var artwork: NSImage?
     private var trackID: URL?
+    private var coverFallback: Task<Void, Never>?
     private var configured = false
     private var empty = true
     private var simplified = false
@@ -87,6 +88,42 @@ final class PlaybackArtworkColorFieldView: NSView {
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
+    private func applyPalette(animateMonitorColors: Bool) {
+        let isEmpty = empty
+        let palette = isEmpty ? PlaybackArtworkPalette.empty : PlaybackArtworkPalette(image: artwork, fullWindow: monitorAppearance == nil)
+        func setColors(_ colors: [CGColor], on gradient: CAGradientLayer) {
+            let previousColors = gradient.presentation()?.colors ?? gradient.colors
+            gradient.removeAnimation(forKey: "artworkPalette")
+            gradient.colors = colors
+            if configured && window != nil && !reduceMotion && !simplified
+                && (monitorAppearance == nil || animateMonitorColors), let previousColors {
+                let transition = CABasicAnimation(keyPath: "colors")
+                transition.fromValue = previousColors
+                transition.toValue = colors
+                transition.duration = 0.65
+                transition.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                gradient.add(transition, forKey: "artworkPalette")
+            }
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let background = monitorAppearance.map { palette.monitorBackground(for: $0) }
+            ?? palette.dynamicBackgroundColor
+        setColors([background.cgColor, background.cgColor], on: base)
+        base.startPoint = CGPoint(x: 0.2, y: 0)
+        base.endPoint = CGPoint(x: 0.8, y: 1)
+        // Separate regions retain the cover's secondary color instead of
+        // averaging complementary hues into a dull single color.
+        let indices = [0, 1, 2, 0]
+        for (cloud, index) in zip(clouds, indices) {
+            let color = palette.colors[index]
+            setColors([color.cgColor, color.withAlphaComponent(0.80).cgColor,
+                color.withAlphaComponent(0.26).cgColor, color.withAlphaComponent(0).cgColor], on: cloud)
+            cloud.isHidden = isEmpty || simplified || monitorAppearance != nil
+        }
+        CATransaction.commit()
+    }
+
     func configure(artwork: NSImage?, trackID: URL? = nil, isEmpty: Bool, animating: Bool,
                    reduceMotion: Bool, simplified: Bool, increasedContrast: Bool,
                    monitorAppearance: ColorScheme? = nil, animateMonitorColors: Bool = false) {
@@ -100,38 +137,18 @@ final class PlaybackArtworkColorFieldView: NSView {
         self.reduceMotion = reduceMotion
         requestedAnimation = animating && !isEmpty
         if changed || styleChanged {
-            let palette = isEmpty ? PlaybackArtworkPalette.empty : PlaybackArtworkPalette(image: artwork, fullWindow: monitorAppearance == nil)
-            func setColors(_ colors: [CGColor], on gradient: CAGradientLayer) {
-                let previousColors = gradient.presentation()?.colors ?? gradient.colors
-                gradient.removeAnimation(forKey: "artworkPalette")
-                gradient.colors = colors
-                if configured && window != nil && !reduceMotion && !isEmpty && !simplified
-                    && (monitorAppearance == nil || animateMonitorColors), let previousColors {
-                    let transition = CABasicAnimation(keyPath: "colors")
-                    transition.fromValue = previousColors
-                    transition.toValue = colors
-                    transition.duration = 0.65
-                    transition.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                    gradient.add(transition, forKey: "artworkPalette")
+            // Metadata arrives after a track switch. Keep the current colors until the cover resolves.
+            let awaitingCover = configured && !isEmpty && artwork == nil && !styleChanged && monitorAppearance == nil
+            coverFallback?.cancel()
+            if awaitingCover {
+                coverFallback = Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(450))
+                    guard !Task.isCancelled else { return }
+                    self?.applyPalette(animateMonitorColors: false)
                 }
+            } else {
+                applyPalette(animateMonitorColors: animateMonitorColors)
             }
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            let background = monitorAppearance.map { palette.monitorBackground(for: $0) }
-                ?? palette.dynamicBackgroundColor
-            setColors([background.cgColor, background.cgColor], on: base)
-            base.startPoint = CGPoint(x: 0.2, y: 0)
-            base.endPoint = CGPoint(x: 0.8, y: 1)
-            // Separate regions retain the cover's secondary color instead of
-            // averaging complementary hues into a dull single color.
-            let indices = [0, 1, 2, 0]
-            for (cloud, index) in zip(clouds, indices) {
-                let color = palette.colors[index]
-                setColors([color.cgColor, color.withAlphaComponent(0.80).cgColor,
-                    color.withAlphaComponent(0.26).cgColor, color.withAlphaComponent(0).cgColor], on: cloud)
-                cloud.isHidden = isEmpty || simplified || monitorAppearance != nil
-            }
-            CATransaction.commit()
         }
         if reduceMotion || (monitorAppearance != nil && !animateMonitorColors) {
             for gradient in [base] + clouds { gradient.removeAnimation(forKey: "artworkPalette") }

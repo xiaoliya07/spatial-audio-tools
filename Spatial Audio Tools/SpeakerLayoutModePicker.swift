@@ -26,12 +26,13 @@ struct WorkspaceModePicker: NSViewRepresentable {
     let identifier: String
     var enabledSegments: [Bool]? = nil
     var compact = false
+    var imageNames: [String]? = nil
     @Environment(\.isEnabled) private var isEnabled
 
     func makeCoordinator() -> Coordinator { Coordinator(selection: $selection) }
 
     func makeNSView(context: Context) -> StableSegmentedControl {
-        let control = StableSegmentedControl(labels: labels, trackingMode: .selectOne,
+        let control = StableSegmentedControl(labels: imageNames == nil ? labels : labels.map { _ in "" }, trackingMode: .selectOne,
                                          target: context.coordinator,
                                          action: #selector(Coordinator.selectMode(_:)))
         control.segmentStyle = .rounded
@@ -60,7 +61,17 @@ struct WorkspaceModePicker: NSViewRepresentable {
             control.segmentCount = labels.count
         }
         for (index, label) in labels.enumerated() {
-            if control.label(forSegment: index) != label {
+            if let imageNames, imageNames.indices.contains(index) {
+                if control.image(forSegment: index)?.accessibilityDescription != label,
+                   let image = NSImage(named: imageNames[index])?.copy() as? NSImage {
+                    image.isTemplate = true
+                    image.accessibilityDescription = label
+                    let scale = 20 / max(1, image.size.width, image.size.height)
+                    image.size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+                    control.setImageScaling(.scaleProportionallyDown, forSegment: index)
+                    control.setImage(image, forSegment: index)
+                }
+            } else if control.label(forSegment: index) != label {
                 control.setLabel(label, forSegment: index)
             }
             let tip = toolTips.indices.contains(index) ? toolTips[index] : nil

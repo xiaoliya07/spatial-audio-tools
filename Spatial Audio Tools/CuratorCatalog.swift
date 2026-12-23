@@ -126,7 +126,7 @@ enum CuratorScraper {
     static func fetchBrowseCategories(storefront: String) async -> [BrowseCategory]? {
         guard storefront.count == 2, storefront.utf8.allSatisfy({ (97...122).contains($0) }),
               let url = URL(string: "https://music.apple.com/\(storefront)/search"),
-              let html = await fetchHTML(url),
+              let html = await fetchHTML(url, reload: true),
               let sections = sections(from: html) else { return nil }
 
         let categories = sections
@@ -138,9 +138,9 @@ enum CuratorScraper {
         return uniqueCategories.isEmpty ? nil : uniqueCategories
     }
 
-    private static func fetchHTML(_ url: URL) async -> String? {
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
-        request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+    private static func fetchHTML(_ url: URL, reload: Bool = false) async -> String? {
+        var request = URLRequest(url: url, cachePolicy: reload ? .reloadIgnoringLocalCacheData : .useProtocolCachePolicy, timeoutInterval: 20)
+        if reload { request.setValue("no-cache", forHTTPHeaderField: "Cache-Control") }
         request.setValue(
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
             + "(KHTML, like Gecko) Version/18.5 Safari/605.1.15",
@@ -148,7 +148,7 @@ enum CuratorScraper {
         )
         request.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
 
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = try? await MusicCatalogRequests.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let html = String(data: data, encoding: .utf8) else { return nil }
 
@@ -338,4 +338,90 @@ enum CuratorScraper {
         return nil
     }
 
+}
+
+/// Shared by browsing, detail navigation and playback metadata lookups.
+/// Only public Apple catalog documents are eligible. Never cache media manifests.
+actor MusicCatalogRequests {
+    static let shared = MusicCatalogRequests()
+    typealias Reply = (Data, URLResponse)
+    private struct Key: Hashable {
+        let url: URL
+        let headers: [String: String]
+        let policy: UInt
+    }
+    private struct Entry {
+        let reply: Reply
+        let saved: ContinuousClock.Instant
+    }
+    private struct Flight {
+        let task: Task<Void, Never>
+        var readers: [UUID: CheckedContinuation<Reply, Error>]
+    }
+    private var flights: [Key: Flight] = [:]
+    private var cached: [Key: Entry] = [:]
+    private let session: URLSession
+
+    init(session: URLSession = .shared) { self.session = session }
+
+    func data(for request: URLRequest) async throws -> Reply {
+        try Task.checkCancellation()
+        guard let url = request.url, url.scheme == "https", request.httpMethod == "GET",
+              let host = url.host, ["amp-api.music.apple.com", "api.music.apple.com",
+                                    "music.apple.com", "itunes.apple.com"].contains(host),
+              host == "music.apple.com" || host == "itunes.apple.com" || url.path.hasPrefix("/v1/catalog/")
+        else { return try await session.data(for: request) }
+
+        let key = Key(url: url, headers: request.allHTTPHeaderFields ?? [:], policy: request.cachePolicy.rawValue)
+        if let hit = cached[key], hit.saved.duration(to: .now) < .seconds(60) {
+            return hit.reply
+        }
+        cached[key] = nil
+        let id = UUID()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { reader in
+                if flights[key] != nil {
+                    flights[key]?.readers[id] = reader
+                    return
+                }
+                let task = Task {
+                    do {
+                        let reply = try await session.data(for: request)
+                        try Task.checkCancellation()
+                        finish(key, .success(reply))
+                    } catch {
+                        if !Task.isCancelled { finish(key, .failure(error)) }
+                    }
+                }
+                flights[key] = Flight(task: task, readers: [id: reader])
+            }
+        } onCancel: {
+            Task { await self.cancel(key, id) }
+        }
+    }
+
+    private func cancel(_ key: Key, _ id: UUID) {
+        guard let reader = flights[key]?.readers.removeValue(forKey: id) else { return }
+        reader.resume(throwing: CancellationError())
+        if flights[key]?.readers.isEmpty == true {
+            flights.removeValue(forKey: key)?.task.cancel()
+        }
+    }
+
+    private func finish(_ key: Key, _ result: Result<Reply, Error>) {
+        guard let flight = flights.removeValue(forKey: key) else { return }
+        if case let .success(reply) = result, let http = reply.1 as? HTTPURLResponse,
+           http.statusCode == 200, !reply.0.isEmpty, reply.0.count <= 4 * 1024 * 1024,
+           key.policy == URLRequest.CachePolicy.useProtocolCachePolicy.rawValue,
+           !(http.value(forHTTPHeaderField: "Cache-Control") ?? "").lowercased().contains("no-store") {
+            cached[key] = Entry(reply: reply, saved: .now)
+            var bytes = cached.values.reduce(0) { $0 + $1.reply.0.count }
+            while cached.count > 120 || bytes > 24 * 1024 * 1024,
+                  let oldest = cached.min(by: { $0.value.saved < $1.value.saved }) {
+                cached[oldest.key] = nil
+                bytes -= oldest.value.reply.0.count
+            }
+        }
+        for reader in flight.readers.values { reader.resume(with: result) }
+    }
 }

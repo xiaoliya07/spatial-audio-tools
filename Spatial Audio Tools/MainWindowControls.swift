@@ -116,7 +116,6 @@ final class WindowControlsAnchor: NSView {
 struct WorkspaceToolbarButton: NSViewRepresentable {
     let label: String
     var symbol: String? = nil
-    var symbolColor: NSColor? = nil
     var selected = false
     var shortcut = ""
     var modifiers: NSEvent.ModifierFlags = []
@@ -151,8 +150,6 @@ struct WorkspaceToolbarButton: NSViewRepresentable {
         button.isEnabled = context.environment.isEnabled
         button.title = symbol == nil ? label : ""
         button.image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: label) }
-        button.contentTintColor = symbolColor
-        button.bezelColor = selected ? NSColor(Color.accentColor) : nil
         button.setAccessibilityLabel(label)
         button.setAccessibilitySelected(selected)
         button.keyEquivalent = shortcut

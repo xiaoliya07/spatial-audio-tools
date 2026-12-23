@@ -56,6 +56,7 @@ final class MusicPlaybackBridge: ObservableObject {
     private var task: Task<Void, Never>?
 
     private var queueTask: Task<Void, Never>?
+    private var queueLyricsTask: Task<Void, Never>?
     private var selectionObserver: AnyCancellable?
     private var queuedOrigins: [URL: PlaybackOrigin] = [:]
 
@@ -67,13 +68,15 @@ final class MusicPlaybackBridge: ObservableObject {
         let collectionID: String?
         let artworkURL: URL?
         let animatedArtworkURL: URL?
+        var portrait: PlaybackModel.PortraitArtwork? = nil
     }
 
     static func albumQueue(_ album: MusicAlbumDetail) -> [QueueTrack] {
         album.tracks.filter { $0.isPlayable && !$0.isVideo }.map {
             QueueTrack(id: $0.id, url: $0.url, title: $0.title, artist: $0.artist,
                        collectionID: album.id, artworkURL: album.artworkURL,
-                       animatedArtworkURL: album.animatedVideoURL ?? album.animatedTallURL)
+                       animatedArtworkURL: album.animatedVideoURL ?? album.animatedTallURL,
+                       portrait: .init(poster: album.tallPosterURL, video: album.animatedTallURL))
         }
     }
 
@@ -124,13 +127,51 @@ final class MusicPlaybackBridge: ObservableObject {
         self.player = player
         self.navigation = navigation
         selectionObserver = player.$file.removeDuplicates().sink { [weak self] file in
-            guard let self, let file = file?.standardizedFileURL,
-                  let source = self.queuedOrigins[file] else { return }
+            guard let self else { return }
+            self.queueLyricsTask?.cancel()
+            self.queueLyricsTask = nil
+            guard let file = file?.standardizedFileURL,
+                  let source = self.queuedOrigins[file],
+                  !self.directlyRequestedLyrics.contains(file) else { return }
             self.originFile = file
             self.origin = source
             self.playingTrackID = source.trackID
+            self.loadQueueLyrics(for: file, source: source)
         }
         if let downloader { self.downloader = downloader }
+    }
+
+    // Selection covers automatic advances and manual skips, even with no lyrics view mounted.
+    private func loadQueueLyrics(for file: URL, source: PlaybackOrigin) {
+        guard let player else { return }
+        player.appleMusicLyricsErrorFile = nil
+        if let cached = player.downloadedLyrics[file] ?? MusicLyricsCache.text(for: file) {
+            player.setLyrics(cached, for: file)
+            return
+        }
+        queueLyricsTask = Task { [weak self, weak player] in
+            guard let self, !Task.isCancelled else { return }
+            let result = await fetchPlaybackLyrics(songID: source.trackID, url: source.trackURL)
+            guard !Task.isCancelled, let player, player.file?.standardizedFileURL == file,
+                  queuedOrigins[file] == source else { return }
+            applyLyrics(result, to: file, player: player)
+        }
+    }
+
+    private func applyLyrics(_ result: (text: String?, gatewayFailed: Bool), to file: URL, player: PlaybackModel) {
+        guard player.files.contains(file) else { return }
+        if let text = result.text ?? MusicLyricsCache.text(for: file) ?? Self.readSiblingLyrics(for: file) {
+            player.setLyrics(text, for: file)
+        } else if result.gatewayFailed, player.file?.standardizedFileURL == file {
+            player.appleMusicLyricsErrorFile = file
+        }
+    }
+
+    private func loadPlaybackArtwork(_ url: URL?, file: URL, player: PlaybackModel) async {
+        guard let url, player.artwork[file] == nil,
+              let image = await AlbumArtworkCache.load(url), !Task.isCancelled,
+              player.files.contains(file) else { return }
+        player.setArtwork(image, for: file)
     }
 
     func isPreparing(_ id: String) -> Bool { preparingID == id }
@@ -209,6 +250,12 @@ final class MusicPlaybackBridge: ObservableObject {
                 try Task.checkCancellation()
 
                 let lyricsFile = file.standardizedFileURL
+                if player.file?.standardizedFileURL == lyricsFile { self.queueLyricsTask?.cancel() }
+                let source = PlaybackOrigin(trackID: songID, collectionID: resolvedCollection,
+                                            trackURL: url, albumURL: url, title: title, artist: artist,
+                                            artworkURL: artworkURL, audioTraits: audioTraits)
+                self.queuedOrigins[lyricsFile] = source
+                self.origin = source
                 self.directlyRequestedLyrics.insert(lyricsFile)
                 defer { self.directlyRequestedLyrics.remove(lyricsFile) }
                 self.stage = .loading
@@ -240,19 +287,11 @@ final class MusicPlaybackBridge: ObservableObject {
                                 artist: artist, artworkURL: artworkURL, quality: quality,
                                 coreURL: coreURL, player: player)
 
-                if let artworkURL, player.artwork[file.standardizedFileURL] == nil,
-                   let image = await AlbumArtworkCache.load(artworkURL), !Task.isCancelled,
-                   player.files.contains(file.standardizedFileURL) {
-                    player.setArtwork(image, for: file)
-                }
-
+                async let artworkTask: Void = self.loadPlaybackArtwork(artworkURL, file: lyricsFile, player: player)
                 let lyrics = await lyricsTask
                 try Task.checkCancellation()
-                if let text = lyrics.text ?? Self.readSiblingLyrics(for: file) {
-                    player.setLyrics(text, for: file)
-                } else if lyrics.gatewayFailed {
-                    player.appleMusicLyricsErrorFile = lyricsFile
-                }
+                self.applyLyrics(lyrics, to: lyricsFile, player: player)
+                await artworkTask
             } catch is CancellationError {
                 return
             } catch {
@@ -278,6 +317,8 @@ final class MusicPlaybackBridge: ObservableObject {
                 return
             }
             guard !Task.isCancelled, let index = tracks.firstIndex(where: { $0.id == id }) else { return }
+            guard player.files.contains(anchor) else { return }
+            player.portraitArtwork[anchor.standardizedFileURL] = tracks[index].portrait
             var tail = anchor
             // Buffer the songs the listener will hear next before filling in earlier tracks.
             let order = Array(tracks.indices.dropFirst(index + 1)) + Array(tracks.indices.prefix(index).reversed())
@@ -305,6 +346,7 @@ final class MusicPlaybackBridge: ObservableObject {
                        let image = await AlbumArtworkCache.load(artwork), !Task.isCancelled {
                         player.setArtwork(image, for: key)
                     }
+                    player.portraitArtwork[key] = track.portrait
                     if let motion = PlaybackMetadataReader.adjacentAnimatedArtwork(for: file) ?? track.animatedArtworkURL {
                         player.setAnimatedArtwork(motion, for: file)
                     }
@@ -360,6 +402,8 @@ final class MusicPlaybackBridge: ObservableObject {
     }
 
     func cancel() {
+        queueLyricsTask?.cancel()
+        queueLyricsTask = nil
         queueTask?.cancel()
         queueTask = nil
         task?.cancel()
@@ -612,7 +656,7 @@ final class MusicPlaybackBridge: ObservableObject {
             URLQueryItem(name: "limit", value: "200"),
         ]
         guard let url = components.url,
-              let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 10)) else { return nil }
+              let (data, _) = try? await MusicCatalogRequests.shared.data(for: URLRequest(url: url, timeoutInterval: 10)) else { return nil }
         struct Response: Decodable {
             struct Item: Decodable { let wrapperType: String?; let trackId: Int? }
             let results: [Item]
@@ -639,7 +683,8 @@ final class MusicPlaybackBridge: ObservableObject {
 
     func lyricsForDownloadedFile(_ file: URL, metadata: PlaybackTrackMetadata) async -> String? {
         let root = downloadRoot.resolvingSymlinksInPath().standardizedFileURL.path
-        guard !directlyRequestedLyrics.contains(file.standardizedFileURL),
+        guard queuedOrigins[file.standardizedFileURL] == nil,
+              !directlyRequestedLyrics.contains(file.standardizedFileURL),
               file.resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(root + "/"),
               !metadata.title.isEmpty, !metadata.artist.isEmpty, !metadata.album.isEmpty else { return nil }
 
@@ -652,7 +697,7 @@ final class MusicPlaybackBridge: ObservableObject {
             URLQueryItem(name: "country", value: storefront),
         ]
         guard let url = components?.url,
-              let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 8)),
+              let (data, _) = try? await MusicCatalogRequests.shared.data(for: URLRequest(url: url, timeoutInterval: 8)),
               let response = try? JSONDecoder().decode(MusicSearchResponse.self, from: data),
               !Task.isCancelled else { return nil }
 

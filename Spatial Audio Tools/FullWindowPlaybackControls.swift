@@ -3,39 +3,22 @@ import SwiftUI
 struct FullWindowPlaybackControls: View {
     @ObservedObject var player: PlaybackModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// 歌名与专辑共用同一条位移曲线。
-    @StateObject private var scrollSync = ScrollingTextSync()
+    var compact = false
+    var spacing: CGFloat = 16
 
     var body: some View {
-        VStack(spacing: 16) {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    ScrollingText(text: player.file.map { player.title(for: $0) } ?? "未在播放",
-                                  font: .system(size: 18, weight: .semibold),
-                                  foreground: .white.opacity(0.95),
-                                  sync: scrollSync)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    ScrollingText(text: player.file == nil ? " " : subtitle,
-                                  font: .system(size: 13),
-                                  foreground: .white.opacity(0.6),
-                                  sync: scrollSync)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                // 歌名与专辑右侧、进度条右侧的更多操作入口。
-                FullWindowTrackActions(player: player)
-            }
-            FullWindowPlaybackProgress(player: player, clock: player.clock)
-            HStack(spacing: 32) {
-                playbackButton("上一首", symbol: "backward.fill", size: 25, action: player.previousTrack)
+        VStack(spacing: spacing) {
+            if !compact { FullWindowTrackInfo(player: player, compact: false) }
+            FullWindowPlaybackProgress(player: player, clock: player.clock, compact: compact)
+            HStack(spacing: compact ? 72 : 32) {
+                playbackButton("上一首", symbol: "backward.fill", size: compact ? 27 : 25, action: player.previousTrack)
                     .disabled(player.file == nil)
                 playbackButton(player.playing && !player.paused ? "暂停" : "播放",
-                    symbol: player.playing && !player.paused ? "pause.fill" : "play.fill", size: 30) {
+                    symbol: player.playing && !player.paused ? "pause.fill" : "play.fill", size: compact ? 35 : 30) {
                         if player.playing { player.pause() } else { player.play() }
                     }
                     .disabled(player.file == nil)
-                playbackButton("下一首", symbol: "forward.fill", size: 25, action: player.nextTrack)
+                playbackButton("下一首", symbol: "forward.fill", size: compact ? 27 : 25, action: player.nextTrack)
                     .disabled(!player.canPlayNext)
             }
             .opacity(player.file == nil ? 0.4 : 1)
@@ -47,14 +30,6 @@ struct FullWindowPlaybackControls: View {
                 }
             }
         }
-        .onChange(of: player.file) { _, _ in
-            scrollSync.restart()
-        }
-    }
-
-    private var subtitle: String {
-        guard let file = player.file, let info = player.metadata[file] else { return "正在读取曲目信息…" }
-        return [info.artist, info.album].filter { !$0.isEmpty }.joined(separator: " — ")
     }
 
     private func playbackButton(_ title: String, symbol: String, size: CGFloat,
@@ -77,6 +52,7 @@ struct FullWindowPlaybackControls: View {
 private struct FullWindowPlaybackProgress: View {
     @ObservedObject var player: PlaybackModel
     @ObservedObject var clock: PlaybackClockState
+    var compact = false
     @State private var scrubbing = false
     @State private var position = 0.0
     @State private var scrubbedFile: URL?
@@ -104,8 +80,8 @@ private struct FullWindowPlaybackProgress: View {
                 Spacer()
                 Text(player.file == nil ? "--:--" : "−" + time(max(0, player.duration - (scrubbing ? position : clock.elapsed))))
             }
-            .font(.system(size: 10).monospacedDigit())
-            .foregroundStyle(.white.opacity(0.5))
+            .font(.system(size: compact ? 12 : 10, weight: .medium).monospacedDigit())
+            .foregroundStyle(.white.opacity(compact ? 0.74 : 0.5))
             .frame(height: 18)
             .overlay {
                 if let format = player.playbackDisplayFormat {
@@ -114,9 +90,9 @@ private struct FullWindowPlaybackProgress: View {
                             Image(logo.asset).renderingMode(.template)
                                 .resizable().scaledToFit().frame(width: 22, height: 15)
                         }
-                        Text(format).font(.system(size: 10, weight: .medium))
+                        Text(format).font(.system(size: compact ? 12 : 10, weight: .medium))
                     }
-                    .foregroundStyle(.white.opacity(0.55))
+                    .foregroundStyle(.white.opacity(compact ? 0.76 : 0.55))
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("文件类型 \(format)")
                 }
@@ -248,4 +224,42 @@ private struct FullWindowTrackActions: View {
             .accessibilityLabel("更多操作")
         }
     }
+}
+
+
+struct FullWindowTrackInfo: View {
+    @ObservedObject var player: PlaybackModel
+    var compact: Bool
+    var thumbnail = false
+    @StateObject private var scrollSync = ScrollingTextSync()
+
+    var body: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                ScrollingText(text: player.file.map { player.title(for: $0) } ?? "未在播放",
+                              font: .system(size: compact && !thumbnail ? 22 : 18, weight: .semibold),
+                              foreground: .white.opacity(0.95),
+                              sync: scrollSync)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                ScrollingText(text: player.file == nil ? " " : subtitle,
+                              font: .system(size: compact ? (thumbnail ? 15 : 17) : 13),
+                              foreground: .white.opacity(compact ? 0.76 : 0.6),
+                              sync: scrollSync)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // 歌名与专辑右侧、进度条右侧的更多操作入口。
+            FullWindowTrackActions(player: player)
+        }
+        .onChange(of: player.file) { _, _ in
+            scrollSync.restart()
+        }
+    }
+
+    private var subtitle: String {
+        guard let file = player.file, let info = player.metadata[file] else { return "正在读取曲目信息…" }
+        if compact && !info.artist.isEmpty { return info.artist }
+        return [info.artist, info.album].filter { !$0.isEmpty }.joined(separator: " — ")
+    }
+
 }

@@ -10,7 +10,7 @@ struct WorkspaceLightContentBackground: View {
     var body: some View {
         Color.white
             .opacity(followsPlayback && hasTrack ? 0 : 1)
-            .animation(.easeInOut(duration: reduceMotion ? 0.18 : 0.65), value: followsPlayback)
+            .animation(.easeInOut(duration: reduceMotion ? 0.18 : 0.65), value: followsPlayback && hasTrack)
             .onReceive(player.$file.map { $0 != nil }.removeDuplicates()) { hasTrack = $0 }
     }
 }

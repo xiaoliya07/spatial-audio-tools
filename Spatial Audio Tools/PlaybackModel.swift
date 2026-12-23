@@ -1251,6 +1251,7 @@ final class PlaybackModel: ObservableObject {
         artwork[url] = nil
         downloadedLyrics[url] = nil
         catalogAnimatedArtwork[url] = nil
+        portraitArtwork[url] = nil
         metadata[url] = nil
         metadataRequests[url] = nil
         for session in decodedSessions where session.file == url { session.cancel() }
@@ -1295,6 +1296,7 @@ final class PlaybackModel: ObservableObject {
         artwork = [:]
         downloadedLyrics = [:]
         catalogAnimatedArtwork = [:]
+        portraitArtwork = [:]
         metadataRequests = [:]
         file = nil
         isADMBWF = false
@@ -1327,6 +1329,11 @@ final class PlaybackModel: ObservableObject {
         artwork[url.standardizedFileURL] = image
     }
 
+    struct PortraitArtwork {
+        let poster: URL?
+        let video: URL?
+    }
+    @Published var portraitArtwork: [URL: PortraitArtwork] = [:]
     @Published private var catalogAnimatedArtwork: [URL: URL] = [:]
 
     func setAnimatedArtwork(_ motionURL: URL, for file: URL) {
