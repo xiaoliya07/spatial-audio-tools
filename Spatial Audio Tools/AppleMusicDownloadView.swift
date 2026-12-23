@@ -188,6 +188,7 @@ struct PlaylistDetail: Identifiable {
     let description: String?
     var tracks: [MusicSearchResult]
     var hasMoreTracks = false
+    var featuredArtists: [CuratorItem] = []
     var animatedArtwork: URL? = nil
     var tallMotion: URL? = nil
     var tallPoster: URL? = nil
@@ -1359,8 +1360,14 @@ final class AppleMusicDownloadModel: ObservableObject {
                 openedPlaylist = detail
                 refreshTopSnapshot()
                 isLoadingPlaylist = false
+                async let artists = CuratorScraper.fetchPlaylistArtists(id: id, storefront: storefront)
+                async let tracks = enrichPlaylistTracks(detail.tracks, storefront: storefront, token: token)
                 var enriched = detail
-                enriched.tracks = await enrichPlaylistTracks(detail.tracks, storefront: storefront, token: token)
+                enriched.featuredArtists = await artists
+                guard generation == detailGeneration, !Task.isCancelled else { return }
+                openedPlaylist = enriched
+                refreshTopSnapshot()
+                enriched.tracks = await tracks
                 guard generation == detailGeneration, !Task.isCancelled else { return }
                 openedPlaylist = enriched
                 refreshTopSnapshot()
@@ -1377,7 +1384,7 @@ final class AppleMusicDownloadModel: ObservableObject {
         playlistError = nil
     }
 
-    /// 拉取播放列表及首批曲目（目录歌单每页最多 300 首）。
+    /// 拉取目录歌单并沿 tracks 关系的分页链接加载曲目。
     private func fetchPlaylist(id: String, storefront: String, token: String) async -> PlaylistDetail? {
         var components = URLComponents(string: "https://amp-api.music.apple.com/v1/catalog/\(storefront)/playlists/\(id)")!
         components.queryItems = [
@@ -1412,8 +1419,27 @@ final class AppleMusicDownloadModel: ObservableObject {
 
         let relationships = entry["relationships"] as? [String: Any]
         let trackRel = relationships?["tracks"] as? [String: Any]
-        var tracks: [MusicSearchResult] = []
-        if let trackEntries = trackRel?["data"] as? [[String: Any]] {
+        var trackEntries = trackRel?["data"] as? [[String: Any]] ?? []
+        var next = trackRel?["next"] as? String
+        var visited = Set<URL>()
+        let tracksPath = components.path + "/tracks"
+        while let link = next, !link.isEmpty, !Task.isCancelled {
+            guard let url = URL(string: link, relativeTo: request.url)?.absoluteURL,
+                  url.scheme == "https", url.host == request.url?.host,
+                  url.path == tracksPath, visited.insert(url).inserted else { break }
+            var pageRequest = request
+            pageRequest.url = url
+            guard let (data, response) = try? await MusicCatalogRequests.shared.data(for: pageRequest),
+                  (response as? HTTPURLResponse)?.statusCode == 200,
+                  let page = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let entries = page["data"] as? [[String: Any]] else { break }
+            trackEntries.append(contentsOf: entries)
+            next = page["next"] as? String
+        }
+        guard !Task.isCancelled else { return nil }
+
+        let tracks: [MusicSearchResult] = {
+            var tracks: [MusicSearchResult] = []
             let hasPlaybackMetadata = trackEntries.contains {
                 ($0["attributes"] as? [String: Any])?["playParams"] is [String: Any]
             }
@@ -1451,11 +1477,12 @@ final class AppleMusicDownloadModel: ObservableObject {
                     portraitVideo: (portrait?["video"] as? String).flatMap { URL(string: $0) }
                 ))
             }
-        }
+            return tracks
+        }()
 
         return PlaylistDetail(id: id, name: name, curator: curator,
                               artworkURL: artworkPoster, description: notes, tracks: tracks,
-                              hasMoreTracks: (trackRel?["next"] as? String)?.isEmpty == false,
+                              hasMoreTracks: next?.isEmpty == false,
                               animatedArtwork: animatedArtwork,
                               tallMotion: (tall?["video"] as? String).flatMap { URL(string: $0) },
                               tallPoster: artworkTemplate(tall?["previewFrame"] ?? tall?["preview"], size: 1200,
@@ -4959,8 +4986,7 @@ struct AppleMusicDownloadView: View {
                                            description: Text("该列表没有可播放的曲目"))
                 } else if model.playlistError == nil {
                     if viewport.width >= 720 { PlaylistTrackRow.columnHeaders }
-                    ForEach(Array(playlist.tracks.enumerated()), id: \.element.id) { index, track in
-                        if index > 0 { Divider().padding(.leading, 50) }
+                    ForEach(Array(playlist.tracks.enumerated()), id: \.offset) { index, track in
                         PlaylistTrackRow(
                             track: track,
                             narrow: viewport.width < 720,
@@ -4974,6 +5000,27 @@ struct AppleMusicDownloadView: View {
                             openAlbum: { openTrackAlbum(track) },
                             download: { model.openPlaylistTrackVariants(track, playlist: playlist) }
                         )
+                        .overlay(alignment: .top) {
+                            if index > 0 {
+                                Divider().padding(.leading, 50).allowsHitTesting(false)
+                            }
+                        }
+                    }
+                    playlistTrackSummary(playlist)
+
+                    if !playlist.featuredArtists.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            artistSectionHeading("精选艺人", onViewAll: nil)
+                            browseHorizontalScrollView(key: "playlist-\(playlist.id)-featured-artists") {
+                                LazyHStack(alignment: .top, spacing: 14) {
+                                    ForEach(playlist.featuredArtists) { artist in
+                                        CuratorItemCard(item: artist) { openCuratorItem(artist) }
+                                    }
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 20)
                     }
                 }
             }
@@ -4988,6 +5035,19 @@ struct AppleMusicDownloadView: View {
     }
 
     /// 播放列表头部的批量操作按钮：与专辑页同构。
+    private func playlistTrackSummary(_ playlist: PlaylistDetail) -> some View {
+        let count = playlist.tracks.count
+        let duration = playlist.tracks.reduce(0) { $0 + max(0, $1.durationMilliseconds ?? 0) }
+        let minutes = duration / 60_000
+        let durationText = minutes >= 60 ? "\(minutes / 60) 小时 \(minutes % 60) 分钟" : "\(minutes) 分钟"
+        let countText = playlist.hasMoreTracks ? "已加载 \(count) 首歌曲" : "\(count) 首歌曲"
+        return Text(minutes > 0 ? "\(countText)，\(durationText)" : countText)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 16)
+    }
+
     private func playlistActionButtons(_ playlist: PlaylistDetail) -> some View {
         collectionButtons {
             Button("播放", systemImage: "play.fill") {

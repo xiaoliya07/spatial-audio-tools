@@ -134,6 +134,29 @@ enum CuratorScraper {
         return parse(html: html)
     }
 
+    static func fetchPlaylistArtists(id: String, storefront: String) async -> [CuratorItem] {
+        for region in storefront == "cn" ? ["cn"] : ["cn", storefront] {
+            guard !Task.isCancelled else { return [] }
+            guard let base = URL(string: "https://music.apple.com/\(region)/playlist"),
+                  let html = await fetchHTML(base.appendingPathComponent(id)),
+                  let shelf = sections(from: html)?.first(where: { section in
+                      let header = section["header"] as? [String: Any]
+                      let item = header?["item"] as? [String: Any]
+                      let link = item?["titleLink"] as? [String: Any]
+                      let segue = link?["segue"] as? [String: Any]
+                      let destination = segue?["destination"] as? [String: Any]
+                      let intent = destination?["intent"] as? [String: Any]
+                      return intent?["viewKind"] as? String == "featured-artists"
+                  }) else { continue }
+            var seen = Set<String>()
+            let artists = (shelf["items"] as? [[String: Any]] ?? [])
+                .compactMap { card(from: $0) }
+                .filter { $0.kind == .artist && !$0.itemID.isEmpty && seen.insert($0.itemID).inserted }
+            if !artists.isEmpty { return artists }
+        }
+        return []
+    }
+
     static func fetchBrowseCategories(storefront: String) async -> [BrowseCategory]? {
         guard storefront.count == 2, storefront.utf8.allSatisfy({ (97...122).contains($0) }),
               let url = URL(string: "https://music.apple.com/\(storefront)/search"),
