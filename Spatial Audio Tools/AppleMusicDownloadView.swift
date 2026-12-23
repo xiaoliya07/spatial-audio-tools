@@ -5018,6 +5018,7 @@ struct AppleMusicDownloadView: View {
                                     }
                                 }
                             }
+                            .modifier(MusicShelfUnderlay(insets: shelfInsets))
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.top, 20)
