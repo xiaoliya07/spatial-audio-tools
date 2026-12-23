@@ -3930,7 +3930,7 @@ struct AppleMusicDownloadView: View {
         let key = explicitKey ?? (page == "list" ? "list-\(model.lastSearchedTerm)" : page)
         return ScrollView {
             content()
-                .padding(.top, scrollsBehindToolbar || usesScrollingCategoryTitle ? headerEdgeInset + headerControlHeight + 16 : 0)
+                .padding(.top, scrollsBehindToolbar ? headerEdgeInset + headerControlHeight + 16 : 0)
                 .background(alignment: .topLeading) {
                     BrowseScrollRestoration(offsets: browseScrollOffsets, key: key)
                         .frame(width: 0, height: 0)
@@ -4065,38 +4065,12 @@ struct AppleMusicDownloadView: View {
         .transition(AppMotion.pageTransition(reduceMotion: reduceMotion))
         .id(model.section)
         .animation(detailAnimation, value: model.section)
-        .safeAreaInset(edge: .top, spacing: (immersiveAlbum || artistHeaderUnderToolbar || scrollsBehindToolbar || usesScrollingCategoryTitle) ? -(headerEdgeInset + headerControlHeight) : 16) {
-            TimelineView(.periodic(from: .now, by: 30)) { context in
-                let catalogExpired = model.catalogAuthorizationExpired(at: context.date)
-                VStack(alignment: .leading, spacing: 8) {
-                    headerBar(catalogExpired: catalogExpired)
-                        .padding(.leading, sidebarCollapsed ? WorkspaceToolbar.collapsedInset : 0)
-                    if catalogExpired {
-                        Label("Apple Music 目录授权已过期。音质徽标、排行榜和部分搜索结果可能缺失。请查看右上角的「登录与插件状态」。",
-                              systemImage: "exclamationmark.triangle")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(8)
-                    }
-                }
-            }
-            .padding(.top, headerEdgeInset)
-            .background {
-                if usesScrollingCategoryTitle {
-                    Rectangle()
-                        .fill(.ultraThinMaterial)
-                        .padding(.horizontal, -24)
-                        .opacity(categoryTitleProgress)
-                        .allowsHitTesting(false)
-                } else if immersiveAlbum {
-                    LinearGradient(colors: detailAppearance == .light ? [.white.opacity(0.22), .clear] : [.black.opacity(0.42), .black.opacity(0.16), .clear],
-                                   startPoint: .top, endPoint: .bottom)
-                        .padding(.horizontal, -24).padding(.bottom, -18)
-                        .allowsHitTesting(false)
-                }
-            }
-        }
+        .modifier(MusicBrowseHeader(
+            usesNativeBar: usesScrollingCategoryTitle,
+            insetSpacing: (immersiveAlbum || artistHeaderUnderToolbar || scrollsBehindToolbar)
+                ? -(headerEdgeInset + headerControlHeight) : 16,
+            header: browseHeader
+        ))
         .frame(width: max(0, browserSize.width - 48), height: browserSize.height, alignment: .topLeading)
         .background(alignment: .top) {
             if showsArtistPage, let portrait = blurredArtistPortrait {
@@ -4229,13 +4203,39 @@ struct AppleMusicDownloadView: View {
         } message: {
             Text(artistSaveError ?? "")
         }
-        .modifier(WorkspaceScrollEdgeVisibility(edges: .top))
         .onAppear {
             model.refresh(checkWrapper: false)
             model.loadLibrary()
             if let category = model.openedCategory { model.reloadCategory(category) }
         }
         .sheet(isPresented: $model.loginPresented) { loginSheet.frame(width: 380).padding(24) }
+    }
+
+    private var browseHeader: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            let catalogExpired = model.catalogAuthorizationExpired(at: context.date)
+            VStack(alignment: .leading, spacing: 8) {
+                headerBar(catalogExpired: catalogExpired)
+                    .padding(.leading, sidebarCollapsed ? WorkspaceToolbar.collapsedInset : 0)
+                if catalogExpired {
+                    Label("Apple Music 目录授权已过期。音质徽标、排行榜和部分搜索结果可能缺失。请查看右上角的「登录与插件状态」。",
+                          systemImage: "exclamationmark.triangle")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(8)
+                }
+            }
+        }
+        .padding(.top, headerEdgeInset)
+        .background {
+            if immersiveAlbum {
+                LinearGradient(colors: detailAppearance == .light ? [.white.opacity(0.22), .clear] : [.black.opacity(0.42), .black.opacity(0.16), .clear],
+                               startPoint: .top, endPoint: .bottom)
+                    .padding(.horizontal, -24).padding(.bottom, -18)
+                    .allowsHitTesting(false)
+            }
+        }
     }
 
     /// 顶部栏：返回（仅详情页显示）+ 居中搜索框 + 右侧下载/设置。
@@ -4779,7 +4779,6 @@ struct AppleMusicDownloadView: View {
         VStack(alignment: .leading, spacing: 0) {
             if category.usesScrollingTitle {
                 categoryPageTitle(category)
-                    .padding(.top, headerEdgeInset + headerControlHeight + 16)
             } else {
                 categoryHeader(category)
             }
@@ -4984,7 +4983,6 @@ struct AppleMusicDownloadView: View {
         VStack(alignment: .leading, spacing: 0) {
             if category.usesScrollingTitle {
                 categoryPageTitle(category)
-                    .padding(.top, headerEdgeInset + headerControlHeight + 16)
             } else {
                 categoryHeader(category)
             }
@@ -6724,6 +6722,24 @@ struct AppleMusicDownloadView: View {
         if model.loginInProgress { return "正在登录…" }
         if model.loginStep == "登录失败" { return "重新登录" }
         return "登录"
+    }
+}
+
+private struct MusicBrowseHeader<Header: View>: ViewModifier {
+    let usesNativeBar: Bool
+    let insetSpacing: CGFloat
+    let header: Header
+
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *), usesNativeBar {
+            content
+                .safeAreaBar(edge: .top, spacing: 8) { header }
+                .scrollEdgeEffectStyle(.hard, for: .top)
+        } else {
+            content
+                .safeAreaInset(edge: .top, spacing: insetSpacing) { header }
+                .modifier(WorkspaceScrollEdgeVisibility(edges: .top))
+        }
     }
 }
 
