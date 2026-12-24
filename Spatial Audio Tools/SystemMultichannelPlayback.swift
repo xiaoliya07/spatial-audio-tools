@@ -39,7 +39,11 @@ final class SystemMultichannelPlayback {
         maximumBufferedFrames = max(1, Int64(rate * 0.08))
         renderer.allowedAudioSpatializationFormats = .multichannel
         synchronizer.addRenderer(renderer)
-        synchronizer.delaysRateChangeUntilHasSufficientMediaData = true
+        // The app maintains its own bounded preroll. Letting the synchronizer
+        // impose a second, opaque preroll threshold can deadlock startup: the
+        // app stops at its 80 ms high-water mark while the synchronizer waits
+        // for more queued media before advancing its timebase.
+        synchronizer.delaysRateChangeUntilHasSufficientMediaData = false
         synchronizer.setRate(0, time: .zero)
         flushObserver = NotificationCenter.default.addObserver(
             forName: .AVSampleBufferAudioRendererWasFlushedAutomatically, object: renderer, queue: .main
@@ -123,8 +127,14 @@ final class SystemMultichannelPlayback {
             return
         }
         var producedAny = false
-        while renderer.isReadyForMoreMediaData
-            && submittedFrames - playedFrames < maximumBufferedFrames {
+        while renderer.isReadyForMoreMediaData {
+            guard submittedFrames - playedFrames < maximumBufferedFrames else {
+                // AVFoundation may remain ready while our smaller latency cap
+                // is full. Stop its callback explicitly; update() will request
+                // again after playback has drained enough of this queue.
+                stopRequestingMediaData()
+                break
+            }
             let playhead = playedFrames
             packets.removeAll { $0.endFrame <= playhead }
             if playhead == submittedFrames {
@@ -146,8 +156,6 @@ final class SystemMultichannelPlayback {
             producedAny = true
         }
         if producedAny, synchronizer.rate == 0 {
-            // The synchronizer delays this rate change until the renderer has
-            // accumulated enough media for a reliable start.
             synchronizer.setRate(1, time: time(at: playedFrames))
         }
     }
