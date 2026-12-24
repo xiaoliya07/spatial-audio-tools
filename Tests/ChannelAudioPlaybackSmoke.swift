@@ -20,6 +20,32 @@ struct ListeningRoomView: View {
     var body: some View { EmptyView() }
 }
 
+private final class MultichannelTestStream: @unchecked Sendable {
+    private let lock = NSLock()
+    private var remaining: Int
+    private var generatedFrames = 0
+
+    init(frames: Int) { remaining = frames }
+
+    var remainingFrames: Int { lock.withLock { remaining } }
+
+    func render(_ capacity: Int, into buffers: UnsafeMutableAudioBufferListPointer) -> Int {
+        lock.withLock {
+            let frames = min(capacity, remaining)
+            for buffer in buffers {
+                guard let data = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
+                for frame in 0..<frames {
+                    let phase = Double(generatedFrames + frame) * 2 * .pi * 440 / 48_000
+                    data[frame] = Float(sin(phase)) * 0.1
+                }
+            }
+            generatedFrames += frames
+            remaining -= frames
+            return frames
+        }
+    }
+}
+
 @main struct ChannelAudioPlaybackSmoke {
     static func require(_ value: Bool, _ message: String) throws {
         if !value { throw NSError(domain: "ChannelAudio", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
@@ -64,6 +90,9 @@ struct ListeningRoomView: View {
             let expected = (1...layout.channels).map { Float($0) / 32 }
             try require(status == noErr && samples == expected + expected.map { -$0 },
                         "\(layout.name): system packet changed PCM samples or speaker order")
+            let packetDuration = CMTimeGetSeconds(CMSampleBufferGetDuration(packet))
+            try require(abs(packetDuration - 2.0 / 48_000) < 0.0000001,
+                        "\(layout.name): system packet duration does not match its PCM frame count")
 
             if layout.name == "9.1.6" {
                 let ring = PlaybackPCM(names: layout.exportChannelNames)
@@ -130,30 +159,39 @@ struct ListeningRoomView: View {
                             "9.1.6: +13 dB output must use the soft limiter instead of clipping")
                 print("PASS 9.1.6 system output applies +13 dB with soft limiting")
 
-                let systemOutput = SystemMultichannelPlayback(layout: layout, rate: 48_000)!
-                let targetFrames: Int64 = 24_000
-                var remaining = Int(targetFrames)
-                let deadline = Date().addingTimeInterval(8)
+                guard let systemOutput = SystemMultichannelPlayback(layout: layout, rate: 48_000) else {
+                    throw NSError(domain: "ChannelAudio", code: 3,
+                                  userInfo: [NSLocalizedDescriptionKey: "Apple system spatial renderer did not initialize for 9.1.6"])
+                }
+                let targetFrames: Int64 = 96_000
+                let stream = MultichannelTestStream(frames: Int(targetFrames))
+                let render: @Sendable (Int, UnsafeMutableAudioBufferListPointer) -> Int = stream.render
+                let deadline = Date().addingTimeInterval(12)
+                var didVerifyPauseResume = false
                 while systemOutput.playedFrames < targetFrames && Date() < deadline {
-                    try systemOutput.update(paused: false) { capacity, buffers in
-                        let frames = min(capacity, remaining)
-                        for buffer in buffers {
-                            if let data = buffer.mData {
-                                memset(data, 0, frames * MemoryLayout<Float>.stride)
-                            }
-                        }
-                        remaining -= frames
-                        return frames
+                    try systemOutput.update(paused: false, render: render)
+                    if !didVerifyPauseResume, systemOutput.playedFrames > 2_000, stream.remainingFrames > 0 {
+                        systemOutput.pause()
+                        let pausedAt = systemOutput.playedFrames
+                        try await Task.sleep(for: .milliseconds(80))
+                        try require(systemOutput.playedFrames == pausedAt,
+                                    "9.1.6: renderer consumed PCM while paused")
+                        try systemOutput.update(paused: false, render: render)
+                        try await Task.sleep(for: .milliseconds(100))
+                        try require(systemOutput.playedFrames > pausedAt,
+                                    "9.1.6: system renderer did not resume from the retained PCM position")
+                        didVerifyPauseResume = true
                     }
                     try await Task.sleep(for: .milliseconds(12))
                 }
                 let playedFrames = systemOutput.playedFrames
+                let resumeDetails = "resumed=\(didVerifyPauseResume), played=\(playedFrames)/\(targetFrames), remaining=\(stream.remainingFrames)"
                 systemOutput.pause()
                 try await Task.sleep(for: .milliseconds(35))
-                try require(playedFrames == targetFrames && remaining == 0
+                try require(didVerifyPauseResume && playedFrames == targetFrames && stream.remainingFrames == 0
                             && systemOutput.playedFrames == playedFrames,
-                            "9.1.6: system renderer stopped before a continuous 500 ms PCM stream")
-                print("PASS 9.1.6 system renderer sustained 500 ms of streamed PCM")
+                            "9.1.6: renderer or pause/resume transport stopped before the 2 s stream completed (\(resumeDetails))")
+                print("PASS 9.1.6 Apple system renderer streamed 2 s of non-silent PCM and resumed from the retained position")
                 systemOutput.stop()
             }
         }
@@ -277,7 +315,7 @@ struct ListeningRoomView: View {
         try await wait("Playback failed: \(player.status)") { !player.isDecoding }
         try require(player.playing && player.paused && player.levels.count == 8 && player.objectMonitor.positions.isEmpty, player.status)
         try require(player.outputMode == .systemMultichannel && player.outputLayoutNote.contains("系统空间音频"),
-                    "Speaker channel playback did not enter Apple's multichannel renderer")
+                    "Speaker channel playback did not enter Apple's system spatial-audio renderer")
         player.toggle(4, soloMode: true)
         try require(player.channelEnabled(4) && !player.channelEnabled(6), "Source channel solo failed")
         player.seek(to: 0.6)

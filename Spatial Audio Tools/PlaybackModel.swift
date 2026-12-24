@@ -575,6 +575,9 @@ final class PlaybackModel: ObservableObject {
     private var monitorExportSession: ADMVisualizationSession?
     private var monitorExportRetried = false
     private var lastPlaybackMaintenance = -Double.infinity
+    private var lastSystemMultichannelProgressAt = 0.0
+    private var lastSystemMultichannelPlayedFrames: Int64 = -1
+    private var didLogSystemMultichannelStall = false
     private var objectPlaybackStart = 0.0
     private var compatibilityRetryPaused = false
     var levels: [Float] {
@@ -3742,6 +3745,15 @@ final class PlaybackModel: ObservableObject {
             && requestedLayout.channels > 2 && channelMap.allSatisfy { $0 >= 0 }
             && !state.lock.withLock { state.followsADM }
         let systemOutput = useSystem ? SystemMultichannelPlayback(layout: requestedLayout, rate: rate) : nil
+        if useSystem && systemOutput == nil {
+            state.lock.withLock { state.paused = true; state.stopped = true }
+            playing = false
+            paused = true
+            isDecoding = false
+            status = "Apple 系统空间音频渲染器初始化失败"
+            logPlayback("系统空间音频渲染器初始化失败 · \(requestedLayout.name)", level: .error)
+            return
+        }
         let stereoLayout = RenderLayout(name: "2.0", channels: 2,
                                         channelOrder: "L, R", hasStandardWaveMask: false)
         #if BINAURAL_APP
@@ -3897,6 +3909,11 @@ final class PlaybackModel: ObservableObject {
             : "播放中 · \(isSpeakerOnly ? playbackFormatTitle : playbackEngineTitle) · \(outputLayoutNote)"
         logPlayback("PCM 输出已就绪 · \(Int(rate)) Hz · \(outputLayoutNote)")
         lastPlaybackMaintenance = -Double.infinity
+        lastSystemMultichannelProgressAt = Date.timeIntervalSinceReferenceDate
+        lastSystemMultichannelPlayedFrames = -1
+        didLogSystemMultichannelStall = false
+        var didLogSystemMultichannelFlow = false
+        let systemMultichannelStartedAt = Date.timeIntervalSinceReferenceDate
         let meterTimer = Timer(timeInterval: SpatialAudioRefresh.interval, repeats: true) { [weak self] _ in
             // This timer is registered only on RunLoop.main. Execute in that
             // callback, rather than queuing a second actor task for each tick.
@@ -3912,13 +3929,43 @@ final class PlaybackModel: ObservableObject {
                         }
                     } catch {
                         self.logPlayback("系统多声道播放失败 · " + error.localizedDescription)
-                        self.play(from: start + Double(system.playedFrames) / rate, initiallyPaused: self.paused,
-                                  preservingObjects: true, useSystemMultichannel: false)
+                        self.elapsed = start + Double(system.playedFrames) / rate
+                        system.stop()
+                        self.systemMultichannel = nil
+                        state.lock.withLock { state.paused = true; state.stopped = true }
+                        self.timer?.invalidate()
+                        self.timer = nil
+                        self.playing = false
+                        self.paused = true
+                        self.status = "系统空间音频播放失败 · " + error.localizedDescription
                         return
                     }
                 }
                 let (renderedFrames, sourceFinished) = self.refreshMeters(from: state)
                 let frames = self.systemMultichannel?.playedFrames ?? renderedFrames
+                if let system = self.systemMultichannel {
+                    let now = Date.timeIntervalSinceReferenceDate
+                    if !didLogSystemMultichannelFlow && now - systemMultichannelStartedAt >= 1 {
+                        let source = state.lock.withLock {
+                            "源已消费=\(state.frames)帧，暂停=\(state.paused)，停止=\(state.stopped)，输出峰值=\(String(format: "%.5f", state.outputPeaks.max() ?? 0))，削波通道=\(state.outputAlarms.count)"
+                        }
+                        self.logPlayback("系统多声道链路诊断 · \(system.diagnosticSummary) · PCM环剩余=\(state.availableFrames)帧 · \(source)")
+                        didLogSystemMultichannelFlow = true
+                    }
+                    if frames > self.lastSystemMultichannelPlayedFrames {
+                        self.lastSystemMultichannelPlayedFrames = frames
+                        self.lastSystemMultichannelProgressAt = now
+                        self.didLogSystemMultichannelStall = false
+                    } else if system.playedFrames > 0, !self.paused,
+                              now - self.lastSystemMultichannelProgressAt > 0.5,
+                              !self.didLogSystemMultichannelStall {
+                        let source = state.lock.withLock {
+                            "PCM已消费=\(state.frames)帧，暂停=\(state.paused)，停止=\(state.stopped)，结束=\(state.ended)，输出峰值=\(String(format: "%.4f", state.outputPeaks.max() ?? 0))，削波通道=\(state.outputAlarms.count)"
+                        }
+                        self.logPlayback("系统多声道停滞 · \(system.diagnosticSummary) · 源环剩余=\(state.availableFrames)帧 · \(source)", level: .error)
+                        self.didLogSystemMultichannelStall = true
+                    }
+                }
                 let finished = sourceFinished && (self.systemMultichannel?.isDrained ?? true)
                 let elapsed = start + Double(frames) / rate
                 let uiTime = self.duration > 0 ? min(elapsed, self.duration) : elapsed
