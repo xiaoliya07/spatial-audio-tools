@@ -155,8 +155,11 @@ final class PlaybackPCM: @unchecked Sendable {
         }
     }
 
+    private var disabledSpeakerChannels: Set<Int> = []
+
     // Caller holds lock.
     func setChannels(muted: Set<Int>, solo: Set<Int>) {
+        disabledSpeakerChannels = Set(names.indices.filter { muted.contains($0) || (!solo.isEmpty && !solo.contains($0)) })
         for index in 0..<channels {
             let enabled = !muted.contains(index) && (solo.isEmpty || solo.contains(index))
             leftWeights[index] = enabled ? baseLeft[index] : 0
@@ -212,7 +215,8 @@ final class PlaybackPCM: @unchecked Sendable {
             guard let data = buffers[out].mData else { continue }
             let destination = data.assumingMemoryBound(to: Float.self).advanced(by: offset)
             let source = map.indices.contains(out) ? map[out] : -1
-            guard (0..<channels).contains(source), outEnabled[out], !coreDisabledChannels.contains(source) else {
+            guard (0..<channels).contains(source), outEnabled[out],
+                  !disabledSpeakerChannels.contains(source), !coreDisabledChannels.contains(source) else {
                 vDSP_vclr(destination, 1, vDSP_Length(available))
                 continue
             }

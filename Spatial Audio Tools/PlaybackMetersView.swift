@@ -193,7 +193,7 @@ struct PlaybackOutputOptions: View {
             let enabled = Self.outputs.map { $0 == .binaural || player.supportsAtmosPassthrough }
             let help = Self.outputs.map(\.helpText)
             WorkspaceModePicker(
-                selection: selection, labels: Self.outputs.map(\.title), toolTips: help,
+                selection: selection, labels: Self.outputs.map(\.segmentTitle), toolTips: help,
                 accessibilityLabel: "音频输出", identifier: "playbackOutputModePicker",
                 enabledSegments: enabled, compact: true
             )

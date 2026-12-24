@@ -36,6 +36,13 @@ struct ListeningRoomView: View {
     @MainActor static func run() async throws {
         let root = URL(fileURLWithPath: CommandLine.arguments[1])
         let resources = Bundle.main.resourceURL!
+        for layout in RenderLayout.menuOptions where layout.channels > 2 {
+            guard let format = SystemMultichannelPlayback.makeFormat(layout, rate: 48_000) else {
+                throw NSError(domain: "ChannelAudio", code: 2,
+                              userInfo: [NSLocalizedDescriptionKey: "System spatial renderer rejected \(layout.name)"])
+            }
+            try require(format.channelCount == layout.channels, "System layout channel count changed")
+        }
         for layouts in [RenderLayout.supported, RenderLayout.openJOCSupported] {
             for layout in layouts where layout.name == "5.1" || layout.name.hasPrefix("5.1.") {
                 try require(Array(layout.exportChannelNames[4...5]) == ["Lrs", "Rrs"],
@@ -60,6 +67,10 @@ struct ListeningRoomView: View {
         selection.setMonoChannel("Rrs", selected: true)
         try require(selection.selectedMonoIndices == [4, 5], "Surround pair does not preserve PCM indices")
         print("PASS 5.1/5.1.x render labels, export filenames and selected PCM indices; 7.1 retains both surround pairs")
+        try require(PlaybackOutputMode.systemMultichannel.route(supportsPassthrough: false, objectInput: false) == .speakerLayout,
+                    "System multichannel mode did not route the speaker bed")
+        try require(PlaybackOutputMode.systemMultichannel.route(supportsPassthrough: false, objectInput: true) == .admBWF,
+                    "Object monitor mode did not retain the binaural route")
         let cases: [(String, [String], Bool)] = [
             ("stereo.wav", ["L", "R"], true), ("stereo.flac", ["L", "R"], true),
             ("stereo.aiff", ["L", "R"], true), ("stereo.caf", ["L", "R"], true),
@@ -147,9 +158,12 @@ struct ListeningRoomView: View {
                     "Fresh file used the Atmos target layout")
         player.layout = RenderLayout.supported.last!
         try require(player.names == cases[8].1 && player.availableSpeakerLayouts == [player.meterLayout], "Target selection remapped source")
+        player.switchOutput(to: .speakerLayout)
         player.play(initiallyPaused: true)
         try await wait("Playback failed: \(player.status)") { !player.isDecoding }
         try require(player.playing && player.paused && player.levels.count == 8 && player.objectMonitor.positions.isEmpty, player.status)
+        try require(player.outputMode == .systemMultichannel && player.outputLayoutNote.contains("系统空间音频"),
+                    "Speaker channel playback did not enter Apple's multichannel renderer")
         player.toggle(4, soloMode: true)
         try require(player.channelEnabled(4) && !player.channelEnabled(6), "Source channel solo failed")
         player.seek(to: 0.6)

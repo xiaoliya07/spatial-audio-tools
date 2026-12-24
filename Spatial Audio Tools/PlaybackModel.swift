@@ -504,6 +504,11 @@ final class PlaybackModel: ObservableObject {
     var audioOutputTitle: String { usesSystemALACPlayback ? "系统播放" : audioOutput.title }
 
     var supportsSpeakerLayoutPlayback: Bool { !isADMBWF && !isAC4AJOC }
+    var supportsSystemMultichannelPlayback: Bool {
+        supportsSpeakerLayoutPlayback && outputChannelLayout.channels > 2
+            && !(isAudioVivid && audioVividHasObjects)
+            && SystemMultichannelPlayback.makeFormat(outputChannelLayout, rate: 48_000) != nil
+    }
 
     var supportsFilmRoomSelection: Bool {
         supportsAtmosPassthrough && audioOutput == .atmosPassthrough
@@ -527,7 +532,10 @@ final class PlaybackModel: ObservableObject {
         }
     }
     var outputMode: PlaybackOutputMode {
-        get { audioOutput.mode }
+        get {
+            if audioOutput == .speakerLayout, !supportsSystemMultichannelPlayback { return .binaural }
+            return audioOutput.mode
+        }
         set {
             guard newValue != outputMode else { return }
             audioOutput = newValue.route(supportsPassthrough: supportsAtmosPassthrough, objectInput: isADMObjectInput)
@@ -641,6 +649,8 @@ final class PlaybackModel: ObservableObject {
     }
     /// 直通模式使用的 AVPlayer：把原始 E-AC-3 JOC 交给系统解码。
     private var passthroughRenderer: PlayerAudioPlayback?
+    private var systemMultichannel: SystemMultichannelPlayback?
+    private var allowsSystemMultichannel = true
     private var passthroughExitTask: Task<Void, Never>?
     private var passthroughFadeGain: Float = 1
     private var fadeInNextEngine = false
@@ -712,24 +722,11 @@ final class PlaybackModel: ObservableObject {
 
     // Each page owns its meter layout. The active decoder's channel list must
     // never replace the other page's layout or feed signal into its meters.
-    /// 实际用于输出的通道布局。
-    /// 设备支持的声道数够就按所选布局多声道输出；否则退成立体声。
     var outputChannelLayout: RenderLayout {
-        let stereo = RenderLayout(name: "2.0", channels: 2,
-                                  channelOrder: "L, R", hasStandardWaveMask: false)
-        #if BINAURAL_APP
-        return stereo
-        #else
-        // 直通由系统解码，输出格式不由这里决定。
-        if audioOutput == .atmosPassthrough { return stereo }
-        // ADM BWF 走后装对象的声道环，只做立体声合并。
-        if audioOutput == .admBWF || ac4PresentationRoute == .objectDialoguePresentation { return stereo }
-        // 扬声器布局：按所选布局构造多声道输出（9.1.6 → 16 路）。
-        // 即便硬件只报告 2 声道也照样构造：AVAudioEngine 会把多声道交给
-        // 系统混音，能否直通由引擎启动结果决定（失败时 startAudio 会降级）。
-        let wanted = meterLayout
-        return wanted.channels > 2 ? wanted : stereo
-        #endif
+        if audioOutput == .speakerLayout, ac4PresentationRoute != .objectDialoguePresentation {
+            return meterLayout
+        }
+        return RenderLayout(name: "2.0", channels: 2, channelOrder: "L, R", hasStandardWaveMask: false)
     }
 
     func meterNames(for360RA: Bool) -> [String] {
@@ -2375,9 +2372,10 @@ final class PlaybackModel: ObservableObject {
             status = paused ? "已暂停" : passthroughStatusLabel
             return
         }
+        if paused { systemMultichannel?.pause() }
         let frames = pcm.map { state in state.lock.withLock { state.paused = paused; return state.frames } }
         objectPCM?.lock.withLock { objectPCM?.paused = paused }
-        if let frames {
+        if let frames = systemMultichannel?.playedFrames ?? frames {
             elapsed = objectPlaybackStart + Double(frames) / sampleRate
             if duration > 0 { elapsed = min(elapsed, duration) }
             refreshObjects(at: elapsed)
@@ -2404,6 +2402,8 @@ final class PlaybackModel: ObservableObject {
         pendingClassifiedPlayback = nil
         objectMonitor.requiresDolbyCompatibility = false
         generation = UUID()
+        systemMultichannel?.stop()
+        systemMultichannel = nil
         if !retainingPCMEngine {
             pcm?.lock.withLock { pcm?.stopped = true }
             objectPCM?.lock.withLock { objectPCM?.stopped = true }
@@ -2460,7 +2460,8 @@ final class PlaybackModel: ObservableObject {
         objectMonitor.requiresDolbyCompatibility = requiresCompatibility
     }
 
-    func play(from position: Double? = nil, initiallyPaused: Bool = false, preservingObjects: Bool = false, fadeIn: Bool = false) {
+    func play(from position: Double? = nil, initiallyPaused: Bool = false, preservingObjects: Bool = false, fadeIn: Bool = false,
+              useSystemMultichannel: Bool = true) {
         guard let file else { return }
         if isClassifyingInput {
             pendingClassifiedPlayback = (position, initiallyPaused)
@@ -2476,6 +2477,7 @@ final class PlaybackModel: ObservableObject {
         decodedSessions.filter { $0.file == file }.forEach { $0.requestWaveform(until: 0) }
         stop(preservingObjects: preservingObjects); elapsed = start; clearPeaks(); clearAlarms()
         fadeInNextEngine = fadeIn
+        allowsSystemMultichannel = useSystemMultichannel
         startupTimings = ["requested": Date.timeIntervalSinceReferenceDate]
         logPlayback(String(format: "请求播放 · 起点 %.2f 秒 · %@", start, audioOutputTitle))
         if isAC4 { logPlayback("AC-4 呈现 #\(activeAC4PresentationIndex + 1)") }
@@ -2860,7 +2862,10 @@ final class PlaybackModel: ObservableObject {
             }
             return
         }
-        // 布局 <-> ADM：复用现有引擎，只改增益与追随关系，不重建。
+        if playing && (systemMultichannel != nil || (mode == .speakerLayout && outputChannelLayout.channels > 2)) {
+            play(from: elapsed, initiallyPaused: paused, preservingObjects: true)
+            return
+        }
         applyOutputGain()
     }
 
@@ -3730,6 +3735,11 @@ final class PlaybackModel: ObservableObject {
         startupTimings["engineSetup"] = Date.timeIntervalSinceReferenceDate
         let audio = AVAudioEngine()
         let requestedLayout = monitoringLayout ?? outputChannelLayout
+        let channelMap = Self.outputChannelMap(from: state.names, to: requestedLayout.exportChannelNames)
+        let useSystem = allowsSystemMultichannel && !forceStereo && audioOutput == .speakerLayout
+            && requestedLayout.channels > 2 && channelMap.allSatisfy { $0 >= 0 }
+            && !state.lock.withLock { state.followsADM }
+        let systemOutput = useSystem ? SystemMultichannelPlayback(layout: requestedLayout, rate: rate) : nil
         let stereoLayout = RenderLayout(name: "2.0", channels: 2,
                                         channelOrder: "L, R", hasStandardWaveMask: false)
         #if BINAURAL_APP
@@ -3768,7 +3778,21 @@ final class PlaybackModel: ObservableObject {
                                  channelMap: Self.outputChannelMap(from: state.names, to: layout.exportChannelNames))
         }
         var outputLayout = outLayout
-        if let current = pcmRenderInput, engine?.isRunning == true,
+        if let systemOutput {
+            engine?.stop()
+            engine = nil
+            source = nil
+            pcmRenderInput = nil
+            #if BINAURAL_APP
+            headphoneOutput?.cancel()
+            headphoneOutput = nil
+            deviceSubscription = nil
+            state.lock.withLock { state.binauralPending = false }
+            #endif
+            state.lock.withLock { state.outputGain = 1 }
+            systemMultichannel = systemOutput
+            outputLayout = requestedLayout
+        } else if let current = pcmRenderInput, engine?.isRunning == true,
            current.layout == outLayout, current.format.isEqual(format) {
             current.queueTrack(track(for: outLayout))
         } else {
@@ -3846,18 +3870,21 @@ final class PlaybackModel: ObservableObject {
         }
         startupTimings["engineReady"] = Date.timeIntervalSinceReferenceDate
         seeking = false
-        #if BINAURAL_APP
-        outputLayoutNote = "双耳渲染 · 2.0"
-        #else
-        if outputLayout.channels > 2 {
-            outputLayoutNote = "\(outputLayout.name) 多声道 PCM（\(outputLayout.channels) 声道）"
-        } else if requestedLayout.channels > 2 {
-            outputLayoutNote = "所选 \(requestedLayout.name) · 已下混为 2.0 立体声"
+        if systemOutput != nil {
+            outputLayoutNote = "\(outputLayout.name) 多声道 PCM · 系统空间音频"
         } else {
-            outputLayoutNote = "2.0 立体声"
+            #if BINAURAL_APP
+            outputLayoutNote = "双耳渲染 · 2.0"
+            #else
+            if outputLayout.channels > 2 {
+                outputLayoutNote = "\(outputLayout.name) 多声道 PCM（\(outputLayout.channels) 声道）"
+            } else if requestedLayout.channels > 2 {
+                outputLayoutNote = "所选 \(requestedLayout.name) · 已下混为 2.0 立体声"
+            } else {
+                outputLayoutNote = "2.0 立体声"
+            }
+            #endif
         }
-
-        #endif
         // 解码阶段在首个可播放 PCM 到达后结束；后续状态属于播放/缓冲。
         isDecoding = false
         objectMonitor.isPreparingSeek = false
@@ -3872,7 +3899,24 @@ final class PlaybackModel: ObservableObject {
             // callback, rather than queuing a second actor task for each tick.
             MainActor.assumeIsolated {
                 guard let self, self.generation == id else { return }
-                let (frames, finished) = self.refreshMeters(from: state)
+                if let system = self.systemMultichannel {
+                    do {
+                        try system.update(paused: self.paused) { count, buffers in
+                            Self.renderPCM(
+                                .init(state: state, objects: objects, channelMap: channelMap),
+                                count: count, into: buffers
+                            )
+                        }
+                    } catch {
+                        self.logPlayback("系统多声道播放失败 · " + error.localizedDescription)
+                        self.play(from: start + Double(system.playedFrames) / rate, initiallyPaused: self.paused,
+                                  preservingObjects: true, useSystemMultichannel: false)
+                        return
+                    }
+                }
+                let (renderedFrames, sourceFinished) = self.refreshMeters(from: state)
+                let frames = self.systemMultichannel?.playedFrames ?? renderedFrames
+                let finished = sourceFinished && (self.systemMultichannel?.isDrained ?? true)
                 let elapsed = start + Double(frames) / rate
                 let uiTime = self.duration > 0 ? min(elapsed, self.duration) : elapsed
                 self.elapsed = uiTime
@@ -3903,7 +3947,7 @@ final class PlaybackModel: ObservableObject {
                 if let file = self.file, let index = self.files.firstIndex(of: file),
                    index + 1 < self.files.count {
                     let next = self.files[index + 1]
-                    canQueuePCM = !self.paused
+                    canQueuePCM = !self.paused && self.systemMultichannel == nil
                         && self.inputFormat == "E-AC-3 JOC"
                         && self.metadata[next]?.audioFormat == "E-AC-3 JOC"
                         && self.preferredAudioOutput != .atmosPassthrough

@@ -1,0 +1,169 @@
+import AVFoundation
+import AudioToolbox
+
+/// Streams the speaker bed to AVFoundation's system audio renderer.
+@MainActor
+final class SystemMultichannelPlayback {
+    private struct Packet {
+        let buffer: CMSampleBuffer
+        let endFrame: Int64
+    }
+
+    private let renderer = AVSampleBufferAudioRenderer()
+    private let synchronizer = AVSampleBufferRenderSynchronizer()
+    private let pcm: AVAudioPCMBuffer
+    private let format: CMAudioFormatDescription
+    private let timescale: CMTimeScale
+    private var submittedFrames: Int64 = 0
+    private var packets: [Packet] = []
+    private var flushObserver: (any NSObjectProtocol)?
+
+    init?(layout: RenderLayout, rate: Double) {
+        guard rate.isFinite, rate >= 1, rate <= Double(Int32.max), rate.rounded() == rate,
+              let format = Self.makeFormat(layout, rate: rate),
+              let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(rate / 50 + 1))
+        else { return nil }
+        self.pcm = pcm
+        self.format = format.formatDescription
+        timescale = CMTimeScale(rate)
+        renderer.allowedAudioSpatializationFormats = .multichannel
+        synchronizer.addRenderer(renderer)
+        synchronizer.setRate(0, time: .zero)
+        flushObserver = NotificationCenter.default.addObserver(
+            forName: .AVSampleBufferAudioRendererWasFlushedAutomatically, object: renderer, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.restoreQueuedAudio() }
+        }
+    }
+
+    var playedFrames: Int64 {
+        let time = synchronizer.currentTime()
+        guard time.isNumeric else { return 0 }
+        let frame = CMTimeConvertScale(time, timescale: timescale, method: .roundTowardZero).value
+        return min(submittedFrames, max(0, frame))
+    }
+
+    var isDrained: Bool { playedFrames >= submittedFrames }
+
+    func pause() { synchronizer.rate = 0 }
+
+    func stop() {
+        if let flushObserver {
+            NotificationCenter.default.removeObserver(flushObserver)
+            self.flushObserver = nil
+        }
+        pause()
+        renderer.flush()
+        packets.removeAll()
+    }
+
+    func update(paused: Bool, render: (Int, UnsafeMutableAudioBufferListPointer) -> Int) throws {
+        if renderer.status == .failed { throw renderer.error ?? CocoaError(.fileReadUnknown) }
+        let playhead = playedFrames
+        packets.removeAll { $0.endFrame <= playhead }
+        guard !paused else { return }
+
+        // Keep the decoded ring and the audible playhead within about 100 ms.
+        // Pause at the end of submitted data if the decoder falls behind.
+        if playhead == submittedFrames {
+            synchronizer.setRate(0, time: time(at: submittedFrames))
+        }
+        while submittedFrames - playhead < Int64(timescale) / 10, renderer.isReadyForMoreMediaData {
+            pcm.frameLength = pcm.frameCapacity
+            let frames = render(Int(pcm.frameCapacity), UnsafeMutableAudioBufferListPointer(pcm.mutableAudioBufferList))
+            guard frames > 0 else { break }
+            pcm.frameLength = AVAudioFrameCount(frames)
+            var buffer: CMSampleBuffer?
+            let status = CMAudioSampleBufferCreateWithPacketDescriptions(
+                allocator: kCFAllocatorDefault, dataBuffer: nil, dataReady: false,
+                makeDataReadyCallback: nil, refcon: nil, formatDescription: format,
+                sampleCount: frames, presentationTimeStamp: time(at: submittedFrames),
+                packetDescriptions: nil, sampleBufferOut: &buffer
+            )
+            guard status == noErr, let buffer else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
+            let copyStatus = CMSampleBufferSetDataBufferFromAudioBufferList(
+                buffer, blockBufferAllocator: kCFAllocatorDefault, blockBufferMemoryAllocator: kCFAllocatorDefault,
+                flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment, bufferList: pcm.audioBufferList
+            )
+            guard copyStatus == noErr else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(copyStatus)) }
+            let readyStatus = CMSampleBufferSetDataReady(buffer)
+            guard readyStatus == noErr else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(readyStatus)) }
+            renderer.enqueue(buffer)
+            submittedFrames += Int64(frames)
+            packets.append(Packet(buffer: buffer, endFrame: submittedFrames))
+        }
+        if submittedFrames > playhead, synchronizer.rate == 0 { synchronizer.rate = 1 }
+    }
+
+    private func time(at frame: Int64) -> CMTime { CMTime(value: frame, timescale: timescale) }
+
+    private func restoreQueuedAudio() {
+        let playhead = playedFrames
+        let wasRunning = synchronizer.rate > 0
+        synchronizer.setRate(0, time: time(at: playhead))
+        renderer.flush()
+        let pending = packets.filter { $0.endFrame > playhead }
+        for packet in pending { renderer.enqueue(packet.buffer) }
+        if wasRunning, !pending.isEmpty { synchronizer.rate = 1 }
+    }
+
+    static func makeFormat(_ layout: RenderLayout, rate: Double) -> AVAudioFormat? {
+        let names = layout.exportChannelNames
+        let labels = names.compactMap { name -> AudioChannelLabel? in
+            // In a 5.x bed a single surround pair uses the standard Ls/Rs labels.
+            if name == "Lrs", !names.contains("Ls"), layout.name.hasPrefix("5.") { return kAudioChannelLabel_LeftSurround }
+            if name == "Rrs", !names.contains("Rs"), layout.name.hasPrefix("5.") { return kAudioChannelLabel_RightSurround }
+            return speakerLabels[name]
+        }
+        guard labels.count > 2, labels.count == layout.channels, Set(labels).count == labels.count else { return nil }
+        let size = MemoryLayout<AudioChannelLayout>.size + (labels.count - 1) * MemoryLayout<AudioChannelDescription>.stride
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: MemoryLayout<AudioChannelLayout>.alignment)
+        defer { raw.deallocate() }
+        let description = raw.assumingMemoryBound(to: AudioChannelLayout.self)
+        description.initialize(to: AudioChannelLayout())
+        description.pointee.mChannelLayoutTag = kAudioChannelLayoutTag_UseChannelDescriptions
+        description.pointee.mNumberChannelDescriptions = UInt32(labels.count)
+        let channels = raw.advanced(by: MemoryLayout<AudioChannelLayout>.offset(of: \.mChannelDescriptions)!)
+            .assumingMemoryBound(to: AudioChannelDescription.self)
+        for (index, label) in labels.enumerated() {
+            channels.advanced(by: index).initialize(to: AudioChannelDescription(
+                mChannelLabel: label, mChannelFlags: [], mCoordinates: (0, 0, 0)
+            ))
+        }
+        // Prefer Apple's standard tag when it describes the exact channel order.
+        var tag: AudioChannelLayoutTag = 0
+        var tagSize = UInt32(MemoryLayout<AudioChannelLayoutTag>.size)
+        if AudioFormatGetProperty(kAudioFormatProperty_TagForChannelLayout, UInt32(size), description, &tagSize, &tag) == noErr,
+           let channelLayout = AVAudioChannelLayout(layoutTag: tag), channelLayout.channelCount == labels.count {
+            return AVAudioFormat(standardFormatWithSampleRate: rate, channelLayout: channelLayout)
+        }
+        return AVAudioFormat(standardFormatWithSampleRate: rate, channelLayout: AVAudioChannelLayout(layout: description))
+    }
+
+    private static let speakerLabels: [String: AudioChannelLabel] = [
+        "L": kAudioChannelLabel_Left, "R": kAudioChannelLabel_Right, "C": kAudioChannelLabel_Center,
+        "LFE": kAudioChannelLabel_LFEScreen, "LFE1": kAudioChannelLabel_LFEScreen, "LFE2": kAudioChannelLabel_LFE2,
+        "Ls": kAudioChannelLabel_LeftSurround, "Rs": kAudioChannelLabel_RightSurround,
+        "Lrs": kAudioChannelLabel_RearSurroundLeft, "Rrs": kAudioChannelLabel_RearSurroundRight,
+        "BL": kAudioChannelLabel_RearSurroundLeft, "BR": kAudioChannelLabel_RearSurroundRight,
+        "Lw": kAudioChannelLabel_LeftWide, "Rw": kAudioChannelLabel_RightWide,
+        "Lc": kAudioChannelLabel_LeftCenter, "Rc": kAudioChannelLabel_RightCenter,
+        "FLc": kAudioChannelLabel_LeftCenter, "FRc": kAudioChannelLabel_RightCenter,
+        "Cs": kAudioChannelLabel_CenterSurround, "BC": kAudioChannelLabel_CenterSurround,
+        "Lss": kAudioChannelLabel_LeftSideSurround, "Rss": kAudioChannelLabel_RightSideSurround,
+        "SiL": kAudioChannelLabel_LeftSideSurround, "SiR": kAudioChannelLabel_RightSideSurround,
+        "Lsd": kAudioChannelLabel_LeftSurroundDirect, "Rsd": kAudioChannelLabel_RightSurroundDirect,
+        "Ltf": kAudioChannelLabel_LeftTopFront, "Rtf": kAudioChannelLabel_RightTopFront,
+        "Ctf": kAudioChannelLabel_CenterTopFront, "TpFL": kAudioChannelLabel_LeftTopFront,
+        "TpFR": kAudioChannelLabel_RightTopFront, "TpFC": kAudioChannelLabel_CenterTopFront,
+        "Ltm": kAudioChannelLabel_LeftTopMiddle, "Rtm": kAudioChannelLabel_RightTopMiddle,
+        "Ts": kAudioChannelLabel_CenterTopMiddle, "TpC": kAudioChannelLabel_CenterTopMiddle,
+        "TpSiL": kAudioChannelLabel_LeftTopMiddle, "TpSiR": kAudioChannelLabel_RightTopMiddle,
+        "Ltr": kAudioChannelLabel_LeftTopRear, "Rtr": kAudioChannelLabel_RightTopRear,
+        "Ctr": kAudioChannelLabel_CenterTopRear, "TpBL": kAudioChannelLabel_LeftTopRear,
+        "TpBR": kAudioChannelLabel_RightTopRear, "TpBC": kAudioChannelLabel_CenterTopRear,
+        "Lts": kAudioChannelLabel_LeftTopSurround, "Rts": kAudioChannelLabel_RightTopSurround,
+        "Lbf": kAudioChannelLabel_LeftBottom, "Rbf": kAudioChannelLabel_RightBottom, "Cbf": kAudioChannelLabel_CenterBottom,
+        "BtFL": kAudioChannelLabel_LeftBottom, "BtFR": kAudioChannelLabel_RightBottom, "BtFC": kAudioChannelLabel_CenterBottom
+    ]
+}

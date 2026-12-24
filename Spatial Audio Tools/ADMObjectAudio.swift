@@ -3,37 +3,60 @@ import Accelerate
 
 enum PlaybackOutputMode: String, CaseIterable {
     case atmosPassthrough = "杜比全景声直通"
+    case systemMultichannel = "系统多声道空间音频"
     case binaural = "双耳渲染"
 
     var title: String { rawValue }
 
-    static func saved(_ value: String?) -> Self {
-        if value == PlaybackAudioOutput.speakerLayout.rawValue || value == PlaybackAudioOutput.admBWF.rawValue {
-            return .binaural
+    var segmentTitle: String {
+        switch self {
+        case .atmosPassthrough: "Atmos"
+        case .systemMultichannel: "多声道"
+        case .binaural: "双耳"
         }
+    }
+
+    static func saved(_ value: String?) -> Self {
+        if value == PlaybackAudioOutput.speakerLayout.rawValue { return .systemMultichannel }
+        if value == PlaybackAudioOutput.admBWF.rawValue { return .binaural }
         return value.flatMap(Self.init(rawValue:)) ?? .atmosPassthrough
     }
 
     func route(supportsPassthrough: Bool, objectInput: Bool) -> PlaybackAudioOutput {
         if objectInput { return .admBWF }
-        return self == .atmosPassthrough && supportsPassthrough ? .atmosPassthrough : .speakerLayout
+        switch self {
+        case .atmosPassthrough:
+            return supportsPassthrough ? .atmosPassthrough : .binaural
+        case .systemMultichannel:
+            return .speakerLayout
+        case .binaural:
+            return .binaural
+        }
     }
 
     var helpText: String {
         switch self {
-        case .atmosPassthrough: "仅 E-AC-3 JOC 可交给系统直通播放，无法直通时自动使用双耳渲染。"
-        case .binaural: "根据音源的声道或对象位置渲染为双耳立体声。"
+        case .atmosPassthrough: "E-AC-3 JOC 由 Apple 系统播放器处理。"
+        case .systemMultichannel: "将带扬声器布局的多声道 PCM 交给 Apple 系统空间音频播放器。"
+        case .binaural: "将扬声器布局或对象渲染为双耳立体声。"
         }
     }
 }
 
-// The two PCM sources retain their own controls and gain before binaural rendering.
+// Speaker and object PCM retain their own controls and gain before system or binaural rendering.
 enum PlaybackAudioOutput: String, CaseIterable, Identifiable {
     case atmosPassthrough = "杜比全景声直通"
     case speakerLayout = "跟随扬声器布局"
+    case binaural = "双耳渲染"
     case admBWF = "跟随ADM BWF"
 
-    var mode: PlaybackOutputMode { self == .atmosPassthrough ? .atmosPassthrough : .binaural }
+    var mode: PlaybackOutputMode {
+        switch self {
+        case .atmosPassthrough: .atmosPassthrough
+        case .speakerLayout: .systemMultichannel
+        case .binaural, .admBWF: .binaural
+        }
+    }
     var title: String { mode.title }
 
     // 输出补偿：每种模式只有「一个」变量，单位 dB，直接换算成线性增益。
@@ -61,7 +84,7 @@ enum PlaybackAudioOutput: String, CaseIterable, Identifiable {
         switch mode {
         case .speakerLayout: return linearGain(decibel: speakerLayoutCompensationDB)
         case .admBWF: return linearGain(decibel: admBWFCompensationDB)
-        case .atmosPassthrough: return 1.0
+        case .atmosPassthrough, .binaural: return 1.0
         }
     }
     var id: Self { self }
