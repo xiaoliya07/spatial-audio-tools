@@ -2869,9 +2869,11 @@ final class PlaybackModel: ObservableObject {
         applyOutputGain()
     }
 
-    /// 按当前输出模式设置增益：扬声器布局额外 +10 dB，其它模式只补回这部分。
+    /// 按当前输出路由设置补偿增益。
     private func applyOutputGain() {
-        let gain: Float = isChannelAudio ? 1 : PlaybackAudioOutput.playbackGain(for: audioOutput)
+        let gain: Float = isChannelAudio
+            ? PlaybackAudioOutput.systemMultichannelGain
+            : PlaybackAudioOutput.playbackGain(for: audioOutput)
         pcm?.lock.withLock { pcm?.outputGain = gain }
         // ADM BWF 从 objects 环出声，切换模式时同样要跟上。
         objectPCM?.lock.withLock { objectPCM?.outputGain = gain }
@@ -3789,7 +3791,8 @@ final class PlaybackModel: ObservableObject {
             deviceSubscription = nil
             state.lock.withLock { state.binauralPending = false }
             #endif
-            state.lock.withLock { state.outputGain = 1 }
+            // System multichannel PCM uses the requested +13 dB compensation.
+            state.lock.withLock { state.outputGain = PlaybackAudioOutput.systemMultichannelGain }
             systemMultichannel = systemOutput
             outputLayout = requestedLayout
         } else if let current = pcmRenderInput, engine?.isRunning == true,

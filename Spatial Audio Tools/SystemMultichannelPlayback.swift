@@ -14,6 +14,9 @@ final class SystemMultichannelPlayback {
     private let pcm: AVAudioPCMBuffer
     private let interleaved: AVAudioPCMBuffer
     private let timescale: CMTimeScale
+    /// Keep the system renderer close to real time. A large AVFoundation
+    /// queue makes pause/seek feel delayed even though audio is continuous.
+    private let maximumBufferedFrames: Int64
     private var submittedFrames: Int64 = 0
     private var packets: [Packet] = []
     private var flushObserver: (any NSObjectProtocol)?
@@ -33,6 +36,7 @@ final class SystemMultichannelPlayback {
         self.pcm = pcm
         self.interleaved = interleaved
         timescale = CMTimeScale(rate)
+        maximumBufferedFrames = max(1, Int64(rate * 0.08))
         renderer.allowedAudioSpatializationFormats = .multichannel
         synchronizer.addRenderer(renderer)
         synchronizer.delaysRateChangeUntilHasSufficientMediaData = true
@@ -119,7 +123,8 @@ final class SystemMultichannelPlayback {
             return
         }
         var producedAny = false
-        while renderer.isReadyForMoreMediaData {
+        while renderer.isReadyForMoreMediaData
+            && submittedFrames - playedFrames < maximumBufferedFrames {
             let playhead = playedFrames
             packets.removeAll { $0.endFrame <= playhead }
             if playhead == submittedFrames {

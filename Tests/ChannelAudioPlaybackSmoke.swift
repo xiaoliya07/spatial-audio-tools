@@ -36,6 +36,10 @@ struct ListeningRoomView: View {
     @MainActor static func run() async throws {
         let root = URL(fileURLWithPath: CommandLine.arguments[1])
         let resources = Bundle.main.resourceURL!
+        let expectedGain = Float(pow(10.0, 13.0 / 20.0))
+        try require(abs(PlaybackAudioOutput.systemMultichannelGain - expectedGain) < 0.0001,
+                    "System multichannel output gain is not +13 dB")
+        print("PASS system multichannel output gain is +13 dB")
         for layout in RenderLayout.menuOptions where layout.channels > 2 {
             guard let format = SystemMultichannelPlayback.makeFormat(layout, rate: 48_000) else {
                 throw NSError(domain: "ChannelAudio", code: 2,
@@ -105,6 +109,26 @@ struct ListeningRoomView: View {
                     }
                 }
                 print("PASS 9.1.6 multichannel PCM preserves all channels across the ring boundary")
+
+                let gainPCM = PlaybackPCM(names: layout.exportChannelNames)
+                gainPCM.outputGain = expectedGain
+                let quiet = [Float](repeating: 0.1, count: layout.channels)
+                try require(gainPCM.push(quiet), "9.1.6: could not queue gain verification samples")
+                let quietRendered = gainPCM.renderMultichannel(
+                    1, UnsafeMutableAudioBufferListPointer(ringOutput.mutableAudioBufferList), map: identity
+                )
+                let expectedQuiet = 0.1 * expectedGain
+                try require(quietRendered == 1 && abs(ringOutput.floatChannelData![0][0] - expectedQuiet) < 0.0001,
+                            "9.1.6: +13 dB gain was not applied to the system PCM output")
+                let loud = [Float](repeating: 0.5, count: layout.channels)
+                try require(gainPCM.push(loud), "9.1.6: could not queue limiter verification samples")
+                let loudRendered = gainPCM.renderMultichannel(
+                    1, UnsafeMutableAudioBufferListPointer(ringOutput.mutableAudioBufferList), map: identity
+                )
+                let limited = ringOutput.floatChannelData![0][0]
+                try require(loudRendered == 1 && limited > 0.95 && limited < 1,
+                            "9.1.6: +13 dB output must use the soft limiter instead of clipping")
+                print("PASS 9.1.6 system output applies +13 dB with soft limiting")
 
                 let systemOutput = SystemMultichannelPlayback(layout: layout, rate: 48_000)!
                 let targetFrames: Int64 = 24_000

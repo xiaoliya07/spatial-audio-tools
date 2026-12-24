@@ -73,6 +73,9 @@ enum PlaybackAudioOutput: String, CaseIterable, Identifiable {
     static let speakerLayoutCompensationDB: Float = 17
     /// ADM BWF 的输出补偿（dB）：原 ≈ +12.04 dB，下调 6 dB。
     static let admBWFCompensationDB: Float = 6
+    /// The system multichannel renderer receives speaker bed PCM directly.
+    /// Keep its compensation explicit and separate from the other routes.
+    static let systemMultichannelCompensationDB: Float = 13
 
     /// dB → 线性增益。
     static func linearGain(decibel: Float) -> Float {
@@ -86,6 +89,9 @@ enum PlaybackAudioOutput: String, CaseIterable, Identifiable {
         case .admBWF: return linearGain(decibel: admBWFCompensationDB)
         case .atmosPassthrough, .binaural: return 1.0
         }
+    }
+    static var systemMultichannelGain: Float {
+        linearGain(decibel: systemMultichannelCompensationDB)
     }
     var id: Self { self }
 

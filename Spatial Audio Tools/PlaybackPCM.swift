@@ -248,6 +248,7 @@ final class PlaybackPCM: @unchecked Sendable {
                 var compensation = outputGain
                 vDSP_vsmul(destination, 1, &compensation, destination, 1, vDSP_Length(available))
                 vDSP_maxmgv(destination, 1, &outPeak, vDSP_Length(available))
+                Self.softClip(destination, count: available)
             }
             if outPeak >= 1 { outputAlarms.insert(out) }
         }
