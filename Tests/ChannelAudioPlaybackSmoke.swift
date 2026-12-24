@@ -62,6 +62,50 @@ struct ListeningRoomView: View {
                         "\(layout.name): system packet changed PCM samples or speaker order")
 
             if layout.name == "9.1.6" {
+                let ring = PlaybackPCM(names: layout.exportChannelNames)
+                let warmFrames = 95_997
+                var warm = [Float](repeating: 0, count: warmFrames * layout.channels)
+                for frame in 0..<warmFrames {
+                    for channel in 0..<layout.channels {
+                        warm[frame * layout.channels + channel] = Float(channel + 1) / 128
+                            + Float(frame % 17) / 4096
+                    }
+                }
+                try require(ring.push(warm), "9.1.6: could not prime the multichannel ring")
+                let ringOutput = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 2_048)!
+                let identity = Array(0..<layout.channels)
+                var consumed = 0
+                while consumed < warmFrames {
+                    let count = min(Int(ringOutput.frameCapacity), warmFrames - consumed)
+                    let rendered = ring.renderMultichannel(
+                        count, UnsafeMutableAudioBufferListPointer(ringOutput.mutableAudioBufferList), map: identity
+                    )
+                    try require(rendered == count, "9.1.6: multichannel ring lost warm-up samples")
+                    consumed += rendered
+                }
+                let wrapFrames = 8
+                var tail = [Float](repeating: 0, count: wrapFrames * layout.channels)
+                for frame in 0..<wrapFrames {
+                    for channel in 0..<layout.channels {
+                        tail[frame * layout.channels + channel] = Float(channel + 1) / 64
+                            + Float(frame) / 512
+                    }
+                }
+                try require(ring.push(tail), "9.1.6: could not queue the wrapped samples")
+                let wrapped = ring.renderMultichannel(
+                    wrapFrames, UnsafeMutableAudioBufferListPointer(ringOutput.mutableAudioBufferList), map: identity
+                )
+                try require(wrapped == wrapFrames, "9.1.6: multichannel ring stopped at its wrap boundary")
+                for frame in 0..<wrapFrames {
+                    for channel in 0..<layout.channels {
+                        let expected = tail[frame * layout.channels + channel]
+                        let actual = ringOutput.floatChannelData![channel][frame]
+                        try require(actual == expected,
+                                    "9.1.6: channel \(channel + 1) changed while reading across the ring boundary")
+                    }
+                }
+                print("PASS 9.1.6 multichannel PCM preserves all channels across the ring boundary")
+
                 let systemOutput = SystemMultichannelPlayback(layout: layout, rate: 48_000)!
                 let targetFrames: Int64 = 24_000
                 var remaining = Int(targetFrames)

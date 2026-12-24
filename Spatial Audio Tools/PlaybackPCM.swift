@@ -209,7 +209,6 @@ final class PlaybackPCM: @unchecked Sendable {
         // - 输出补偿（模式增益）单独施加，只用于出声与过载判定。
         // 这样补偿把 −20 抬到 −7 时，表上仍然显示 −20。
         let gain = volume
-        var scratch = [Float](repeating: 0, count: available)
 
         for out in 0..<buffers.count {
             guard let data = buffers[out].mData else { continue }
@@ -224,16 +223,15 @@ final class PlaybackPCM: @unchecked Sendable {
             let first = min(available, (capacity - readIndex) / channels)
             let base = samples.withUnsafeBufferPointer { $0.baseAddress! + readIndex }
             let tailStart = samples.withUnsafeBufferPointer { $0.baseAddress! }
-            // 跨环时先拼到 scratch，再整段处理。
+            // Each ring segment is interleaved. Gather the selected channel
+            // from both sides of the wrap directly into the output buffer;
+            // copying `first` floats to a frame-sized scratch buffer would
+            // lose the channel stride and read past that buffer.
             if first < available {
-                scratch.withUnsafeMutableBufferPointer { dst in
-                    dst.baseAddress!.update(from: base, count: first)
-                    dst.baseAddress!.advanced(by: first).update(from: tailStart, count: available - first)
-                }
-                scratch.withUnsafeBufferPointer { src in
-                    vDSP_vsmul(src.baseAddress!.advanced(by: source),
-                               vDSP_Stride(channels), [gain], destination, 1, vDSP_Length(available))
-                }
+                vDSP_vsmul(base.advanced(by: source), vDSP_Stride(channels), [gain],
+                           destination, 1, vDSP_Length(first))
+                vDSP_vsmul(tailStart.advanced(by: source), vDSP_Stride(channels), [gain],
+                           destination.advanced(by: first), 1, vDSP_Length(available - first))
             } else {
                 // 通道在交错数据里步长为 channels。
                 vDSP_vsmul(base.advanced(by: source), channels, [gain],

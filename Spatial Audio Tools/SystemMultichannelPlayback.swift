@@ -35,6 +35,7 @@ final class SystemMultichannelPlayback {
         timescale = CMTimeScale(rate)
         renderer.allowedAudioSpatializationFormats = .multichannel
         synchronizer.addRenderer(renderer)
+        synchronizer.delaysRateChangeUntilHasSufficientMediaData = true
         synchronizer.setRate(0, time: .zero)
         flushObserver = NotificationCenter.default.addObserver(
             forName: .AVSampleBufferAudioRendererWasFlushedAutomatically, object: renderer, queue: .main
@@ -140,6 +141,8 @@ final class SystemMultichannelPlayback {
             producedAny = true
         }
         if producedAny, synchronizer.rate == 0 {
+            // The synchronizer delays this rate change until the renderer has
+            // accumulated enough media for a reliable start.
             synchronizer.setRate(1, time: time(at: playedFrames))
         }
     }
