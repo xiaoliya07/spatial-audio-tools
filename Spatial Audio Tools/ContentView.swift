@@ -189,7 +189,7 @@ struct ContentView: View {
             .padding(.trailing, visibleWidth)
             .overlay(alignment: .leading) {
                 sidebarContent
-                    .environment(\.colorScheme, albumOpen ? (lightAlbumSurface == nil ? .dark : .light) : sidebarColorScheme)
+                    .environment(\.colorScheme, panelColorScheme)
                     .padding(.top, titlebarClearance)
                     .frame(width: navigationWidth)
                     .frame(maxHeight: .infinity, alignment: .topLeading)
@@ -201,10 +201,11 @@ struct ContentView: View {
             }
             .overlay(alignment: .topLeading) {
                 sidebarToggle
-                    .environment(\.colorScheme, albumOpen ? (lightAlbumSurface == nil ? .dark : .light) : sidebarColorScheme)
+                    .environment(\.colorScheme, panelColorScheme)
             }
             .overlay(alignment: .trailing) {
                 playbackInspector(selected: selected, available: inspectorAvailable)
+                    .environment(\.colorScheme, panelColorScheme)
                     .frame(width: inspectorWidth)
                     .frame(maxHeight: .infinity, alignment: .topLeading)
                     .background { workspacePanelBackground(isInspector: true) }
@@ -227,14 +228,29 @@ struct ContentView: View {
         isMusicWorkspace && musicDownload.section == .search && (musicDownload.openedAlbum != nil || musicDownload.openedPlaylist != nil)
     }
 
+    private var panelColorScheme: ColorScheme {
+        sidebarColorScheme
+    }
+
+    private var immersiveSurfaceNeedsPanelContrast: Bool {
+        guard albumOpen else { return false }
+        if panelColorScheme == .dark { return lightAlbumSurface != nil }
+        return lightAlbumSurface == nil
+    }
+
     private func workspacePanelBackground(isInspector: Bool = false) -> some View {
         Group {
             if reduceTransparency {
-                Color(white: sidebarColorScheme == .dark ? 0.15 : 0.88)
+                let isDark = panelColorScheme == .dark
+                let base = isDark ? 0.15 : 0.88
+                let contrastAdjustment = immersiveSurfaceNeedsPanelContrast ? (isDark ? -0.05 : 0.05) : 0
+                Color(white: base + contrastAdjustment)
             } else {
-                let isDark = albumOpen && isInspector ? lightAlbumSurface == nil : sidebarColorScheme == .dark
+                let isDark = panelColorScheme == .dark
+                let baseOpacity = isDark ? (isInspector ? 0.28 : 0.34) : (isInspector ? 0.24 : 0.30)
+                let contrastBoost = immersiveSurfaceNeedsPanelContrast ? 0.10 : 0
                 let tint = (isDark ? Color.black : Color.white)
-                    .opacity(isDark ? (isInspector ? 0.10 : 0.14) : (isInspector ? 0.14 : 0.18))
+                    .opacity(immersiveSurfaceNeedsPanelContrast ? 0.10 : baseOpacity)
                 Group {
                     if #available(macOS 26.0, *) {
                         Rectangle().fill(.clear)
@@ -244,7 +260,7 @@ struct ContentView: View {
                             .overlay(tint)
                     }
                 }
-                .environment(\.colorScheme, sidebarColorScheme)
+                .environment(\.colorScheme, panelColorScheme)
             }
         }
             .ignoresSafeArea(.container, edges: .vertical)

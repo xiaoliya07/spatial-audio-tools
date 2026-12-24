@@ -372,6 +372,8 @@ struct PlaybackArtworkPalette {
         var buckets = Array(repeating: Cluster(), count: 25)
         var brightEdges = Cluster()
         var edgeArea = 0.0
+        var brightNeutralArea = 0.0
+        var imageArea = 0.0
         for index in stride(from: 0, to: pixels.count, by: 4) {
             let alpha = Double(pixels[index + 3]) / 255
             guard alpha > 0.1 else { continue }
@@ -380,6 +382,10 @@ struct PlaybackArtworkPalette {
             let b = Double(pixels[index + 2]) / 255 / alpha
             let color = NSColor(srgbRed: r, green: g, blue: b, alpha: 1)
             let saturation = color.saturationComponent, brightness = color.brightnessComponent
+            imageArea += alpha
+            if min(r, g, b) > 0.78 && brightness > 0.78 && saturation < 0.18 {
+                brightNeutralArea += alpha
+            }
             let bucket = saturation < 0.08 || brightness < 0.10 ? 24 : min(23, Int(color.hueComponent * 24))
             let x = index / 4 % side
             let y = index / 4 / side
@@ -421,15 +427,17 @@ struct PlaybackArtworkPalette {
         while chosen.count < 3 { chosen.append(chosen[0]) }
         self.prefersBackground = prefersBackground
         dominantColor = first.element.color
-        if brightEdges.weight > edgeArea * 0.55 {
+        // A mostly white cover should stay white, but pale colored artwork
+        // must use its actual dominant hue instead of a near-white edge tint.
+        if prefersBackground && brightNeutralArea > imageArea * 0.62 {
+            pastelSurface = .white
+        } else if prefersBackground && brightEdges.weight > edgeArea * 0.72
+                    && brightEdges.color.saturationComponent > 0.12 {
             let tint = brightEdges.color
-            if tint.saturationComponent > 0.035 {
-                func shade(_ component: CGFloat) -> CGFloat {
-                    0.925 - (tint.brightnessComponent - component) * 0.65
-                }
-                pastelSurface = NSColor(srgbRed: shade(tint.redComponent), green: shade(tint.greenComponent),
-                                        blue: shade(tint.blueComponent), alpha: 1)
-            }
+            let saturation = min(0.28, max(0.12, tint.saturationComponent * 0.55))
+            let hue = tint.hueComponent
+            pastelSurface = NSColor(hue: hue, saturation: saturation, brightness: 0.97, alpha: 1)
+                .usingColorSpace(.sRGB)
         }
         colors = chosen.enumerated().map { index, color in
             let saturation = min(0.60, color.saturationComponent * 0.90)

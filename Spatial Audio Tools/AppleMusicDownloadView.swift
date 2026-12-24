@@ -4029,7 +4029,9 @@ struct AppleMusicDownloadView: View {
     }
 
     private var detailPalette: PlaybackArtworkPalette? {
-        if showsAlbumPage, let artworkTheme { return artworkTheme.palette }
+        if showsAlbumPage, let url = detailArtwork, let artworkTheme, artworkTheme.url == url {
+            return artworkTheme.palette
+        }
         if let url = detailArtwork, let palette = AlbumArtworkCache.cachedPalette(for: url) { return palette }
         if let artworkTheme, artworkTheme.url == detailArtwork { return artworkTheme.palette }
         guard showsArtistPage, let artist = visiblePage.artist else { return nil }
@@ -5537,7 +5539,7 @@ struct AppleMusicDownloadView: View {
         .background {
             Group {
                 if hasBanner {
-                    ArtistBanner(poster: media?.banner, video: media?.video,
+                    ArtistBanner(poster: media?.banner, fallbackPoster: portrait, video: media?.video,
                                  mirrorSides: !compactBrowser && media?.video != nil && !reduceMotion,
                                  leadingExtension: max(0, shelfInsets.leading - 24),
                                  trailingExtension: max(0, shelfInsets.trailing - 24)) { video, palette in
@@ -8503,6 +8505,7 @@ enum AlbumArtworkCache {
 
 private struct ArtistBanner: View {
     let poster: URL?
+    let fallbackPoster: URL?
     let video: URL?
     let mirrorSides: Bool
     let leadingExtension: CGFloat
@@ -8519,15 +8522,36 @@ private struct ArtistBanner: View {
         image.resizable().scaledToFill().frame(width: size.width, height: size.height).clipped()
     }
 
+    @ViewBuilder
+    private func bannerArtwork(_ url: URL, size: CGSize) -> some View {
+        AsyncImage(url: url) { phase in
+            if let image = phase.image {
+                bannerImage(image, size: size)
+            } else {
+                Color.clear
+            }
+        }
+    }
+
     private func bannerMedia(size: CGSize) -> some View {
         ZStack {
             Rectangle().fill(.quaternary)
             if let poster, let cached = AlbumArtworkCache.image(for: poster) {
                 bannerImage(Image(nsImage: cached), size: size)
+            } else if let poster {
+                AsyncImage(url: poster) { phase in
+                    if let image = phase.image {
+                        bannerImage(image, size: size)
+                    } else if case .failure = phase, let fallbackPoster {
+                        bannerArtwork(fallbackPoster, size: size)
+                    } else {
+                        Color.clear
+                    }
+                }
+            } else if let fallbackPoster {
+                bannerArtwork(fallbackPoster, size: size)
             } else {
-                AsyncImage(url: poster) { image in
-                    bannerImage(image, size: size)
-                } placeholder: { Color.clear }
+                Color.clear
             }
             if let player, !reduceMotion {
                 AnimatedArtworkPlayer(player: player, onReady: {
@@ -8542,6 +8566,20 @@ private struct ArtistBanner: View {
         .clipped()
     }
 
+    private func mirroredVideo(size: CGSize) -> some View {
+        Group {
+            if let player, !reduceMotion {
+                AnimatedArtworkPlayer(player: player)
+                    .scaleEffect(x: -1, y: 1)
+                    .blur(radius: 12)
+            } else {
+                bannerMedia(size: size).scaleEffect(x: -1, y: 1).blur(radius: 12)
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .clipped()
+    }
+
     var body: some View {
         GeometryReader { geometry in
             let left = mirrorSides ? leadingExtension : 0
@@ -8550,16 +8588,10 @@ private struct ArtistBanner: View {
                               height: geometry.size.height)
             ZStack(alignment: .leading) {
                 if left > 0 {
-                    bannerMedia(size: size)
-                        .scaleEffect(x: -1, y: 1)
-                        .blur(radius: 12)
-                        .offset(x: -size.width)
+                    mirroredVideo(size: size).offset(x: -size.width)
                 }
                 if right > 0 {
-                    bannerMedia(size: size)
-                        .scaleEffect(x: -1, y: 1)
-                        .blur(radius: 12)
-                        .offset(x: size.width)
+                    mirroredVideo(size: size).offset(x: size.width)
                 }
                 bannerMedia(size: size)
             }
