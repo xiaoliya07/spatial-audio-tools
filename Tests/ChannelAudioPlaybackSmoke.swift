@@ -60,6 +60,34 @@ struct ListeningRoomView: View {
             let expected = (1...layout.channels).map { Float($0) / 32 }
             try require(status == noErr && samples == expected + expected.map { -$0 },
                         "\(layout.name): system packet changed PCM samples or speaker order")
+
+            if layout.name == "9.1.6" {
+                let systemOutput = SystemMultichannelPlayback(layout: layout, rate: 48_000)!
+                let targetFrames: Int64 = 24_000
+                var remaining = Int(targetFrames)
+                let deadline = Date().addingTimeInterval(8)
+                while systemOutput.playedFrames < targetFrames && Date() < deadline {
+                    try systemOutput.update(paused: false) { capacity, buffers in
+                        let frames = min(capacity, remaining)
+                        for buffer in buffers {
+                            if let data = buffer.mData {
+                                memset(data, 0, frames * MemoryLayout<Float>.stride)
+                            }
+                        }
+                        remaining -= frames
+                        return frames
+                    }
+                    try await Task.sleep(for: .milliseconds(12))
+                }
+                let playedFrames = systemOutput.playedFrames
+                systemOutput.pause()
+                try await Task.sleep(for: .milliseconds(35))
+                try require(playedFrames == targetFrames && remaining == 0
+                            && systemOutput.playedFrames == playedFrames,
+                            "9.1.6: system renderer stopped before a continuous 500 ms PCM stream")
+                print("PASS 9.1.6 system renderer sustained 500 ms of streamed PCM")
+                systemOutput.stop()
+            }
         }
         for layouts in [RenderLayout.supported, RenderLayout.openJOCSupported] {
             for layout in layouts where layout.name == "5.1" || layout.name.hasPrefix("5.1.") {

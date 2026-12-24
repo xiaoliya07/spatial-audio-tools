@@ -17,6 +17,10 @@ final class SystemMultichannelPlayback {
     private var submittedFrames: Int64 = 0
     private var packets: [Packet] = []
     private var flushObserver: (any NSObjectProtocol)?
+    private var mediaRequestActive = false
+    private var requestedPause = true
+    private var renderBlock: ((Int, UnsafeMutableAudioBufferListPointer) -> Int)?
+    private var pendingError: Error?
 
     init?(layout: RenderLayout, rate: Double) {
         guard rate.isFinite, rate >= 1, rate <= Double(Int32.max), rate.rounded() == rate,
@@ -48,7 +52,11 @@ final class SystemMultichannelPlayback {
 
     var isDrained: Bool { playedFrames >= submittedFrames }
 
-    func pause() { synchronizer.rate = 0 }
+    func pause() {
+        requestedPause = true
+        stopRequestingMediaData()
+        synchronizer.rate = 0
+    }
 
     func stop() {
         if let flushObserver {
@@ -60,28 +68,79 @@ final class SystemMultichannelPlayback {
         packets.removeAll()
     }
 
-    func update(paused: Bool, render: (Int, UnsafeMutableAudioBufferListPointer) -> Int) throws {
-        if renderer.status == .failed { throw renderer.error ?? CocoaError(.fileReadUnknown) }
-        let playhead = playedFrames
-        packets.removeAll { $0.endFrame <= playhead }
-        guard !paused else { return }
-
-        // Keep the decoded ring and the audible playhead within about 100 ms.
-        // Pause at the end of submitted data if the decoder falls behind.
-        if playhead == submittedFrames {
-            synchronizer.setRate(0, time: time(at: submittedFrames))
+    func update(paused: Bool, render: @escaping (Int, UnsafeMutableAudioBufferListPointer) -> Int) throws {
+        if let pendingError {
+            self.pendingError = nil
+            throw pendingError
         }
-        while submittedFrames - playhead < Int64(timescale) / 10, renderer.isReadyForMoreMediaData {
+        if renderer.status == .failed { throw renderer.error ?? CocoaError(.fileReadUnknown) }
+        requestedPause = paused
+        renderBlock = render
+        guard !paused else {
+            stopRequestingMediaData()
+            synchronizer.rate = 0
+            return
+        }
+
+        requestMediaDataWhenReady()
+        try pumpReadyMediaData()
+    }
+
+    private func requestMediaDataWhenReady() {
+        guard !mediaRequestActive else { return }
+        mediaRequestActive = true
+        renderer.requestMediaDataWhenReady(on: .main) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                do {
+                    try self.pumpReadyMediaData()
+                } catch {
+                    self.pendingError = error
+                    self.stopRequestingMediaData()
+                }
+            }
+        }
+    }
+
+    private func stopRequestingMediaData() {
+        guard mediaRequestActive else { return }
+        mediaRequestActive = false
+        renderer.stopRequestingMediaData()
+    }
+
+    /// AVQueuedSampleBufferRendering readiness changes asynchronously. Keep a
+    /// request active while the renderer has room so it asks for the next PCM
+    /// packet immediately after draining the current queue, instead of relying
+    /// on the UI meter timer to notice the ready transition.
+    private func pumpReadyMediaData() throws {
+        guard !requestedPause, let renderBlock else {
+            stopRequestingMediaData()
+            return
+        }
+        var producedAny = false
+        while renderer.isReadyForMoreMediaData {
+            let playhead = playedFrames
+            packets.removeAll { $0.endFrame <= playhead }
+            if playhead == submittedFrames {
+                synchronizer.setRate(0, time: time(at: submittedFrames))
+            }
             pcm.frameLength = pcm.frameCapacity
-            let frames = render(Int(pcm.frameCapacity), UnsafeMutableAudioBufferListPointer(pcm.mutableAudioBufferList))
-            guard frames > 0 else { break }
+            let frames = renderBlock(Int(pcm.frameCapacity), UnsafeMutableAudioBufferListPointer(pcm.mutableAudioBufferList))
+            guard frames > 0 else {
+                // The decoder can temporarily run out of PCM while AVFoundation
+                // is still ready. Retry on the next model tick, when new PCM may
+                // have arrived, instead of spinning on the main queue.
+                stopRequestingMediaData()
+                break
+            }
             let buffer = try Self.makePacket(from: pcm, into: interleaved, frames: frames, at: time(at: submittedFrames))
             renderer.enqueue(buffer)
             submittedFrames += Int64(frames)
             packets.append(Packet(buffer: buffer, endFrame: submittedFrames))
+            producedAny = true
         }
-        if submittedFrames > playhead, synchronizer.rate == 0 {
-            synchronizer.setRate(1, time: time(at: playhead))
+        if producedAny, synchronizer.rate == 0 {
+            synchronizer.setRate(1, time: time(at: playedFrames))
         }
     }
 
