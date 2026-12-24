@@ -12,7 +12,7 @@ final class SystemMultichannelPlayback {
     private let renderer = AVSampleBufferAudioRenderer()
     private let synchronizer = AVSampleBufferRenderSynchronizer()
     private let pcm: AVAudioPCMBuffer
-    private let format: CMAudioFormatDescription
+    private let interleaved: AVAudioPCMBuffer
     private let timescale: CMTimeScale
     private var submittedFrames: Int64 = 0
     private var packets: [Packet] = []
@@ -21,10 +21,13 @@ final class SystemMultichannelPlayback {
     init?(layout: RenderLayout, rate: Double) {
         guard rate.isFinite, rate >= 1, rate <= Double(Int32.max), rate.rounded() == rate,
               let format = Self.makeFormat(layout, rate: rate),
-              let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(rate / 50 + 1))
+              let channelLayout = format.channelLayout,
+              let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(rate / 50 + 1)),
+              let interleaved = AVAudioPCMBuffer(pcmFormat: AVAudioFormat(commonFormat: .pcmFormatFloat32,
+                  sampleRate: rate, interleaved: true, channelLayout: channelLayout), frameCapacity: pcm.frameCapacity)
         else { return nil }
         self.pcm = pcm
-        self.format = format.formatDescription
+        self.interleaved = interleaved
         timescale = CMTimeScale(rate)
         renderer.allowedAudioSpatializationFormats = .multichannel
         synchronizer.addRenderer(renderer)
@@ -72,27 +75,43 @@ final class SystemMultichannelPlayback {
             pcm.frameLength = pcm.frameCapacity
             let frames = render(Int(pcm.frameCapacity), UnsafeMutableAudioBufferListPointer(pcm.mutableAudioBufferList))
             guard frames > 0 else { break }
-            pcm.frameLength = AVAudioFrameCount(frames)
-            var buffer: CMSampleBuffer?
-            let status = CMAudioSampleBufferCreateWithPacketDescriptions(
-                allocator: kCFAllocatorDefault, dataBuffer: nil, dataReady: false,
-                makeDataReadyCallback: nil, refcon: nil, formatDescription: format,
-                sampleCount: frames, presentationTimeStamp: time(at: submittedFrames),
-                packetDescriptions: nil, sampleBufferOut: &buffer
-            )
-            guard status == noErr, let buffer else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
-            let copyStatus = CMSampleBufferSetDataBufferFromAudioBufferList(
-                buffer, blockBufferAllocator: kCFAllocatorDefault, blockBufferMemoryAllocator: kCFAllocatorDefault,
-                flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment, bufferList: pcm.audioBufferList
-            )
-            guard copyStatus == noErr else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(copyStatus)) }
-            let readyStatus = CMSampleBufferSetDataReady(buffer)
-            guard readyStatus == noErr else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(readyStatus)) }
+            let buffer = try Self.makePacket(from: pcm, into: interleaved, frames: frames, at: time(at: submittedFrames))
             renderer.enqueue(buffer)
             submittedFrames += Int64(frames)
             packets.append(Packet(buffer: buffer, endFrame: submittedFrames))
         }
-        if submittedFrames > playhead, synchronizer.rate == 0 { synchronizer.rate = 1 }
+        if submittedFrames > playhead, synchronizer.rate == 0 {
+            synchronizer.setRate(1, time: time(at: playhead))
+        }
+    }
+
+    static func makePacket(from pcm: AVAudioPCMBuffer, into interleaved: AVAudioPCMBuffer,
+                           frames: Int, at timestamp: CMTime) throws -> CMSampleBuffer {
+        let channels = Int(pcm.format.channelCount)
+        interleaved.frameLength = AVAudioFrameCount(frames)
+        let source = pcm.floatChannelData!
+        let destination = interleaved.floatChannelData![0]
+        for channel in 0..<channels {
+            for frame in 0..<frames {
+                destination[frame * channels + channel] = source[channel][frame]
+            }
+        }
+        var buffer: CMSampleBuffer?
+        let status = CMAudioSampleBufferCreateWithPacketDescriptions(
+            allocator: kCFAllocatorDefault, dataBuffer: nil, dataReady: false,
+            makeDataReadyCallback: nil, refcon: nil, formatDescription: interleaved.format.formatDescription,
+            sampleCount: frames, presentationTimeStamp: timestamp,
+            packetDescriptions: nil, sampleBufferOut: &buffer
+        )
+        guard status == noErr, let buffer else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
+        let copyStatus = CMSampleBufferSetDataBufferFromAudioBufferList(
+            buffer, blockBufferAllocator: kCFAllocatorDefault, blockBufferMemoryAllocator: kCFAllocatorDefault,
+            flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment, bufferList: interleaved.audioBufferList
+        )
+        guard copyStatus == noErr else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(copyStatus)) }
+        let readyStatus = CMSampleBufferSetDataReady(buffer)
+        guard readyStatus == noErr else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(readyStatus)) }
+        return buffer
     }
 
     private func time(at frame: Int64) -> CMTime { CMTime(value: frame, timescale: timescale) }

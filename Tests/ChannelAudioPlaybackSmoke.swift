@@ -42,6 +42,24 @@ struct ListeningRoomView: View {
                               userInfo: [NSLocalizedDescriptionKey: "System spatial renderer rejected \(layout.name)"])
             }
             try require(format.channelCount == layout.channels, "System layout channel count changed")
+            let packed = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000,
+                                       interleaved: true, channelLayout: format.channelLayout!)
+            let input = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 2)!
+            let output = AVAudioPCMBuffer(pcmFormat: packed, frameCapacity: 2)!
+            input.frameLength = 2
+            for channel in 0..<layout.channels {
+                input.floatChannelData![channel][0] = Float(channel + 1) / 32
+                input.floatChannelData![channel][1] = -Float(channel + 1) / 32
+            }
+            let packet = try SystemMultichannelPlayback.makePacket(from: input, into: output, frames: 2, at: .zero)
+            let block = CMSampleBufferGetDataBuffer(packet)!
+            var samples = [Float](repeating: 0, count: layout.channels * 2)
+            let status = samples.withUnsafeMutableBytes {
+                CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: $0.count, destination: $0.baseAddress!)
+            }
+            let expected = (1...layout.channels).map { Float($0) / 32 }
+            try require(status == noErr && samples == expected + expected.map { -$0 },
+                        "\(layout.name): system packet changed PCM samples or speaker order")
         }
         for layouts in [RenderLayout.supported, RenderLayout.openJOCSupported] {
             for layout in layouts where layout.name == "5.1" || layout.name.hasPrefix("5.1.") {
