@@ -52,20 +52,13 @@ python3 script/verify_runtime.py
 - 侧栏底部的“主题色”按钮提供跟随系统及 8 种预设颜色，选择自动保存，统一应用到侧栏图标、页面控件、播放栏和展开的监视器。
 - 原扬声器布局，包括 5.1、7.1.4、9.1.6。
 - 流式多声道 PCM 解码、真实输入声道电平、M/S 控制、系统设备立体声折叠监听。
-- 解码页的 3D 对象监视器使用 SpecJOC，解析重构 ADM 元数据与真实对象 PCM。默认音频输出跟随扬声器布局；电平表 M/S 操作自动切到扬声器布局；对象列表 M/S 操作自动切回 ADM BWF。扬声器布局设备输出补偿 10 dB，音量范围为 0–200%，吸附到 0%、100%、200%。播放与暂停期间可以直接更换扬声器布局，保留歌曲和播放位置。监视器与音频使用同一个消费采样计数，同步暂停、缓冲和定位。对象列表包含实时 XY 平面投影；“显示 object 编号”默认关闭，开启后编号始终保持在球的屏幕上方。布局说明页保留固定扬声器球。
+- 3D 对象监视器可查看对象位置和电平，并支持逐对象静音与独奏。
 - 音轨检查、JOC 文件筛选、批处理、取消、重试、日志、覆盖确认。
 - Dolby Atmos 解码页采用左右两列设置，统一选择多声道 WAV/CAF、指定声道单独 WAV 和 ADM BWF，可组合导出；扬声器渲染与 ADM 重构分别选择引擎。保留输出校验、覆盖确认与失败／取消清理。
 
-
-3D 对象监视器新增 `Dolby` 选项，使用 `EngineSources/Sources/SpecJOC` 的独立 Swift E-AC-3/JOC/OAMD → ADM BWF 实现，不调用其他 ADM 引擎。它依据公开规范编写，属于实验实现，并非杜比官方 SDK 或认证解码器。默认严格检查；EASY 文件需明确开启旁边的“兼容模式”，仅允许缺失 `codecdatae` 的特定差异。先提供前 15 秒的真实 ADM 与对象 PCM，随后合并整曲，保留对象电平、LFE、M/S 和同一消费采样时钟。扬声器 PCM 渲染引擎仍单独选择。Xcode 构建时自动从 Swift 源码编译并打包此引擎。独立链路验证使用 `script/spec_joc_test.sh`、`script/spec_monitor_test.sh` 和 `script/spec_playback_test.sh`；支持范围与限制见 `EngineSources/Sources/SpecJOC/README.md`。
+SpecJOC 依据公开规范实现 E-AC-3 JOC 到 ADM BWF 的重构。支持范围和兼容模式见 [SpecJOC 文档](EngineSources/Sources/SpecJOC/README.md)。
 
 `Spatial Audio Tools/` 保存 Swift 应用源码。`EngineRuntime/` 保存完整引擎及动态库、许可证、图标，已纳入 Git。Xcode 的 Stage Audio Engines 阶段通过 `script/stage_runtime.sh` 将它们复制到原模型使用的 bundle 资源位置；关键运行资源缺失会直接导致构建失败。`EngineRuntime.sha256.json` 可用于核对运行资源是否完整。
-
-
-
-对象球和列表采用一致的 15 色彩虹配色，球半径为前一版的 95%。列表包含真实对象电平与 M/S 控件。电平表更新不再触发整个分栏窗口重建，峰值批量发布；场景刷新最高 60 Hz，折叠或切到其他页面时停掉对象帧刷新并保留原生场景。视角切换、折叠和控件反馈使用短动画，遵循系统减少动态效果设置。可执行 `script/monitor_lifecycle_test.sh` 验证折叠和页面隐藏不会重建场景。
-
-Xcode 适配包含显式 Combine 导入、应用入口命名、资源打包及与原项目一致的 Swift 6 / macOS 14 编译设置。播放列表按用户要求使用原生侧栏和异步元数据缓存；清空/移除会使未完成读取失效，删除当前曲目时保留暂停状态。Swift 6 的音频回调改为在 nonisolated 工厂中创建，避免 Core Audio 线程触发 MainActor 断言。应用图标由 Resources/eac3decoder.icon 经 Xcode 原生编译，启动时显式加载编译后的 icns 作为 Dock 兼容图标，避免通用图标缓存。应用沿用原项目的非沙盒进程模型，以访问用户文件和启动嵌入的解码引擎。
 
 ## ADM 优化
 
