@@ -8,68 +8,27 @@ Spatial Audio Tools 是面向 macOS 的 Dolby 音频解码与播放工具，另�
 
 支持 Dolby Digital（AC-3）、Dolby Digital Plus（E-AC-3）、Dolby Atmos（E-AC-3 JOC）、Dolby TrueHD（含 Atmos）和 Dolby AC-4（含 IMS、声道型和 A-JOC）。可按格式和呈现播放、导出多声道 PCM，或将支持的对象音频重构为 ADM BWF。部分解码功能需要本地运行库，见下方构建说明。
 
+支持批量导出多声道 WAV／CAF、独立声道 WAV 和 ADM BWF。播放时可使用扬声器或双耳监听，并查看 3D 对象位置和电平。JOC 的 ADM 重构范围见 [SpecJOC 文档](EngineSources/Sources/SpecJOC/README.md)。
+
 ### Apple Music
 
 在专用页面搜索 Apple Music 曲库、浏览专辑与曲目、查看可用音质并管理下载任务。下载和音源获取由独立的 `amdl` 后端负责。构建时可从本机的 amdl 工程打包该后端。后端项目见 [itouakirai/apple-music-downloader](https://github.com/itouakirai/apple-music-downloader)。
 
-### 附加格式
+### 附加功能
 
-MPEG-H 3D Audio 和 Audio Vivid 提供额外的播放和解码支持。
-
-发布版省略 Dolby Atmos 渲染器及其运行库。ADM 优化如需 Numba，请用 `script/prepare_adm_optimizer_runtime.py` 从本机 Python 环境补齐运行库。
-
-## 目录与验证入口
-
-- `Spatial Audio Tools/` 由 Xcode 自动同步。移动 Swift 文件时，同步检查 `script/` 中独立编译的测试源文件列表。
-- `EngineSources/` 保存引擎源码和补丁，`EngineRuntime/` 保存随应用分发的依赖，运行 `python3 script/verify_runtime.py` 校验。
-- `Tests/` 保存测试和样本，`script/` 保存执行入口。无需音频样本即可运行 `./script/playback_slider_values_test.sh`。
-- `build/` 包含本地应用、可选的 SpecAC4 后端和测试输出。清理前逐项核对备份和测试数据。需要重建 SpecAC4 时先运行 `bash EngineSources/Sources/SpecAC4/build_backend.sh`，再构建应用。
+- 播放和解码 MPEG-H 3D Audio 与 Audio Vivid。[MPEG-H 3D Audio](docs/360RA-INTEGRATION.md) · [Audio Vivid](docs/AUDIO-VIVID-INTEGRATION.md)
+- 整理 ADM 对象、试听并导出 ADM BWF。[ADM 优化](EngineSources/Sources/ADMOptimizer/README.md)
 
 ## 构建与运行
 
-打开 `Spatial Audio Tools.xcodeproj`，选择 `Spatial Audio Tools` → My Mac → Run，或：
+需要 Apple Silicon Mac、macOS 14 或更新版本、Xcode，以及本机安装的 FFmpeg（含 `ffmpeg` 和 `ffprobe`）。默认从 `/opt/homebrew/bin` 查找 FFmpeg，也可以设置 `FFMPEG_BIN_DIR`。
 
 ```sh
-./script/build_and_run.sh --build  # 仅构建并同步应用
 ./script/build_and_run.sh
-./script/build_and_run.sh --verify
-./script/smoke_test.sh "/path/to/Atmos.m4a"
-./script/playlist_test.sh
-./script/adm_monitor_test.sh
-python3 script/verify_runtime.py
 ```
 
-要求 Apple Silicon Mac、macOS 14+、Xcode。Dolby Reference Player 和 TrueHD 的原厂运行库需在本机单独提供。构建使用本机独立安装的 ffmpeg 和 ffprobe，默认从 /opt/homebrew/bin 读取，可通过 FFMPEG_BIN_DIR 指定。脚本会将最新构建同步到项目的 `build/Spatial Audio Tools.app` 并从这里启动；Xcode 中间产物仍保存在 `/tmp/SpatialAudioTools-build/Build/Products/`。
+构建脚本会生成并打开 `build/Spatial Audio Tools.app`。启用 AC-4 解码前，先运行 `bash EngineSources/Sources/SpecAC4/build_backend.sh`，再构建应用。
 
-在「Dolby Atmos 解码」的「ADM BWF 重构引擎」菜单中，提供杜比 JOC、杜比 JOC 兼容模式和杜比 A-JOC。杜比A-JOC 在同页打开 Dolby AC-4 设置，可从处理队列或播放列表选择 AC-4 文件，查看横向呈现关系，并导出 PCM 或 ADM BWF。
+GitHub 版省略 Dolby Atmos 渲染器及其运行库。Dolby Reference Player 和 TrueHD 功能需要本机提供的原厂运行库。ADM 优化所需的 Numba 运行库可通过 `script/prepare_adm_optimizer_runtime.py` 从本机 Python 环境补齐。
 
-## 项目功能
-
-- 播放 Atmos、解码 Atmos、重构和监听 ADM。
-- 普通音频使用源声道播放：立体声对应 L／R，多声道按文件头布局与解码顺序映射，不扩充声道；未标记布局时显示声道编号。支持电平、M/S、空间视图及真实进程日志。测试：`./script/channel_audio_playback_test.sh`，可传入一个 Atmos 文件同时验证对象格式识别。
-- 播放列表采用原生右侧 inspector，可展开、收起和调整宽度；支持点击添加或拖入文件/文件夹，显示嵌入的标题、歌手、封面和时长，右侧删除按钮仅移除队列条目。
-- 点击播放条封面进入全窗口播放：左侧大封面与播放控制，右侧同步歌词或播放列表，背景从当前封面提取配色。可切换空间视图，按 Esc 或收起按钮返回原页面；共用歌曲、进度和音量。
-- 侧栏底部的“主题色”按钮提供跟随系统及 8 种预设颜色，选择自动保存，统一应用到侧栏图标、页面控件、播放栏和展开的监视器。
-- 原扬声器布局，包括 5.1、7.1.4、9.1.6。
-- 流式多声道 PCM 解码、真实输入声道电平、M/S 控制、系统设备立体声折叠监听。
-- 3D 对象监视器可查看对象位置和电平，并支持逐对象静音与独奏。
-- 音轨检查、JOC 文件筛选、批处理、取消、重试、日志、覆盖确认。
-- Dolby Atmos 解码页采用左右两列设置，统一选择多声道 WAV/CAF、指定声道单独 WAV 和 ADM BWF，可组合导出；扬声器渲染与 ADM 重构分别选择引擎。保留输出校验、覆盖确认与失败／取消清理。
-
-SpecJOC 依据公开规范实现 E-AC-3 JOC 到 ADM BWF 的重构。支持范围和兼容模式见 [SpecJOC 文档](EngineSources/Sources/SpecJOC/README.md)。
-
-`Spatial Audio Tools/` 保存 Swift 应用源码。`EngineRuntime/` 保存完整引擎及动态库、许可证、图标，已纳入 Git。Xcode 的 Stage Audio Engines 阶段通过 `script/stage_runtime.sh` 将它们复制到原模型使用的 bundle 资源位置；关键运行资源缺失会直接导致构建失败。`EngineRuntime.sha256.json` 可用于核对运行资源是否完整。
-
-## ADM 优化
-
-“其他 → ADM 优化”集成桌面 obj解 项目的 ADM 整理与对象分离工作流，支持导入、对象复核、试听、母版对照及 ADM BWF 导出。分析器与 Python 环境随应用打包，默认工作文件夹为“文稿/ADM 优化”。集成与运行环境说明见 [ADM 优化](EngineSources/Sources/ADMOptimizer/README.md)。
-
-导入列表支持多选和拖放，可逐项继续或准备全部。E-AC-3 JOC 使用 Dolby JOC 兼容模式、AC-4 A-JOC L3/L4 使用 Dolby A-JOC 先解码为 ADM；ADM BWF 直接进入处理。列表显示识别、解码进度和失败原因，支持取消与重试，动画遵循系统减少动态效果。整理按 ADM 插值区分运动与静止：运动段音频留在原轨，变动载体中真正停稳的片段仍可归组，并保留原来的时间与轨迹自动化。
-
-## Audio Vivid
-
-已接入参考 `nilaoda/av3a_decoder` 流程的原生 AVS3 解码，支持本地 AV3A／TS／MP4／M4A 播放、无对象声道布局及下混、电平与 M/S，以及多声道／单声道 WAV 导出。支持 48 kHz 声道编码和床层＋对象／纯对象编码；含对象文件保留原始声床和独立对象声道，不通过应用自定义声像器分配到扬声器，总解码通道上限为 16。纯声道输入按实际声道筛选布局，不补静音声道。HOA 仍不支持。来源、输出精度及验证方法见 [Audio Vivid 集成说明](docs/AUDIO-VIVID-INTEGRATION.md)。
-
-## 验证
-
-实际验证记录见 `docs/VERIFICATION.md`。对于未通过动态对象绑定验证的输入，原模型会拒绝导出并保留明确错误，不伪造 ADM。
+构建与解码验证记录见 [验证文档](docs/VERIFICATION.md)。
