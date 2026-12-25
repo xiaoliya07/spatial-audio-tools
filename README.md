@@ -1,14 +1,21 @@
 # Spatial Audio Tools
 
-Spatial Audio Tools 是面向 macOS 的 Dolby 音频解码与播放工具，另设 Apple Music 页面。
+在 macOS 上解码和播放 Dolby 音频，批量导出 PCM，或将支持的对象音频重构为 ADM BWF。应用内也可浏览 Apple Music 曲库和管理下载。
 
 ## 主要功能
 
 ### Dolby 音频解码
 
-支持 Dolby Digital（AC-3）、Dolby Digital Plus（E-AC-3）、Dolby Atmos（E-AC-3 JOC）、Dolby TrueHD（含 Atmos）和 Dolby AC-4（含 IMS、声道型和 A-JOC）。可按格式和呈现播放、导出多声道 PCM，或将支持的对象音频重构为 ADM BWF。部分解码功能需要本地运行库，见下方构建说明。
+| 格式 | 支持的音频或呈现 |
+| --- | --- |
+| Dolby Digital | AC-3 |
+| Dolby Digital Plus | E-AC-3、Dolby Atmos（JOC） |
+| Dolby TrueHD | TrueHD、TrueHD Atmos |
+| Dolby AC-4 | IMS、声道型呈现、A-JOC |
 
-支持批量导出多声道 WAV／CAF、独立声道 WAV 和 ADM BWF。播放时可使用扬声器或双耳监听，并查看 3D 对象位置和电平。JOC 的 ADM 重构范围见 [SpecJOC 文档](EngineSources/Sources/SpecJOC/README.md)。
+可批量导出多声道 WAV／CAF、独立声道 WAV 和支持的 ADM BWF。播放器提供扬声器与双耳监听，并可查看对象的 3D 位置和电平。部分格式需要下方所列运行库。
+
+JOC 的 ADM 重构范围见 [SpecJOC 文档](EngineSources/Sources/SpecJOC/README.md)。
 
 ### Apple Music
 
