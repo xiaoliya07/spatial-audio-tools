@@ -23,9 +23,9 @@
 python3 script/verify_runtime.py
 ```
 
-要求 Apple Silicon Mac、macOS 14+、Xcode。Dolby helper 和 DRPCore 使用原项目的 x86_64 内核，需要 Rosetta 2；CavernRenderer 和 OpenJOC 为 arm64。普通 Xcode 构建不需要 .NET SDK 或另行下载引擎。脚本会将最新构建同步到项目的 `build/Spatial Audio Tools.app` 并从这里启动；Xcode 中间产物仍保存在 `/tmp/SpatialAudioTools-build/Build/Products/`。
+要求 Apple Silicon Mac、macOS 14+、Xcode。Dolby helper 和 DRPCore 使用原项目的 x86_64 内核，需要 Rosetta 2；构建使用本机独立安装的 ffmpeg 和 ffprobe，默认从 /opt/homebrew/bin 读取，可通过 FFMPEG_BIN_DIR 指定。脚本会将最新构建同步到项目的 `build/Spatial Audio Tools.app` 并从这里启动；Xcode 中间产物仍保存在 `/tmp/SpatialAudioTools-build/Build/Products/`。
 
-在「Dolby Atmos 解码」的「ADM BWF 重构引擎」菜单中，依次提供 Cavern、OpenJOC、杜比JOC、杜比JOC兼容模式、MacindecodeAC4、杜比A-JOC。杜比A-JOC 在同页打开 Dolby AC-4 设置，可从处理队列或播放列表选择 AC-4 文件，查看横向呈现关系，并导出 PCM 或 ADM BWF。
+在「Dolby Atmos 解码」的「ADM BWF 重构引擎」菜单中，提供杜比 JOC、杜比 JOC 兼容模式和杜比 A-JOC。杜比A-JOC 在同页打开 Dolby AC-4 设置，可从处理队列或播放列表选择 AC-4 文件，查看横向呈现关系，并导出 PCM 或 ADM BWF。
 
 ## 移植范围
 
@@ -34,22 +34,19 @@ python3 script/verify_runtime.py
 - 播放列表采用原生右侧 inspector，可展开、收起和调整宽度；支持点击添加或拖入文件/文件夹，显示嵌入的标题、歌手、封面和时长，右侧删除按钮仅移除队列条目。
 - 点击播放条封面进入全窗口播放：左侧大封面与播放控制，右侧同步歌词或播放列表，背景从当前封面提取配色。可切换空间视图，按 Esc 或收起按钮返回原页面；共用歌曲、进度和音量。
 - 侧栏底部的“主题色”按钮提供跟随系统及 8 种预设颜色，选择自动保存，统一应用到侧栏图标、页面控件、播放栏和展开的监视器。
-- Dolby Reference Player、Cavernize、OpenJOC，保留原引擎限制和选项。
-- 原扬声器布局，包括 5.1、7.1.4、9.1.6 和 OpenJOC 22.2。
+- Dolby Reference Player 扬声器解码。
+- 原扬声器布局，包括 5.1、7.1.4、9.1.6。
 - 流式多声道 PCM 解码、真实输入声道电平、M/S 控制、系统设备立体声折叠监听。
-- 解码页的 3D 对象监视器支持 Cavern／OpenJOC，解析重构 ADM 元数据与真实对象 PCM。默认音频输出跟随扬声器布局；电平表 M/S 操作自动切到扬声器布局；对象列表 M/S 操作自动切回 ADM BWF。扬声器布局设备输出补偿 10 dB，音量范围为 0–200%，吸附到 0%、100%、200%。播放与暂停期间可以直接更换扬声器布局，保留歌曲和播放位置。监视器与音频使用同一个消费采样计数，同步暂停、缓冲和定位。对象列表包含实时 XY 平面投影；“显示 object 编号”默认关闭，开启后编号始终保持在球的屏幕上方。布局说明页保留固定扬声器球。
+- 解码页的 3D 对象监视器使用 SpecJOC，解析重构 ADM 元数据与真实对象 PCM。默认音频输出跟随扬声器布局；电平表 M/S 操作自动切到扬声器布局；对象列表 M/S 操作自动切回 ADM BWF。扬声器布局设备输出补偿 10 dB，音量范围为 0–200%，吸附到 0%、100%、200%。播放与暂停期间可以直接更换扬声器布局，保留歌曲和播放位置。监视器与音频使用同一个消费采样计数，同步暂停、缓冲和定位。对象列表包含实时 XY 平面投影；“显示 object 编号”默认关闭，开启后编号始终保持在球的屏幕上方。布局说明页保留固定扬声器球。
 - 音轨检查、JOC 文件筛选、批处理、取消、重试、日志、覆盖确认。
 - Dolby Atmos 解码页采用左右两列设置，统一选择多声道 WAV/CAF、指定声道单独 WAV 和 ADM BWF，可组合导出；扬声器渲染与 ADM 重构分别选择引擎。保留输出校验、覆盖确认与失败／取消清理。
 
-OpenJOC 默认优先准备前 15 秒；跳转到尚未解码的位置或切回 OpenJOC 时，优先段覆盖当前播放位置，再与完整解码合并。播放栏在进度条上悬停时显示对应位置的时间，移动鼠标不会触发音频跳转。
 
 3D 对象监视器新增 `Dolby` 选项，使用 `EngineSources/Sources/SpecJOC` 的独立 Swift E-AC-3/JOC/OAMD → ADM BWF 实现，不调用其他 ADM 引擎。它依据公开规范编写，属于实验实现，并非杜比官方 SDK 或认证解码器。默认严格检查；EASY 文件需明确开启旁边的“兼容模式”，仅允许缺失 `codecdatae` 的特定差异。先提供前 15 秒的真实 ADM 与对象 PCM，随后合并整曲，保留对象电平、LFE、M/S 和同一消费采样时钟。扬声器 PCM 渲染引擎仍单独选择。Xcode 构建时自动从 Swift 源码编译并打包此引擎。独立链路验证使用 `script/spec_joc_test.sh`、`script/spec_monitor_test.sh` 和 `script/spec_playback_test.sh`；支持范围与限制见 `EngineSources/Sources/SpecJOC/README.md`。
 
 `Spatial Audio Tools/` 保存 Swift 应用源码。`EngineRuntime/` 保存完整引擎及动态库、许可证、图标，已纳入 Git。Xcode 的 Stage Audio Engines 阶段通过 `script/stage_runtime.sh` 将它们复制到原模型使用的 bundle 资源位置；关键运行资源缺失会直接导致构建失败。`EngineRuntime.sha256.json` 可用于核对运行资源是否完整。
 
-`EngineSources/` 保存原 CavernRenderer、Dolby helper、Cavern 源码及 OpenJOC 补丁说明。`script/rebuild_engines.sh` 可使用 .NET NativeAOT SDK 重建 CavernRenderer 和 clang 重建 helper，结果放在 `build/engines/`，不自动覆盖已验证运行资源。OpenJOC 和 Dolby 专有核心沿用原项目分发版本及其许可证。
 
-对象可视化的 Cavern 接口每约 0.25 秒提交 ADM XML 与对象 PCM。OpenJOC 的 `--monitor-stream` 输出同一严格 ADM 导出计划对应的对象 PCM；应用优先处理前 15 秒，完整元数据分析在后台继续，交接时跳过已提交样本。只有相同位置的扬声器 PCM、ADM 元数据和对象 PCM 全部就绪，才启动设备播放。未支持的 ADM 绑定明确报错，不生成模拟对象。
 
 对象球和列表采用一致的 15 色彩虹配色，球半径为前一版的 95%。列表包含真实对象电平与 M/S 控件。电平表更新不再触发整个分栏窗口重建，峰值批量发布；场景刷新最高 60 Hz，折叠或切到其他页面时停掉对象帧刷新并保留原生场景。视角切换、折叠和控件反馈使用短动画，遵循系统减少动态效果设置。可执行 `script/monitor_lifecycle_test.sh` 验证折叠和页面隐藏不会重建场景。
 
@@ -67,7 +64,7 @@ Xcode 适配包含显式 Combine 导入、应用入口命名、资源打包及�
 
 ## 验证与回滚
 
-实际验证记录见 `docs/VERIFICATION.md`。OpenJOC 的 strict ADM 策略和原版本支持范围保持不变；对于未通过动态对象绑定验证的输入，原模型会拒绝导出并保留明确错误，不伪造 ADM。
+实际验证记录见 `docs/VERIFICATION.md`。对于未通过动态对象绑定验证的输入，原模型会拒绝导出并保留明确错误，不伪造 ADM。
 
 移植分支：`codex/port-eac3decode`。移植完成的回滚点为 `codex-eac3decode-port-20261010`；此前的工程与简化版分别保留为 `codex-ui-baseline-20261009`、`codex-ui-built-20261009`。安全查看任一版本：
 

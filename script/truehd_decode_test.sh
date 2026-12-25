@@ -4,7 +4,7 @@ set -euo pipefail
 APP_BUNDLE="${1:?Provide a built Spatial Audio Tools.app}"
 ATMOS_SAMPLE="${2:?Provide a TrueHD Atmos sample with signal in the 7.1.4 height channels}"
 RESOURCES="$APP_BUNDLE/Contents/Resources"
-FFMPEG="$RESOURCES/OpenJOC/ffmpeg"
+FFMPEG="$RESOURCES/FFmpeg/ffmpeg"
 DECODER="$RESOURCES/truededecode"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT

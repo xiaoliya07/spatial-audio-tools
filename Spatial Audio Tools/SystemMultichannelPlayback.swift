@@ -259,7 +259,7 @@ final class SystemMultichannelPlayback {
             // In a 5.x bed a single surround pair uses the standard Ls/Rs labels.
             if name == "Lrs", !names.contains("Ls"), layout.name.hasPrefix("5.") { return kAudioChannelLabel_LeftSurround }
             if name == "Rrs", !names.contains("Rs"), layout.name.hasPrefix("5.") { return kAudioChannelLabel_RightSurround }
-            return speakerLabels[name]
+            return speakerLabel(for: name)
         }
         guard labels.count > 2, labels.count == layout.channels, Set(labels).count == labels.count else { return nil }
         let size = MemoryLayout<AudioChannelLayout>.size + (labels.count - 1) * MemoryLayout<AudioChannelDescription>.stride
@@ -286,12 +286,23 @@ final class SystemMultichannelPlayback {
         return AVAudioFormat(standardFormatWithSampleRate: rate, channelLayout: AVAudioChannelLayout(layout: description))
     }
 
+    private static func speakerLabel(for name: String) -> AudioChannelLabel? {
+        if let label = speakerLabels[name] { return label }
+        guard let separator = name.firstIndex(of: "_") else { return nil }
+        let layer = name[..<separator]
+        guard layer == "L" || layer == "R" || layer == "C" else { return nil }
+        return speakerLabels[String(name[name.index(after: separator)...])]
+    }
+
     private static let speakerLabels: [String: AudioChannelLabel] = [
         "L": kAudioChannelLabel_Left, "R": kAudioChannelLabel_Right, "C": kAudioChannelLabel_Center,
+        "FL": kAudioChannelLabel_Left, "FR": kAudioChannelLabel_Right, "FC": kAudioChannelLabel_Center,
         "LFE": kAudioChannelLabel_LFEScreen, "LFE1": kAudioChannelLabel_LFEScreen, "LFE2": kAudioChannelLabel_LFE2,
+        "LFE3": kAudioChannelLabel_LFE3,
         "Ls": kAudioChannelLabel_LeftSurround, "Rs": kAudioChannelLabel_RightSurround,
         "Lrs": kAudioChannelLabel_RearSurroundLeft, "Rrs": kAudioChannelLabel_RearSurroundRight,
         "BL": kAudioChannelLabel_RearSurroundLeft, "BR": kAudioChannelLabel_RearSurroundRight,
+        "BLc": kAudioChannelLabel_LeftBackSurround, "BRc": kAudioChannelLabel_RightBackSurround,
         "Lw": kAudioChannelLabel_LeftWide, "Rw": kAudioChannelLabel_RightWide,
         "Lc": kAudioChannelLabel_LeftCenter, "Rc": kAudioChannelLabel_RightCenter,
         "FLc": kAudioChannelLabel_LeftCenter, "FRc": kAudioChannelLabel_RightCenter,
@@ -308,8 +319,11 @@ final class SystemMultichannelPlayback {
         "Ltr": kAudioChannelLabel_LeftTopRear, "Rtr": kAudioChannelLabel_RightTopRear,
         "Ctr": kAudioChannelLabel_CenterTopRear, "TpBL": kAudioChannelLabel_LeftTopRear,
         "TpBR": kAudioChannelLabel_RightTopRear, "TpBC": kAudioChannelLabel_CenterTopRear,
+        "TpFLc": kAudioChannelLabel_LeftTopFront, "TpFRc": kAudioChannelLabel_RightTopFront,
+        "TpBLc": kAudioChannelLabel_LeftTopRear, "TpBRc": kAudioChannelLabel_RightTopRear,
         "Lts": kAudioChannelLabel_LeftTopSurround, "Rts": kAudioChannelLabel_RightTopSurround,
         "Lbf": kAudioChannelLabel_LeftBottom, "Rbf": kAudioChannelLabel_RightBottom, "Cbf": kAudioChannelLabel_CenterBottom,
-        "BtFL": kAudioChannelLabel_LeftBottom, "BtFR": kAudioChannelLabel_RightBottom, "BtFC": kAudioChannelLabel_CenterBottom
+        "BtFL": kAudioChannelLabel_LeftBottom, "BtFR": kAudioChannelLabel_RightBottom, "BtFC": kAudioChannelLabel_CenterBottom,
+        "SiL_screen": kAudioChannelLabel_LeftEdgeOfScreen, "SiR_screen": kAudioChannelLabel_RightEdgeOfScreen
     ]
 }

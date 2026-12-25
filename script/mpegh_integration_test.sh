@@ -14,4 +14,4 @@ PLIST
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 source "$PROJECT_ROOT/script/compile_app_smoke.sh"
 compile_app_smoke "$PROJECT_ROOT/Tests/MPEGHIntegrationSmoke.swift" "$TEST_APP/Contents/MacOS/MPEGHSmoke"
-"$TEST_APP/Contents/MacOS/MPEGHSmoke" "$PROJECT_ROOT/EngineSources/Vendor/libmpegh/smoke_test_suite" "$TEST_DIR/outputs" "$@"
+"$TEST_APP/Contents/MacOS/MPEGHSmoke" "$PROJECT_ROOT/Tests/Fixtures/MPEGH" "$TEST_DIR/outputs" "$@"

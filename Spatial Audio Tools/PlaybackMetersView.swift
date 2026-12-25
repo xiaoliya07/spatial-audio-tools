@@ -47,9 +47,9 @@ private struct PlaybackMetersView: View {
 
     private var ac4AJOCSelection: Binding<ADMEngineMenuOption> {
         Binding(get: {
-            player.ac4ObjectRenderer == .macindecodeAC4 ? .macindecodeAC4 : .dolbyAJOC
+            .dolbyAJOC
         }, set: { choice in
-            player.ac4ObjectRenderer = choice == .macindecodeAC4 ? .macindecodeAC4 : .dolbyAJOC
+            player.ac4ObjectRenderer = .dolbyAJOC
         })
     }
 
@@ -190,7 +190,7 @@ struct PlaybackOutputOptions: View {
                 get: { Self.outputs.firstIndex(of: player.outputMode) ?? 1 },
                 set: { player.outputMode = Self.outputs[$0] }
             )
-            let enabled = Self.outputs.map { $0 == .binaural || player.supportsAtmosPassthrough }
+            let enabled = Self.outputs.map { player.supportsOutputMode($0) }
             let help = Self.outputs.map(\.helpText)
             WorkspaceModePicker(
                 selection: selection, labels: Self.outputs.map(\.segmentTitle), toolTips: help,

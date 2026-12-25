@@ -175,7 +175,7 @@ struct AtmosDecodePanels: View {
                             }
                             VStack(alignment: .leading, spacing: 4) {
                             decodeLayoutMenu(selection: profile.layout,
-                                layouts: profile.renderer.wrappedValue == .openJOC ? RenderLayout.openJOCSupported : RenderLayout.supported)
+                                layouts: RenderLayout.supported)
                             }
                         case .mlpFBA, .mlpFBA16:
                             if format == .mlpFBA16 {
@@ -211,20 +211,11 @@ struct AtmosDecodePanels: View {
                                 fixedDecodeOption("渲染布局", value: "2.0")
                             }
                         case .ac4L3L4:
-                            let options: [(ADMEngineMenuOption, String)] = showsOtherDecoders
-                                ? [(.dolbyAJOC, "Dolby AC-4"), (.macindecodeAC4, "MacinDecode AC-4")]
-                                : [(.dolbyAJOC, "Dolby AC-4")]
-                            decodeOptionMenu(title: "对象解码", selection: Binding(
-                                get: {
-                                    showsOtherDecoders && profile.objectDecoder.wrappedValue == .macindecodeAC4
-                                        ? .macindecodeAC4 : .dolbyAJOC
-                                },
-                                set: { profile.objectDecoder.wrappedValue = $0 }
-                            ), items: options)
-                            fixedDecodeOption("渲染解码", value: "暂不可用")
-                                .disabled(true)
-                            fixedDecodeOption("渲染布局", value: "暂不可用")
-                                .disabled(true)
+                            fixedDecodeOption("对象解码", value: "Dolby AC-4")
+                            fixedDecodeOption("扬声器渲染", value: "Dolby AC-4")
+                            VStack(alignment: .leading, spacing: 4) {
+                                decodeLayoutMenu(selection: profile.layout, layouts: RenderLayout.supported)
+                            }
                         case .eac3:
                             fixedDecodeOption("渲染解码", value: RenderEngine.dolbyReferencePlayer.title)
                             let layouts = AtmosQueueFormat.standardSurroundLayouts

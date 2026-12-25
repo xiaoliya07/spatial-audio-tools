@@ -177,7 +177,7 @@ import simd
       if name == "Focus" { c.localization = 65 }
       if name == "ReferenceLevel" { c.headroom = 0; c.limit = true }
       let url = destination.appendingPathComponent(name+".wav")
-      try JOCBinauralExport.render(source,to:url,config:c,tools:resources.appendingPathComponent("OpenJOC"))
+      try JOCBinauralExport.render(source,to:url,config:c,tools:resources.appendingPathComponent("FFmpeg"))
       let wave = try AVAudioFile(forReading:url)
       precondition(wave.processingFormat.channelCount == 2 && wave.length > 48000)
       print("PASS",name,wave.length)

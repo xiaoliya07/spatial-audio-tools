@@ -17,4 +17,4 @@ done
     "$root/EngineSources/Sources/mpegh3ddc/app_decoder.py"
 mkdir -p "$3"
 rsync -a --delete "$2/dist/mpegh3ddc/" "$3/"
-cp "$root/EngineSources/Vendor/libmpegh/"LICENSE* "$3/"
+cp "$1"/LICENSE* "$3/"

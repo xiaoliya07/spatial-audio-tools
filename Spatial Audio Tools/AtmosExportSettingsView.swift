@@ -16,7 +16,7 @@ struct AtmosExportSettingsView: View {
     model.isAC4IMSInput || (!model.isAC4AJOCInput && model.outputMode == .speakerLayout)
   }
   private var admEngine: Binding<RenderEngine> {
-    if model.isAC4AJOCInput { return .constant(.ac4AJOC) }
+    if model.isAC4AJOCInput { return .constant(.dolbyAC4) }
     return speakerMode ? $model.admEngine : $model.engine
   }
   var speakerEngine: Binding<RenderEngine> {
@@ -186,9 +186,7 @@ struct AtmosExportSettingsView: View {
             .font(.footnote).foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
         } else if model.isAC4AJOCInput {
-          Label(model.ac4ADMEngine == .dolbyAJOC
-                ? "Dolby A-JOC 支持将 AC-4 L3/L4 导出为 ADM BWF。"
-                : "MacindecodeAC4 将 AC-4 L3/L4 解码为 ADM BWF。",
+          Label("Dolby A-JOC 支持将 AC-4 L3/L4 导出为 ADM BWF。",
                 systemImage: "info.circle")
             .font(.footnote).foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)

@@ -144,7 +144,7 @@ struct PlaybackCoreMeters: View {
             executable = resources.appendingPathComponent("SpecAC4/forge")
             arguments = ["decode", file.path, "-", "presentation=\(presentation)", "strict", "drcmode=off", "decoding=core"]
         } else {
-            executable = resources.appendingPathComponent("OpenJOC/ffmpeg")
+            executable = resources.appendingPathComponent("FFmpeg/ffmpeg")
             arguments = ["-nostdin", "-v", "error", "-c:a", "eac3", "-i", input.path,
                          "-map", "0:a:0", "-f", "wav", "-acodec", "pcm_f32le", "-"]
         }

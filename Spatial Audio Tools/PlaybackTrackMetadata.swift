@@ -283,7 +283,7 @@ enum PlaybackMetadataReader {
 
     private static func probeFile(_ url: URL, resources: URL?) -> Probe? {
         let task = Process(), output = Pipe()
-        task.executableURL = resources?.appendingPathComponent("OpenJOC/ffprobe")
+        task.executableURL = resources?.appendingPathComponent("FFmpeg/ffprobe")
         task.arguments = ["-v", "error", "-select_streams", "a", "-show_entries",
                           "format=duration:format_tags:stream=codec_name,profile,codec_tag_string,channels,sample_rate,channel_layout,duration:stream_tags", "-of", "json"] + TrueHDInput.rawDemuxerArguments(for: url) + [url.path]
         task.standardOutput = output
@@ -315,23 +315,6 @@ enum PlaybackMetadataReader {
         return format
     }
 
-    private static func readAC4(_ arguments: [String], url: URL, resources: URL?) -> [String: Any]? {
-        guard let executable = resources?.appendingPathComponent("MacinDecodeAC4/macinac4") else { return nil }
-        let task = Process(), output = Pipe()
-        task.executableURL = executable
-        task.arguments = arguments + [url.path]
-        task.standardOutput = output
-        task.standardError = FileHandle.nullDevice
-        do {
-            try task.run()
-            let data = output.fileHandleForReading.readDataToEndOfFile()
-            task.waitUntilExit()
-            guard task.terminationStatus == 0,
-                  let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-            return root["result"] as? [String: Any]
-        } catch { return nil }
-    }
-
     struct AC4TreeNode: Identifiable, Sendable {
         let id: Int
         let title: String
@@ -339,37 +322,15 @@ enum PlaybackMetadataReader {
     }
 
     static func ac4Trees(_ url: URL, resources: URL?) -> [Int: [AC4TreeNode]] {
-        let result = readAC4(["trace"], url: url, resources: resources)
-        let validation = result?["validation"] as? [String: Any]
-        let topology = validation?["topology"] as? [String: Any]
-        let observations = topology?["observations"] as? [String: Any]
-        let frame = observations?["first_frame"] as? [String: Any]
-        let groups = frame?["substream_groups"] as? [[String: Any]] ?? []
-        let presentations = frame?["presentations"] as? [[String: Any]] ?? []
+        guard let resources, let catalogue = try? PBDECatalogue.read(file: url, resources: resources) else { return [:] }
         var trees: [Int: [AC4TreeNode]] = [:]
-        for presentation in presentations {
-            guard let index = presentation["index"] as? Int,
-                  let references = presentation["group_indices"] as? [Int] else { continue }
-            let config = presentation["config"] as? [String: Any]
-            let hasDialogue = config?["role"] as? String == "music_and_effects+dialogue"
-            trees[index] = references.enumerated().map { position, reference in
-                let group = groups.first { $0["index"] as? Int == reference }
-                let substreams = group?["substreams"] as? [[String: Any]] ?? []
-                let children = substreams.enumerated().map { offset, stream in
-                    let number = stream["substream_index"] as? Int
-                    let kind = stream["kind"] as? String
-                    let details: String?
-                    switch kind {
-                    case "ajoc": details = "A-JOC"
-                    case "direct_object": details = (stream["objects"] as? Int).map { "\($0) 个对象" } ?? "音频对象"
-                    default: details = stream["channel_mode"] as? String
-                    }
-                    let title = number.map { "子流 \($0)" } ?? "子流 #\(offset + 1)"
-                    return AC4TreeNode(id: offset, title: [title, details].compactMap { $0 }.joined(separator: " · "))
+        for presentation in catalogue.presentations {
+            let groups = Dictionary(grouping: presentation.members, by: \.group)
+            trees[presentation.index] = groups.keys.sorted().map { group in
+                let children = (groups[group] ?? []).enumerated().map { index, stream in
+                    AC4TreeNode(id: index, title: "子流 \(stream.substream) · \(stream.role)")
                 }
-                let role = hasDialogue ? (position == 0 ? "音乐与音效" : "对白") : nil
-                let title = ["分组 #\(reference + 1)", role].compactMap { $0 }.joined(separator: " · ")
-                return AC4TreeNode(id: position, title: title, children: children.isEmpty ? nil : children)
+                return AC4TreeNode(id: group, title: "组 \(group)", children: children)
             }
         }
         return trees
@@ -460,91 +421,21 @@ enum PlaybackMetadataReader {
 
     private static func inspectAC4(_ url: URL, presentationIndex: Int = 0, defaultPBDE: Bool = false, resources: URL?)
         -> (level: Int?, duration: Double?, labels: [String], dialogueOutput: String?, channelLayout: String?)? {
-        func readResult(_ arguments: [String]) -> [String: Any]? {
-            readAC4(arguments, url: url, resources: resources)
-        }
-
-        func authoredName(at index: Int, in trace: [String: Any]?) -> String? {
-            let source = trace?["source"] as? [String: Any]
-            let configuration = source?["dac4"] as? [String: Any]
-            let namedPresentations = configuration?["presentations"] as? [[String: Any]] ?? []
-            let entry = namedPresentations.first { $0["index"] as? Int == index }
-            let details = entry?["details"] as? [String: Any]
-            let alternative = details?["alternative"] as? [String: Any]
-            let name = alternative?["presentation_name"] as? [String: Any]
-            let value = (name?["utf8"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            return value.flatMap { $0.isEmpty ? nil : $0 }
-        }
-
-        func tocPresentations(in trace: [String: Any]?) -> [[String: Any]]? {
-            let validation = trace?["validation"] as? [String: Any]
-            let topology = validation?["topology"] as? [String: Any]
-            let observations = topology?["observations"] as? [String: Any]
-            let frame = observations?["first_frame"] as? [String: Any]
-            return frame?["presentations"] as? [[String: Any]]
-        }
-
-        func groupLabel(_ entry: [String: Any]?, language: String?) -> String? {
-            let config = entry?["config"] as? [String: Any]
-            if config?["role"] as? String == "music_and_effects+dialogue" {
-                return "音乐与音效 + 对白" + (language.map { "（\($0)）" } ?? "")
-            }
-            guard let groups = entry?["group_indices"] as? [Int], !groups.isEmpty else { return nil }
-            return groups.map { "组 \($0)" }.joined(separator: " + ")
-        }
-
-        if let inspection = readResult(["inspect", "--format", "json"])?["inspectResult"] as? [String: Any],
-           let presentations = inspection["presentations"] as? [[String: Any]], !presentations.isEmpty {
-            let firstSummary = (presentations[0]["summary"] as? [String: Any])?["value"] as? String
-            let useFirst = defaultPBDE && firstSummary?.contains("music_and_effects+dialogue") == true
-            let presentation = presentations[!useFirst && presentations.indices.contains(presentationIndex) ? presentationIndex : 0]
-            let compatibility = presentation["minimal_compatibility_level"] as? [String: Any]
-            let summary = (presentation["summary"] as? [String: Any])?["value"] as? String
-            let source = inspection["source"] as? [String: Any]
-            let seconds = (source?["duration"] as? [String: Any])?["value"] as? Double
-            // A single presentation needs only inspect. Trace scans the full stream.
-            let trace = presentations.count > 1 ? readResult(["trace"]) : nil
-            let traceEntries = tocPresentations(in: trace) ?? []
-            let languages = traceEntries.isEmpty ? [:] : mediaInfoLanguages(url)
-            let labels = presentations.enumerated().map { index, entry in
-                if let name = authoredName(at: index, in: trace) { return name }
-                let code = (entry["language"] as? [String: Any])?["value"] as? String
-                let language = languageName(code ?? languages[index])
-                let type = (entry["presentation_type"] as? [String: Any])?["value"] as? String
-                let category = type == "Main" ? "主音轨" : type
-                let traceEntry = traceEntries.first { $0["index"] as? Int == index }
-                let group = groupLabel(traceEntry, language: language)
-                if let group, group.hasPrefix("音乐与音效") { return "呈现 #\(index + 1) · \(group)" }
-                return (["呈现 #\(index + 1)"] + [group, language, category].compactMap { $0 }).joined(separator: " · ")
-            }
-            return (compatibility?["value"] as? Int, seconds.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
-                        ?? QueueAudioInspection.inspectAC4Catalogue(url, resources: resources).duration,
-                    labels, summary?.contains("music_and_effects+dialogue") == true ? "5.1" : nil,
-                    summary?.split(separator: " ").first.map(String.init))
-        }
-
-        // Inspect can fail on audio payload syntax even when the TOC is readable.
-        guard let trace = readResult(["trace"]),
-              let validation = trace["validation"] as? [String: Any],
-              let topology = validation["topology"] as? [String: Any],
-              let observations = topology["observations"] as? [String: Any],
-              let frame = observations["first_frame"] as? [String: Any],
-              let presentations = frame["presentations"] as? [[String: Any]], !presentations.isEmpty else { return nil }
-        let firstRole = (presentations[0]["config"] as? [String: Any])?["role"] as? String
-        let useFirst = defaultPBDE && firstRole == "music_and_effects+dialogue"
-        let presentation = presentations[!useFirst && presentations.indices.contains(presentationIndex) ? presentationIndex : 0]
-        guard (presentation["config"] as? [String: Any])?["role"] as? String == "music_and_effects+dialogue" else { return nil }
-        let groups = frame["substream_groups"] as? [[String: Any]] ?? []
-        let bedIndex = (presentation["group_indices"] as? [Int])?.first
-        let bed = groups.first { ($0["index"] as? Int) == bedIndex }
-        let substreams = bed?["substreams"] as? [[String: Any]]
-        let layout = (substreams?.count == 1 && substreams?.first?["channel_mode"] as? String == "stereo") ? "2.0" : "5.1"
+        let catalogue = QueueAudioInspection.inspectAC4Catalogue(url, resources: resources)
+        guard !catalogue.presentations.isEmpty else { return nil }
+        let topology = resources.flatMap { try? PBDECatalogue.read(file: url, resources: $0) }
+        let dialoguePresentations = Set(topology?.presentations.filter {
+            $0.members.contains { $0.role == "dialogue" }
+        }.map(\.index) ?? [])
+        let index = !defaultPBDE || !dialoguePresentations.contains(0)
+            ? (catalogue.presentations.indices.contains(presentationIndex) ? presentationIndex : 0) : 0
         let languages = mediaInfoLanguages(url)
-        let labels = presentations.enumerated().map { index, entry in
-            authoredName(at: index, in: trace) ?? ["呈现 #\(index + 1)", groupLabel(entry, language: languageName(languages[index]))].compactMap { $0 }.joined(separator: " · ")
+        let labels = catalogue.presentations.indices.map { index in
+            ["呈现 #\(index + 1)", languageName(languages[index])].compactMap { $0 }.joined(separator: " · ")
         }
-        return (presentation["md_compat"] as? Int,
-                QueueAudioInspection.inspectAC4Catalogue(url, resources: resources).duration, labels, layout, nil)
+        let layout = catalogue.layouts.indices.contains(index) ? catalogue.layouts[index] : nil
+        let dialogueOutput = dialoguePresentations.contains(index) ? (layout == "2.0" ? "2.0" : "5.1") : nil
+        return (catalogue.presentations[index], catalogue.duration, labels, dialogueOutput, layout)
     }
 
     static func hasMHASSync(_ url: URL) -> Bool {
@@ -561,7 +452,7 @@ nonisolated enum JOCTrackInput {
         let temp = work.appendingPathComponent(UUID().uuidString + ".ec3")
         defer { try? FileManager.default.removeItem(at: temp) }
         let child = Process()
-        child.executableURL = resources.appendingPathComponent("OpenJOC/ffmpeg")
+        child.executableURL = resources.appendingPathComponent("FFmpeg/ffmpeg")
         child.arguments = ["-nostdin", "-v", "error", "-i", file.path, "-map", "0:a:\(ordinal)",
                            "-c:a", "copy", "-f", "eac3", temp.path]
         child.standardOutput = FileHandle.nullDevice

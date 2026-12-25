@@ -869,7 +869,7 @@ final class RADecoderModel: ObservableObject {
         // AVFoundation can omit unsupported MPEG-H sample descriptions.
         // Probe ISO BMFF audio sample entries with the bundled reader instead.
         if header.count >= 8, ["ftyp", "moov", "mdat", "free", "skip", "wide"].contains(String(decoding: header[4..<8], as: UTF8.self)) {
-            guard let executable = Bundle.main.resourceURL?.appendingPathComponent("OpenJOC/ffprobe") else { return false }
+            guard let executable = Bundle.main.resourceURL?.appendingPathComponent("FFmpeg/ffprobe") else { return false }
             let task = Process(), pipe = Pipe()
             task.executableURL = executable
             task.arguments = ["-v", "error", "-select_streams", "a", "-show_entries", "stream=codec_tag_string", "-of", "json", url.path]
@@ -907,7 +907,7 @@ final class RADecoderModel: ObservableObject {
     }
 
     nonisolated private static func findFFmpeg() -> URL? {
-        guard let candidate = Bundle.main.resourceURL?.appendingPathComponent("OpenJOC/ffmpeg"),
+        guard let candidate = Bundle.main.resourceURL?.appendingPathComponent("FFmpeg/ffmpeg"),
               FileManager.default.isExecutableFile(atPath: candidate.path) else { return nil }
         return candidate
     }
@@ -1192,7 +1192,7 @@ private struct RAInspectedInput: Sendable {
     }
 
     private static func probe(_ url: URL) -> (codec: String, duration: Double) {
-        guard let executable = Bundle.main.resourceURL?.appendingPathComponent("OpenJOC/ffprobe") else { return ("编码未知", 0) }
+        guard let executable = Bundle.main.resourceURL?.appendingPathComponent("FFmpeg/ffprobe") else { return ("编码未知", 0) }
         let process = Process(), pipe = Pipe()
         process.executableURL = executable
         process.arguments = ["-v", "error", "-select_streams", "a", "-show_entries",
@@ -1251,15 +1251,15 @@ private extension URL {
 }
 
 enum MPEGHEngine: String, CaseIterable, Sendable {
-    case mpegh3ddc, libmpegh
+    case mpegh3ddc
 
-    var title: String { self == .mpegh3ddc ? "MPEG-H 3D" : "libmpegh" }
+    var title: String { "MPEG-H 3D" }
 
     static func menuOptions(showingOtherDecoders: Bool) -> [Self] {
-        showingOtherDecoders ? allCases : [.mpegh3ddc]
+        allCases
     }
 
     var executable: String {
-        self == .mpegh3ddc ? "MPEGH3DDC/mpegh3ddc" : "MPEGH/ia_mpeghd_testbench"
+        "MPEGH3DDC/mpegh3ddc"
     }
 }

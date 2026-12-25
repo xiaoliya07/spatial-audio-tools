@@ -14,7 +14,7 @@ cat > "$TEST_APP/Contents/Info.plist" <<'PLIST'
 <plist version="1.0"><dict><key>CFBundleExecutable</key><string>ChannelAudio</string><key>CFBundleIdentifier</key><string>com.xiaoliya.spatools.channelaudiotest</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>
 PLIST
 if [[ "${1:-}" == "--truehd" ]]; then
-    FFMPEG="$RESOURCES/OpenJOC/ffmpeg"
+    FFMPEG="$RESOURCES/FFmpeg/ffmpeg"
     DECODER="$RESOURCES/eac3dec_helper"
     FIXTURES="$TEST_DIR/fixtures"
     "$FFMPEG" -v error -f lavfi -i 'sine=sample_rate=48000:duration=1' -i "${2:?Provide object-based TrueHD Atmos}" \
@@ -52,15 +52,15 @@ for name, count, mask in [('stereo', 2, 3), ('back', 6, 0x3f), ('side', 6, 0x60f
     (root / (name + '.wav')).write_bytes(b'RIFF' + struct.pack('<I', len(body) + 4) + b'WAVE' + body)
     (root / (name + '.pcm')).write_bytes(floats)
 PY
-"$RESOURCES/OpenJOC/ffmpeg" -v error -nostdin -y -i "$TEST_DIR/fixtures/stereo.wav" -c:a flac "$TEST_DIR/fixtures/stereo.flac"
-"$RESOURCES/OpenJOC/ffmpeg" -v error -nostdin -y -i "$TEST_DIR/fixtures/stereo.wav" -c:a pcm_s16be "$TEST_DIR/fixtures/stereo.aiff"
-"$RESOURCES/OpenJOC/ffmpeg" -v error -nostdin -y -i "$TEST_DIR/fixtures/stereo.wav" -c:a pcm_s16le "$TEST_DIR/fixtures/stereo.caf"
-"$RESOURCES/OpenJOC/ffmpeg" -v error -nostdin -y -i "$TEST_DIR/fixtures/stereo.wav" -c:a aac -b:a 256k "$TEST_DIR/fixtures/stereo.m4a"
-"$RESOURCES/OpenJOC/ffmpeg" -v error -nostdin -y -i "$TEST_DIR/fixtures/stereo.wav" -c:a alac "$TEST_DIR/fixtures/alac.m4a"
-"$RESOURCES/OpenJOC/ffmpeg" -v error -nostdin -y -i "$TEST_DIR/fixtures/stereo.wav" -c:a eac3 "$TEST_DIR/fixtures/stereo.ec3"
-"$RESOURCES/OpenJOC/ffmpeg" -v error -nostdin -y -i "$TEST_DIR/fixtures/seven.wav" -c:a flac "$TEST_DIR/fixtures/seven.flac"
+"$RESOURCES/FFmpeg/ffmpeg" -v error -nostdin -y -i "$TEST_DIR/fixtures/stereo.wav" -c:a flac "$TEST_DIR/fixtures/stereo.flac"
+"$RESOURCES/FFmpeg/ffmpeg" -v error -nostdin -y -i "$TEST_DIR/fixtures/stereo.wav" -c:a pcm_s16be "$TEST_DIR/fixtures/stereo.aiff"
+"$RESOURCES/FFmpeg/ffmpeg" -v error -nostdin -y -i "$TEST_DIR/fixtures/stereo.wav" -c:a pcm_s16le "$TEST_DIR/fixtures/stereo.caf"
+"$RESOURCES/FFmpeg/ffmpeg" -v error -nostdin -y -i "$TEST_DIR/fixtures/stereo.wav" -c:a aac -b:a 256k "$TEST_DIR/fixtures/stereo.m4a"
+"$RESOURCES/FFmpeg/ffmpeg" -v error -nostdin -y -i "$TEST_DIR/fixtures/stereo.wav" -c:a alac "$TEST_DIR/fixtures/alac.m4a"
+"$RESOURCES/FFmpeg/ffmpeg" -v error -nostdin -y -i "$TEST_DIR/fixtures/stereo.wav" -c:a eac3 "$TEST_DIR/fixtures/stereo.ec3"
+"$RESOURCES/FFmpeg/ffmpeg" -v error -nostdin -y -i "$TEST_DIR/fixtures/seven.wav" -c:a flac "$TEST_DIR/fixtures/seven.flac"
 cp "$PROJECT_ROOT/Tests/Fixtures/AudioVivid/speakers.av3a" "$TEST_DIR/fixtures/transfer.av3a"
-cp "$PROJECT_ROOT/EngineSources/Vendor/libmpegh/smoke_test_suite/inp/sine_1khz_cicp6.mhas" "$TEST_DIR/fixtures/transfer.mhas"
+cp "$PROJECT_ROOT/Tests/Fixtures/MPEGH/inp/sine_1khz_cicp6.mhas" "$TEST_DIR/fixtures/transfer.mhas"
 # The app only needs MP3 decoding; use the development FFmpeg for this fixture.
 ffmpeg -v error -nostdin -y -i "$TEST_DIR/fixtures/stereo.wav" -c:a libmp3lame -b:a 192k "$TEST_DIR/fixtures/stereo.mp3"
 fi

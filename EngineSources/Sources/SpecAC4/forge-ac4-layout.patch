@@ -1,0 +1,377 @@
+diff --git a/apps/forge/cli/src/commands/decode.cpp b/apps/forge/cli/src/commands/decode.cpp
+index 6899775..d5535fc 100644
+--- a/apps/forge/cli/src/commands/decode.cpp
++++ b/apps/forge/cli/src/commands/decode.cpp
+@@ -496,8 +496,8 @@ iclforge::objects::oba::DynamicObject to_oba_dynamic_object(
+ // clause 5.10.2), and a damaged frame concealed as conceal= says. A
+ // presentation with objects is rendered to the layout those options name,
+ // 7.1.4 by default, through the layout renderer Hearth plays E-AC-3's objects
+-// with (apps/shared/media/src/ac4_object_render.hpp); the object options, which write
+-// E-AC-3's objects out, are reported rather than applied.
++// through the AC-4 presentation-object renderer (apps/shared/media/src/ac4_object_render.hpp).
++// Its frame parsing, metadata and decoded PCM are supplied by the AC-4 decoder.
+ int run_decode_ac4(std::span<const std::byte> stream, std::string_view in_path,
+                    std::string_view out_path, const forge_cli::Options& meta,
+                    std::string_view objects_dir, std::string_view adm_out,
+@@ -780,8 +780,13 @@ int run_decode_ac4(std::span<const std::byte> stream, std::string_view in_path,
+         if (!sink.is_open()) {
+             first = pcm;
+             if (!pcm.objects.empty()) {
+-                objects.emplace(config.output.downmix,
+-                                static_cast<std::uint32_t>(pcm.sample_rate_hz));
++                const auto object_layout = forge_cli::ac4_object_layout(meta.ac4_speakers);
++                if (!object_layout.empty()) {
++                    objects.emplace(object_layout, static_cast<std::uint32_t>(pcm.sample_rate_hz));
++                } else {
++                    objects.emplace(config.output.downmix,
++                                    static_cast<std::uint32_t>(pcm.sample_rate_hz));
++                }
+                 speakers.assign(objects->speakers().begin(), objects->speakers().end());
+             } else {
+                 speakers = pcm.speakers;
+@@ -909,7 +914,7 @@ int run_decode_ac4(std::span<const std::byte> stream, std::string_view in_path,
+                                          : std::string{});
+     if (objects) {
+         status_println(
+-            status, "          {} objects{}, rendered to those speakers by the layout renderer",
++            status, "          {} objects{}, rendered to those speakers by the AC-4 object renderer",
+             first.objects.size(),
+             first.channels.empty() ? std::string{}
+                                    : fmt::format(" and {} channels", first.channels.size()));
+diff --git a/apps/forge/cli/src/support.cpp b/apps/forge/cli/src/support.cpp
+index e4e2a15..1b2b24b 100644
+--- a/apps/forge/cli/src/support.cpp
++++ b/apps/forge/cli/src/support.cpp
+@@ -2240,10 +2240,10 @@ bool parse_options(std::span<char*> tokens, Options& out, std::string_view comma
+         if (key == "speakers") {
+             // AC-4's immersive element rendered to a layout (ETSI TS 103
+             // 190-2 clause 5.10.2), the LFE where the stream has one.
+-            if (value != "5.1" && value != "5.1.2" && value != "5.1.4" && value != "7.1" &&
+-                value != "7.1.2" && value != "7.1.4") {
++            if (value != "2.0" && value != "5.1" && value != "5.1.2" && value != "5.1.4" && value != "7.1" &&
++                value != "7.1.2" && value != "7.1.4" && value != "9.1.6") {
+                 fmt::println(stderr,
+-                             "error: speakers is 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2 or 7.1.4 (got '{}')",
++                             "error: speakers is 2.0, 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 or 9.1.6 (got '{}')",
+                              token);
+                 return false;
+             }
+@@ -5591,6 +5591,9 @@ iclforge::ac4::DrcMode ac4_drc_mode(std::string_view name) {
+ // speakers='s layout for an immersive element (ETSI TS 103 190-2 clause
+ // 5.10.2); without one, as coded.
+ iclforge::ac4::DownmixTarget ac4_layout(std::string_view speakers) {
++    if (speakers == "2.0") {
++        return iclforge::ac4::DownmixTarget::kStereo;
++    }
+     if (speakers == "5.1") {
+         return iclforge::ac4::DownmixTarget::k5X;
+     }
+@@ -5612,6 +5615,20 @@ iclforge::ac4::DownmixTarget ac4_layout(std::string_view speakers) {
+     return iclforge::ac4::DownmixTarget::kAsCoded;
+ }
+ 
++std::vector<iclforge::ac4::Speaker> ac4_object_layout_impl(std::string_view speakers) {
++    using S = iclforge::ac4::Speaker;
++    if (speakers == "2.0") {
++        return {S::kLeft, S::kRight};
++    }
++    if (speakers == "9.1.6") {
++        return {S::kLeft, S::kRight, S::kCentre, S::kLeftSurround, S::kRightSurround,
++                S::kLeftBack, S::kRightBack, S::kLeftWide, S::kRightWide,
++                S::kTopFrontLeft, S::kTopFrontRight, S::kTopFrontCentre,
++                S::kTopSideLeft, S::kTopSideRight, S::kTopCentre, S::kLfe};
++    }
++    return {};
++}
++
+ // AC-4's downmix for channels=, downmix= and speakers=: downmix=loro, ltrt and
+ // mono as named, downmix=auto or channels=2 alone the stream's preferred
+ // method (ETSI TS 103 190-1 clause 6.2.17), which AC-4 streams send, and
+@@ -5652,6 +5669,10 @@ iclforge::ac4::ConcealmentPolicy ac4_concealment(iclforge::ac3::ConcealmentPolic
+ 
+ }  // namespace
+ 
++std::vector<iclforge::ac4::Speaker> ac4_object_layout(std::string_view speakers) {
++    return ac4_object_layout_impl(speakers);
++}
++
+ iclforge::ac4::DecoderConfig ac4_decoder_config(const Options& meta) {
+     iclforge::ac4::DecoderConfig config = ac4_coded_config(meta);
+     config.output.output_level_dbfs = meta.ac4_output_level;
+diff --git a/apps/forge/cli/src/support.hpp b/apps/forge/cli/src/support.hpp
+index 087517b..efc1954 100644
+--- a/apps/forge/cli/src/support.hpp
++++ b/apps/forge/cli/src/support.hpp
+@@ -246,8 +246,9 @@ struct Options {
+     // full decoding by default.
+     bool ac4_core_decoding = false;
+     // 'decode' of AC-4 only: speakers=, the layout Part 2's renderer takes an
+-    // immersive element to, "5.1", "5.1.2", "5.1.4", "7.1", "7.1.2" or
+-    // "7.1.4" (iclforge::ac4::DownmixTarget), empty for the source's own; a fold that
++    // immersive element to, "5.1", "5.1.2", "5.1.4", "7.1", "7.1.2", "7.1.4"
++    // (iclforge::ac4::DownmixTarget), or the AC-4 object's extended "9.1.6" target,
++    // empty for the source's own; a fold that
+     // channels= or downmix= asks for wins.
+     std::string ac4_speakers;
+     // 'decode' of AC-4 only: which presentation (iclforge::ac4::PresentationChoice):
+@@ -1618,6 +1619,7 @@ using iclforge::apps::is_ac4_stream;
+ // mode of output-level= and drcmode=, dialogue-enhancement=, the layout
+ // channels= and downmix= ask for and mix-lfe=; and conceal='s policy.
+ [[nodiscard]] iclforge::ac4::DecoderConfig ac4_decoder_config(const Options& meta);
++[[nodiscard]] std::vector<iclforge::ac4::Speaker> ac4_object_layout(std::string_view speakers);
+ 
+ // The same presentation, mixed the same way, as the stream codes it: no output
+ // level and so no DRC, no dialogue enhancement and no downmix. What qc, levels
+diff --git a/apps/forge/cli/src/usage.cpp b/apps/forge/cli/src/usage.cpp
+index ea506c5..bac0c9e 100644
+--- a/apps/forge/cli/src/usage.cpp
++++ b/apps/forge/cli/src/usage.cpp
+@@ -110,7 +110,7 @@ constexpr std::array<OptionToken, 166> kOptionTokens{{
+     {"output-level=", "decode of AC-4: the level in dBFS dialnorm is taken to (Lout)"},
+     {"dialogue-enhancement=", "decode of AC-4: raise the dialogue by 0 to 12 dB, capped by the stream"},
+     {"decoding=", "decode of AC-4: full (default) or core, the immersive element's 5.X.2 core"},
+-    {"speakers=", "decode of AC-4: 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2 or 7.1.4, an immersive element's layout"},
++    {"speakers=", "decode of AC-4: 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 or object 9.1.6"},
+     {"truehd-presentation=", "decode, levels and loudness of TrueHD or MLP: the substreams to read, best (the default), 2ch, 6ch, 8ch or all; qc: the presentation the preset gates judge, best, 2ch, 6ch or 8ch"},
+     {"truehd-render=", "decode of a TrueHD Atmos stream with truehd-presentation=all: place the objects on this speaker layout (a name such as 7.1 or 7.1.4, or a list such as L,R,C,LFE,Ls,Rs,Lrs,Rrs) and write the speaker feeds as the output WAV instead of the channels of substream 3 (provisional)"},
+     {"truehd-bed=", "truehd-atmos: the 7.1 bed as a WAV (L R C LFE Ls Rs Lrs Rrs, the objects' length and rate); without it the bed is the objects placed on 7.1 by the renderer"},
+@@ -636,6 +636,7 @@ void print_ac4_decode_topic() {
+     fmt::println("       190-2 4.8.3) comes out rendered to speakers by the layout renderer,");
+     fmt::println("       each object at the position and gain its metadata sets: to the layout");
+     fmt::println("       speakers=, channels= or downmix= names, and to 7.1.4 without them.");
++    fmt::println("       Object presentations also accept speakers=9.1.6, using the AC-4 object renderer.");
+     fmt::println("       channels=2|1 and downmix=loro|ltrt|");
+     fmt::println("       mono|auto fold AC-4 as they fold E-AC-3 (6.2.17; auto takes the");
+     fmt::println("       stream's preferred method, Lt/Rt in its Pro Logic II form where the");
+diff --git a/apps/shared/media/src/ac4_object_render.cpp b/apps/shared/media/src/ac4_object_render.cpp
+index 658c22f..17109e1 100644
+--- a/apps/shared/media/src/ac4_object_render.cpp
++++ b/apps/shared/media/src/ac4_object_render.cpp
+@@ -2,26 +2,17 @@
+ 
+ #include <algorithm>
+ #include <cmath>
+-#include <optional>
++#include <stdexcept>
++#include <utility>
+ 
+-#include "ac4_channels.hpp"
+-#include "iclforge/ac3/core/eac3_tables.hpp"
+ #include "iclforge/objects/oamd.hpp"
+ 
+ namespace iclforge::apps {
+ namespace {
+ 
+-using Location = iclforge::ac3::eac3::chanmap::Location;
++using Location = iclforge::base::Location;
+ using S = iclforge::ac4::Speaker;
+ 
+-// Where each of AC-4's speakers sits among E-AC-3's locations (Table E2.5),
+-// which the layout renderer places (ac4_location() in ac4_channels.hpp); none
+-// for a speaker the table has no location for, which the renderer leaves
+-// silent.
+-[[nodiscard]] std::optional<Location> location_of(S speaker) {
+-    return ac4_location(speaker);
+-}
+-
+ [[nodiscard]] std::vector<S> speakers_for(iclforge::ac4::DownmixTarget target) {
+     switch (target) {
+         case iclforge::ac4::DownmixTarget::k7X2:
+@@ -55,14 +46,49 @@ using S = iclforge::ac4::Speaker;
+             S::kTopFrontLeft, S::kTopFrontRight, S::kTopBackLeft, S::kTopBackRight};
+ }
+ 
++[[nodiscard]] Location location_of(S speaker) {
++    switch (speaker) {
++        case S::kLeft: return Location::kLeft;
++        case S::kRight: return Location::kRight;
++        case S::kCentre: return Location::kCentre;
++        case S::kLfe: return Location::kLfe;
++        case S::kLeftSurround: return Location::kLeftSurround;
++        case S::kRightSurround: return Location::kRightSurround;
++        case S::kLeftBack: return Location::kLrs;
++        case S::kRightBack: return Location::kRrs;
++        case S::kLeftWide: return Location::kLw;
++        case S::kRightWide: return Location::kRw;
++        case S::kTopFrontLeft: return Location::kVhl;
++        case S::kTopFrontRight: return Location::kVhr;
++        case S::kTopBackLeft: return Location::kLts;
++        case S::kTopBackRight: return Location::kRts;
++        case S::kTopSideLeft: return Location::kLts;
++        case S::kTopSideRight: return Location::kRts;
++        case S::kLfe2: return Location::kLfe2;
++        case S::kLeftScreen: return Location::kLc;
++        case S::kRightScreen: return Location::kRc;
++        case S::kTopFrontCentre: return Location::kVhc;
++        case S::kTopBackCentre: return Location::kTs;
++        case S::kTopCentre: return Location::kTs;
++        case S::kBottomFrontLeft: return Location::kLsd;
++        case S::kBottomFrontRight: return Location::kRsd;
++        case S::kBottomFrontCentre: return Location::kCs;
++        case S::kCentreBack: return Location::kCs;
++    }
++    return Location::kCentre;
++}
++
+ [[nodiscard]] render::OutputLayout output_layout(std::span<const S> speakers) {
+-    std::array<Location, render::OutputLayout::kMaxSlots> locations{};
+-    const std::size_t count = std::min(speakers.size(), locations.size());
+-    for (std::size_t i = 0; i < count; ++i) {
+-        locations[i] = location_of(speakers[i]).value_or(Location::kCentre);
++    std::vector<Location> locations;
++    locations.reserve(speakers.size());
++    for (const S speaker : speakers) {
++        locations.push_back(location_of(speaker));
++    }
++    const auto layout = render::OutputLayout::from_locations(locations);
++    if (!layout) {
++        throw std::invalid_argument("AC-4 object output has an invalid speaker layout");
+     }
+-    return render::OutputLayout::from_locations(std::span<const Location>(locations.data(), count))
+-        .value_or(render::OutputLayout::stereo());
++    return *layout;
+ }
+ 
+ [[nodiscard]] float linear_gain(const iclforge::ac4::ObjectProperties& p) {
+@@ -75,6 +101,14 @@ Ac4ObjectRenderer::Ac4ObjectRenderer(iclforge::ac4::DownmixTarget target,
+                                      std::uint32_t sample_rate_hz)
+     : speakers_(speakers_for(target)), renderer_(output_layout(speakers_), sample_rate_hz) {}
+ 
++Ac4ObjectRenderer::Ac4ObjectRenderer(std::vector<iclforge::ac4::Speaker> speakers,
++                                     std::uint32_t sample_rate_hz)
++    : speakers_(std::move(speakers)), renderer_(output_layout(speakers_), sample_rate_hz) {
++    if (speakers_.empty()) {
++        throw std::invalid_argument("AC-4 object output needs at least one speaker");
++    }
++}
++
+ std::span<const iclforge::ac4::Speaker> Ac4ObjectRenderer::speakers() const noexcept {
+     return speakers_;
+ }
+@@ -87,12 +121,8 @@ Ac4ObjectRenderer::Gains Ac4ObjectRenderer::speaker_gains(iclforge::ac4::Speaker
+     // The bed as the one channel: the layout renderer's gain from it to each
+     // slot, 1 to the slot of its own location where the layout has one.
+     Gains out{};
+-    const std::optional<Location> location = location_of(speaker);
+-    if (!location.has_value()) {
+-        return out;
+-    }
+-    iclforge::ac3::eac3::chanmap::Layout bed;
+-    bed.items[0] = *location;
++    iclforge::base::Layout bed;
++    bed.items[0] = location_of(speaker);
+     bed.count = 1;
+     renderer_.set_bed(bed);
+     for (std::size_t slot = 0; slot < speakers_.size(); ++slot) {
+@@ -106,8 +136,15 @@ std::vector<float> Ac4ObjectRenderer::object_gains(
+     iclforge::objects::oba::DisplayObject object;
+     object.position = {
+         .x = properties.position[0], .y = properties.position[1], .z = properties.position[2]};
++    object.size = {.width = properties.width[0], .depth = properties.width[1],
++                   .height = properties.width[2]};
+     object.gain_db = properties.gain_db;
++    object.snap = properties.snap;
+     object.active = properties.active;
++    object.zone = properties.zone_mask >= 0 && properties.zone_mask <= 5
++                      ? static_cast<iclforge::objects::oba::ZoneConstraint>(properties.zone_mask)
++                      : iclforge::objects::oba::ZoneConstraint::kNone;
++    object.enable_elevation = properties.enable_elevation;
+     renderer_.set_objects(std::span<const iclforge::objects::oba::DisplayObject>(&object, 1));
+     std::vector<float> out(speakers_.size());
+     for (std::size_t slot = 0; slot < speakers_.size(); ++slot) {
+diff --git a/apps/shared/media/src/ac4_object_render.hpp b/apps/shared/media/src/ac4_object_render.hpp
+index a69bec0..65b5b7f 100644
+--- a/apps/shared/media/src/ac4_object_render.hpp
++++ b/apps/shared/media/src/ac4_object_render.hpp
+@@ -3,15 +3,17 @@
+ #include <array>
+ #include <cstddef>
+ #include <cstdint>
++#include <optional>
+ #include <span>
+ #include <vector>
+ 
+ #include "iclforge/render/layout.hpp"
+ #include "iclforge/render/render.hpp"
+ #include "iclforge/ac4/decoder/decoder.hpp"
++#include "iclforge/base/layout.hpp"
+ 
+-// An AC-4 presentation's objects rendered to speakers by the renderer Hearth
+-// plays E-AC-3's objects through, iclforge::render::LayoutRenderer. The AC-4
++// An AC-4 presentation's objects rendered to speakers by the shared spatial
++// layout renderer, iclforge::render::LayoutRenderer. The AC-4
+ // decoder hands each object over with the properties its metadata sets (ETSI
+ // TS 103 190-2 Annex F) for an application to render; this is forge's
+ // rendering, kept apart from apps/forge/cli/src so that a test holds it and so that
+@@ -26,19 +28,25 @@
+ // channel-coded substreams, or the intermediate spatial format the decoder
+ // rendered) go to their speakers, panned onto the layout where it lacks one.
+ // An update takes effect at its sample and each speaker's gain moves to it
+-// linearly over the update's ramp. Width, divergence, zones, snapping and the
+-// screen factor are not rendered, as the layout renderer renders none of them
+-// for E-AC-3.
++// linearly over the update's ramp. Width, zones, snapping and elevation enable
++// are passed to the spatial renderer. Divergence and screen reference are not
++// represented by this renderer.
+ 
+ namespace iclforge::apps {
+ 
+ class Ac4ObjectRenderer {
+    public:
++    // A subset of AC-4 Table A.27 speaker positions rendered in the caller's
++    // requested order. The 9.1.6 layout uses speakers_for_916()'s explicit
++    // order because its six height locations exceed the layouts in the AC-4
++    // immersive channel matrix.
+     // Renders to the layout `target` names, the LFE with the fullband
+     // speakers: 7.1.4 as coded, 7.1.2, 7.1, 5.1.4, 5.1.2 and 5.1 by name, two
+     // channels for the stereo targets and one for mono.
+     explicit Ac4ObjectRenderer(iclforge::ac4::DownmixTarget target,
+                                std::uint32_t sample_rate_hz = 48000);
++    explicit Ac4ObjectRenderer(std::vector<iclforge::ac4::Speaker> speakers,
++                               std::uint32_t sample_rate_hz = 48000);
+ 
+     // The output's speakers, in the order render() puts them out.
+     [[nodiscard]] std::span<const iclforge::ac4::Speaker> speakers() const noexcept;
+@@ -75,7 +83,6 @@ class Ac4ObjectRenderer {
+                                  const iclforge::ac4::ObjectProperties& properties);
+     // The gains of a channel at `speaker`, through the layout renderer's bed.
+     [[nodiscard]] Gains speaker_gains(iclforge::ac4::Speaker speaker);
+-
+     std::vector<iclforge::ac4::Speaker> speakers_;
+     render::LayoutRenderer renderer_;
+     std::vector<Track> tracks_;
+diff --git a/libs/ac4/tests/decoder/test_object_render.cpp b/libs/ac4/tests/decoder/test_object_render.cpp
+index b0e7eb2..fb9f505 100644
+--- a/libs/ac4/tests/decoder/test_object_render.cpp
++++ b/libs/ac4/tests/decoder/test_object_render.cpp
+@@ -214,6 +214,30 @@ TEST_CASE(
+     }
+ }
+ 
++TEST_CASE("AC-4 object rendering supports the 9.1.6 target in its fixed output order",
++          "[ac4][decoder][objects]") {
++    iclforge::apps::Ac4ObjectRenderer renderer(std::string_view{"9.1.6"});
++    const std::vector<S> expected = {
++        S::kLeft, S::kRight, S::kCentre, S::kLeftSurround, S::kRightSurround,
++        S::kLeftBack, S::kRightBack, S::kLeftWide, S::kRightWide,
++        S::kTopFrontLeft, S::kTopFrontRight, S::kTopFrontCentre,
++        S::kTopSideLeft, S::kTopSideRight, S::kTopCentre, S::kLfe};
++    REQUIRE(std::ranges::equal(renderer.speakers(), expected));
++
++    iclforge::ac4::DecodedFrame frame;
++    frame.samples = 32;
++    frame.objects.resize(1);
++    frame.objects[0].samples.assign(frame.samples, 0.25F);
++    frame.objects[0].properties.position = {0.5, 0.5, 1.0};
++    std::vector<std::vector<float>> out;
++    renderer.render(frame, out);
++    REQUIRE(out.size() == 16);
++    CHECK(out[9][8] > 0.0F);
++    CHECK(out[10][8] > 0.0F);
++    CHECK(out[14][8] > 0.0F);
++    CHECK(out[15][8] == 0.0F);
++}
++
+ TEST_CASE(
+     "the moving object streams for listening are written where AC4_DECODER_WRITE_LISTENING says",
+     "[ac4][decoder][objects]") {

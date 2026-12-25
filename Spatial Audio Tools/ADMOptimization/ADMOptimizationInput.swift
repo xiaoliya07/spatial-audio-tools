@@ -184,8 +184,8 @@ extension RecoverySession {
                 throw inputFailure("此 AC-4 为 \(level == 0 ? "IMS" : "声道型")，不能通过 Dolby A-JOC 生成 ADM。请使用 AC-4 A-JOC L3/L4。")
             }
             updateInput(item.id) { $0.kind = .ac4 }
-            decoder.admEngine = .ac4AJOC
-            decoder.engine = .ac4AJOC
+            decoder.admEngine = .dolbyAC4
+            decoder.engine = .dolbyAC4
         } else {
             guard inspected.audioTracks.first?.codec == "E-AC-3 JOC", inspected.preferredTrack == 0 else {
                 throw inputFailure("检测到 \(inspected.codec)。需要音轨 1 为 E-AC-3 JOC，或输入 AC-4 A-JOC / ADM BWF。")

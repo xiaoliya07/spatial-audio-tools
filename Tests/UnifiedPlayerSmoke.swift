@@ -313,7 +313,7 @@ import SwiftUI
         require(PlaybackMetadataReader.adjacentAnimatedArtwork(for: audio) == nil)
         let video = folder.appendingPathComponent("square_animated_artwork.mp4")
         let encoder = Process()
-        encoder.executableURL = Bundle.main.resourceURL!.appendingPathComponent("OpenJOC/ffmpeg")
+        encoder.executableURL = Bundle.main.resourceURL!.appendingPathComponent("FFmpeg/ffmpeg")
         encoder.arguments = ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=64x64:rate=12", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "0.5", "-c:v", "h264_videotoolbox", "-allow_sw", "1", "-pix_fmt", "yuv420p", "-c:a", "aac", "-y", video.path]
         try encoder.run(); encoder.waitUntilExit()
         require(encoder.terminationStatus == 0)

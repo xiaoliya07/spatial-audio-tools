@@ -106,10 +106,11 @@ struct PlaybackView: View {
 
     var body: some View {
         modules
-        .task(id: RenderWaveformTaskID(session: player.meterWaveformSession.map(ObjectIdentifier.init),
+        .task(id: RenderWaveformTaskID(active: active,
+                                       session: active ? player.meterWaveformSession.map(ObjectIdentifier.init) : nil,
                                        duration: player.duration, names: player.meterNames(for360RA: player.isMPEGH)),
               priority: .background) {
-            guard let session = player.meterWaveformSession, player.duration > 0 else { return }
+            guard active, let session = player.meterWaveformSession, player.duration > 0 else { return }
             await player.renderMeterWaveforms.update(session: session, duration: player.duration,
                                                       names: player.meterNames(for360RA: player.isMPEGH))
         }
@@ -213,6 +214,7 @@ struct PlaybackView: View {
     }
 
     private struct RenderWaveformTaskID: Hashable {
+        let active: Bool
         let session: ObjectIdentifier?
         let duration: Double
         let names: [String]

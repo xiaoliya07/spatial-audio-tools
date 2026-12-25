@@ -71,20 +71,7 @@ struct ContentView: View {
     private func restoreStandardDecoders() {
         raDecoder.mpegHEngine = .mpegh3ddc
         player.mpegHEngine = .mpegh3ddc
-        if model.engine == .cavernRenderer || model.engine == .openJOC {
-            model.engine = .dolbyReferencePlayer
-        }
-        if model.admEngine == .cavernRenderer || model.admEngine == .openJOC {
-            model.admEngine = .dolbyJOC
-        }
         if model.ac4ADMEngine.isExperimental { model.ac4ADMEngine = .dolbyAJOC }
-        if player.decoder == .cavernRenderer || player.decoder == .openJOC {
-            player.decoder = .dolbyReferencePlayer
-        }
-        if player.objectRenderer == .cavern || player.objectRenderer == .openJOC {
-            player.objectRenderer = .dolby
-        }
-        if player.ac4ObjectRenderer == .macindecodeAC4 { player.ac4ObjectRenderer = .dolbyAJOC }
     }
 
     private func playbackInspector(selected: WorkspaceNavigation.Inspector, available: Bool) -> some View {
@@ -248,16 +235,20 @@ struct ContentView: View {
             } else {
                 let isDark = panelColorScheme == .dark
                 let baseOpacity = isDark ? (isInspector ? 0.28 : 0.34) : (isInspector ? 0.24 : 0.30)
-                let contrastBoost = immersiveSurfaceNeedsPanelContrast ? 0.10 : 0
-                let tint = (isDark ? Color.black : Color.white)
-                    .opacity(immersiveSurfaceNeedsPanelContrast ? 0.10 : baseOpacity)
+                let tintColor = isDark ? Color.black : Color.white
+                let tint = tintColor.opacity(immersiveSurfaceNeedsPanelContrast ? 0 : baseOpacity)
+                let contrastOverlay = immersiveSurfaceNeedsPanelContrast
+                    ? tintColor.opacity(0.10)
+                    : Color.clear
                 Group {
                     if #available(macOS 26.0, *) {
                         Rectangle().fill(.clear)
                             .glassEffect(.regular.tint(tint), in: Rectangle())
+                            .overlay(contrastOverlay)
                     } else {
                         Rectangle().fill(.ultraThinMaterial)
                             .overlay(tint)
+                            .overlay(contrastOverlay)
                     }
                 }
                 .environment(\.colorScheme, panelColorScheme)
@@ -534,7 +525,7 @@ struct ContentView: View {
                 }.buttonStyle(.plain)
                 if navigation.creditTaps >= 5 {
                     Text("特别鸣谢\n不归bgi、香菜、Codex、DeepSeek")
-                    Text("用到及参考的项目\nDolby Reference Player\nDolby Atmos Renderer\nCavern · OpenJOC\nIttiam libmpegh\nLogic Pro")
+                    Text("用到及参考的项目\nDolby Reference Player\nDolby Atmos Renderer\nLogic Pro")
                 }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

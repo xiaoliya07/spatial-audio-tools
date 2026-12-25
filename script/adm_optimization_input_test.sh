@@ -17,7 +17,7 @@ cat > "$TEST_BUNDLE/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict><key>CFBundleExecutable</key><string>InputSmoke</string><key>CFBundleIdentifier</key><string>com.xiaoliya.spatools.admoptimizationsmoke</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>
 PLIST
-FFMPEG="$TEST_BUNDLE/Contents/Resources/OpenJOC/ffmpeg"
+FFMPEG="$TEST_BUNDLE/Contents/Resources/FFmpeg/ffmpeg"
 "$FFMPEG" -v error -y -i "$JOC" -t 6 -map 0:a:0 -c:a copy -f mp4 "$TEST_DIR/joc.m4a"
 cp "$L3" "$TEST_DIR/l3.ac4"
 cp "$L4" "$TEST_DIR/l4.ac4"

@@ -20,7 +20,7 @@ final class DiscPCM {
             try writer.close()
             let task = Process()
             let root = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().deletingLastPathComponent()
-            task.executableURL = root.appendingPathComponent("OpenJOC/ffmpeg")
+            task.executableURL = root.appendingPathComponent("FFmpeg/ffmpeg")
             task.arguments = ["-nostdin","-v","error","-xerror","-drc_scale","0","-i",source.path,
                               "-map","0:a:0","-f","f32le",output.path]
             try task.run()

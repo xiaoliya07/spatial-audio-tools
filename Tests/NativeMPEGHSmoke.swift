@@ -28,7 +28,7 @@ import Foundation
         let model = RADecoderModel()
         try check(model.mpegHEngine == .mpegh3ddc, "export default")
         try check(MPEGHEngine.menuOptions(showingOtherDecoders: false).map { $0.title } == ["MPEG-H 3D"], "standard menu")
-        try check(MPEGHEngine.menuOptions(showingOtherDecoders: true) == [.mpegh3ddc, .libmpegh], "extended menu")
+        try check(MPEGHEngine.menuOptions(showingOtherDecoders: true) == [.mpegh3ddc], "extended menu")
         model.exportLocation = .custom
         model.customFolder = destination
         model.speakerLayout = layout
@@ -115,13 +115,6 @@ import Foundation
         player.objectMonitor.setObject("mpegH.1", soloMode:true, enabled:true)
         try await wait { player.levels.contains { $0>0.001 } }
         player.pause()
-        player.mpegHEngine = .libmpegh
-        try await wait { player.paused && !player.isDecoding }
-        try check(player.objectMonitor.solo.isEmpty,"engine state leaked")
-        player.mpegHEngine = .mpegh3ddc
-        try await wait { player.paused && !player.isDecoding }
-        player.pause()
-        try await wait { player.levels.contains { $0>0.001 } }
-        print("PASS live player controls and engine switching")
+        print("PASS live MPEG-H player controls")
     }
 }

@@ -1,19 +1,29 @@
 #!/bin/sh
 set -eu
 RUNTIME="$SRCROOT/EngineRuntime"
-for relative in eac3dec_helper CavernRenderer/CavernRenderer OpenJOC/openjoc OpenJOC/ffmpeg OpenJOC/ffprobe; do
+for relative in eac3dec_helper; do
     if [ ! -x "$RUNTIME/$relative" ]; then
         echo "error: Missing executable: EngineRuntime/$relative" >&2
         exit 1
     fi
 done
-for relative in DRPCore/Contents/Frameworks/GStreamer.framework OpenJOC/lib AppIcon.icns; do
+for relative in DRPCore/Contents/Frameworks/GStreamer.framework AppIcon.icns; do
     if [ ! -e "$RUNTIME/$relative" ]; then
         echo "error: Missing runtime resource: EngineRuntime/$relative" >&2
         exit 1
     fi
 done
 /usr/bin/ditto "$RUNTIME" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
+FFMPEG_BIN_DIR="${FFMPEG_BIN_DIR:-/opt/homebrew/bin}"
+FFMPEG_RESOURCES="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/FFmpeg"
+/bin/mkdir -p "$FFMPEG_RESOURCES"
+for tool in ffmpeg ffprobe; do
+    if [ ! -x "$FFMPEG_BIN_DIR/$tool" ]; then
+        echo "error: Missing $tool. Set FFMPEG_BIN_DIR to an independent FFmpeg installation." >&2
+        exit 1
+    fi
+    /usr/bin/install -m 755 "$FFMPEG_BIN_DIR/$tool" "$FFMPEG_RESOURCES/$tool"
+done
 ADM_OPTIMIZER="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/ADMOptimizer"
 if [ ! -x "$ADM_OPTIMIZER/run-python" ]; then
     echo "error: Missing ADM optimization runtime; run script/prepare_adm_optimizer_runtime.py" >&2
@@ -69,23 +79,6 @@ ADM_OUTPUT_BUILD="$DERIVED_FILE_DIR/ADMBWFOutput"
 /bin/bash "$SRCROOT/script/build_adm_bwf_output.sh" "$ADM_OUTPUT_BUILD"
 /bin/cp "$ADM_OUTPUT_BUILD/admbwfoutput" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/admbwfoutput"
 
-AC4_BUILD="$DERIVED_FILE_DIR/MacinDecodeAC4"
-if [ -x "$RUNTIME/MacinDecodeAC4/macinac4" ] \
-   && [ -f "$RUNTIME/MacinDecodeAC4/LICENSE" ] \
-   && [ -f "$RUNTIME/MacinDecodeAC4/UPSTREAM.md" ]; then
-    /bin/mkdir -p "$AC4_BUILD"
-    /bin/cp "$RUNTIME/MacinDecodeAC4/macinac4" "$AC4_BUILD/macinac4"
-    /bin/cp "$RUNTIME/MacinDecodeAC4/LICENSE" "$AC4_BUILD/LICENSE"
-    /bin/cp "$RUNTIME/MacinDecodeAC4/UPSTREAM.md" "$AC4_BUILD/UPSTREAM.md"
-else
-    /bin/bash "$SRCROOT/script/build_ac4_decoder.sh" "$AC4_BUILD"
-fi
-AC4_RESOURCES="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/MacinDecodeAC4"
-/bin/mkdir -p "$AC4_RESOURCES"
-/bin/cp "$AC4_BUILD/macinac4" "$AC4_RESOURCES/macinac4"
-/bin/cp "$AC4_BUILD/LICENSE" "$AC4_RESOURCES/LICENSE"
-/bin/cp "$AC4_BUILD/UPSTREAM.md" "$AC4_RESOURCES/UPSTREAM.md"
-
 SPEC_AC4_BUILD="${SPECAC4_BUILD_DIR:-$SRCROOT/build/specac4}"
 SPEC_AC4_SOURCE="$SRCROOT/EngineSources/Sources/SpecAC4"
 SPEC_AC4_RESOURCES="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/SpecAC4"
@@ -101,16 +94,7 @@ if [ -x "$SPEC_AC4_BUILD/forge-build/bin/forge" ] && [ -f "$SPEC_AC4_BUILD/iclfo
 else
     echo "warning: SpecAC4 runtime is absent. Run EngineSources/Sources/SpecAC4/build_backend.sh to enable AC-4 decoding."
 fi
-MPEGH_BUILD="$DERIVED_FILE_DIR/MPEGH"
-/bin/bash "$SRCROOT/script/build_mpegh.sh" "$MPEGH_BUILD"
-MPEGH_RESOURCES="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/MPEGH"
-/bin/mkdir -p "$MPEGH_RESOURCES"
-/bin/cp "$MPEGH_BUILD/ia_mpeghd_testbench" "$MPEGH_RESOURCES/ia_mpeghd_testbench"
-for notice in LICENSE LICENSE2 README.md; do
-    /bin/cp "$SRCROOT/EngineSources/Vendor/libmpegh/$notice" "$MPEGH_RESOURCES/$notice"
-done
-
-/bin/bash "$SRCROOT/script/build_mpegh3ddc.sh" "$MPEGH_BUILD" "$DERIVED_FILE_DIR/NativeMPEGH" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/MPEGH3DDC"
+/bin/bash "$SRCROOT/script/build_mpegh3ddc.sh" "$SRCROOT/EngineSources/Sources/mpegh3ddc/models" "$DERIVED_FILE_DIR/NativeMPEGH" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/MPEGH3DDC"
 VIVID_BUILD="$DERIVED_FILE_DIR/AudioVivid"
 /bin/bash "$SRCROOT/script/build_vivid.sh" "$VIVID_BUILD"
 VIVID_RESOURCES="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/AudioVivid"

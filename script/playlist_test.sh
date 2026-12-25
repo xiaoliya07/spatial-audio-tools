@@ -10,7 +10,7 @@ mkdir -p "$TEST_BUNDLE/Contents/MacOS" "$TEST_BUNDLE/Contents/Resources"
 ditto "$APP_BUNDLE/Contents/Resources" "$TEST_BUNDLE/Contents/Resources"
 cp "$PROJECT_ROOT/Spatial Audio Tools/PlaybackWarmup.ec3" "$TEST_BUNDLE/Contents/Resources/PlaybackWarmup.ec3"
 cp "$SOURCE" "$TEST_DIR/filename is not the track title.m4a"
-"$TEST_BUNDLE/Contents/Resources/OpenJOC/ffmpeg" -v error -y -i "$SOURCE" -t 4 -map 0:a:0 -c:a copy -f mp4 "$TEST_DIR/short-a.m4a"
+"$TEST_BUNDLE/Contents/Resources/FFmpeg/ffmpeg" -v error -y -i "$SOURCE" -t 4 -map 0:a:0 -c:a copy -f mp4 "$TEST_DIR/short-a.m4a"
 cp "$TEST_DIR/short-a.m4a" "$TEST_DIR/short-b.m4a"
 cat > "$TEST_BUNDLE/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

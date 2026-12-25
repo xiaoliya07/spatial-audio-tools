@@ -49,7 +49,7 @@ enum PlaybackLyricsReader {
     }
 
     private static func probe(_ url: URL) -> String? {
-        guard let executable = Bundle.main.resourceURL?.appendingPathComponent("OpenJOC/ffprobe") else { return nil }
+        guard let executable = Bundle.main.resourceURL?.appendingPathComponent("FFmpeg/ffprobe") else { return nil }
         let process = Process(), output = Pipe()
         process.executableURL = executable
         process.arguments = ["-v", "error", "-probesize", "1048576", "-analyzeduration", "1000000",

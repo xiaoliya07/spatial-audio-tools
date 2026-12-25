@@ -236,7 +236,7 @@ final class PlaybackDecodeSession: @unchecked Sendable {
 
     let ac4OutputConfig: String?
     private var usesForgeAC4PCM: Bool {
-        ac4OutputConfig == "5.1.4" || ac4OutputConfig == "7.1.4"
+        isAC4IMS || ac4OutputConfig != nil
     }
     let ac4PresentationIndex: Int
     let channelAudioInfo: ChannelAudioInfo?
@@ -286,7 +286,7 @@ final class PlaybackDecodeSession: @unchecked Sendable {
         self.layout = layout
         self.resources = resources
         expectedDuration = duration
-        isIntegerPCM = decoder != .dolbyTrueHD && !trueHDAtmos && channelAudioInfo == nil && !isAudioVivid && !isAC4IMS &&
+        isIntegerPCM = decoder != .dolbyTrueHD && !trueHDAtmos && channelAudioInfo == nil && !isAudioVivid && !isAC4IMS && ac4OutputConfig == nil &&
             mpegHLayout == nil && decoder == .dolbyReferencePlayer
         let work = FileManager.default.temporaryDirectory.appendingPathComponent("Playback-\(UUID().uuidString)")
         self.work = work
@@ -413,25 +413,18 @@ final class PlaybackDecodeSession: @unchecked Sendable {
             }
             writer = try FileHandle(forWritingTo: pcmURL)
             let originURL = work.appendingPathComponent("audio-origin.json")
-            let source = try (isIntegerPCM || (decoder == .cavernRenderer && channelAudioInfo == nil)) && audioTrackIndex > 0
+            let source = try isIntegerPCM && audioTrackIndex > 0
                 ? JOCTrackInput.extract(file, ordinal: audioTrackIndex, resources: resources, work: work)
                 : EB3Burst.decoderInput(file, in: work)
-            if isAC4IMS {
-                task.executableURL = resources.appendingPathComponent("MacinDecodeAC4/macinac4")
-                task.arguments = ["stream-ims-pcm", source.path]
-                if ac4PresentationIndex != 0 { task.arguments?.insert(contentsOf: ["--presentation", String(ac4PresentationIndex)], at: 1) }
-                onLog?("AC-4 IMS 双声道解码 · Dolby AC-4 IMS · \(file.lastPathComponent)", .info)
-            } else if usesForgeAC4PCM {
+            if usesForgeAC4PCM {
                 task.executableURL = resources.appendingPathComponent("SpecAC4/forge")
-                task.arguments = ["decode", source.path, "-", "presentation=\(ac4PresentationIndex)"]
-                onLog?("AC-4 声道型解码 · Forge · \(layout.name)", .info)
-            } else if let ac4OutputConfig {
-                task.executableURL = resources.appendingPathComponent("MacinDecodeAC4/macinac4")
-                task.arguments = ["stream-ims-pcm", "--out-ch-config", ac4OutputConfig,
-                                  "--presentation", String(ac4PresentationIndex), source.path]
-                onLog?("AC-4 声道型解码 · Dolby Reference Player · \(ac4OutputConfig)", .info)
+                let outputConfig = isAC4IMS ? "2.0" : (ac4OutputConfig ?? layout.name)
+                let outputOption = outputConfig == "2.0" ? "channels=2" : "speakers=\(outputConfig)"
+                task.arguments = ["decode", source.path, "-", "presentation=\(ac4PresentationIndex)",
+                                  "strict", "drcmode=off", outputOption]
+                onLog?("Dolby AC-4 解码 · \(layout.name)", .info)
             } else if let channelAudioInfo {
-                task.executableURL = resources.appendingPathComponent("OpenJOC/ffmpeg")
+                task.executableURL = resources.appendingPathComponent("FFmpeg/ffmpeg")
                 task.arguments = ["-hide_banner", "-nostdin", "-v", "info", "-guess_layout_max", "0"]
                     + TrueHDInput.rawDemuxerArguments(for: file)
                     + ["-i", source.path, "-map", "0:a:\(audioTrackIndex)", "-vn", "-sn", "-dn", "-c:a", "pcm_f32le", "-f", "f32le", "pipe:1"]
@@ -446,10 +439,6 @@ final class PlaybackDecodeSession: @unchecked Sendable {
                 task.arguments = [source.path, "--layout", String(mpegHLayout.cicp),
                                   "--timeline", mpegHObjectTimeline.url.path,
                                   "--objects", work.appendingPathComponent("objects.f32").path]
-            } else if let mpegHLayout {
-                task.executableURL = resources.appendingPathComponent("MPEGH/ia_mpeghd_testbench")
-                task.arguments = ["-ifile:\(source.path)", "-ofile:-", "-pcmsz:24", "-cicp:\(mpegHLayout.cicp)", "-stream:1"]
-                if let mpegHObjectTimeline { task.arguments?.append("-object-timeline:\(mpegHObjectTimeline.url.path)") }
             } else if isIntegerPCM || decoder == .dolbyTrueHD {
                 let input = work.appendingPathComponent("input.\(source.pathExtension)")
                 // A symlink avoids copying a large source, including across volumes.
@@ -488,9 +477,8 @@ final class PlaybackDecodeSession: @unchecked Sendable {
                 environment["TMPDIR"] = registry.path
                 task.environment = environment
             } else {
-                task.executableURL = resources.appendingPathComponent("CavernRenderer/CavernRenderer")
-                task.arguments = ["-input", source.path, "-output", "-", "-target", layout.name,
-                                  "-format", "PCM_LE", "-stream", "true"]
+                throw NSError(domain: "PlaybackDecodeSession", code: 3,
+                              userInfo: [NSLocalizedDescriptionKey: "当前播放路径没有可用的解码器。"])
             }
             task.standardOutput = output
             task.standardError = errors

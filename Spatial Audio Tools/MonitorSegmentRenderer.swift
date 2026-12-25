@@ -290,7 +290,7 @@ enum MonitorSegmentRenderer {
     static func muxStereoAudio(_ wav: URL, into silentVideo: URL, to output: URL,
                                duration: Double) async throws {
         guard let resources = Bundle.main.resourceURL else { throw CocoaError(.fileReadNoSuchFile) }
-        try await runTool(resources.appendingPathComponent("OpenJOC/ffmpeg"), arguments: [
+        try await runTool(resources.appendingPathComponent("FFmpeg/ffmpeg"), arguments: [
             "-hide_banner", "-nostdin", "-v", "error", "-y",
             "-i", silentVideo.path, "-i", wav.path,
             "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",

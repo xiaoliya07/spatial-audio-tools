@@ -3,7 +3,7 @@
 For 48 kHz Blu-ray JOC with a legacy AC-3 core and a dependent
 5.1.2 extension (channel map 0xa010), SpecJOC accepts 4624-byte EB3 packets
 or the corresponding raw paired frames. It uses the bundled FFmpeg binary
-at `../OpenJOC/ffmpeg` for conventional eight-channel PCM only. SpecJOC
+at `../FFmpeg/ffmpeg` for conventional eight-channel PCM only. SpecJOC
 checks both frame CRCs, joins skip fragments within each dependent frame,
 reconstructs objects and writes ADM plus the compatibility control file.
 The PCM stage temporarily uses 32 bytes per sample frame on disk.

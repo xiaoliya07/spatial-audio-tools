@@ -715,7 +715,7 @@ int main(int argc, char **argv) {
             fprintf(stderr, "[ERROR] Cannot locate bundled FFmpeg\n");
             return 8;
         }
-        snprintf(ffmpeg, sizeof ffmpeg, "%s/OpenJOC/ffmpeg", dirname(executable));
+        snprintf(ffmpeg, sizeof ffmpeg, "%s/FFmpeg/ffmpeg", dirname(executable));
         if (access(ffmpeg, X_OK) != 0) {
             fprintf(stderr, "[ERROR] Bundled FFmpeg missing: %s\n", ffmpeg);
             return 8;

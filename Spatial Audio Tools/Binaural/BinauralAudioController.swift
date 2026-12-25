@@ -350,7 +350,7 @@ private final class LiveSession: @unchecked Sendable {
     }
   }
   func exportJOC(_ input: URL, to destination: URL) {
-    guard !exporting, let tools = Bundle.main.resourceURL?.appendingPathComponent("OpenJOC") else { return }
+    guard !exporting, let tools = Bundle.main.resourceURL?.appendingPathComponent("FFmpeg") else { return }
     let snapshot = config
     exporting = true
     message = "正在重建对象并导出双耳 WAV…"
@@ -584,7 +584,7 @@ enum JOCBinauralExport {
       }
     }
     if ["eac3","ec3"].contains(source.pathExtension.lowercased()) {
-      try run("openjoc",["export-adm",source.path,"-o",adm.path,"--adm-policy","strict"])
+      try run("../SpecJOC/specjoc", ["reconstruct", source.path, adm.path, "--adm-policy", "strict"])
     } else {
       struct Probe: Decodable {
         struct Stream: Decodable {
@@ -610,7 +610,7 @@ enum JOCBinauralExport {
         throw BinauralError("文件中没有 E-AC-3 音轨，无法导出 JOC 双耳音频。")
       }
       try run("ffmpeg",["-nostdin","-v","error","-i",source.path,"-map","0:\(stream.index)","-c:a","copy","-f","eac3",input.path])
-      try run("openjoc",["export-adm",input.path,"-o",adm.path,"--adm-policy","strict"])
+      try run("../SpecJOC/specjoc", ["reconstruct", input.path, adm.path, "--adm-policy", "strict"])
     }
     let output = destination.deletingLastPathComponent().appendingPathComponent(UUID().uuidString+".wav")
     defer { try? fm.removeItem(at:output) }

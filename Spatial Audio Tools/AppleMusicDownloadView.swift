@@ -1753,7 +1753,7 @@ final class AppleMusicDownloadModel: ObservableObject {
 
         func makeProfile(page: ArtistWebPage?, addedCompilations: [[String: Any]] = [],
                          topSongs: [MusicSearchResult], addedAlbums: [[String: Any]] = [],
-                         addedSingles: [[String: Any]] = [], addedVideos: [[String: Any]] = [], catalogAlbums: [[String: Any]]? = nil) -> ArtistProfile {
+                         addedSingles: [[String: Any]] = [], addedVideos: [[String: Any]] = []) -> ArtistProfile {
             let headerMedia = ArtistHeaderMedia(
                 portrait: page?.media.portrait ?? artwork,
                 banner: poster ?? page?.media.banner,
@@ -1793,8 +1793,8 @@ final class AppleMusicDownloadModel: ObservableObject {
                         isExplicit: (a["contentRating"] as? String)?.lowercased() == "explicit",
                         releaseYear: (a["releaseDate"] as? String).map { String($0.prefix(4)) },
                         editorialSummary: (a["editorialNotes"] as? [String: String])?["short"],
-                    releaseCaption: a["releaseDate"] as? String,
-                    trackCountCaption: (a["trackCount"] as? Int).map { "\($0) 首歌曲" }
+                        releaseCaption: a["releaseDate"] as? String,
+                        trackCountCaption: (a["trackCount"] as? Int).map { "\($0) 首歌曲" }
                     )
                 }
             }
@@ -1858,27 +1858,11 @@ final class AppleMusicDownloadModel: ObservableObject {
                 }
             }
 
-            // Merge paginated views with the catalog relationship, which also contains EPs.
-            let catalog = catalogAlbums ?? []
             let singles = viewData("singles") + addedSingles
-            let singleIDs = Set(singles.compactMap { $0["id"] as? String })
-            func isShortRelease(_ entry: [String: Any]) -> Bool {
-                guard let attributes = entry["attributes"] as? [String: Any] else { return false }
-                let title = attributes["name"] as? String ?? ""
-                return singleIDs.contains(entry["id"] as? String ?? "")
-                    || attributes["isSingle"] as? Bool == true
-                    || title.hasSuffix(" - EP") || title.hasSuffix(" - Single")
-            }
-            let otherIDs = Set((viewData("live-albums") + viewData("compilation-albums") + addedCompilations)
-                .compactMap { $0["id"] as? String })
-            let extraAlbums = addedAlbums + catalog.filter {
-                !isShortRelease($0) && !otherIDs.contains($0["id"] as? String ?? "")
-            }
-            let fullAlbumEntries = viewData("full-albums") + extraAlbums
-            let fullAlbums = newestFirst(albumItems("full-albums", extra: extraAlbums), fullAlbumEntries)
-            let extraSingles = addedSingles + catalog.filter(isShortRelease)
-            let singlesAndEPs = newestFirst(albumItems("singles", extra: extraSingles), singles + catalog)
-            let additionalEntries = addedAlbums + addedSingles + catalog
+            let fullAlbumEntries = viewData("full-albums") + addedAlbums
+            let fullAlbums = newestFirst(albumItems("full-albums", extra: addedAlbums), fullAlbumEntries)
+            let singlesAndEPs = newestFirst(albumItems("singles", extra: addedSingles), singles)
+            let additionalEntries = addedAlbums + addedSingles
 
             let liveAlbums = albumItems("live-albums")
             let catalogFeatured = albumItems("featured-albums")
@@ -1923,7 +1907,7 @@ final class AppleMusicDownloadModel: ObservableObject {
                 appearsOn: appearsOn,
                 headerMedia: headerMedia,
                 latestRelease: page?.featured.map(withCatalogTraits) ?? albumItems("latest-release").first ?? newestFirst(fullAlbums + singlesAndEPs,
-                    fullAlbumEntries + viewData("singles") + extraSingles).first,
+                    fullAlbumEntries + singles).first,
                 musicVideos: videos,
                 moreToSee: page?.moreToSee ?? [],
                 similarArtists: page?.similar ?? artistShelfItems(viewData("similar-artists"), isVideo: false),
@@ -1955,14 +1939,10 @@ final class AppleMusicDownloadModel: ObservableObject {
         var incomplete = false
         // Each collection has its own pagination cursor. Only pages within a collection are serial.
         var addedSingles: [[String: Any]] = []
-        var catalogAlbums: [[String: Any]]?
         let singlesTask = Task {
             addedSingles = await fetchArtistPages(next: nextPage("singles"), request: request, onFailure: { incomplete = true })
         }
-        let catalogTask = Task {
-            catalogAlbums = await fetchAllArtistAlbums(artistID: artistID, storefront: storefront, token: token)
-        }
-        defer { singlesTask.cancel(); catalogTask.cancel() }
+        defer { singlesTask.cancel() }
         let addedAlbums = await fetchArtistPages(next: nextPage("full-albums"), request: request, onFailure: { incomplete = true })
         guard !Task.isCancelled, generation == detailGeneration else { return nil }
         await singlesTask.value
@@ -1971,17 +1951,15 @@ final class AppleMusicDownloadModel: ObservableObject {
             openedArtist = makeProfile(page: nil, topSongs: songs, addedAlbums: addedAlbums, addedSingles: addedSingles)
             refreshTopSnapshot()
         }
-        await catalogTask.value
-        guard !Task.isCancelled, generation == detailGeneration else { return nil }
         guard let currentSongs = openedArtist?.topSongs else { return nil }
         openedArtist = makeProfile(page: nil, topSongs: currentSongs, addedAlbums: addedAlbums,
-                                   addedSingles: addedSingles, catalogAlbums: catalogAlbums)
+                                   addedSingles: addedSingles)
         refreshTopSnapshot()
 
         let page = await webPage
         guard !Task.isCancelled, generation == detailGeneration, let songs = openedArtist?.topSongs else { return nil }
         openedArtist = makeProfile(page: page, topSongs: songs, addedAlbums: addedAlbums,
-                                   addedSingles: addedSingles, catalogAlbums: catalogAlbums)
+                                   addedSingles: addedSingles)
         refreshTopSnapshot()
 
         let localizedPage = await chinesePage
@@ -2017,7 +1995,7 @@ final class AppleMusicDownloadModel: ObservableObject {
         await songPages.value
         guard !Task.isCancelled, generation == detailGeneration, let currentArtist = openedArtist else { return nil }
         var profile = makeProfile(page: page, addedCompilations: addedCompilations, topSongs: currentArtist.topSongs,
-                                  addedAlbums: addedAlbums, addedSingles: addedSingles, addedVideos: addedVideos, catalogAlbums: catalogAlbums)
+                                  addedAlbums: addedAlbums, addedSingles: addedSingles, addedVideos: addedVideos)
         let localizedSummaries = Dictionary(currentArtist.featuredAlbums.compactMap { album in
             album.editorialSummary.map { (album.id, $0) }
         }, uniquingKeysWith: { first, _ in first })
@@ -2245,21 +2223,6 @@ final class AppleMusicDownloadModel: ObservableObject {
         }
         if next != nil && !Task.isCancelled { onFailure?() }
         return collected
-    }
-
-    private func fetchAllArtistAlbums(artistID: String, storefront: String, token: String) async -> [[String: Any]]? {
-        var components = URLComponents(string: "https://amp-api.music.apple.com/v1/catalog/\(storefront)/artists/\(artistID)/albums")!
-        components.queryItems = [
-            URLQueryItem(name: "limit", value: "100"),
-            URLQueryItem(name: "l", value: "en-US"),
-        ]
-        guard let url = components.url else { return nil }
-        var request = URLRequest(url: url, timeoutInterval: 20)
-        request.setValue("Bearer \(token.replacingOccurrences(of: "Bearer ", with: ""))", forHTTPHeaderField: "Authorization")
-        request.setValue("https://music.apple.com", forHTTPHeaderField: "Origin")
-        request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
-        let entries = await fetchArtistPages(next: url.absoluteString, request: request)
-        return entries.isEmpty ? nil : entries
     }
 
     /// 打开歌曲下载悬浮窗：先拉档位，再弹出「品质 / 歌词 / 元数据」。
@@ -4019,7 +3982,9 @@ struct AppleMusicDownloadView: View {
     private var detailArtwork: URL? {
         guard model.section == .search else { return nil }
         guard let item = visiblePage.album ?? visiblePage.playlist?.asAlbumContext else { return visiblePage.artwork }
-        return item.stillArtworkURL ?? item.artworkURL ?? item.squarePosterURL ?? item.tallPosterURL
+        // Sample the exact poster shown by the header. Motion-detail posters
+        // can have a different palette from the release's static artwork.
+        return item.poster(tall: immersiveAlbum) ?? item.stillArtworkURL
     }
 
     private var blurredArtistPortrait: URL? {
@@ -4151,6 +4116,7 @@ struct AppleMusicDownloadView: View {
                     .allowsHitTesting(false)
             }
         }
+        .animation(detailPageChangeAnimation, value: albumSurface)
         .disabled(editorialModal != nil || artistInfo != nil)
         .accessibilityHidden(editorialModal != nil || artistInfo != nil)
         .overlay(alignment: .center) {
@@ -4612,15 +4578,25 @@ struct AppleMusicDownloadView: View {
             }
             .allowsHitTesting(pendingPageIdentity == visiblePage.identity)
             .id(visiblePage.identity)
-            .transition(AppMotion.pageTransition(reduceMotion: reduceMotion))
+            .transition(detailPageTransition)
         }
-        .animation(detailAnimation, value: visiblePage.identity)
+        .animation(detailPageChangeAnimation, value: visiblePage.identity)
     }
 
     private var artistPageAnimation: Animation? { detailAnimation }
 
     private var detailAnimation: Animation? {
         reduceMotion ? nil : .easeInOut(duration: 0.24)
+    }
+
+    private var detailPageChangeAnimation: Animation? {
+        guard !reduceMotion else { return nil }
+        return showsAlbumPage ? .easeInOut(duration: 0.42) : detailAnimation
+    }
+
+    private var detailPageTransition: AnyTransition {
+        guard showsAlbumPage else { return AppMotion.pageTransition(reduceMotion: reduceMotion) }
+        return reduceMotion ? .identity : .opacity
     }
 
     /// 顶部搜索栏：综合搜索，一次返回专辑 / 单曲 / 艺人。
@@ -6138,11 +6114,13 @@ struct AppleMusicDownloadView: View {
                         .frame(height: height - fadeTrim, alignment: .top)
                         .overlay {
                             LinearGradient(stops: [
-                                .init(color: albumSurface.opacity(0), location: 0.58),
-                                .init(color: albumSurface.opacity(0.08), location: 0.66),
-                                .init(color: albumSurface.opacity(0.40), location: 0.76),
-                                .init(color: albumSurface.opacity(0.84), location: 0.88),
-                                .init(color: albumSurface, location: 0.99)
+                                .init(color: albumSurface.opacity(0), location: 0.42),
+                                .init(color: albumSurface.opacity(0.02), location: 0.54),
+                                .init(color: albumSurface.opacity(0.08), location: 0.65),
+                                .init(color: albumSurface.opacity(0.22), location: 0.76),
+                                .init(color: albumSurface.opacity(0.44), location: 0.86),
+                                .init(color: albumSurface.opacity(0.72), location: 0.94),
+                                .init(color: albumSurface, location: 1)
                             ], startPoint: .top, endPoint: .bottom)
                             .allowsHitTesting(false)
                         }

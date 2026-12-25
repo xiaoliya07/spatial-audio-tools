@@ -16,7 +16,7 @@ cat > "$TEST_BUNDLE/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict><key>CFBundleExecutable</key><string>QueueSmoke</string><key>CFBundleIdentifier</key><string>com.xiaoliya.spatools.queuesmoke</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>
 PLIST
-FFMPEG="$TEST_BUNDLE/Contents/Resources/OpenJOC/ffmpeg"
+FFMPEG="$TEST_BUNDLE/Contents/Resources/FFmpeg/ffmpeg"
 if [[ "$SOURCE" != "--truehd" ]]; then
     for sample in "$IMS" "$L3" "$L4"; do
         test -f "$sample" || { echo "Missing AC-4 integration sample: $sample" >&2; exit 1; }

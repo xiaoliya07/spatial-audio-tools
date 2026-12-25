@@ -15,7 +15,7 @@ cat > "$TEST_BUNDLE/Contents/Info.plist" <<'PLIST'
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict><key>CFBundleExecutable</key><string>Smoke</string><key>CFBundleIdentifier</key><string>com.xiaoliya.spatools.smoke</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>
 PLIST
-FFMPEG="$TEST_BUNDLE/Contents/Resources/OpenJOC/ffmpeg"
+FFMPEG="$TEST_BUNDLE/Contents/Resources/FFmpeg/ffmpeg"
 "$FFMPEG" -v error -y -i "$SOURCE_FILE" -t 12 -map 0:a:0 -c:a copy -f mp4 "$TEST_DIR/真实 Atmos sample.m4a"
 "$FFMPEG" -v error -y -f lavfi -i 'sine=frequency=440:duration=1' -ac 2 -c:a pcm_s16le "$TEST_DIR/rejected.wav"
 xcrun swiftc "$PROJECT_ROOT/Spatial Audio Tools/AudioVividDecoder.swift" -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \

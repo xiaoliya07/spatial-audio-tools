@@ -77,28 +77,10 @@ struct RenderLayout: Identifiable, Hashable {
         .init(name: "9.1.6", channels: 16, channelOrder: "L, R, C, LFE, Ls, Rs, Lrs, Rrs, Lw, Rw, Ltf, Rtf, Ltm, Rtm, Ltr, Rtr", hasStandardWaveMask: false)
     ]
 
-    // OpenJOC canonical output order; it differs from the Cavern/Dolby order.
-    static let openJOCSupported: [RenderLayout] = [
-        .init(name: "2.0", channels: 2, channelOrder: "FL, FR", hasStandardWaveMask: true),
-        .init(name: "5.1", channels: 6, channelOrder: "FL, FR, FC, LFE, Ls, Rs", hasStandardWaveMask: true),
-        .init(name: "5.1.2", channels: 8, channelOrder: "FL, FR, FC, LFE, Ls, Rs, TFL, TFR", hasStandardWaveMask: true),
-        .init(name: "5.1.4", channels: 10, channelOrder: "FL, FR, FC, LFE, Ls, Rs, TFL, TFR, TBL, TBR", hasStandardWaveMask: true),
-        .init(name: "7.1", channels: 8, channelOrder: "FL, FR, FC, LFE, Lb, Rb, Ls, Rs", hasStandardWaveMask: true),
-        .init(name: "7.1.2", channels: 10, channelOrder: "FL, FR, FC, LFE, Lb, Rb, Ls, Rs, TFL, TFR", hasStandardWaveMask: true),
-        .init(name: "7.1.4", channels: 12, channelOrder: "FL, FR, FC, LFE, Lb, Rb, Ls, Rs, TFL, TFR, TBL, TBR", hasStandardWaveMask: true),
-        .init(name: "7.1.6", channels: 14, channelOrder: "FL, FR, FC, LFE, Lb, Rb, Ls, Rs, Ltf, Rtf, Ltm, Rtm, Ltr, Rtr", hasStandardWaveMask: false),
-        .init(name: "9.1", channels: 10, channelOrder: "FL, FR, FC, LFE, Lb, Rb, Ls, Rs, Lw, Rw", hasStandardWaveMask: false),
-        .init(name: "9.1.2", channels: 12, channelOrder: "FL, FR, FC, LFE, Lb, Rb, Ls, Rs, Lw, Rw, Ltm, Rtm", hasStandardWaveMask: false),
-        .init(name: "9.1.4", channels: 14, channelOrder: "FL, FR, FC, LFE, Lb, Rb, Ls, Rs, Lw, Rw, Ltf, Rtf, Ltr, Rtr", hasStandardWaveMask: false),
-        .init(name: "9.1.6", channels: 16, channelOrder: "FL, FR, FC, LFE, Lb, Rb, Ls, Rs, Lw, Rw, Ltf, Rtf, Ltm, Rtm, Ltr, Rtr", hasStandardWaveMask: false),
-        .init(name: "22.2", channels: 24, channelOrder: "FL, FR, FC, LFE1, BL, BR, FLc, FRc, BC, LFE2, SiL, SiR, TpFL, TpFR, TpFC, TpC, TpBL, TpBR, TpSiL, TpSiR, TpBC, BtFC, BtFL, BtFR", hasStandardWaveMask: false)
-    ]
-
     /// Every layout shown in menus, including choices that are disabled for
     /// the selected engine or input format.
     static var menuOptions: [RenderLayout] {
-        var seen = Set<String>()
-        return (supported + openJOCSupported).filter { seen.insert($0.name).inserted }
+        supported
     }
 }
 
@@ -198,33 +180,27 @@ enum TrueHDInput {
 }
 
 enum RenderEngine: String, CaseIterable, Identifiable {
-    case cavernRenderer
     case dolbyReferencePlayer
     case dolbyTrueHD
-    case openJOC
     case dolbyJOC
     case dolbyAC4IMS
     case ac4PCM
-    case ac4AJOC
     case dolbyAC4
-    static var allCases: [RenderEngine] { speakerEngines + [.dolbyTrueHD, .dolbyJOC, .dolbyAC4, .dolbyAC4IMS, .ac4AJOC] }
+    static var allCases: [RenderEngine] { speakerEngines + [.dolbyTrueHD, .dolbyJOC, .dolbyAC4, .dolbyAC4IMS] }
     static func speakerOptions(showingOtherDecoders: Bool) -> [Self] {
         showingOtherDecoders ? speakerEngines : [.dolbyReferencePlayer]
     }
 
-    static let speakerEngines: [RenderEngine] = [.dolbyReferencePlayer, .openJOC, .cavernRenderer]
-    static let admEngines: [RenderEngine] = [.dolbyJOC, .cavernRenderer, .openJOC, .ac4AJOC, .dolbyAC4]
+    static let speakerEngines: [RenderEngine] = [.dolbyReferencePlayer]
+    static let admEngines: [RenderEngine] = [.dolbyJOC, .dolbyAC4]
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .cavernRenderer: "Cavernize"
         case .dolbyReferencePlayer: "杜比参考播放器"
         case .dolbyTrueHD: "Dolby TrueHD"
-        case .openJOC: "OpenJOC"
         case .dolbyJOC: "Dolby JOC"
         case .dolbyAC4IMS: "Dolby AC-4 IMS"
         case .ac4PCM: "Dolby AC-4"
-        case .ac4AJOC: "MacindecodeAC4"
         case .dolbyAC4: "Dolby A-JOC"
         }
     }
@@ -233,11 +209,8 @@ enum RenderEngine: String, CaseIterable, Identifiable {
 /// Menu choices for ADM reconstruction. Compatibility is a mode of the Dolby
 /// JOC implementation, while A-JOC is a separate AC-4 decoder route.
 enum ADMEngineMenuOption: String, CaseIterable, Identifiable {
-    case cavern = "Cavern"
-    case openJOC = "OpenJOC"
     case dolbyJOC = "杜比 JOC"
     case dolbyJOCCompatibility = "杜比 JOC（兼容模式）"
-    case macindecodeAC4 = "MacindecodeAC4"
     case dolbyAJOC = "Dolby A-JOC"
 
     var id: Self { self }
@@ -246,16 +219,13 @@ enum ADMEngineMenuOption: String, CaseIterable, Identifiable {
         showingOtherDecoders ? allCases : allCases.filter { !$0.isExperimental }
     }
 
-    var isExperimental: Bool { self == .cavern || self == .openJOC || self == .macindecodeAC4 }
+    var isExperimental: Bool { false }
 
-    var isAC4Engine: Bool { self == .macindecodeAC4 || self == .dolbyAJOC }
+    var isAC4Engine: Bool { self == .dolbyAJOC }
 
     var renderEngine: RenderEngine {
         switch self {
-        case .cavern: .cavernRenderer
-        case .openJOC: .openJOC
         case .dolbyJOC, .dolbyJOCCompatibility: .dolbyJOC
-        case .macindecodeAC4: .ac4AJOC
         case .dolbyAJOC: .dolbyAC4
         }
     }
@@ -473,7 +443,7 @@ final class ConversionModel: ObservableObject {
             ?? (level == 0 ? "2.0" : "5.1.4")
         let cbi = item.audioTracks.contains { $0.index == item.preferredTrack && $0.codec == TrueHDInput.cbiFormat }
         let renderer: RenderEngine = ims ? .dolbyAC4IMS
-            : ac4PCM ? .ac4PCM
+            : ac4PCM || format == .ac4L3L4 ? .ac4PCM
             : [.mlpFBA, .mlpFBA16].contains(format) ? .dolbyTrueHD
             : [.ac3, .eac3].contains(format) ? .dolbyReferencePlayer
             : profile.renderer
@@ -485,7 +455,7 @@ final class ConversionModel: ObservableObject {
             : standardSurround ? AtmosQueueFormat.standardSurroundLayouts
             : format == .mlpFBA ? AtmosQueueFormat.trueHDLayouts
             : cbi ? TrueHDInput.cbiLayouts
-            : renderer == .openJOC ? RenderLayout.openJOCSupported : RenderLayout.supported
+            : RenderLayout.supported
         let defaultLayout = eac3SevenOne ? "7.1" : standardSurround ? "5.1" : format == .mlpFBA ? "7.1" : "7.1.4"
         let requestedLayout = format == .eac3 && profile.automaticEAC3Layout ? defaultLayout : profile.layout.name
         let target = (ims || ac4PCM) ? RenderLayout.supported.first { $0.name == (ims ? "2.0" : ac4Layout) }!
@@ -498,11 +468,7 @@ final class ConversionModel: ObservableObject {
         if multichannel || !mono.isEmpty { passes.append(.speakerLayout) }
         if outputs.contains(.adm) { passes.append(.admBWFAtmos) }
         let objectDecoder: ADMEngineMenuOption
-        if format == .ac4L3L4 {
-            let allowsOtherDecoders = UserDefaults.standard.bool(forKey: OtherDecoders.storageKey)
-            objectDecoder = allowsOtherDecoders && profile.objectDecoder == .macindecodeAC4
-                ? .macindecodeAC4 : .dolbyAJOC
-        } else if format == .ac4PBDE {
+        if format == .ac4L3L4 || format == .ac4PBDE {
             objectDecoder = .dolbyAJOC
         } else {
             objectDecoder = profile.objectDecoder
@@ -523,7 +489,7 @@ final class ConversionModel: ObservableObject {
         case .channels:
             return ![.ac4, .ac4IMS, .ac4L3L4, .ac4PBDE].contains(format)
         case .wav:
-            return format != .ac4L3L4
+            return true
         }
     }
 
@@ -573,7 +539,7 @@ final class ConversionModel: ObservableObject {
                 guard let url = engineURL(for: engine), FileManager.default.isExecutableFile(atPath: url.path) else {
                     return "内置 \(engine.title) 引擎缺失。"
                 }
-                if [.openJOC, .dolbyJOC, .ac4AJOC, .dolbyAC4IMS, .ac4PCM, .dolbyAC4, .cavernRenderer].contains(engine), item.preferredTrack != 0 {
+                if [.dolbyJOC, .dolbyAC4IMS, .ac4PCM, .dolbyAC4].contains(engine), item.preferredTrack != 0 {
                     return "\(engine.title) 当前只支持第一条音轨。"
                 }
             }
@@ -635,11 +601,9 @@ final class ConversionModel: ObservableObject {
     @Published var durationSeconds: Double = 0
 
     private let dolbyEngineURL: URL?
-    private let cavernEngineURL: URL?
-    private let openJOCURL: URL?
     private let specJOCURL: URL?
     private let engineTemporaryDirectoryURL = FileManager.default.temporaryDirectory
-        .appendingPathComponent("CavernizeSwift-\(UUID().uuidString)", isDirectory: true)
+        .appendingPathComponent("SpatialAudioTools-\(UUID().uuidString)", isDirectory: true)
     private var process: Process?
     private var activeOutputURL: URL?
     private var activeEngineWorkingDirectory: URL?
@@ -673,14 +637,8 @@ final class ConversionModel: ObservableObject {
     private var itemPassIndex = 0
     private var itemTransactionDirectory: URL?
     private var pendingOutputs: [(source: URL, destination: URL)] = []
-    private var openJOCProgressStart = Date()
-    private var openJOCLastLog = Date.distantPast
-    private var openJOCExpectedOutputBytes: Int64 = 0
-
     init() {
         dolbyEngineURL = Bundle.main.resourceURL?.appendingPathComponent("eac3dec_helper")
-        cavernEngineURL = Bundle.main.resourceURL?.appendingPathComponent("CavernRenderer/CavernRenderer")
-        openJOCURL = Bundle.main.resourceURL?.appendingPathComponent("OpenJOC/openjoc")
         specJOCURL = Bundle.main.resourceURL?.appendingPathComponent("SpecJOC/specjoc")
     }
 
@@ -694,7 +652,7 @@ final class ConversionModel: ObservableObject {
             }
         } else {
             if outputMode == .admBWFAtmos { admEngine = engine }
-            if engine == .openJOC || engine == .dolbyJOC || engine == .ac4AJOC {
+            if RenderEngine.admEngines.contains(engine) {
                 engine = .dolbyReferencePlayer
             }
         }
@@ -715,8 +673,8 @@ final class ConversionModel: ObservableObject {
 
     var availableADMEngines: [RenderEngine] {
         if isAC4IMSInput { return [] }
-        if isAC4AJOCInput { return [.ac4AJOC] }
-        return [.dolbyJOC, .cavernRenderer, .openJOC]
+        if isAC4AJOCInput { return [.dolbyAC4] }
+        return [.dolbyJOC]
     }
 
     var availableADMMenuOptions: [ADMEngineMenuOption] {
@@ -755,7 +713,7 @@ final class ConversionModel: ObservableObject {
     var availableLayouts: [RenderLayout] {
         if queueContainsTrueHDCBI { return TrueHDInput.cbiLayouts }
         if isAC4IMSInput { return RenderLayout.supported.filter { $0.name == "2.0" } }
-        return engine == .openJOC ? RenderLayout.openJOCSupported : RenderLayout.supported
+        return RenderLayout.supported
     }
 
     var selectedMonoIndices: [Int] {
@@ -825,7 +783,7 @@ final class ConversionModel: ObservableObject {
         if mode == .speakerLayout, isTrueHDInput { return .dolbyTrueHD }
         if isAC4IMSInput { return .dolbyAC4IMS }
         if isAC4Input, ac4ADMEngine == .dolbyAJOC { return .dolbyAC4 }
-        if isAC4AJOCInput { return .ac4AJOC }
+        if isAC4AJOCInput { return .dolbyAC4 }
         return mode == .admBWFAtmos && outputMode == .speakerLayout ? admEngine : engine
     }
 
@@ -838,7 +796,7 @@ final class ConversionModel: ObservableObject {
 
     var speakerOutputExtension: String {
         if isTrueHDInput || isAC4IMSInput { return "wav" }
-        return engine == .openJOC && !layout.hasStandardWaveMask && layout.name != "22.2" ? "caf" : "wav"
+        return "wav"
     }
 
     var outputFileExtension: String { outputMode == .speakerLayout ? speakerOutputExtension : "wav" }
@@ -870,16 +828,10 @@ final class ConversionModel: ObservableObject {
             guard let dolbyEngineURL,
                   FileManager.default.isExecutableFile(atPath: dolbyEngineURL.path) else { return nil }
             return dolbyEngineURL
-        case .cavernRenderer:
-            return cavernEngineURL
-        case .openJOC:
-            return openJOCURL
         case .dolbyJOC:
             return specJOCURL
-        case .dolbyAC4, .ac4PCM:
+        case .dolbyAC4, .ac4PCM, .dolbyAC4IMS:
             return Bundle.main.resourceURL?.appendingPathComponent("ADMOptimizer/run-python")
-        case .ac4AJOC, .dolbyAC4IMS:
-            return Bundle.main.resourceURL?.appendingPathComponent("MacinDecodeAC4/macinac4")
         }
     }
 
@@ -917,7 +869,7 @@ final class ConversionModel: ObservableObject {
             let selectedEngine = engine(for: mode)
             return (mode == .admBWFAtmos ? availableADMEngines : availableSpeakerEngines).contains(selectedEngine)
                 && engineURL(for: selectedEngine).map { FileManager.default.isExecutableFile(atPath: $0.path) } == true
-                && !([RenderEngine.openJOC, .dolbyJOC, .ac4AJOC, .dolbyAC4IMS].contains(selectedEngine) && selectedTrack != 0)
+                && !([.dolbyJOC, .dolbyAC4IMS].contains(selectedEngine) && selectedTrack != 0)
         }
     }
     private var canRenderTrueHDQueue: Bool {
@@ -937,7 +889,7 @@ final class ConversionModel: ObservableObject {
             return configuredPasses == [.speakerLayout] && engine(for: .speakerLayout) == .dolbyAC4IMS
         }
         return (level == 3 || level == 4) && configuredPasses == [.admBWFAtmos]
-            && engine(for: .admBWFAtmos) == .ac4AJOC
+            && engine(for: .admBWFAtmos) == .dolbyAC4
     }
     var hasRenderableAC4Queue: Bool {
         renderableQueueItems.contains { $0.ac4MinimalCompatibilityLevel != nil }
@@ -968,7 +920,7 @@ final class ConversionModel: ObservableObject {
             return nil
         }
         if renderableQueueItems.contains(where: { $0.ac4MinimalCompatibilityLevel != nil }), !canRenderAC4Queue {
-            return "AC-4 文件请按呈现类型分别处理：MacindecodeAC4 对 IMS 导出 2.0 扬声器布局，对 L3/L4 导出 ADM BWF。不同 AC-4 呈现不能混合渲染。"
+            return "AC-4 文件请按呈现类型分别处理：IMS 需要专用解码支持，L3/L4 使用 Dolby A-JOC。不同 AC-4 呈现不能混合渲染。"
         }
         if queueContainsTrueHDCBI, !TrueHDInput.cbiLayouts.contains(layout) {
             return "TrueHD CBI 请选择 2.0、3.1、5.1、7.1 或 7.1.4 导出。"
@@ -981,7 +933,7 @@ final class ConversionModel: ObservableObject {
             if engineURL(for: selectedEngine).map({ FileManager.default.isExecutableFile(atPath: $0.path) }) != true {
                 return "内置 \(selectedEngine.title) 引擎缺失。请重新安装完整 App 包。"
             }
-            if [RenderEngine.openJOC, .dolbyJOC, .ac4AJOC, .dolbyAC4IMS].contains(selectedEngine), selectedTrack != 0 {
+            if [.dolbyJOC, .dolbyAC4IMS].contains(selectedEngine), selectedTrack != 0 {
                 return "\(selectedEngine.title) 当前直接读取源文件，暂不支持指定音轨；请选择音轨 1。"
             }
         }
@@ -1027,7 +979,7 @@ final class ConversionModel: ObservableObject {
             }
             filteringInputURLs.formUnion(additions.map(\.standardizedFileURL))
             status = "正在读取 \(additions.count) 个文件的编码和时长…"
-            let probeURL = Bundle.main.resourceURL?.appendingPathComponent("OpenJOC/ffprobe")
+            let probeURL = Bundle.main.resourceURL?.appendingPathComponent("FFmpeg/ffprobe")
             let placeholders = additions.map { AudioQueueItem(url: $0, status: "等待识别") }
             let placeholderIDs = Dictionary(uniqueKeysWithValues: placeholders.map { ($0.url.standardizedFileURL, $0.id) })
             queueItems.append(contentsOf: placeholders)
@@ -1055,7 +1007,7 @@ final class ConversionModel: ObservableObject {
                         item.ac4PresentationLevels = info.ac4PresentationLevels
                         item.ac4PresentationLayouts = info.ac4PresentationLayouts
                         item.ac4PresentationLabels = info.ac4PresentationLabels
-                        if [.ac4, .ac4IMS].contains(AtmosQueueFormat(item)) {
+                        if [.ac4, .ac4IMS, .ac4L3L4].contains(AtmosQueueFormat(item)) {
                             item.disabledOutputs.remove(.wav)
                         }
                         item.durationSeconds = info.duration
@@ -1475,12 +1427,6 @@ final class ConversionModel: ObservableObject {
         let outputURL = plannedOutputURL(for: inputURL, mode: outputMode)
         if selectedTrack >= tracks.count { selectedTrack = 0 }
         let outputs = expectedOutputs(outputURL: outputURL, inputURL: inputURL)
-        // OpenJOC's diagnostic sidecar is not an application output. Remove
-        // stale reports before checking destinations so only the ADM BWF WAV
-        // participates in overwrite handling.
-        if outputMode == .admBWFAtmos && engine == .openJOC {
-            try? FileManager.default.removeItem(at: admReportURL(for: outputURL))
-        }
         if !batchReplacingExistingFiles, outputs.contains(where: { FileManager.default.fileExists(atPath: $0.path) }) {
             updateQueueStatus(for: inputURL, to: "输出已存在")
             finishBatchItem(success: false, details: "输出文件已存在。")
@@ -1495,25 +1441,8 @@ final class ConversionModel: ObservableObject {
         appendLog("导出阶段 \(itemPassIndex + 1)/\(itemPasses.count)：\(outputMode == .admBWFAtmos ? "ADM BWF" : renderLayout.name)\n目标：\(outputs.map(\.lastPathComponent).joined(separator: "、"))", module: "Export")
         let task = Process()
         task.executableURL = engineURL
-        if engine == .openJOC, let openJOCURL {
-            var environment = ProcessInfo.processInfo.environment
-            let bundledToolDirectory = openJOCURL.deletingLastPathComponent().path
-            environment["PATH"] = "\(bundledToolDirectory):\(environment["PATH"] ?? "/usr/bin:/bin")"
-            task.environment = environment
-        }
         let stagedOutputURL = stagingURL(for: transaction.appendingPathComponent(outputURL.lastPathComponent))
         let isAC4IMSDecode = engine == .dolbyAC4IMS
-        let imsRawPCMURL = isAC4IMSDecode ? stagedOutputURL.appendingPathExtension("rawpcm") : nil
-        if let imsRawPCMURL, !FileManager.default.createFile(atPath: imsRawPCMURL.path, contents: nil) {
-            finishBatchItem(success: false, details: "无法创建 AC-4 IMS PCM 临时文件。")
-            return
-        }
-        let imsPCMHandle = imsRawPCMURL.flatMap { try? FileHandle(forWritingTo: $0) }
-        if isAC4IMSDecode && imsPCMHandle == nil {
-            finishBatchItem(success: false, details: "无法写入 AC-4 IMS PCM 临时文件。")
-            return
-        }
-
         let trueHDADM = engine == .dolbyTrueHD && outputMode == .admBWFAtmos
         let isDolbyEngine = engine == .dolbyReferencePlayer || (engine == .dolbyTrueHD && !trueHDADM)
 
@@ -1582,7 +1511,7 @@ final class ConversionModel: ObservableObject {
                 args.insert(option, at: 0)
             }
             task.arguments = args
-        } else if engine == .ac4PCM || engine == .dolbyAC4 {
+        } else if engine == .ac4PCM || engine == .dolbyAC4 || isAC4IMSDecode {
             guard let runtime = Bundle.main.resourceURL?.appendingPathComponent("SpecAC4") else {
                 finishBatchItem(success: false, details: "无法找到 AC-4 解码器。")
                 return
@@ -1594,32 +1523,16 @@ final class ConversionModel: ObservableObject {
             task.arguments = [runtime.appendingPathComponent("specac4.py").path, "decode",
                               inputURL.path, stagedOutputURL.path, "--presentation",
                               String(activeDecodePlan?.presentation ?? 0),
-                              "--format", engine == .ac4PCM ? "pcm" : "adm"]
-            if engine == .ac4PCM { task.arguments?.append(contentsOf: ["--layout", renderLayout.name]) }
-        } else if engine == .dolbyAC4IMS {
-            appendLog("[启动 MacindecodeAC4 · IMS] 参考解码器输出固定 48 kHz、2.0 浮点 PCM。\n")
-            task.arguments = ["stream-ims-pcm", inputURL.path]
+                              "--format", engine == .dolbyAC4 ? "adm" : "pcm"]
+            if engine != .dolbyAC4 {
+                task.arguments?.append(contentsOf: ["--layout", isAC4IMSDecode ? "2.0" : renderLayout.name])
+            }
         } else if engine == .dolbyJOC {
             appendLog("[启动 Dolby JOC] 公开规范实验实现，重构对象 PCM 和动态 ADM；非杜比官方 SDK。\n")
             task.arguments = ["reconstruct", inputURL.path, stagedOutputURL.path,
                               "--adm-policy", "compatibility-sidecar"]
             let compatibility = activeDecodePlan.map { $0.objectDecoder == .dolbyJOCCompatibility } ?? dolbyResearchCompatibility
             if compatibility { task.arguments?.append("--research-allow-missing-codecdata") }
-        } else if engine == .ac4AJOC {
-            appendLog("[启动 MacindecodeAC4 · A-JOC] 独立 A-JOC 矩阵解码；使用 RF64/dbmd 兼容配置，不经过 DRP。\n")
-            task.arguments = ["export-full-adm-bwf", "--presentation", "0", "--compatibility", "logic",
-                              "--output", stagedOutputURL.path, inputURL.path]
-        } else if engine == .openJOC {
-            if outputMode == .admBWFAtmos {
-                appendLog("[启动 OpenJOC] export-adm：\(inputURL.lastPathComponent)\n")
-                task.arguments = ["export-adm", inputURL.path, "--output", stagedOutputURL.path, "--adm-policy", "strict", "--overwrite"]
-                openJOCExpectedOutputBytes = Int64(max(0, durationSeconds) * 21 * 48_000 * 3)
-            } else {
-                appendLog("[启动 OpenJOC] render-joc：\(renderLayout.name)，\(renderLayout.channels) 声道，32 位浮点 \(speakerOutputExtension.uppercased())\n[声道顺序] \(renderLayout.channelOrder)\n")
-                task.arguments = ["render-joc", inputURL.path, "--layout", renderLayout.name,
-                                  "--output", stagedOutputURL.path, "--overwrite"]
-                openJOCExpectedOutputBytes = Int64(max(0, durationSeconds) * Double(renderLayout.channels) * 48_000 * 4)
-            }
         } else {
             task.arguments = [
                 "-input", inputURL.path,
@@ -1630,14 +1543,14 @@ final class ConversionModel: ObservableObject {
             ]
         }
         let helperOutputURL = engineOutputURL
-        let requiresADMMetadata = outputMode == .admBWFAtmos && engine == .cavernRenderer
+        let requiresADMMetadata = false
         let expectedDurationBytes = Double(renderLayout.channels * 48000 * 4) * max(durationSeconds, 0)
         let minimumOutputBytes = isDolbyEngine
             ? Int64(min(expectedDurationBytes * 0.90, max(0, expectedDurationBytes - Double(renderLayout.channels * 48000 * 4))))
             : 0
         let validationChannelCount = renderLayout.channels
         let validationSourceDuration = duration
-        let logURL = FileManager.default.temporaryDirectory.appendingPathComponent("CavernizeSwift-\(UUID().uuidString).log")
+        let logURL = FileManager.default.temporaryDirectory.appendingPathComponent("SpatialAudioTools-\(UUID().uuidString).log")
         FileManager.default.createFile(atPath: logURL.path, contents: nil)
         guard let logHandle = try? FileHandle(forWritingTo: logURL) else {
             phase = .preparing
@@ -1651,37 +1564,17 @@ final class ConversionModel: ObservableObject {
         let stderrLog = EngineLogStream()
         let progressPipe = Pipe()
         let errorPipe = Pipe()
-        if isAC4IMSDecode {
-            task.standardOutput = imsPCMHandle!
-        } else {
-            task.standardOutput = progressPipe
-        }
+        task.standardOutput = progressPipe
         task.standardError = errorPipe
         errorPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
             guard !data.isEmpty else { return }
             try? logHandle.write(contentsOf: data)
             let lines = stderrLog.consume(data)
-            // macinac4 emits one-line JSON diagnostics on stderr. Render
-            // mapping warnings as readable warnings instead of dumping the
-            // encoded diagnostic into the decoder log as ordinary info.
-            let loggedLines = lines.map { line -> (String, OutputLogLevel) in
-                guard let data = line.data(using: .utf8),
-                      let diagnostic = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      diagnostic["level"] as? String == "warning" else {
-                    return (line, .info)
-                }
-                let context = diagnostic["context"] as? [String: Any] ?? [:]
-                let field = context["field"] as? String ?? "metadata"
-                let detail = context["detail"] as? String ?? diagnostic["message"] as? String ?? line
-                return ("AC-4 映射告警（\(field)）：\(detail)", .warning)
-            }
             Task { @MainActor in
                 guard let self, self.activeJobID == jobID else { return }
-                for (line, level) in loggedLines {
-                    self.appendLog(line, module: logModule, level: level)
-                }
-                if self.renderEngine == .dolbyJOC,
+                self.appendLog(lines.joined(separator: "\n"), module: logModule)
+                if engine == .dolbyJOC,
                    let percent = lines.reversed().compactMap({ line -> Double? in
                        guard line.hasPrefix("progress=") else { return nil }
                        return Double(line.dropFirst(9))
@@ -1691,7 +1584,7 @@ final class ConversionModel: ObservableObject {
                 }
             }
         }
-        if !isAC4IMSDecode { progressPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+        progressPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
             guard !data.isEmpty else { return }
             try? logHandle.write(contentsOf: data)
@@ -1711,22 +1604,19 @@ final class ConversionModel: ObservableObject {
                 guard self.activeJobID == jobID else { return }
                 self.setPassProgress(latest / 100)
             }
-        } }
+        }
         process = task
         activeOutputURL = stagedOutputURL
         let helperWorkDirectory = activeEngineWorkingDirectory
-        let isOpenJOCOutput = engine == .openJOC && outputMode == .admBWFAtmos
-        let isOpenJOCSpeaker = engine == .openJOC && outputMode == .speakerLayout
         let isSpecADM = engine == .dolbyJOC && outputMode == .admBWFAtmos
-        let isAC4ADM = engine == .ac4AJOC && outputMode == .admBWFAtmos
+        let isAC4ADM = engine == .dolbyAC4 && outputMode == .admBWFAtmos
         let speakerDuration = discDuration ?? (activeDecodePlan?.presentation == nil ? durationSeconds : 0)
         task.terminationHandler = { [weak self] process in
             progressPipe.fileHandleForReading.readabilityHandler = nil
             errorPipe.fileHandleForReading.readabilityHandler = nil
-            try? imsPCMHandle?.close()
             // Drain both pipes after exit. The readability callbacks can still
             // have buffered the final diagnostic line when the process closes.
-            let remainingOutput = isAC4IMSDecode ? Data() : progressPipe.fileHandleForReading.readDataToEndOfFile()
+            let remainingOutput = progressPipe.fileHandleForReading.readDataToEndOfFile()
             let remainingError = errorPipe.fileHandleForReading.readDataToEndOfFile()
             if !remainingOutput.isEmpty { try? logHandle.write(contentsOf: remainingOutput) }
             if !remainingError.isEmpty { try? logHandle.write(contentsOf: remainingError) }
@@ -1735,18 +1625,6 @@ final class ConversionModel: ObservableObject {
             let engineLog = String(data: data, encoding: .utf8) ?? ""
             try? FileManager.default.removeItem(at: logURL)
             Task.detached(priority: .utility) { [weak self] in
-                let imsConversionIssue: String?
-                if let imsRawPCMURL {
-                    do {
-                        try Self.wrapIMSFloatPCM(rawURL: imsRawPCMURL, outputURL: stagedOutputURL)
-                        try? FileManager.default.removeItem(at: imsRawPCMURL)
-                        imsConversionIssue = nil
-                    } catch {
-                        imsConversionIssue = "AC-4 IMS PCM 转换失败：\(error.localizedDescription)"
-                    }
-                } else {
-                    imsConversionIssue = nil
-                }
                 // ADM metadata is appended only when the renderer closes its
                 // writer. Parse it off the UI executor before accepting output.
                 let shouldValidateADM = outputMode == .admBWFAtmos
@@ -1768,14 +1646,7 @@ final class ConversionModel: ObservableObject {
                 }
                 let specDurationIssue = (isSpecADM || trueHDADM) && process.terminationStatus == 0
                     ? Self.validateADMPCM(at: stagedOutputURL, duration: speakerDuration) : nil
-                let openJOCValidationIssue: String?
-                if isOpenJOCOutput, process.terminationStatus == 0,
-                   FileManager.default.fileExists(atPath: stagedOutputURL.path) {
-                    openJOCValidationIssue = Self.validateOpenJOCOutput(executable: engineURL, output: stagedOutputURL)
-                } else {
-                    openJOCValidationIssue = nil
-                }
-                let speakerIssue = (isOpenJOCSpeaker || isAC4IMSDecode || engine == .ac4PCM) && process.terminationStatus == 0
+                let speakerIssue = (isAC4IMSDecode || engine == .ac4PCM) && process.terminationStatus == 0
                     ? Self.validateSpeakerOutput(at: stagedOutputURL, channels: validationChannelCount, duration: speakerDuration)
                     : nil
                 await MainActor.run {
@@ -1789,15 +1660,12 @@ final class ConversionModel: ObservableObject {
                 self.appendLog(tail.joined(separator: "\n"), module: logModule)
                 self.appendLog("进程退出，退出码 \(process.terminationStatus)", module: logModule,
                                level: process.terminationStatus == 0 ? .info : .error)
-                if isOpenJOCSpeaker || isAC4IMSDecode, process.terminationStatus == 0, speakerIssue == nil {
+                if isAC4IMSDecode, process.terminationStatus == 0, speakerIssue == nil {
                     self.appendLog("[校验 PCM] 声道数、采样率和时长检查通过，正在保存输出…\n")
                 }
                 self.process = nil
                 self.activeOutputURL = nil
                 self.activeEngineWorkingDirectory = nil
-                if isOpenJOCOutput, process.terminationStatus == 0 {
-                    self.appendLog("[完成生成] OpenJOC 进程已结束，正在检查 ADM BWF 临时文件…\n")
-                }
                 let outputExists = FileManager.default.fileExists(atPath: helperOutputURL.path)
                 let outputSize = (try? FileManager.default.attributesOfItem(atPath: helperOutputURL.path)[.size] as? NSNumber)?.int64Value ?? 0
                 let outputIsComplete = !isDolbyEngine || outputSize >= minimumOutputBytes
@@ -1805,7 +1673,7 @@ final class ConversionModel: ObservableObject {
                    outputExists,
                    outputSize > 0, outputIsComplete,
                    admMetadataIssue == nil,
-                   openJOCValidationIssue == nil, speakerIssue == nil, specDurationIssue == nil, imsConversionIssue == nil {
+                   speakerIssue == nil, specDurationIssue == nil {
                     if isDolbyEngine, helperOutputURL != stagedOutputURL {
                         do { try FileManager.default.moveItem(at: helperOutputURL, to: stagedOutputURL) }
                         catch {
@@ -1817,9 +1685,6 @@ final class ConversionModel: ObservableObject {
                     }
                     if let helperWorkDirectory { try? FileManager.default.removeItem(at: helperWorkDirectory) }
                     do {
-                        if isOpenJOCOutput {
-                            self.appendLog("[验证 ADM] RIFF/RF64、AXML、CHNA、DBMD 结构验证通过，正在保存输出…\n")
-                        }
                         try self.finishOutputs(stagedURL: stagedOutputURL, outputURL: outputURL)
                         self.itemPassIndex += 1
                         if self.itemPassIndex < self.itemPasses.count {
@@ -1839,10 +1704,6 @@ final class ConversionModel: ObservableObject {
                     }
                 } else {
                     self.removeStagedOutput(at: stagedOutputURL)
-                    if isOpenJOCOutput {
-                        let reason = openJOCValidationIssue ?? engineLog
-                        self.appendLog("[失败] OpenJOC 输出未通过：\(reason.isEmpty ? "未返回详细错误" : reason)\n")
-                    }
                     if let helperWorkDirectory { try? FileManager.default.removeItem(at: helperWorkDirectory) }
                     // The Dolby pipeline can occasionally signal EOS before it
                     // has emitted the full track. Never publish that WAV: rerun
@@ -1883,24 +1744,14 @@ final class ConversionModel: ObservableObject {
                         details = "错误代码：DOLBY_ADM_RENDER_FAILED（Dolby 公开规范实验引擎退出码 \(process.terminationStatus)，没有生成有效的 ADM 文件。）\n\(engineDetails)"
                     } else if isSpecADM || trueHDADM, let issue = admMetadataIssue ?? specDurationIssue {
                         details = "错误代码：DOLBY_ADM_INVALID（\(issue)）。已丢弃未通过校验的输出。"
-                    } else if let imsConversionIssue {
-                        details = imsConversionIssue
                     } else if let speakerIssue {
-                        details = "错误代码：\(isAC4IMSDecode ? "AC4_IMS_PCM_INVALID" : "OPENJOC_PCM_INVALID")（\(speakerIssue)）。已丢弃不完整输出。"
-                    } else if self.renderEngine == .openJOC,
-                       engineLog.contains("strict ADM export requires a verified audio-to-spatial-metadata binding") {
-                        details = "错误代码：OPENJOC_ADM_AUTOMATION_UNAVAILABLE（当前 JOC/OAMD 配置未通过 OpenJOC 动态对象绑定校验）。为避免导出没有运动自动化的静态 ADM，已拒绝并丢弃输出。\n\(engineLog)"
-                    } else if self.renderEngine == .openJOC, !outputExists,
-                              !engineLog.isEmpty {
-                        details = "错误代码：OPENJOC_EXPORT_FAILED（OpenJOC 在生成或校验阶段失败，未留下输出文件）。\n\(engineLog)"
+                        details = "错误代码：\(isAC4IMSDecode ? "AC4_IMS_PCM_INVALID" : "PCM_INVALID")（\(speakerIssue)）。已丢弃不完整输出。"
                     } else if !outputExists || outputSize == 0 {
                         let engineDetails = engineLog.isEmpty ? "引擎未提供更多错误信息。" : engineLog
                         let engineName = self.renderEngine.title
                         details = "错误代码：OUTPUT_FILE_MISSING（\(engineName)，进程退出码 \(process.terminationStatus)，退出原因：\(self.terminationReasonText(process.terminationReason))）。渲染进程没有生成输出文件。\n\(engineDetails)"
                     } else if let admMetadataIssue {
                         details = "错误代码：ADM_METADATA_INCOMPLETE（\(admMetadataIssue)）。渲染进程退出码 \(process.terminationStatus)，退出原因：\(self.terminationReasonText(process.terminationReason))。已丢弃未完成文件。"
-                    } else if self.renderEngine == .openJOC, let openJOCValidationIssue {
-                        details = "错误代码：OPENJOC_ADM_INVALID（OpenJOC validate-adm 未通过：\(openJOCValidationIssue)）。已丢弃未通过结构校验的文件。"
                     } else if !outputIsComplete {
                         let attempts = (self.activeAttemptNotes + [attemptSummary]).joined(separator: "；")
                         details = String(format: "错误代码：OUTPUT_DURATION_MISMATCH（进程退出码 %d，退出原因：%@）。输出约 %.1f 秒，源音频为 %@。尝试记录：%@。已丢弃不完整文件。", process.terminationStatus, self.terminationReasonText(process.terminationReason), actualSeconds, validationSourceDuration, attempts)
@@ -1918,18 +1769,10 @@ final class ConversionModel: ObservableObject {
         do {
             try task.run()
             phase = .rendering
-            status = engine == .dolbyAC4IMS ? "MacindecodeAC4 正在解码 2.0…"
-                : engine == .openJOC ? "OpenJOC 正在读取并解析 JOC/OAMD…" : "正在渲染 \(inputURL.lastPathComponent)…"
+            status = engine == .dolbyAC4IMS ? "AC-4 IMS 解码…" : "正在渲染 \(inputURL.lastPathComponent)…"
             if isSpecADM { status = "Dolby 正在重构对象 PCM 和 ADM BWF…" }
-            if isAC4ADM { status = "MacindecodeAC4 正在解码对象 PCM 和 ADM BWF…" }
-            if engine == .openJOC {
-                openJOCProgressStart = Date()
-                openJOCLastLog = Date.distantPast
-                startOpenJOCProgress(jobID: jobID)
-            }
+            if isAC4ADM { status = "Dolby AC-4 正在解码对象 PCM 和 ADM BWF…" }
         } catch {
-            try? imsPCMHandle?.close()
-            if let imsRawPCMURL { try? FileManager.default.removeItem(at: imsRawPCMURL) }
             process = nil
             if FileManager.default.fileExists(atPath: stagedOutputURL.path) {
                 removeStagedOutput(at: stagedOutputURL)
@@ -1946,67 +1789,9 @@ final class ConversionModel: ObservableObject {
         }
     }
 
-    private func startOpenJOCProgress(jobID: UUID) {
-        Task { @MainActor in
-            while self.activeJobID == jobID, self.process != nil, self.isBatchRendering {
-                try? await Task.sleep(for: .milliseconds(400))
-                guard self.activeJobID == jobID, self.process != nil, self.isBatchRendering else { return }
-                let elapsed = Date().timeIntervalSince(self.openJOCProgressStart)
-                let bytes = self.openJOCPartialOutputBytes()
-                let outputFraction = self.openJOCExpectedOutputBytes > 0
-                    ? min(0.90, Double(bytes) / Double(self.openJOCExpectedOutputBytes) * 0.90)
-                    : 0
-                let itemFraction = min(0.95, 0.05 + outputFraction)
-                self.setPassProgress(itemFraction)
-                let target = self.renderOutputMode == .admBWFAtmos ? "ADM BWF" : self.renderLayout.name
-                let stage = bytes > 0 ? "写入 PCM" : "解析输入"
-                let now = Date()
-                if now.timeIntervalSince(self.openJOCLastLog) >= 2 {
-                    self.openJOCLastLog = now
-                    let mb = Double(bytes) / 1_048_576.0
-                    let percent = Int(itemFraction * 100)
-                    self.appendLog(String(format: "[%@] OpenJOC %@，临时文件 %.1f MB，估算进度 %d%%，已运行 %.0f 秒…\n", stage, target, mb, percent, elapsed))
-                }
-                self.status = "OpenJOC \(stage)：\(target)… \(Int(itemFraction * 100))%"
-            }
-        }
-    }
-
-    private func openJOCPartialOutputBytes() -> Int64 {
-        guard let staged = activeOutputURL else { return 0 }
-        let directory = staged.deletingLastPathComponent()
-        let prefix = ".\(staged.deletingPathExtension().lastPathComponent)"
-        let candidates = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey])) ?? []
-        return candidates.filter { $0.lastPathComponent.hasPrefix(prefix) && ($0.lastPathComponent.contains(".partial-") || $0.lastPathComponent.hasSuffix(".openjoc-partial")) }
-            .compactMap { (try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) }
-            .max() ?? 0
-    }
-
     private func appendLog(_ addition: String, module: String = "Renderer", level: OutputLogLevel = .info) {
         logStore.append(addition, module: module, level: addition.hasPrefix("[失败]") ? .error : level)
         outputLog = logStore.text(minimum: minimumLogLevel)
-    }
-
-    /// Independently validate OpenJOC's ADM structure before publishing it.
-    private nonisolated static func validateOpenJOCOutput(executable: URL, output: URL) -> String? {
-        let validator = Process()
-        let pipe = Pipe()
-        validator.executableURL = executable
-        validator.arguments = ["validate-adm", output.path]
-        validator.standardOutput = pipe
-        validator.standardError = pipe
-        do {
-            try validator.run()
-            validator.waitUntilExit()
-        } catch {
-            return "无法启动 OpenJOC ADM 验证：\(error.localizedDescription)"
-        }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        let diagnostics = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard validator.terminationStatus == 0 else {
-            return diagnostics.isEmpty ? "OpenJOC validate-adm 退出码 \(validator.terminationStatus)" : diagnostics
-        }
-        return nil
     }
 
     private func terminationReasonText(_ reason: Process.TerminationReason) -> String {
@@ -2048,8 +1833,8 @@ final class ConversionModel: ObservableObject {
         let renderer = plan?.engine(for: mode) ?? engine(for: mode)
         let layout = plan?.layout ?? layout
         let suffix = mode == .speakerLayout ? "_\(layout.name)"
-            : (renderer == .ac4AJOC ? "_AC4_AJOC_ADM" : (renderer == .dolbyJOC ? "_Dolby_ADM" : (renderer == .openJOC ? "_OpenJOC_ADM" : "_Atmos")))
-        let ext = mode == .speakerLayout && renderer == .openJOC && !layout.hasStandardWaveMask && layout.name != "22.2" ? "caf" : "wav"
+            : (renderer == .dolbyAC4 ? "_AC4_AJOC_ADM" : (renderer == .dolbyJOC ? "_Dolby_ADM" : "_Atmos"))
+        let ext = "wav"
         let presentationSuffix = plan?.presentation.map { "_P\($0 + 1)" } ?? ""
         return folder.appendingPathComponent(inputURL.deletingPathExtension().lastPathComponent + presentationSuffix + suffix + "." + ext)
     }
@@ -2093,9 +1878,6 @@ final class ConversionModel: ObservableObject {
             return
         }
         if renderOutputMode == .admBWFAtmos {
-            if engine == .cavernRenderer {
-                try validateAudioSignal(at: stagedURL)
-            }
             try? FileManager.default.removeItem(at: stagedURL.appendingPathExtension("report.json"))
             try? FileManager.default.removeItem(at: admReportURL(for: stagedURL))
             pendingOutputs.append((stagedURL, outputURL))
@@ -2118,16 +1900,12 @@ final class ConversionModel: ObservableObject {
         let temporaryMonoURLs = finalMonoURLs.map { transaction.appendingPathComponent($0.lastPathComponent) }
         if !indices.isEmpty {
             appendLog("拆分声道：\(indices.map { layout.exportChannelNames[$0] }.joined(separator: "、"))", module: "Export")
-            if engine == .openJOC {
-                try Self.splitOpenJOCPCM(stagedURL, channels: layout.channels, indices: indices, outputs: temporaryMonoURLs)
-            } else {
-                // CBI's 7.1 WAV carries the standard mask and orders back
-                // surrounds before side surrounds. File names use player order.
-                let pcmIndices = selectedTrackIsTrueHDCBI && layout.name == "7.1"
-                    ? indices.map { $0 < 4 ? $0 : $0 ^ 2 }
-                    : indices
-                try splitPCMWAV(stagedURL, channels: layout.channels, indices: pcmIndices, outputs: temporaryMonoURLs)
-            }
+            // CBI's 7.1 WAV carries the standard mask and orders back
+            // surrounds before side surrounds. File names use player order.
+            let pcmIndices = selectedTrackIsTrueHDCBI && layout.name == "7.1"
+                ? indices.map { $0 < 4 ? $0 : $0 ^ 2 }
+                : indices
+            try splitPCMWAV(stagedURL, channels: layout.channels, indices: pcmIndices, outputs: temporaryMonoURLs)
         }
         if outputMultichannel { pendingOutputs.append((stagedURL, outputURL)) }
         pendingOutputs += zip(temporaryMonoURLs, finalMonoURLs).map { ($0, $1) }
@@ -2293,50 +2071,6 @@ final class ConversionModel: ObservableObject {
             if abs(timeline.availableUntil - seconds) > 0.1 { return "ADM 位置时间线与 PCM 时长不匹配" }
             return nil
         } catch { return "无法读取 ADM BWF：\(error.localizedDescription)" }
-    }
-
-    /// Read WAV/RF64 or CAF in bounded blocks, preserving OpenJOC's float32
-    /// samples and canonical channel order in the named mono WAV files.
-    private nonisolated static func splitOpenJOCPCM(_ source: URL, channels: Int, indices: [Int], outputs: [URL]) throws {
-        let input = try AVAudioFile(forReading: source, commonFormat: .pcmFormatFloat32, interleaved: false)
-        guard input.processingFormat.channelCount == channels, outputs.count == indices.count,
-              indices.allSatisfy({ (0..<channels).contains($0) }),
-              input.length > 0 else { throw CocoaError(.fileReadCorruptFile) }
-        guard input.length <= (Int64(UInt32.max) - 4096) / 4 else {
-            throw NSError(domain: "CavernizeSwift", code: 1002, userInfo: [NSLocalizedDescriptionKey:
-                "单声道 WAV 将超过 4 GiB，请仅选择多声道输出。"])
-        }
-        let settings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatLinearPCM,
-            AVSampleRateKey: input.processingFormat.sampleRate,
-            AVNumberOfChannelsKey: 1,
-            AVLinearPCMBitDepthKey: 32,
-            AVLinearPCMIsFloatKey: true,
-            AVLinearPCMIsBigEndianKey: false
-        ]
-        let writers = try outputs.map {
-            try AVAudioFile(forWriting: $0, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
-        }
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: input.processingFormat, frameCapacity: 8192),
-              let monoFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32,
-                                            sampleRate: input.processingFormat.sampleRate,
-                                            channels: 1, interleaved: false),
-              let mono = AVAudioPCMBuffer(pcmFormat: monoFormat, frameCapacity: 8192) else {
-            throw CocoaError(.fileReadCorruptFile)
-        }
-        var copied: AVAudioFramePosition = 0
-        while copied < input.length {
-            try input.read(into: buffer, frameCount: 8192)
-            guard buffer.frameLength > 0, let planes = buffer.floatChannelData,
-                  let destination = mono.floatChannelData?[0] else { throw CocoaError(.fileReadCorruptFile) }
-            mono.frameLength = buffer.frameLength
-            for (writer, channel) in zip(writers, indices) {
-                destination.update(from: planes[channel], count: Int(buffer.frameLength))
-                try writer.write(from: mono)
-            }
-            copied += AVAudioFramePosition(buffer.frameLength)
-        }
-        guard copied == input.length else { throw CocoaError(.fileReadCorruptFile) }
     }
 
     /// 拆分多声道 WAV 为单声道 WAV，**保留源位深与格式**。
@@ -2629,46 +2363,7 @@ struct QueueAudioInspection: Sendable {
             return (catalogue.presentations, catalogue.duration, catalogue.layouts,
                     presentationLabels(catalogue.presentations, entries: []))
         }
-        guard let executable = Bundle.main.resourceURL?.appendingPathComponent("MacinDecodeAC4/macinac4"),
-              FileManager.default.isExecutableFile(atPath: executable.path) else { return fallback() }
-        let process = Process(), pipe = Pipe()
-        process.executableURL = executable
-        process.arguments = ["inspect", "--format", "json", url.path]
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-            let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
-            DispatchQueue.global().asyncAfter(deadline: .now() + 15, execute: timeout)
-            defer { timeout.cancel() }
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            guard process.terminationStatus == 0,
-                  let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let result = root["result"] as? [String: Any],
-                  let inspection = result["inspectResult"] as? [String: Any],
-                  let presentations = inspection["presentations"] as? [[String: Any]] else { return fallback() }
-            let levels = presentations.map { presentation -> Int? in
-                guard let compatibility = presentation["minimal_compatibility_level"] as? [String: Any],
-                      compatibility["status"] as? String == "present" else { return nil }
-                return compatibility["value"] as? Int
-            }
-            let source = inspection["source"] as? [String: Any]
-            let field = source?["duration"] as? [String: Any]
-            let seconds = field?["value"] as? Double
-            let layouts = presentations.map { entry -> String? in
-                let summary = (entry["summary"] as? [String: Any])?["value"] as? String
-                return supportedAC4Layout(summary?.split(separator: " ").first.map(String.init))
-            }
-            if zip(levels, layouts).contains(where: { ($0.0 == 1 || $0.0 == 2) && $0.1 == nil }) {
-                let catalogue = inspectAC4Catalogue(url)
-                if catalogue.presentations == levels {
-                    return (levels, seconds ?? catalogue.duration,
-                            zip(layouts, catalogue.layouts).map { $0 ?? $1 }, presentationLabels(levels, entries: presentations))
-                }
-            }
-            return (levels, seconds.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }, layouts, presentationLabels(levels, entries: presentations))
-        } catch { return fallback() }
+        return fallback()
     }
 
     static func inspectAC4Catalogue(_ url: URL, resources: URL? = Bundle.main.resourceURL) -> (presentations: [Int?], duration: Double?, layouts: [String?]) {

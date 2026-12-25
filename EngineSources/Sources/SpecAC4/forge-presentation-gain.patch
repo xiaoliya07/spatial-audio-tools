@@ -1,8 +1,8 @@
 diff --git a/apps/forge/cli/src/commands/decode.cpp b/apps/forge/cli/src/commands/decode.cpp
-index adbd8f4..6899775 100644
+index fdedb9b..6899775 100644
 --- a/apps/forge/cli/src/commands/decode.cpp
 +++ b/apps/forge/cli/src/commands/decode.cpp
-@@ -576,6 +577,7 @@ int run_decode_ac4(std::span<const std::byte> stream, std::string_view in_path,
+@@ -577,6 +577,7 @@ int run_decode_ac4(std::span<const std::byte> stream, std::string_view in_path,
                     << r.value << '\t' << r.name << '\n';
      };
      iclforge::ac4::DecoderConfig config = ac4_decoder_config(meta);
@@ -23,7 +23,7 @@ index 76cdfe6..5d8c2af 100644
  
  }  // namespace iclforge::ac4
 diff --git a/libs/ac4/src/decoder/decoder.cpp b/libs/ac4/src/decoder/decoder.cpp
-index e76bf8d..4b8dc5d 100644
+index 0e1f27e..4b8dc5d 100644
 --- a/libs/ac4/src/decoder/decoder.cpp
 +++ b/libs/ac4/src/decoder/decoder.cpp
 @@ -619,7 +619,8 @@ void assign_instances(const Toc& toc, const ChannelSubstreamInfo& chan, int pres
@@ -51,12 +51,7 @@ index e76bf8d..4b8dc5d 100644
          for (std::size_t position = 0; position < p.group_refs.size(); ++position) {
              const int group_index = p.group_refs[position];
              if (group_index < 0 || static_cast<std::size_t>(group_index) >= toc.substream_groups.size() ||
-@@ -1783,9 +1790,16 @@ detail::ParseResult Decoder::Impl::decode_objects(const CapturedAudio& member,
-             slot.samples.swap(samples);
-             continue;
-         }
-+        object->source_substream = member.state_key;
-+        object->source_signal = k;
+@@ -1788,6 +1795,11 @@ detail::ParseResult Decoder::Impl::decode_objects(const CapturedAudio& member,
          object->kind = e.kind;
          object->lfe = e.lfe;
          object->speaker = e.speaker ? detail::speaker_of_index(*e.speaker) : std::nullopt;
@@ -68,7 +63,7 @@ index e76bf8d..4b8dc5d 100644
          object->samples.swap(samples);
          ++objects_used;
      }
-@@ -2578,11 +2592,27 @@ std::expected<bool, DecodeError> Decoder::Impl::decode_into(
+@@ -2580,11 +2592,27 @@ std::expected<bool, DecodeError> Decoder::Impl::decode_into(
                  continue;
              }
          }
@@ -96,7 +91,7 @@ index e76bf8d..4b8dc5d 100644
          d.last_objects.push_back(capture.audio[m].state_key);
          d.latency = d.pcm[capture.audio[m].state_key].output_delay_samples();
      }
-@@ -2778,7 +2808,8 @@ std::expected<FrameReport, DecodeError> Decoder::Impl::parse_frame(
+@@ -2780,7 +2808,8 @@ std::expected<FrameReport, DecodeError> Decoder::Impl::parse_frame(
          }
      }
      if (toc.bitstream_version >= 2) {

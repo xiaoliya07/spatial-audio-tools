@@ -8,7 +8,7 @@ TEST_DIR="$(mktemp -d /tmp/SpatialCustomTrimPlayback.XXXXXX)"
 trap 'rm -rf "$TEST_DIR"' EXIT
 TEST_APP="$TEST_DIR/CustomTrimPlayback.app"
 TEST_RESOURCES="$TEST_APP/Contents/Resources"
-mkdir -p "$TEST_APP/Contents/MacOS" "$TEST_RESOURCES/OpenJOC"
+mkdir -p "$TEST_APP/Contents/MacOS" "$TEST_RESOURCES/FFmpeg"
 # Only the independent object decoder and speaker/metadata dependencies exist.
 # In particular, neither CavernRenderer nor OpenJOC/openjoc can be launched.
 for resource in SpecJOC DRPCore; do
@@ -16,7 +16,7 @@ for resource in SpecJOC DRPCore; do
 done
 cp "$APP_BUNDLE/Contents/Resources/eac3dec_helper" "$TEST_RESOURCES/"
 for binary in ffmpeg ffprobe; do
-    ln -s "$APP_BUNDLE/Contents/Resources/OpenJOC/$binary" "$TEST_RESOURCES/OpenJOC/$binary"
+    ln -s "$APP_BUNDLE/Contents/Resources/FFmpeg/$binary" "$TEST_RESOURCES/FFmpeg/$binary"
 done
 cat > "$TEST_APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

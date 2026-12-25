@@ -18,7 +18,7 @@ parser.add_argument('--runs', type=int, default=3)
 parser.add_argument('--pace-seconds', type=float, default=0)
 args = parser.parse_args()
 resources = args.app.resolve() / 'Contents/Resources'
-metadata = json.loads(subprocess.check_output([str(resources / 'OpenJOC/ffprobe'), '-v', 'error', '-show_entries', 'format=duration', '-of', 'json', str(args.input)]))
+metadata = json.loads(subprocess.check_output([str(resources / 'FFmpeg/ffprobe'), '-v', 'error', '-show_entries', 'format=duration', '-of', 'json', str(args.input)]))
 duration = float(metadata['format']['duration'])
 reference = None
 for run in range(args.runs):

@@ -195,6 +195,14 @@ private final class MultichannelTestStream: @unchecked Sendable {
                 systemOutput.stop()
             }
         }
+        for layout in RASpeakerLayout.all where layout.channelLabels.count > 2 {
+            guard let format = SystemMultichannelPlayback.makeFormat(layout.playbackLayout, rate: 48_000) else {
+                throw NSError(domain: "ChannelAudio", code: 3,
+                              userInfo: [NSLocalizedDescriptionKey: "System spatial renderer rejected MPEG-H \(layout.title)"])
+            }
+            try require(format.channelCount == layout.channelLabels.count,
+                        "MPEG-H \(layout.title): system layout channel count changed")
+        }
         for layouts in [RenderLayout.supported, RenderLayout.openJOCSupported] {
             for layout in layouts where layout.name == "5.1" || layout.name.hasPrefix("5.1.") {
                 try require(Array(layout.exportChannelNames[4...5]) == ["Lrs", "Rrs"],
@@ -308,6 +316,8 @@ private final class MultichannelTestStream: @unchecked Sendable {
         try await wait("Initial classification timed out") { !player.isClassifyingInput }
         try require(player.isChannelAudio && player.isSpeakerOnly && player.names == cases[8].1 && player.meterNames == player.names,
                     "Fresh file used the Atmos target layout")
+        try require(player.supportsOutputMode(.systemMultichannel) && !player.supportsOutputMode(.atmosPassthrough),
+                    "A multichannel PCM source must expose system multichannel while keeping Atmos passthrough disabled")
         player.layout = RenderLayout.supported.last!
         try require(player.names == cases[8].1 && player.availableSpeakerLayouts == [player.meterLayout], "Target selection remapped source")
         player.switchOutput(to: .speakerLayout)
@@ -377,6 +387,10 @@ private final class MultichannelTestStream: @unchecked Sendable {
             }
             try require(player.files == [source] && (format == .audioVivid ? player.isAudioVivid : player.isMPEGH),
                         "Spatial queue transfer selected the wrong playback engine")
+            if format == .mpegH || !player.audioVividHasObjects {
+                try require(player.supportsOutputMode(.systemMultichannel),
+                            "(format.title): channel-based output did not expose system multichannel")
+            }
             decoder.clearQueue()
             try require(player.files == [source] && player.playing, "Clearing spatial decode queue changed playlist")
             player.clearPlaylist()
@@ -459,6 +473,16 @@ private final class MultichannelTestStream: @unchecked Sendable {
         try await wait("TrueHD MLP drop import timed out") { !player.isImporting && !player.isClassifyingInput }
         try require(player.files == [rawAtmos.standardizedFileURL] && player.isTrueHDInput,
                     "TrueHD MLP drop was rejected or misclassified")
+        player.stop()
+        player.select(rawAtmos, autoplay: false)
+        try await wait("TrueHD multichannel classification timed out") { !player.isClassifyingInput }
+        try require(player.isTrueHDAtmos && player.layout.name == "9.1.6"
+                    && player.supportsOutputMode(.systemMultichannel)
+                    && !player.supportsOutputMode(.atmosPassthrough),
+                    "TrueHD Atmos 9.1.6 must expose decoded system multichannel output")
+        player.outputMode = .systemMultichannel
+        try require(player.outputMode == .systemMultichannel,
+                    "TrueHD Atmos 9.1.6 did not retain the system multichannel selection")
         player.addFiles([root])
         try await wait("TrueHD directory import timed out") { !player.isImporting }
         try require(player.files.contains(root.appendingPathComponent("cbi.thd").standardizedFileURL) &&

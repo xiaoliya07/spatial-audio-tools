@@ -6,7 +6,7 @@ from struct import Struct
 
 import sys
 MODEL_FILE = (Path(sys._MEIPASS)/'usac-models.bin' if getattr(sys,'frozen',False)
-              else Path(__file__).resolve().parents[3]/'.build/libmpegh/usac-models.bin')
+              else Path(__file__).resolve().parent/'models/usac-models.bin')
 
 
 class Models:

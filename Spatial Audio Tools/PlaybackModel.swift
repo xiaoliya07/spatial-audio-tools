@@ -153,8 +153,7 @@ final class PlaybackModel: ObservableObject {
 
     private var playbackLookahead: Double {
         if file?.pathExtension.lowercased() == "eb3" { return ADMVisualizationSession.priorityDuration }
-        return isAC4AJOC && ac4ObjectRenderer == .macindecodeAC4
-            ? ADMVisualizationSession.ac4AJOCPlaybackLookahead : pcmPlaybackLookahead
+        return pcmPlaybackLookahead
     }
     private var playbackEngineTitle: String {
         if isTrueHDInput { return RenderEngine.dolbyTrueHD.title }
@@ -372,7 +371,6 @@ final class PlaybackModel: ObservableObject {
             if vividInputInfo == nil { return [.core, .meters] }
         }
         if isMPEGH {
-            if mpegHEngine == .libmpegh && file.flatMap({ metadata[$0]?.explicit360RA }) == true { return [.meters] }
             switch mpegHSignalKind {
             case .mixed: return [.bed, .object, .meters]
             case .objects: return [.object, .core, .meters]
@@ -505,9 +503,21 @@ final class PlaybackModel: ObservableObject {
 
     var supportsSpeakerLayoutPlayback: Bool { !isADMBWF && !isAC4AJOC }
     var supportsSystemMultichannelPlayback: Bool {
-        supportsSpeakerLayoutPlayback && outputChannelLayout.channels > 2
+        supportsSpeakerLayoutPlayback && ac4PresentationRoute != .objectDialoguePresentation
+            && meterLayout.channels > 2
             && !(isAudioVivid && audioVividHasObjects)
-            && SystemMultichannelPlayback.makeFormat(outputChannelLayout, rate: 48_000) != nil
+            && SystemMultichannelPlayback.makeFormat(meterLayout, rate: 48_000) != nil
+    }
+
+    func supportsOutputMode(_ mode: PlaybackOutputMode) -> Bool {
+        switch mode {
+        case .atmosPassthrough:
+            supportsAtmosPassthrough
+        case .systemMultichannel:
+            supportsSystemMultichannelPlayback
+        case .binaural:
+            true
+        }
     }
 
     var supportsFilmRoomSelection: Bool {
@@ -1874,14 +1884,9 @@ final class PlaybackModel: ObservableObject {
         let ac4AJOC = route.supportsAJOCAudio
         let eac3JOC = (url == file ? inputFormat : metadata[url]?.audioFormat) == "E-AC-3 JOC"
         let eb3JOC = eac3JOC && url.pathExtension.lowercased() == "eb3"
-        // AC-4 A-JOC uses the new Dolby path by default. The legacy
-        // MacindecodeAC4 path remains available only when explicitly selected.
-        let selectedRenderer: ADMVisualizationEngine = ac4AJOC
-            ? (route != .objectDialoguePresentation && ac4ObjectRenderer == .macindecodeAC4 ? .macindecodeAC4 : .dolbyAJOC)
-            : (objectRenderer == .dolbyAJOC || objectRenderer == .macindecodeAC4 ? .dolby : objectRenderer)
+        let selectedRenderer: ADMVisualizationEngine = ac4AJOC ? .dolbyAJOC : .dolby
         let presentation = ac4AJOC && url == file ? activeAC4PresentationIndex : 0
-        let lookahead = eb3JOC ? ADMVisualizationSession.priorityDuration :
-            (selectedRenderer == .macindecodeAC4 ? ADMVisualizationSession.ac4AJOCPlaybackLookahead : 20)
+        let lookahead = eb3JOC ? ADMVisualizationSession.priorityDuration : 20
         if let cached = objectSessions.reversed().first(where: {
             guard $0.file == url, $0.renderer == selectedRenderer,
                   $0.ac4PresentationIndex == presentation, !$0.isCancelled else { return false }
@@ -1897,9 +1902,7 @@ final class PlaybackModel: ObservableObject {
             return cached
         }
         guard let resources else { return nil }
-        let priorityDuration = selectedRenderer == .macindecodeAC4
-            ? ADMVisualizationSession.ac4AJOCPriorityDuration
-            : ADMVisualizationSession.priorityDuration
+        let priorityDuration = ADMVisualizationSession.priorityDuration
         logPlayback("对象解码 · \(selectedRenderer.rawValue) · \(url.lastPathComponent)")
         let session = ADMVisualizationSession(file: url, renderer: selectedRenderer, resources: resources,
                                              priorityUntil: priorityDuration,
@@ -2915,7 +2918,7 @@ final class PlaybackModel: ObservableObject {
             return
         }
         guard passthroughSourceURL(file) || ["ec3", "eac3", "eb3"].contains(file.pathExtension.lowercased()),
-              let ffmpeg = resources?.appendingPathComponent("OpenJOC/ffmpeg") else {
+              let ffmpeg = resources?.appendingPathComponent("FFmpeg/ffmpeg") else {
             fallBackFromPassthrough("此文件无法使用杜比全景声直通。")
             return
         }
@@ -3047,7 +3050,7 @@ final class PlaybackModel: ObservableObject {
             return
         }
         guard passthroughSourceURL(next) || ["ec3", "eac3", "eb3"].contains(next.pathExtension.lowercased()),
-              let ffmpeg = resources?.appendingPathComponent("OpenJOC/ffmpeg") else {
+              let ffmpeg = resources?.appendingPathComponent("FFmpeg/ffmpeg") else {
             renderer.queueNext(nil)
             return
         }

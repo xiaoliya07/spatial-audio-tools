@@ -15,7 +15,7 @@
 
 `EngineSources/Vendor/libmpegh` 从原项目导入，保留它的 CMake、MP4 parser 和 testbench 进度修改。上游基线提交为 `f7ff0ac78d4d83f0b853bf2dff2ef075c92724f8`。`script/build_mpegh.sh` 编译 Release/LC_LEVEL_4 解码器，Xcode 的 `stage_runtime.sh` 将其与 LICENSE、LICENSE2、README 打包到 `Contents/Resources/MPEGH`。
 
-输入 → `ia_mpeghd_testbench -pcmsz:24 -cicp:<布局>` → 临时 PCM WAV → 内置 `OpenJOC/ffmpeg` 整理/拆分 → 输出。识别 MP4 使用内置 `ffprobe`；MHAS 检查 `C0 01 A5` 同步包。不依赖原目录、原 App 或 Homebrew 的运行时程序。源码构建需要 CMake；已构建 App 不需要。
+输入 → `ia_mpeghd_testbench -pcmsz:24 -cicp:<布局>` → 临时 PCM WAV → 内置 `FFmpeg/ffmpeg` 整理/拆分 → 输出。识别 MP4 使用内置 `ffprobe`；MHAS 检查 `C0 01 A5` 同步包。不依赖原目录、原 App 或 Homebrew 的运行时程序。源码构建需要 CMake；已构建 App 不需要。
 
 与原程序相比，修复了 MHAS 首字节判断、macOS 无法识别 MPEG-H MP4 音轨、部分 CICP 描述/分轨标签错误和“清除已完成”误删失败任务的问题。解码器配置校验的最大编号判断由 `< 20` 修正为 `<= 20`，同时拒绝负数及未定义编号 8，避免 CICP 20 静默退回源布局及 16-bit。导出前额外校验实际 PCM 声道数与位深。CICP 集合及实际解码目标不变。未知总帧数的 MHAS 显示已解码帧数，不伪造百分比。
 

@@ -24,7 +24,7 @@ import simd
       let metadata = await PlaybackMetadataReader.read(file)
       precondition(selection.format == "E-AC-3 JOC" && selection.audioTrackIndex == 1)
       precondition(metadata.audioFormat == selection.format && metadata.audioTrackIndex == 1)
-      let wrapped = try PlaybackModel.wrapEAC3ForPassthrough(file, ffmpeg:resources.appendingPathComponent("OpenJOC/ffmpeg"), ordinal:1)
+      let wrapped = try PlaybackModel.wrapEAC3ForPassthrough(file, ffmpeg:resources.appendingPathComponent("FFmpeg/ffmpeg"), ordinal:1)
       let work = wrapped.deletingLastPathComponent()
       defer { try? FileManager.default.removeItem(at:work) }
       let asset = AVURLAsset(url:wrapped)

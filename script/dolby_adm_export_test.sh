@@ -13,7 +13,7 @@ cat > "$TEST_BUNDLE/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict><key>CFBundleExecutable</key><string>ExportSmoke</string><key>CFBundleIdentifier</key><string>com.xiaoliya.spatools.exportsmoke</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>
 PLIST
-"$TEST_BUNDLE/Contents/Resources/OpenJOC/ffmpeg" -v error -y -i "$SOURCE" -t 6 -map 0:a:0 -c:a copy -f mp4 "$TEST_DIR/input.m4a"
+"$TEST_BUNDLE/Contents/Resources/FFmpeg/ffmpeg" -v error -y -i "$SOURCE" -t 6 -map 0:a:0 -c:a copy -f mp4 "$TEST_DIR/input.m4a"
 xcrun swiftc -O -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
     "$PROJECT_ROOT/Spatial Audio Tools/ConversionModel.swift" \
     "$PROJECT_ROOT/Spatial Audio Tools/OutputLog.swift" \

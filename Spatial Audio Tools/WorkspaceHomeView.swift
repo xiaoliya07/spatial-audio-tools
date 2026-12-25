@@ -216,17 +216,7 @@ struct WorkspaceSettingsView: View {
             }
             Toggle("全局背景跟随播放页", isOn: $followsPlaybackBackground)
         }
-        Section("实验功能") {
-            Toggle(isOn: $showsOtherDecoders) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("其他解码器")
-                    Text("在解码页和播放器中显示 Cavern、OpenJOC 和 MacindecodeAC4。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        }
+
     }
 
     private var blurPercentage: String {

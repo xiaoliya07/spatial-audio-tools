@@ -112,10 +112,7 @@ final class ADMMonitorState: ObservableObject {
 }
 
 enum ADMVisualizationEngine: String, CaseIterable, Identifiable, Sendable {
-    case cavern = "Cavernize"
-    case openJOC = "OpenJOC"
     case dolby = "Dolby JOC"
-    case macindecodeAC4 = "MacindecodeAC4"
     case dolbyAJOC = "Dolby A-JOC"
     var id: Self { self }
 
@@ -123,8 +120,6 @@ enum ADMVisualizationEngine: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .dolby: return "依据公开 Dolby / ETSI 规范自行实现的 Dolby JOC 实验引擎。"
         case .dolbyAJOC: return "Dolby AC-4 A-JOC 解码引擎，支持边播边解和跳转预卷。"
-        case .macindecodeAC4: return "MacindecodeAC4 分段 AC-4 A-JOC 解码引擎。"
-        default: return rawValue
         }
     }
 }
@@ -433,88 +428,20 @@ final class ADMVisualizationSession: @unchecked Sendable {
                 try reconstructDolbyAJOC()
                 return
             }
-            if ac4AJOC {
-                guard renderer == .macindecodeAC4 else {
-                    throw NSError(domain: "AC4AJOC", code: -10, userInfo: [NSLocalizedDescriptionKey: "AC-4 A-JOC 需要 Dolby A-JOC 或 MacindecodeAC4。"])
-                }
-                if startSeconds == 0 {
-                    try reconstructAC4Windows()
-                    return
-                }
-                let (prefixURL, prefixOrigin) = try decodeAC4SeekWindow()
-                guard let prefix = try ADMBWFInput(url: prefixURL) else {
-                    throw NSError(domain: "AC4AJOC", code: -1, userInfo: [NSLocalizedDescriptionKey:
-                        "A-JOC 优先时间段没有生成可读取的 ADM BWF PCM。"])
-                }
-                let originSeconds = try readAC4Origin(prefixOrigin)
-                try prefix.load(cancelled: { self.lock.withLock { self.cancelled } },
-                                originSeconds: originSeconds,
-                                setPCMOrigin: { try self.audio.setOrigin($0) },
-                                commit: { timeline, beds in
-                    self.lock.withLock { self.bedTracks = Self.offset(beds, by: originSeconds) }
-                    self.commit(Self.offset(timeline, by: originSeconds))
-                }, append: { try self.audio.append($0) })
-                if lock.withLock({ cancelled }) { throw CancellationError() }
-                // Keep the direct-seek prefix short, then advance with bounded
-                // windows instead of replaying the whole file from the random
-                // access point before the requested time.
-                try reconstructAC4Windows(firstWindow: false)
-                return
-            }
-            let metadata = work.appendingPathComponent(renderer == .cavern ? "objects.admstream" : "objects.xml")
             let logURL = work.appendingPathComponent("engine.log")
             FileManager.default.createFile(atPath: logURL.path, contents: nil)
             log = try FileHandle(forWritingTo: logURL)
             task.standardOutput = log; task.standardError = log
             let source = try selectedJOCSource()
-            if renderer == .dolby {
-                task.executableURL = resources.appendingPathComponent("SpecJOC/specjoc")
-                task.arguments = ["monitor", source.path, work.path, String(priorityUntil)]
-                if startSeconds > 0 { task.arguments?.append(contentsOf: ["--start-seconds", String(startSeconds)]) }
-                if researchCompatibility { task.arguments?.append("--research-allow-missing-codecdata") }
-            } else if renderer == .cavern {
-                task.executableURL = resources.appendingPathComponent("CavernRenderer/CavernRenderer")
-                task.arguments = ["-input", source.path, "-output", metadata.path, "-format", "ADM_BWF", "-metadata-only", "true", "-object-pcm", "true"]
-            } else {
-                task.executableURL = resources.appendingPathComponent("OpenJOC/openjoc")
-                task.arguments = ["export-adm", source.path, "-o", metadata.path, "--adm-policy", "strict", "--metadata-only", "--metadata-progress", "--monitor-stream", work.appendingPathComponent("objects.admstream").path, "--no-progress"]
-                var environment = ProcessInfo.processInfo.environment
-                environment["PATH"] = resources.appendingPathComponent("OpenJOC").path + ":" + (environment["PATH"] ?? "/usr/bin:/bin")
-                task.environment = environment
-            }
+            task.executableURL = resources.appendingPathComponent("SpecJOC/specjoc")
+            task.arguments = ["monitor", source.path, work.path, String(priorityUntil)]
+            if startSeconds > 0 { task.arguments?.append(contentsOf: ["--start-seconds", String(startSeconds)]) }
+            if researchCompatibility { task.arguments?.append("--research-allow-missing-codecdata") }
             try lock.withLock {
                 if cancelled { throw CancellationError() }
                 try task.run(); process = task
             }
-            if renderer == .dolby { try readDolby(task: task, logURL: logURL) }
-            else if renderer == .cavern { try readCavern(metadata, task: task) }
-            else {
-                // Full-file admission runs concurrently with a short prefix.
-                // The prefix publishes exact initial samples and positions;
-                // the full replay skips those samples instead of duplicating them.
-                try? reconstructPrefix(source: source)
-                let progressReader = try FileHandle(forReadingFrom: logURL)
-                defer { try? progressReader.close() }
-                var pending = Data()
-                var stream: FileHandle?
-                var streamPending = Data()
-                var replayFrames: Int64 = 0
-                defer { try? stream?.close() }
-                while task.isRunning, !lock.withLock({ cancelled }) {
-                    try readProgress(progressReader, pending: &pending)
-                    // Drain available records before sleeping. A fixed 256 KiB
-                    // per 25 ms throttled object PCM and long-seek readiness.
-                    while !lock.withLock({ cancelled }),
-                          try readRecords(work.appendingPathComponent("objects.admstream"), reader: &stream, pending: &streamPending, replayFrames: &replayFrames) > 0 { }
-                    Thread.sleep(forTimeInterval: 0.025)
-                }
-                try readProgress(progressReader, pending: &pending)
-                while try readRecords(work.appendingPathComponent("objects.admstream"), reader: &stream, pending: &streamPending, replayFrames: &replayFrames) > 0 { }
-                task.waitUntilExit()
-                if !lock.withLock({ cancelled }), task.terminationStatus == 0, lock.withLock({ tracks.isEmpty }) {
-                    commit(try ADMObjectTimeline.read(xml: metadata, sampleRate: Int(audio.snapshot.rate)))
-                }
-            }
+            try readDolby(task: task, logURL: logURL)
             task.waitUntilExit()
             if !lock.withLock({ cancelled }), task.terminationStatus != 0 {
                 lock.withLock { interrupted = task.terminationReason == .uncaughtSignal }
@@ -793,169 +720,6 @@ final class ADMVisualizationSession: @unchecked Sendable {
     /// Some MP4 sync samples are marked random-access but cannot initialize
     /// A-JOC state. Use the same earlier-sync fallback as continuous windows
     /// when playback starts directly at a seek position.
-    private func decodeAC4SeekWindow() throws -> (URL, URL) {
-        let output = work.appendingPathComponent("ac4-ajoc-prefix.wav")
-        let log = work.appendingPathComponent("ac4-ajoc-prefix.log")
-        let origin = work.appendingPathComponent("ac4-ajoc-prefix-origin.txt")
-        let targetEnd = startSeconds + priorityUntil
-        // A random-access sample can decode PCM successfully while its first
-        // OAMD state is still the synthetic all-centre scene. Decode enough
-        // preceding history to restore positions before publishing the seek.
-        var decodeStart = max(0, startSeconds - Self.ac4AJOCSeekPrerollDuration)
-        var lastError: Error?
-        for retry in 0..<8 {
-            try? FileManager.default.removeItem(at: output)
-            try? FileManager.default.removeItem(at: log)
-            try? FileManager.default.removeItem(at: origin)
-            var arguments = ["export-full-adm-bwf", "--presentation", String(ac4PresentationIndex),
-                             "--duration-seconds", String(targetEnd - decodeStart),
-                             "--origin-output", origin.path, "--output", output.path]
-            if decodeStart > 0 { arguments.append(contentsOf: ["--start-seconds", String(decodeStart)]) }
-            arguments.append(file.path)
-            do {
-                try runAC4Export(arguments: arguments, logURL: log)
-                return (output, origin)
-            } catch {
-                lastError = error
-                guard retry < 7 else { break }
-                decodeStart = max(0, decodeStart - Double(retry + 1) * 1.024)
-            }
-        }
-        throw lastError ?? NSError(domain: "AC4AJOC", code: -7,
-                                   userInfo: [NSLocalizedDescriptionKey: "A-JOC 跳转窗口无法从有效随机接入点开始。"])
-    }
-
-    @discardableResult
-    private func runAC4Export(arguments: [String], logURL: URL, allowingEmptyWindow: Bool = false) throws -> Bool {
-        let task = Process()
-        let executable = resources.appendingPathComponent("MacinDecodeAC4/macinac4")
-        guard FileManager.default.isExecutableFile(atPath: executable.path) else {
-            throw NSError(domain: "AC4AJOC", code: -3, userInfo: [NSLocalizedDescriptionKey: "内置 AC-4 A-JOC 解码器缺失。"])
-        }
-        FileManager.default.createFile(atPath: logURL.path, contents: nil)
-        let handle = try FileHandle(forWritingTo: logURL)
-        defer { try? handle.close() }
-        task.executableURL = executable
-        task.arguments = arguments
-        task.standardOutput = handle
-        task.standardError = handle
-        try lock.withLock {
-            if cancelled { throw CancellationError() }
-            try task.run()
-            process = task
-        }
-        task.waitUntilExit()
-        try? handle.close()
-        lock.withLock { if process === task { process = nil } }
-        if lock.withLock({ cancelled }) { throw CancellationError() }
-        guard task.terminationStatus == 0 else {
-            let diagnostics = String(decoding: (try? Data(contentsOf: logURL).suffix(8192)) ?? Data(), as: UTF8.self)
-            if allowingEmptyWindow, diagnostics.contains("Requested AC-4 window is empty") { return false }
-            throw NSError(domain: "AC4AJOC", code: Int(task.terminationStatus), userInfo: [NSLocalizedDescriptionKey:
-                "AC-4 A-JOC 解码失败：\(diagnostics)"])
-        }
-        return true
-    }
-
-    /// Publish a tiny first A-JOC window, then keep decoding overlapping
-    /// random-access windows in the background. Each following window skips
-    /// samples already committed to the PCM sidecar, while its OAMD timeline
-    /// replaces overlapping blocks and extends the available metadata range.
-    private func reconstructAC4Windows(firstWindow initialFirstWindow: Bool = true) throws {
-        var firstWindow = initialFirstWindow
-        var windowIndex = 0
-        while !lock.withLock({ cancelled }) {
-            let audioSnapshot = audio.snapshot
-            if !firstWindow, audioSnapshot.rate <= 0 {
-                throw NSError(domain: "AC4AJOC", code: -5,
-                              userInfo: [NSLocalizedDescriptionKey: "AC-4 首段没有生成对象 PCM。"])
-            }
-            let targetSeconds = firstWindow ? 0 : Double(audioSnapshot.frames) / audioSnapshot.rate
-            if !firstWindow, sourceDuration > 0, targetSeconds + 1 / audioSnapshot.rate >= sourceDuration { return }
-            if !firstWindow {
-                // AC-4 A-JOC export is substantially heavier than reading the
-                // already decoded PCM in an ADM BWF. Keep only a short playback
-                // horizon decoded so long files cannot saturate the machine in
-                // the background. Playback advances this demand from its clock.
-                while !lock.withLock({ cancelled || targetSeconds + 1 / audioSnapshot.rate < requestedUntil }) {
-                    Thread.sleep(forTimeInterval: 0.02)
-                }
-                if lock.withLock({ cancelled }) { throw CancellationError() }
-            }
-
-            let window = work.appendingPathComponent("ac4-ajoc-window-\(windowIndex).wav")
-            let log = work.appendingPathComponent("ac4-ajoc-window-\(windowIndex).log")
-            let originFile = work.appendingPathComponent("ac4-ajoc-window-\(windowIndex)-origin.txt")
-            let windowDuration = firstWindow ? Self.ac4AJOCPriorityDuration : Self.ac4AJOCWindowDuration
-            var decodeStart = targetSeconds
-            var didDecode = false
-            var lastError: Error?
-            // A few MP4 sync samples in real A-JOC streams are marked random
-            // access but cannot initialize the full state on their own. Retry
-            // from earlier sync intervals; ADMBWFInput will discard the
-            // overlapping PCM while the timeline merge keeps only new OAMD.
-            for retry in 0..<8 {
-                try? FileManager.default.removeItem(at: window)
-                try? FileManager.default.removeItem(at: originFile)
-                let requestedDuration = windowDuration + max(0, targetSeconds - decodeStart)
-                var arguments = ["export-full-adm-bwf", "--presentation", String(ac4PresentationIndex),
-                                 "--duration-seconds", String(requestedDuration),
-                                 "--origin-output", originFile.path, "--output", window.path]
-                if !firstWindow { arguments.append(contentsOf: ["--start-seconds", String(max(0, decodeStart))]) }
-                arguments.append(file.path)
-                do {
-                    guard try runAC4Export(arguments: arguments, logURL: log, allowingEmptyWindow: !firstWindow) else { return }
-                    didDecode = true
-                    break
-                } catch {
-                    lastError = error
-                    guard !firstWindow else { throw error }
-                    decodeStart = max(0, targetSeconds - Double(retry + 1) * 1.024)
-                }
-            }
-            guard didDecode else { throw lastError ?? NSError(domain: "AC4AJOC", code: -7, userInfo: [NSLocalizedDescriptionKey: "A-JOC 窗口无法从有效随机接入点开始。"]) }
-            if lock.withLock({ cancelled }) { throw CancellationError() }
-            guard let input = try ADMBWFInput(url: window) else {
-                throw NSError(domain: "AC4AJOC", code: -1, userInfo: [NSLocalizedDescriptionKey:
-                    "A-JOC 分段窗口没有生成可读取的 ADM BWF PCM。"])
-            }
-            let originSeconds = try readAC4Origin(originFile)
-            let originFrame = firstWindow ? 0 : Int64((originSeconds * audioSnapshot.rate).rounded())
-            var skipFrames = firstWindow ? 0 : Int(max(0, audioSnapshot.frames - originFrame))
-            let framesBefore = audioSnapshot.frames
-            try input.load(cancelled: { self.lock.withLock { self.cancelled } },
-                           originSeconds: originSeconds,
-                           setPCMOrigin: firstWindow ? { try self.audio.setOrigin($0) } : nil,
-                           commit: { timeline, beds in
-                self.commitBeds(Self.offset(beds, by: originSeconds))
-                let timeline = Self.offset(timeline, by: originSeconds)
-                let continuousTimeline = firstWindow ? timeline : self.inheritingAC4WindowBaseline(timeline)
-                self.commit(continuousTimeline, mergingReplay: !firstWindow)
-            }, append: { record in
-                let blockFrames = record.withUnsafeBytes {
-                    Int(UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: 8, as: UInt32.self)))
-                }
-                let skip = min(blockFrames, skipFrames)
-                try self.audio.append(record, skippingFrames: skip)
-                skipFrames -= skip
-            })
-            if lock.withLock({ cancelled }) { throw CancellationError() }
-            guard audio.snapshot.frames > framesBefore else {
-                throw NSError(domain: "AC4AJOC", code: -6, userInfo: [NSLocalizedDescriptionKey:
-                    "AC-4 分段解码没有推进 PCM 时间线。"])
-            }
-            try? FileManager.default.removeItem(at: window)
-            try? FileManager.default.removeItem(at: log)
-            try? FileManager.default.removeItem(at: originFile)
-            firstWindow = false
-            windowIndex += 1
-        }
-    }
-
-    /// A ranged AC-4 export can begin with a synthetic all-centre OAMD state
-    /// until its first post-random-access metadata update. Keep the prior
-    /// continuous state through that preroll so the scene does not collapse
-    /// every object onto one point at each decoder-window boundary.
     private func inheritingAC4WindowBaseline(_ timeline: ADMObjectTimeline) -> ADMObjectTimeline {
         lock.withLock {
             guard let first = timeline.tracks.first?.blocks.first else { return timeline }
@@ -1003,15 +767,6 @@ final class ADMVisualizationSession: @unchecked Sendable {
             sampleTime = block.start
         }
         return track.position(at: sampleTime)
-    }
-
-    private func readAC4Origin(_ url: URL) throws -> Double {
-        guard let text = try? String(contentsOf: url, encoding: .utf8),
-              let seconds = Double(text.trimmingCharacters(in: .whitespacesAndNewlines)),
-              seconds.isFinite, seconds >= 0 else {
-            throw NSError(domain: "AC4AJOC", code: -4, userInfo: [NSLocalizedDescriptionKey: "AC-4 解码器未返回有效的随机接入时间。"])
-        }
-        return seconds
     }
 
     private static func offset(_ timeline: ADMObjectTimeline, by seconds: Double) -> ADMObjectTimeline {
@@ -1091,57 +846,6 @@ final class ADMVisualizationSession: @unchecked Sendable {
         }
         // Unrelated diagnostic records must not create an unbounded buffer.
         if pending.count > 4096 { pending.removeAll(keepingCapacity: true) }
-    }
-
-    private func readCavern(_ url: URL, task: Process) throws {
-        var reader: FileHandle?
-        defer { try? reader?.close() }
-        var pending = Data()
-        while !lock.withLock({ cancelled }) {
-            let count = try readRecords(url, reader: &reader, pending: &pending)
-            if count == 0 {
-                if !task.isRunning {
-                    guard pending.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
-                    break
-                }
-                Thread.sleep(forTimeInterval: 0.025)
-            }
-        }
-    }
-
-    private func reconstructPrefix(source: URL) throws {
-        let input = work.appendingPathComponent("prefix.ec3")
-        let extract = Process()
-        extract.executableURL = resources.appendingPathComponent("OpenJOC/ffmpeg")
-        extract.arguments = ["-v", "error", "-nostdin", "-y", "-i", source.path,
-                             "-t", String(priorityUntil), "-map", "0:a:0", "-c:a", "copy", "-f", "eac3", input.path]
-        extract.standardOutput = FileHandle.nullDevice
-        extract.standardError = FileHandle.nullDevice
-        try lock.withLock {
-            if cancelled { throw CancellationError() }
-            try extract.run(); prefixProcess = extract
-        }
-        extract.waitUntilExit()
-        guard extract.terminationStatus == 0 else { return }
-        let task = Process()
-        task.executableURL = resources.appendingPathComponent("OpenJOC/openjoc")
-        let streamURL = work.appendingPathComponent("prefix.admstream")
-        task.arguments = ["export-adm", input.path, "-o", work.appendingPathComponent("prefix.xml").path,
-                          "--adm-policy", "strict", "--metadata-only", "--monitor-stream", streamURL.path, "--no-progress"]
-        task.standardOutput = FileHandle.nullDevice
-        task.standardError = FileHandle.nullDevice
-        try lock.withLock {
-            if cancelled { throw CancellationError() }
-            try task.run(); prefixProcess = task
-        }
-        var reader: FileHandle?, pending = Data()
-        defer { try? reader?.close(); lock.withLock { prefixProcess = nil } }
-        while task.isRunning, !lock.withLock({ cancelled }) {
-            try readRecords(streamURL, reader: &reader, pending: &pending)
-            Thread.sleep(forTimeInterval: 0.01)
-        }
-        while try readRecords(streamURL, reader: &reader, pending: &pending) > 0 { }
-        task.waitUntilExit()
     }
 
     @discardableResult private func readRecords(_ url: URL, reader: inout FileHandle?, pending: inout Data) throws -> Int {

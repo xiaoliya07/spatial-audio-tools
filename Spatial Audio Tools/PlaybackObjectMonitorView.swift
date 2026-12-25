@@ -185,33 +185,23 @@ struct PlaybackObjectMonitorView: View {
 
     private var admRendererChoice: Binding<ADMEngineMenuOption> {
         Binding(get: {
-            if ac4AJOC { return renderer == .macindecodeAC4 ? .macindecodeAC4 : .dolbyAJOC }
+            if ac4AJOC { return .dolbyAJOC }
             switch renderer {
-            case .cavern: return ADMEngineMenuOption.cavern
-            case .openJOC: return ADMEngineMenuOption.openJOC
             case .dolby: return dolbyResearchCompatibility ? .dolbyJOCCompatibility : .dolbyJOC
-            case .macindecodeAC4: return ADMEngineMenuOption.macindecodeAC4
             case .dolbyAJOC: return ADMEngineMenuOption.dolbyAJOC
             }
         }, set: { choice in
             if ac4AJOC {
-                switch choice {
-                case .macindecodeAC4: renderer = .macindecodeAC4
-                case .dolbyAJOC: renderer = .dolbyAJOC
-                default: return
-                }
+                renderer = .dolbyAJOC
                 return
             }
             switch choice {
-            case .cavern: renderer = .cavern
-            case .openJOC: renderer = .openJOC
             case .dolbyJOC:
                 dolbyResearchCompatibility = false
                 renderer = .dolby
             case .dolbyJOCCompatibility:
                 dolbyResearchCompatibility = true
                 renderer = .dolby
-            case .macindecodeAC4: renderer = .macindecodeAC4
             case .dolbyAJOC: renderer = .dolbyAJOC
             }
         })
