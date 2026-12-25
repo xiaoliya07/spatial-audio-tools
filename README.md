@@ -1,4 +1,6 @@
-# Spatial Audio Tools — eac3decode Xcode 移植
+# Spatial Audio Tools
+
+Spatial Audio Tools 是 eac3decode 项目的延续，提供 macOS 空间音频播放、解码和 ADM BWF 重构工具。
 
 发布版省略 Dolby Atmos 渲染器及其运行库。ADM 优化如需 Numba，请用 `script/prepare_adm_optimizer_runtime.py` 从本机 Python 环境补齐运行库。
 
@@ -27,7 +29,7 @@ python3 script/verify_runtime.py
 
 在「Dolby Atmos 解码」的「ADM BWF 重构引擎」菜单中，提供杜比 JOC、杜比 JOC 兼容模式和杜比 A-JOC。杜比A-JOC 在同页打开 Dolby AC-4 设置，可从处理队列或播放列表选择 AC-4 文件，查看横向呈现关系，并导出 PCM 或 ADM BWF。
 
-## 移植范围
+## 项目功能
 
 - 播放 Atmos、解码 Atmos、重构和监听 ADM。
 - 普通音频使用源声道播放：立体声对应 L／R，多声道按文件头布局与解码顺序映射，不扩充声道；未标记布局时显示声道编号。支持电平、M/S、空间视图及真实进程日志。测试：`./script/channel_audio_playback_test.sh`，可传入一个 Atmos 文件同时验证对象格式识别。
@@ -61,14 +63,6 @@ Xcode 适配包含显式 Combine 导入、应用入口命名、资源打包及�
 
 已接入参考 `nilaoda/av3a_decoder` 流程的原生 AVS3 解码，支持本地 AV3A／TS／MP4／M4A 播放、无对象声道布局及下混、电平与 M/S，以及多声道／单声道 WAV 导出。支持 48 kHz 声道编码和床层＋对象／纯对象编码；含对象文件保留原始声床和独立对象声道，不通过应用自定义声像器分配到扬声器，总解码通道上限为 16。纯声道输入按实际声道筛选布局，不补静音声道。HOA 仍不支持。来源、输出精度及验证方法见 [Audio Vivid 集成说明](docs/AUDIO-VIVID-INTEGRATION.md)。
 
-## 验证与回滚
+## 验证
 
 实际验证记录见 `docs/VERIFICATION.md`。对于未通过动态对象绑定验证的输入，原模型会拒绝导出并保留明确错误，不伪造 ADM。
-
-移植分支：`codex/port-eac3decode`。移植完成的回滚点为 `codex-eac3decode-port-20261010`；此前的工程与简化版分别保留为 `codex-ui-baseline-20261009`、`codex-ui-built-20261009`。安全查看任一版本：
-
-```sh
-git worktree add /tmp/SpatialAudioTools-port codex-eac3decode-port-20261010
-```
-
-移植版本的源码、运行资源与构建脚本均由 Git 管理，回滚无需依赖 Desktop 工程。
