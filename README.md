@@ -1,6 +1,20 @@
 # Spatial Audio Tools
 
-Spatial Audio Tools 是 eac3decode 项目的延续，提供 macOS 空间音频播放、解码和 ADM BWF 重构工具。
+Spatial Audio Tools 是面向 macOS 的 Dolby 音频解码与播放工具，另设 Apple Music 页面。
+
+## 主要功能
+
+### Dolby 音频解码
+
+支持 Dolby Digital（AC-3）、Dolby Digital Plus（E-AC-3）、Dolby Atmos（E-AC-3 JOC）、Dolby TrueHD（含 Atmos）和 Dolby AC-4（含 IMS、声道型和 A-JOC）。可按格式和呈现播放、导出多声道 PCM，或将支持的对象音频重构为 ADM BWF。部分解码功能需要本地运行库，见下方构建说明。
+
+### Apple Music
+
+在专用页面搜索 Apple Music 曲库、浏览专辑与曲目、查看可用音质并管理下载任务。下载和音源获取由独立的 `amdl` 后端负责。构建时可从本机的 amdl 工程打包该后端。后端项目见 [itouakirai/apple-music-downloader](https://github.com/itouakirai/apple-music-downloader)。
+
+### 附加格式
+
+MPEG-H 3D Audio 和 Audio Vivid 提供额外的播放和解码支持。
 
 发布版省略 Dolby Atmos 渲染器及其运行库。ADM 优化如需 Numba，请用 `script/prepare_adm_optimizer_runtime.py` 从本机 Python 环境补齐运行库。
 
