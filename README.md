@@ -39,3 +39,5 @@ JOC 的 ADM 重构范围见 [SpecJOC 文档](EngineSources/Sources/SpecJOC/READM
 GitHub 版省略 Dolby Atmos 渲染器及其运行库。Dolby Reference Player 和 TrueHD 功能需要本机提供的原厂运行库。ADM 优化所需的 Numba 运行库可通过 `script/prepare_adm_optimizer_runtime.py` 从本机 Python 环境补齐。
 
 构建与解码验证记录见 [验证文档](docs/VERIFICATION.md)。
+
+GitHub Releases 提供带版本号的源码归档。macOS 应用可按上述步骤在本机构建。
