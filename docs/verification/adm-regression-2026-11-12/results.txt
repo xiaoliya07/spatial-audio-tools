@@ -1,0 +1,34 @@
+START ADM monitor regression
+START scene checks
+START host lifecycle checks
+START prioritized seek and engine-switch checks
+PASS incomplete forward seek at 20s and Cavern/OpenJOC switching: real covering prefix
+PASS covering-prefix metadata remains stable at 20s through completed full replay
+PASS red-overlay Room silhouette and screen in three viewport sizes: maximum corner error 1.376423752668407 px at 1888×1342
+PASS Room: 315/15 preset, front screen, rendered light falloff, near-edge fade, Logic restoration
+PASS nearby object layers: rendered louder priority, PCM controls, stable ties, unchanged coordinates, camera depth
+PASS object numbering: default off, upright above spheres across presets and animation, mute and geometry reuse
+PASS guide Renderer: 11.1.8 channels, extra markers, style changes and original playback placement restored
+PASS seek motion: hold during preparation, smooth midpoint, repeated retarget, exact end, queue clear
+Head occlusion pixels: hidden=0, visible=136
+Floor-grid occlusion pixels: protected=0, disabled-depth=78
+PASS Logic floor-grid visibility: light/dark at -20, 1, 20, 60 and 90 degrees; depth occlusion retained
+PASS scene: separate object/speaker modes, coordinate axes, stable nodes, removal
+PASS Logic red-frame perspective in three viewport sizes: maximum corner error 0.04923533874975835 px at 1910×1394
+PASS Person style: centered head, screen removed, lighting retained, upper-half coordinates, stable meshes and restoration
+PASS ADM extent: rendered size 100, unchanged marker, dynamic dimensions, level tint, style switching, silence and removal
+PASS cavern: 15 real ADM objects, 164.5805625s timeline, reversible seek
+PASS openJOC: 15 real ADM objects, 164.608s timeline, reversible seek
+PASS dolby: 15 real ADM objects, 164.608s timeline, reversible seek
+PASS monitored PCM matches actual ADM BWF object tracks and LFE across 15-second handover
+PASS native ADM BWF: exact 21-channel PCM binding, original object names, engine-free playback, pause, seek, end and input transition
+PASS 7.1.2 native ADM: requested order, shuffled exact PCM bindings and all ten bed M controls
+Startup times: [:]
+PASS PCM playback + ADM monitor: joint readiness, pause, seek, gated engine switch, queue clear
+PASS continuous uncached OpenJOC playback through 17s, longest clock stall 0.05391204357147217s
+PASS delayed real ADM: PCM ready first stays silent, synchronized start, pending cancellation
+PASS ordinary WAV: conventional PCM playback, no fabricated ADM objects
+PASS real ADM PCM object mixer: position panning, solo, mute and smooth ramps
+PASS coordinate bed mute: full 9.1.6 matching, neutral materials, actual PCM mute and restoration
+PASS LFE PCM controls: isolated stereo LFE, mute and object solo exclusion
+PASS consumed-sample clock: buffering and underflow freeze visualization time

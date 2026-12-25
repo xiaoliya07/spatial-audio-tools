@@ -1,0 +1,247 @@
+import SwiftUI
+import Combine
+
+struct DolbyPlaybackMetersView: View {
+    @ObservedObject var player: PlaybackModel
+    var body: some View {
+        PlaybackMetersView(player: player, mode360RA: false)
+            .accessibilityIdentifier("dolbyPlaybackMeters")
+    }
+}
+
+struct RAPlaybackMetersView: View {
+    @ObservedObject var player: PlaybackModel
+    var body: some View {
+        PlaybackMetersView(player: player, mode360RA: true)
+            .accessibilityIdentifier("raPlaybackMeters")
+    }
+}
+
+struct DolbyPlaybackMeterOptionsView: View {
+    @ObservedObject var player: PlaybackModel
+
+    var body: some View {
+        PlaybackMetersView(player: player, mode360RA: false, optionsOnly: true)
+    }
+}
+
+/// Shared drawing primitives; channel configuration and signal source are
+/// explicitly scoped to the Dolby or 360RA module by the containing view.
+private struct PlaybackMetersView: View {
+    @ObservedObject var player: PlaybackModel
+    let mode360RA: Bool
+    let optionsOnly: Bool
+    @AppStorage(OtherDecoders.storageKey) private var showsOtherDecoders = false
+
+    private var meterNames: [String] { player.meterNames(for360RA: mode360RA) }
+    private var meterLayout: RenderLayout { player.meterLayout(for360RA: mode360RA) }
+    private var sourceMatches: Bool { player.meterSourceMatches(for360RA: mode360RA) }
+    var body: some View { monitor }
+
+    private var fixedAC4Engine: RenderEngine? {
+        if player.isAC4IMS { return .dolbyAC4IMS }
+        if player.isAC4ChannelBased { return .dolbyReferencePlayer }
+        if player.isAC4AJOC { return nil }
+        return nil
+    }
+
+    private var ac4AJOCSelection: Binding<ADMEngineMenuOption> {
+        Binding(get: {
+            .dolbyAJOC
+        }, set: { choice in
+            player.ac4ObjectRenderer = .dolbyAJOC
+        })
+    }
+
+    init(player: PlaybackModel, mode360RA: Bool, optionsOnly: Bool = false) {
+        self.player = player
+        self.mode360RA = mode360RA
+        self.optionsOnly = optionsOnly
+    }
+
+    @ViewBuilder private var configurationBar: some View {
+        meterEngineControl
+            .disabled(fixedRenderSettings)
+            .opacity(fixedRenderSettings ? 0.5 : 1)
+        meterLayoutControl
+    }
+
+    private var meterEngineControl: some View {
+        MonitorSettingField("渲染解码") {
+            if player.isAC4 {
+                if player.isAC4AJOC {
+                    Picker("渲染解码", selection: ac4AJOCSelection) {
+                        ForEach(ADMEngineMenuOption.menuOptions(showingOtherDecoders: showsOtherDecoders).filter(\.isAC4Engine)) { option in
+                            Text(option.rawValue.replacingOccurrences(of: "Dolby", with: "杜比")).tag(option)
+                        }
+                    }
+                    .labelsHidden()
+                } else if let fixedAC4Engine {
+                    Text(fixedAC4Engine.title).foregroundStyle(.secondary)
+                } else {
+                    Text(player.ac4PresentationRoute.formatTitle).foregroundStyle(.secondary)
+                }
+            } else if player.isTrueHDInput {
+                Text(RenderEngine.dolbyTrueHD.title).foregroundStyle(.secondary)
+            } else if player.isALAC {
+                Text(player.usesSystemALACPlayback ? "ALAC · 系统解码" : "ALAC · FFmpeg")
+                    .foregroundStyle(.secondary)
+            } else if player.isChannelAudio {
+                Text("普通播放 · FFmpeg").foregroundStyle(.secondary)
+            } else if player.isAudioVivid {
+                Text("AV3A · AVS3").foregroundStyle(.secondary)
+            } else {
+                Picker("渲染引擎", selection: $player.decoder) {
+                    ForEach(RenderEngine.speakerOptions(showingOtherDecoders: showsOtherDecoders), id: \.self) { engine in
+                        Text(engine == .dolbyReferencePlayer ? "杜比参考播放器" : engine.title).tag(engine)
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+
+                .help("选择用于扬声器布局的解码引擎。")
+                .disabled(player.isADMBWF)
+            }
+        }
+        .foregroundStyle(player.isADMBWF ? Color.secondary : Color.primary)
+
+    }
+
+    private var fixedRenderSettings: Bool {
+        player.isADMBWF || player.isAC4 || player.isChannelAudio || player.isTrueHDInput
+    }
+
+    @ViewBuilder private var meterLayoutControl: some View {
+        if player.audioVividHasObjects {
+            MonitorSettingField("源声道") {
+                Text(player.layout.name).foregroundStyle(.secondary)
+            }
+        } else {
+            // Native PCM and TrueHD base layouts belong to their meter pages.
+            let fixed = fixedRenderSettings && !player.isTrueHDAtmos
+            let selection = fixed ? Binding.constant(player.atmosLayout) : $player.layout
+            MonitorSettingField("渲染布局") {
+                Picker("渲染布局", selection: selection) {
+                    ForEach(fixed ? RenderLayout.supported : player.availableSpeakerLayouts) {
+                        Text($0.name).tag($0)
+                    }
+                }
+                .labelsHidden()
+            }
+            .disabled(fixed || player.isClassifyingInput)
+            .opacity(fixed ? 0.5 : 1)
+        }
+    }
+
+    private var monitor: some View {
+        Group {
+            if optionsOnly {
+                configurationBar
+                    .pickerStyle(.menu)
+                    .font(.callout)
+                    .controlSize(.small)
+            } else {
+                meterRows
+                .font(.callout.weight(.medium))
+            }
+        }
+    }
+
+    private var meterRows: some View {
+        PlaybackMeterBarsView(state: player.meters, names: meterNames,
+                enabled: meterNames.indices.map { !sourceMatches || player.channelEnabled($0) },
+                matches: sourceMatches, device: false,
+                muted: sourceMatches ? player.muted : [], solo: sourceMatches ? player.solo : [],
+                controlsDisabled: Set(meterNames.indices.filter { !player.channelControlsAvailable($0) }),
+                controlsEnabled: sourceMatches,
+                onMute: { player.toggle($0, soloMode: false) },
+                onSolo: { player.toggle($0, soloMode: true) },
+                speakerPositions: player.isMPEGH ? player.mpegHLayout.speakerPositions : meterLayout.vividSpeakerPositions)
+    }
+
+}
+
+struct PlaybackOutputOptions: View {
+    @ObservedObject var player: PlaybackModel
+    @State private var ac4PresentationSettingsPresented = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            accessories
+            outputSelector
+        }
+    }
+
+    @ViewBuilder private var accessories: some View {
+        if player.supportsFilmRoomSelection {
+            roomControls
+        }
+        ac4PresentationControl
+    }
+
+    @ViewBuilder private var outputSelector: some View {
+        if player.usesSystemALACPlayback {
+            Text("ALAC · 系统播放")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .frame(width: 232)
+        } else {
+            let selection = Binding(
+                get: { Self.outputs.firstIndex(of: player.outputMode) ?? 1 },
+                set: { player.outputMode = Self.outputs[$0] }
+            )
+            let enabled = Self.outputs.map { player.supportsOutputMode($0) }
+            let help = Self.outputs.map(\.helpText)
+            WorkspaceModePicker(
+                selection: selection, labels: Self.outputs.map(\.segmentTitle), toolTips: help,
+                accessibilityLabel: "音频输出", identifier: "playbackOutputModePicker",
+                enabledSegments: enabled, compact: true
+            )
+            .frame(width: 232)
+        }
+    }
+
+    static let outputs = PlaybackOutputMode.allCases
+
+    @ViewBuilder private var ac4PresentationControl: some View {
+        Group {
+            if player.isAC4 {
+                let labels = player.ac4PresentationLabels
+                let index = player.activeAC4PresentationIndex
+                Button("呈现 \(index + 1)") {
+                    ac4PresentationSettingsPresented.toggle()
+                }
+                .fixedSize()
+                .help(player.isAC4AJOC
+                      ? "L3/L4 从 A-JOC 解出独立对象 PCM，并读取 OAMD 位置数据。"
+                      : player.isAC4IMS
+                        ? "选择 AC-4 IMS 呈现；使用 Dolby AC-4 IMS 解出 2.0 PCM。"
+                        : player.isAC4ChannelBased
+                          ? "选择 AC-4 声道型呈现；使用 Dolby Reference Player 解出对应的多声道 PCM。"
+                        : "选择一个 AC-4 呈现。")
+                .popover(isPresented: $ac4PresentationSettingsPresented, arrowEdge: .bottom) {
+                    AC4DecoderSettingsView(options: $player.ac4DecoderOptions,
+                                           presentationLabels: labels,
+                                           activeIndex: player.activeAC4PresentationIndex,
+                                           file: player.file)
+                }
+                .accessibilityIdentifier("ac4AJocPresentationButton")
+            }
+        }
+    }
+
+    private var roomControls: some View {
+        HStack(spacing: 4) {
+            Text("房间预设")
+            Picker("房间预设", selection: $player.filmRoomPreset) {
+                ForEach(FilmRoomPreset.available, id: \.self) { room in
+                    Text(room.displayName).tag(room)
+                }
+            }
+            .labelsHidden()
+        }
+        .fixedSize()
+        .help(player.playing ? player.filmRoomResult.label : "播放时检查是否生效")
+    }
+
+}

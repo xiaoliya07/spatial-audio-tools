@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="20" height="20" viewBox="0 0 20 20">
+  <title>Spatial Audio Tools · 左侧栏图标绘制模板</title>
+  <desc>20 × 20 画布，2 单位留白，1.4 单位圆头描边。导出前删除 Guides 图层，只保留 Artwork。波形为可替换示例。</desc>
+  <defs>
+    <pattern id="unit-grid" width="1" height="1" patternUnits="userSpaceOnUse">
+      <path d="M1 0H0V1" fill="none" stroke="#B6C3D2" stroke-width="0.035"/>
+    </pattern>
+  </defs>
+  <g id="Guides-REMOVE-BEFORE-EXPORT" inkscape:groupmode="layer" inkscape:label="Guides — 导出前删除">
+    <rect width="20" height="20" fill="#F7F9FC"/>
+    <rect width="20" height="20" fill="url(#unit-grid)"/>
+    <rect x="2" y="2" width="16" height="16" rx="0.15" fill="none" stroke="#2583D5" stroke-width="0.08" stroke-dasharray="0.35 0.25"/>
+    <path d="M10 0V20M0 10H20" fill="none" stroke="#F1849E" stroke-width="0.07"/>
+    <circle cx="10" cy="10" r="7.25" fill="none" stroke="#2583D5" stroke-opacity="0.45" stroke-width="0.06"/>
+  </g>
+  <g id="Artwork-REPLACE-THIS-SAMPLE" inkscape:groupmode="layer" inkscape:label="Artwork — 替换为你的图标" fill="none" stroke="#000000" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3 8V12M6.5 5V15M10 3V17M13.5 5V15M17 8V12"/>
+  </g>
+</svg>

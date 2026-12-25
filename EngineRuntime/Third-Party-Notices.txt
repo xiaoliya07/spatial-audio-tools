@@ -1,0 +1,7 @@
+Dolby Reference Player decode core (DRPCore + eac3dec_helper)
+Dolby, Dolby Digital Plus, Dolby Atmos and related marks are trademarks of
+Dolby Laboratories. The Dolby decode core is subject to the Dolby Reference
+Player EULA (non-commercial use only).
+
+GStreamer (LGPL-2.1+) is dynamically linked, unmodified; the app does not lock
+the libraries, so users may replace them under the LGPL.

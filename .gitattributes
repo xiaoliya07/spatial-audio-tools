@@ -1,0 +1,3 @@
+# Preserve imported engines and upstream source bytes, including patch context.
+EngineRuntime/** -text -whitespace
+EngineSources/Vendor/** -text -whitespace

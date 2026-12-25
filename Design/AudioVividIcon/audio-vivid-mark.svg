@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>Audio Vivid · transparent folded triangle</title>
+  <desc>Four independent closed paths with white fills and facet opacity. No background, clipping paths, masks, symbols or external references.</desc>
+  <path id="front-facet" d="M121.6 168L342.4 168C355.2 168 364.8 164 377.6 155.2L477.003234 87.314865C483.514602 96.507245 484.700053 109.417543 477.6 123.2L311.2 413.6C303.564068 428.871863 293.012764 439.041825 276.763389 439.935836L121.6 168Z" fill="#FFFFFF" opacity="1"/>
+  <path id="upper-facet" d="M78.289532 89.886478C86.918977 78.654503 98.848144 73.6 115.2 73.6L448 73.6C460.617543 73.6 471.042216 78.899437 477.003234 87.314865L377.6 155.2C364.8 164 355.2 168 342.4 168L121.6 168L78.289532 89.886478Z" fill="#FFFFFF" opacity=".87"/>
+  <path id="left-facet" d="M121.6 168L276.763389 439.935836C275.988646 439.978461 275.20095 440 274.4 440L203.2 440C186.4 440 172.8 434.4 164 419.2L37.6 204C29.841689 191.304582 28.301497 179.852788 32.979423 168L121.6 168Z" fill="#FFFFFF" opacity=".51"/>
+  <path id="corner-facet" d="M121.6 168L32.979423 168C33.607517 166.408556 34.347709 164.809883 35.2 163.2L75.2 94.4C76.179547 92.797105 77.208655 91.293333 78.289532 89.886478L121.6 168Z" fill="#FFFFFF" opacity=".28"/>
+</svg>

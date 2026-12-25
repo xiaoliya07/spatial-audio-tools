@@ -1,0 +1,16 @@
+PASS Dolby Reference Player real 7.1.4 PCM + 12 mono files + overwrite protection
+PASS Cavernize real 7.1.4 PCM + 12 mono files + overwrite protection
+PASS OpenJOC real 7.1.4 PCM + 12 mono files + overwrite protection
+PASS OpenJOC 9.1.6 CAF
+PASS Cavernize ADM BWF with PCM and axml/chna metadata
+PASS OpenJOC ADM BWF with PCM and axml/chna metadata
+PASS Dolby Reference Player real multichannel playback meters, pause, seek, resume, stop
+PASS Cavernize real multichannel playback meters, pause, seek, resume, stop
+PASS original queue lifecycle
+PASS all original-model integration checks
+{"run": 1, "source_seconds": 164.580563, "pcm_seconds": 164.608, "pcm_bytes": 379256832, "sha256": "3b7203bea3fdac6b90f828a9c23cfd49dd62c0bfe6670637d19a9401bd4723d9", "paced": true}
+{"run": 2, "source_seconds": 164.580563, "pcm_seconds": 164.608, "pcm_bytes": 379256832, "sha256": "3b7203bea3fdac6b90f828a9c23cfd49dd62c0bfe6670637d19a9401bd4723d9", "paced": false}
+{"run": 3, "source_seconds": 164.580563, "pcm_seconds": 164.608, "pcm_bytes": 379256832, "sha256": "3b7203bea3fdac6b90f828a9c23cfd49dd62c0bfe6670637d19a9401bd4723d9", "paced": false}
+Verification outputs: /tmp/SpatialAudioOriginalSmoke.87H8E0/outputs
+PASS locally rebuilt Dolby helper: 48000 Hz / 12 channels / 12.064 seconds
+PASS locally rebuilt Cavern NativeAOT: 48000 Hz / 12 channels / 12.064 seconds
