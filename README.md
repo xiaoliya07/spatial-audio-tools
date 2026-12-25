@@ -1,7 +1,5 @@
 # Spatial Audio Tools — eac3decode Xcode 移植
 
-此工程移植自 `/Users/lichongxuan/Desktop/eac3decode`，使用原项目的 SwiftUI 页面、ConversionModel、PlaybackModel 和真实引擎。上一版简化实现已移除。原 Desktop 工程未改动。
-
 发布版省略 Dolby Atmos 渲染器及其运行库。ADM 优化如需 Numba，请用 `script/prepare_adm_optimizer_runtime.py` 从本机 Python 环境补齐运行库。
 
 ## 目录与验证入口
