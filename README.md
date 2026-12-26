@@ -10,10 +10,10 @@ Spatial Audio Tools 的核心功能是在 macOS 上将消费端 Dolby 音频解�
 | --- | --- | --- |
 | AC-3（Dolby Digital） | 2.0、3.1、5.1 | — |
 | E-AC-3（Dolby Digital Plus） | 2.0、3.1、5.1。Blu-ray Profile（8 声道）另支持 7.1 | — |
-| E-AC-3 JOC（Dolby Atmos） | 2.0 ～ 9.1.6 | 最多 15.1 元素，保留支持的对象轨迹 |
+| E-AC-3 JOC（Dolby Digital Plus with Dolby Atmos） | 2.0 ～ 9.1.6 | 最多 15.1 元素，保留支持的对象轨迹 |
 | TrueHD（声道型） | 2.0、5.1、7.1 | — |
-| TrueHD Atmos | 2.0 ～ 9.1.6 | 11.1、13.1 或 15.1 元素，取决于源文件 |
-| TrueHD Atmos CBI | 2.0、3.1、5.1、7.1、7.1.4 | — |
+| Dolby TrueHD with Dolby Atmos（对象型） | 2.0 ～ 9.1.6 | 11.1、13.1 或 15.1 元素，取决于源文件 |
+| Dolby TrueHD with Dolby Atmos（声道型沉浸音频，CBI） | 2.0、3.1、5.1、7.1、7.1.4 | — |
 | AC-4 IMS | 2.0 沉浸式立体声 | — |
 | AC-4 声道型 | 随源呈现，例如 5.1、5.1.4 或 7.1.4 | — |
 | AC-4 A-JOC（L3/L4） | 2.0 ～ 9.1.6 | 15.1 或 20.1 元素，取决于源文件 |
