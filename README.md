@@ -38,7 +38,11 @@ JOC 的 ADM 重构范围见 [SpecJOC 文档](EngineSources/Sources/SpecJOC/READM
 
 构建脚本会生成并打开 `build/Spatial Audio Tools.app`。启用 AC-4 解码前，先运行 `bash EngineSources/Sources/SpecAC4/build_backend.sh`，再构建应用。
 
-GitHub 版省略 Dolby Atmos 渲染器及其运行库。Dolby Reference Player 和 TrueHD 功能需要本机提供的原厂运行库。ADM 优化所需的 Numba 运行库可通过 `script/prepare_adm_optimizer_runtime.py` 从本机 Python 环境补齐。
+GitHub 版省略「Dolby Atmos 渲染器」模块，即将 ADM BWF 编码为 E-AC-3 JOC 的功能。
+
+Dolby 音频解码与 ADM BWF 重构仍是项目功能。构建脚本在本机提供 `EngineRuntime/DRPCore` 时会构建 Dolby Reference Player 和 TrueHD 解码工具。GitHub 源码归档未附带这套原厂解码运行库。
+
+ADM 优化所需的 Numba 运行库可通过 `script/prepare_adm_optimizer_runtime.py` 从本机 Python 环境补齐。
 
 构建与解码验证记录见 [验证文档](docs/VERIFICATION.md)。
 
