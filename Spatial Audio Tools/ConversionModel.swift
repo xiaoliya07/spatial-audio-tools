@@ -396,7 +396,13 @@ enum AtmosQueueFormat: String, CaseIterable {
     }
 }
 
+enum AC4SpeakerRenderer: String {
+    case dolbyAC4 = "Dolby AC-4"
+    case ajoctest = "ajoctest"
+}
+
 struct AtmosDecodeProfile {
+    var ac4SpeakerRenderer: AC4SpeakerRenderer = .ajoctest
     var automaticEAC3Layout = true
     var renderer: RenderEngine = .dolbyReferencePlayer
     var objectDecoder: ADMEngineMenuOption = .dolbyJOCCompatibility
@@ -412,6 +418,7 @@ final class ConversionModel: ObservableObject {
         let layout: RenderLayout
         let renderer: RenderEngine
         let objectDecoder: ADMEngineMenuOption
+        let useAJOCTest: Bool
         let passes: [RenderOutputMode]
         let multichannel: Bool
         let mono: [Int]
@@ -475,6 +482,7 @@ final class ConversionModel: ObservableObject {
         }
         return DecodePlan(layout: target, renderer: renderer,
                           objectDecoder: objectDecoder,
+                          useAJOCTest: format == .ac4L3L4 && profile.ac4SpeakerRenderer == .ajoctest,
                           passes: passes, multichannel: multichannel, mono: mono, presentation: presentation)
     }
 
@@ -1518,7 +1526,8 @@ final class ConversionModel: ObservableObject {
             }
             var environment = ProcessInfo.processInfo.environment
             environment["SPECAC4_QUEUE_PROGRESS"] = "1"
-            if engine == .ac4PCM && renderLayout.name == "9.1.6" {
+            environment.removeValue(forKey: "SPECAC4_AJOCTEST")
+            if engine == .ac4PCM && renderLayout.name == "9.1.6" && activeDecodePlan?.useAJOCTest == true {
                 environment["SPECAC4_AJOCTEST"] = "1"
             }
             environment["SPECAC4_FORGE"] = runtime.appendingPathComponent("forge").path
