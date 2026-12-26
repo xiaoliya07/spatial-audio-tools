@@ -1518,6 +1518,9 @@ final class ConversionModel: ObservableObject {
             }
             var environment = ProcessInfo.processInfo.environment
             environment["SPECAC4_QUEUE_PROGRESS"] = "1"
+            if engine == .ac4PCM && renderLayout.name == "9.1.6" {
+                environment["SPECAC4_AJOCTEST"] = "1"
+            }
             environment["SPECAC4_FORGE"] = runtime.appendingPathComponent("forge").path
             task.environment = environment
             task.arguments = [runtime.appendingPathComponent("specac4.py").path, "decode",

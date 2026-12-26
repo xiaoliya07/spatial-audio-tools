@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 
+import ajoctest
 from adm_export_metadata import finalize
 from adm_master import write_adm_master
 from wave_adm import read_wave, write_bed_adm
@@ -145,7 +146,31 @@ def decode(source, destination, *, output_format, presentation, layout, output_l
         temp = Path(directory)
         pcm = temp / 'pcm.wav'
         product = pcm
-        if output_format == 'adm' and objects:
+        use_ajoctest = (output_format == 'pcm' and layout == '9.1.6' and layer == 'full'
+                        and item['has_core'] and objects and os.environ.get('SPECAC4_AJOCTEST') == '1')
+        if use_ajoctest:
+            scene = temp / 'scene.wav'
+            scene_options = [option for option in options if not option.startswith('speakers=')]
+            status = run(tool, 'decode', source, pcm, '', scene, *scene_options,
+                         env=dict(os.environ, SPECAC4_ADM_HEADROOM_DB='0'))
+            if 'SpecAC4: verified ADM sample range' not in status:
+                raise ValueError('ajoctest requires the patched AC-4 object decoder')
+            progress(87)
+            print('ajoctest · Dolby object rendering · 9.1.6 · -12 dB', file=sys.stderr, flush=True)
+            rendered = temp / 'ajoctest.wav'
+            master = temp / 'render-scene.wav'
+            write_adm_master(scene, master, multi_presentation=len(report['presentations']) > 1)
+            try:
+                ajoctest.render(master, rendered, temp, run)
+            except ajoctest.UnsupportedScene as error:
+                print(f'ajoctest: {error}. Using the default AC-4 renderer.', file=sys.stderr, flush=True)
+                product = temp / 'fallback.wav'
+                run(tool, 'decode', source, product, *options)
+                use_ajoctest = False
+            else:
+                product = rendered
+            progress(95)
+        elif output_format == 'adm' and objects:
             product = temp / 'scene.wav'
             env = dict(os.environ, SPECAC4_ADM_HEADROOM_DB=str(headroom_db))
             status = run(tool, 'decode', source, pcm, '', product, *options, env=env)
@@ -181,6 +206,7 @@ def decode(source, destination, *, output_format, presentation, layout, output_l
     # WAVEFORMATEXTENSIBLE: front, rear and side pairs, centre, LFE, four height speakers.
     channel_layout = '7.1.4' if output_format == 'pcm' and info.mask == 0x2D63F and info.channels == 12 else None
     return dict(output=str(destination), format=output_format, presentation=index, layer=layer, objects=object_tracks,
+                renderer='ajoctest' if use_ajoctest else None,
                 presentation_version=item['presentation_version'], channels=info.channels,
                 channel_layout=channel_layout, bit_depth=info.bit_depth, sample_rate=info.sample_rate, frames=info.frames,
                 output_level_dbfs=output_level, mp4_edit_entries=mp4_edits,

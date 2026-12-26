@@ -252,7 +252,7 @@ def main():
     decode_command.add_argument('--format', choices=('pcm', 'adm'), default='pcm')
     decode_command.add_argument('--presentation', type=int)
     decode_command.add_argument('--layer', choices=('full', 'core'), default='full')
-    decode_command.add_argument('--layout', choices=('2.0', '5.1', '5.1.2', '5.1.4', '7.1', '7.1.2', '7.1.4'))
+    decode_command.add_argument('--layout', choices=('2.0', '5.1', '5.1.2', '5.1.4', '7.1', '7.1.2', '7.1.4', '9.1.6'))
     decode_command.add_argument('--output-level', type=float, help='optional dialnorm target, -60…0 dBFS')
     decode_command.add_argument('--adm-headroom-db', type=float, default=0,
                                 help='fixed attenuation for 24-bit ADM output')

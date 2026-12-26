@@ -85,6 +85,8 @@ SPEC_AC4_RESOURCES="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/SpecAC4
 /bin/mkdir -p "$SPEC_AC4_RESOURCES"
 /bin/cp "$SPEC_AC4_SOURCE"/adm_export_metadata.py "$SPEC_AC4_SOURCE"/adm_master.py "$SPEC_AC4_SOURCE"/wave_adm.py "$SPEC_AC4_RESOURCES/"
 if [ -x "$SPEC_AC4_BUILD/forge-build/bin/forge" ] && [ -f "$SPEC_AC4_BUILD/iclforge/LICENSE" ]; then
+    /bin/bash "$SRCROOT/script/build_ajoctest.sh" "$SPEC_AC4_BUILD" "$GST_RESOURCES" \
+        "$RUNTIME/DRPCore/Contents/PlugIns/gst-plugins-libs" "$SPEC_AC4_RESOURCES"
     /bin/cp "$SPEC_AC4_BUILD/forge-build/bin/forge" "$SPEC_AC4_RESOURCES/forge"
     /bin/cp "$SPEC_AC4_BUILD/iclforge/LICENSE" "$SPEC_AC4_RESOURCES/LICENSE"
     /bin/cp "$SPEC_AC4_SOURCE"/specac4.py "$SPEC_AC4_SOURCE"/decode.py \
