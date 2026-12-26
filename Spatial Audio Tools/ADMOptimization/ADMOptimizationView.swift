@@ -188,7 +188,7 @@ private struct RecoveryTarget: View {
                     }.padding(10)
                 }
             }
-            HStack(alignment: .top, spacing: 16) {
+            DecodePanelLayout(minimum: 270, maximumColumns: 2, spacing: 16) {
                 WorkflowCard(title: "合并固定位置的声音",
                              subtitle: "适合已有 ADM 里有很多声音停在相同位置的情况。把这些片段整理到新的 ADM 对象里；移动中的声音和原时间都会保留。",
                              note: "输入：ADM BWF　·　输出：整理后的 ADM 文件",
@@ -204,7 +204,7 @@ private struct RecoveryTarget: View {
                     session.chooseTarget(.separate)
                 }
             }
-            Label("不确定怎么选？已有 ADM 文件要合并固定位置，选左侧；要从已解码音轨重建对象，选右侧。",
+            Label("已有 ADM 文件要合并固定位置时，选择「整理 ADM」。要从已解码音轨重建对象时，选择「恢复对象」。",
                   systemImage: "questionmark.circle")
                 .font(.callout).foregroundStyle(.secondary).padding(.top, 2)
             if let inspection = session.inspection, !inspection.hasADM {
@@ -421,47 +421,45 @@ private struct ObjectReview: View {
 
     var body: some View {
         if let review = session.review {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .center) {
-                    RecoveryHeading("第 3 步 · 检查恢复结果", subtitle: "点选左侧对象查看空间位置和出现时间；有音频片段时可试听。确认后进入保存。")
-                    Spacer()
-                    Button("下一步：保存 ADM") { session.page = .export }
-                }
-                .padding(.horizontal, 20).padding(.top, 17)
-                HStack(spacing: 14) {
-                    Picker("对象类型", selection: $filter) {
-                        Text("全部 \(review.objects.count)").tag("all")
-                        Text("移动 \(count(review, "dynamic"))").tag("dynamic")
-                        Text("固定 \(count(review, "static"))").tag("static")
-                        Text("未分类 \(count(review, "residual"))").tag("residual")
+            GeometryReader { geometry in
+                let compact = geometry.size.width < 640
+                let header = compact
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                    : AnyLayout(HStackLayout(spacing: 14))
+                VStack(alignment: .leading, spacing: 12) {
+                    header {
+                        RecoveryHeading("第 3 步 · 检查恢复结果", subtitle: "选择对象查看空间位置和出现时间。有音频片段时可试听。确认后进入保存。")
+                        if !compact { Spacer(minLength: 0) }
+                        Button("下一步：保存 ADM") { session.page = .export }
                     }
-                    .pickerStyle(.segmented).labelsHidden()
-                    TextField("查找声音对象…", text: $search)
-                        .textFieldStyle(.roundedBorder).frame(maxWidth: 200)
-                        .accessibilityLabel("查找声音对象")
-                }
-                .padding(.horizontal, 20)
-                HSplitView {
-                    List(filtered(review), selection: Binding(get: { session.selection }, set: session.select)) { object in
-                        HStack(spacing: 9) {
-                            Image(systemName: object.kind == "dynamic" ? "point.3.connected.trianglepath.dotted"
-                                  : object.kind == "static" ? "scope" : "waveform")
-                                .foregroundStyle(object.tint).frame(width: 17).accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(object.title).font(.system(.body, design: .monospaced))
-                                Text("\(object.type) · 声道 \(object.channel) · \(object.carriers.count) 路来源")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
+                    .padding(.horizontal, 20).padding(.top, 17)
+                    header {
+                        Picker("对象类型", selection: $filter) {
+                            Text("全部 \(review.objects.count)").tag("all")
+                            Text("移动 \(count(review, "dynamic"))").tag("dynamic")
+                            Text("固定 \(count(review, "static"))").tag("static")
+                            Text("未分类 \(count(review, "residual"))").tag("residual")
                         }
-                        .padding(.vertical, 3).tag(object.id)
+                        .pickerStyle(.segmented).labelsHidden()
+                        TextField("查找声音对象…", text: $search)
+                            .textFieldStyle(.roundedBorder).frame(maxWidth: compact ? .infinity : 200)
+                            .accessibilityLabel("查找声音对象")
                     }
-                    .overlay { if filtered(review).isEmpty { Text("找不到匹配的对象").foregroundStyle(.secondary) } }
-                    .frame(minWidth: 190, idealWidth: 244)
-                    if let object = session.currentObject {
-                        ObjectInspector(object: object, duration: review.duration).id(object.id)
+                    .padding(.horizontal, 20)
+                    if compact {
+                        VSplitView {
+                            objectList(review)
+                                .frame(minHeight: 80, idealHeight: 140, maxHeight: 180)
+                            objectDetails(duration: review.duration)
+                                .frame(minHeight: 160)
+                        }
                     } else {
-                        Text("选择对象查看轨迹").foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        HSplitView {
+                            objectList(review)
+                                .frame(minWidth: 190, idealWidth: 244)
+                            objectDetails(duration: review.duration)
+                                .frame(minWidth: 405)
+                        }
                     }
                 }
             }
@@ -470,6 +468,33 @@ private struct ObjectReview: View {
             .onChange(of: review.folder) { filter = "all"; search = "" }
         } else {
             NoRun(title: "等待恢复结果", description: "完成恢复后可查看对象轨迹、片段归属与坐标状态。")
+        }
+    }
+
+    private func objectList(_ review: RecoveryReview) -> some View {
+        let objects = filtered(review)
+        return List(objects, selection: Binding(get: { session.selection }, set: session.select)) { object in
+            HStack(spacing: 9) {
+                Image(systemName: object.kind == "dynamic" ? "point.3.connected.trianglepath.dotted"
+                      : object.kind == "static" ? "scope" : "waveform")
+                    .foregroundStyle(object.tint).frame(width: 17).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(object.title).font(.system(.body, design: .monospaced))
+                    Text("\(object.type) · 声道 \(object.channel) · \(object.carriers.count) 路来源")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.vertical, 3).tag(object.id)
+        }
+        .overlay { if objects.isEmpty { Text("找不到匹配的对象").foregroundStyle(.secondary) } }
+    }
+
+    @ViewBuilder private func objectDetails(duration: Double) -> some View {
+        if let object = session.currentObject {
+            ObjectInspector(object: object, duration: duration).id(object.id)
+        } else {
+            Text("选择对象查看轨迹").foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -581,7 +606,7 @@ private struct ObjectInspector: View {
                 }
             }
             .padding(18)
-        }.frame(minWidth: 405)
+        }
     }
 
     private var provenance: String {

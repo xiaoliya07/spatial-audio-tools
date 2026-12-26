@@ -84,7 +84,7 @@ SpatialCheck 48 kHz 测试使用 KEMAR、16 路默认顺序、6 dB 余量。10�
 
 LFE 延时按当前采样率取整到最近采样点，范围 0 到 10 ms，默认 0 ms。只延时 LFE，并在 512 帧内交叉淡化两个延时抽头。实测低频按钮一次设置 +4.8 dB、4.2 ms 和 120 Hz 一阶低通。默认按钮恢复 −6 dB、0 ms 和开启低通。实测值来自 Probe-Music 与 Spicy，不能视为其他 HRTF 或母带的通用校准。先调低监听音量。
 
-测试取 Spicy 的 10–20、30–40、100–110 秒，使用 54 路 ADM，关闭扩散场 EQ、距离处理和附加短反射。每段使用双耳共同时间偏移和共同 RMS 增益对齐 Apple Music 参考，残差按 10 log10(差值平方和 / 参考平方和) 计算。Probe-Music 低频调整前后分别为 −10.23 和 −14.37 dB，系统 HRTFHQ 同一低频设置为 −7.60 dB。调参与验证使用了相同片段，不能外推其他内容。运行 BINAURAL_SYSTEM=1 bash script/binaural_test.sh 可额外测试本机 HRTFHQ 的采样率转换和左右定位。
+测试取 Spicy 的 10–20、30–40、100–110 秒，使用 54 路 ADM，关闭扩散场 EQ、距离处理和附加短反射。每段使用双耳共同时间偏移和共同 RMS 增益对齐 Apple Music 参考，残差按 10 log10(差值平方和 / 参考平方和) 计算。Probe-Music 低频调整前后分别为 −10.23 和 −14.37 dB，系统 HRTFHQ 同一低频设置为 −7.60 dB。调参与验证使用了相同片段，不能外推其他内容。运行 BINAURAL_SYSTEM=1 bash script/binaural_test.sh 可额外测试 macOS 系统 HRTFHQ 的采样率转换和左右定位。
 
 ### 中央明亮度
 
@@ -142,7 +142,7 @@ model.updateObjectPosition(id: 0, azimuth: 30, elevation: 15, radius: 1.2, activ
 
 主播放器选择 ADM 对象输出后，在「设置 → 双耳渲染 → 空间监听与导出」开启耳机头部追踪，正对屏幕点击「设为正前方」。开启时申请运动权限，关闭时停止采集。若数据超过 400 ms 未更新，渲染恢复固定方向，恢复后以第一帧重新定向。转头仅改变实时监听坐标，导出使用固定头向。此开关只在当前进程生效。使用自研监听时请关闭系统对立体声的二次空间化。
 
-「从 E-AC-3 JOC 导出双耳 WAV」读取裸 ec3、eac3 或 MP4、M4A、MOV 中首条标记为 Atmos 或 JOC 的 E-AC-3 音轨。未识别到标记时尝试第一条 E-AC-3 音轨，支持未加密 JOC。使用内置 OpenJOC 严格重建，临时 ADM BWF 的磁盘用量约为时长（秒）× 48000 × 通道数 × 3 字节，另加 XML 和最终 WAV。渲染按 512 帧流式处理，使用当前 SOFA、头向、房间和保护参数。这是自研双耳重建，不能视为系统耳机端录音。使用 macOS HRTFHQ 时响应来自 AVAudioEnvironmentNode 的公开离线接口。
+「从 E-AC-3 JOC 导出双耳 WAV」读取裸 ec3、eac3 或 MP4、M4A、MOV 中首条标记为 Atmos 或 JOC 的 E-AC-3 音轨。未识别到标记时尝试第一条 E-AC-3 音轨，支持未加密 JOC。使用内置 SpecJOC 重构，临时 ADM BWF 的磁盘用量约为时长（秒）× 48000 × 通道数 × 3 字节，另加 XML 和最终 WAV。渲染按 512 帧流式处理，使用当前 SOFA、头向、房间和保护参数。这是自研双耳重建，不能视为系统耳机端录音。使用 macOS HRTFHQ 时响应来自 AVAudioEnvironmentNode 的公开离线接口。
 
 独立复测可运行 bash script/joc_monitor_test.sh 输入MP4绝对路径 新输出目录绝对路径。先编译主 App 到 build 目录。脚本验证多声道播放器就绪、模拟头部旋转和两种双耳 WAV 导出。测试的 HRTFHQ 版本采用与音乐 B+ 一致的 LFE 增益和延迟，便于对照。
 

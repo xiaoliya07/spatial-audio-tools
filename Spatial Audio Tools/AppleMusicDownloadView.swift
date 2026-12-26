@@ -1755,7 +1755,9 @@ final class AppleMusicDownloadModel: ObservableObject {
                          topSongs: [MusicSearchResult], addedAlbums: [[String: Any]] = [],
                          addedSingles: [[String: Any]] = [], addedVideos: [[String: Any]] = []) -> ArtistProfile {
             let headerMedia = ArtistHeaderMedia(
-                portrait: page?.media.portrait ?? artwork,
+                portrait: page?.media.portrait
+                    ?? artworkTemplate(attributes["artwork"], size: 1440).flatMap { URL(string: $0) }
+                    ?? artwork,
                 banner: poster ?? page?.media.banner,
                 video: video ?? page?.media.video,
                 logo: page?.media.logo ?? logo,
@@ -2102,7 +2104,7 @@ final class AppleMusicDownloadModel: ObservableObject {
         let logo = (header["artistLogo"] as? [String: Any])?["dictionary"] as? [String: Any]
 
         let media = ArtistHeaderMedia(
-            portrait: artistArtworkURL(portrait?["dictionary"] as? [String: Any], width: 480, height: 480,
+            portrait: artistArtworkURL(portrait?["dictionary"] as? [String: Any], width: 1440, height: 1440,
                                  crop: portrait?["cropStyle"] as? String ?? "sr"),
             banner: artistArtworkURL(poster, width: 1440, height: 810, crop: "sr")
                 ?? artistArtworkURL(wide?["dictionary"] as? [String: Any], width: 1440, height: 810,
@@ -3843,7 +3845,8 @@ struct AppleMusicDownloadView: View {
         // Keep room for actions and the floating transport below the 3:4 image.
         browserSize.width < 560 && browserSize.width * 4 / 3 + 64 + transportBottomInset <= browserSize.height
     }
-    var sidebarCollapsed = false
+    var toolbarInset: CGFloat = 0
+    var headerOverhang: CGFloat = 0
     var transportBottomInset: CGFloat = 0
     var titlebarClearance: CGFloat = 0
     private let headerControlHeight = WorkspaceToolbar.height
@@ -3968,23 +3971,36 @@ struct AppleMusicDownloadView: View {
         model.section == .search && visiblePage.category?.usesScrollingTitle == true
     }
     private var detailAppearance: ColorScheme {
-        if showsAlbumPage {
-            let surface = (detailPalette ?? .fallback).albumSurfaceColor
+        if immersiveAlbum {
+            let surface = (detailPalette ?? .fallback).albumSurfaceColor()
             return PlaybackArtworkPalette.luminance(surface) > 0.45 ? .light : .dark
         }
         return showsArtistPage ? .dark : colorScheme
     }
 
     private var albumSurface: Color {
-        Color(nsColor: (detailPalette ?? .fallback).albumSurfaceColor)
+        Color(nsColor: (detailPalette ?? .fallback).albumSurfaceColor(for: immersiveAlbum ? nil : colorScheme))
+    }
+
+    private func squareArtistArtwork(_ artist: ArtistProfile) -> URL? {
+        artist.headerMedia?.portrait ?? artist.artworkURL ?? artist.headerMedia?.banner
     }
 
     private var detailArtwork: URL? {
         guard model.section == .search else { return nil }
-        guard let item = visiblePage.album ?? visiblePage.playlist?.asAlbumContext else { return visiblePage.artwork }
-        // Sample the exact poster shown by the header. Motion-detail posters
-        // can have a different palette from the release's static artwork.
-        return item.poster(tall: immersiveAlbum) ?? item.stillArtworkURL
+        if let item = visiblePage.album ?? visiblePage.playlist?.asAlbumContext {
+            if immersiveAlbum { return item.tallPosterURL }
+            return item.poster(tall: false) ?? item.stillArtworkURL
+        }
+        if showsArtistPage, compactBrowser, let artist = visiblePage.artist {
+            return squareArtistArtwork(artist)
+        }
+        if showsArtistPage, let media = visiblePage.artist?.headerMedia {
+            if let banner = media.banner { return banner }
+            if media.backgroundHex.flatMap(PlaybackArtworkPalette.init(backgroundHex:)) != nil
+                || (media.video != nil && !reduceMotion) { return nil }
+        }
+        return visiblePage.artwork
     }
 
     private var blurredArtistPortrait: URL? {
@@ -4000,7 +4016,7 @@ struct AppleMusicDownloadView: View {
         if let url = detailArtwork, let palette = AlbumArtworkCache.cachedPalette(for: url) { return palette }
         if let artworkTheme, artworkTheme.url == detailArtwork { return artworkTheme.palette }
         guard showsArtistPage, let artist = visiblePage.artist else { return nil }
-        if let artistVideoTheme, artistVideoTheme.artistID == artist.id,
+        if !compactBrowser, let artistVideoTheme, artistVideoTheme.artistID == artist.id,
            artistVideoTheme.video == artist.headerMedia?.video {
             return artistVideoTheme.palette
         }
@@ -4215,7 +4231,7 @@ struct AppleMusicDownloadView: View {
             let catalogExpired = model.catalogAuthorizationExpired(at: context.date)
             VStack(alignment: .leading, spacing: 8) {
                 headerBar(catalogExpired: catalogExpired)
-                    .padding(.leading, sidebarCollapsed ? WorkspaceToolbar.collapsedInset : 0)
+                    .padding(.leading, toolbarInset)
                 if catalogExpired {
                     Label("Apple Music 目录授权已过期。音质徽标、排行榜和部分搜索结果可能缺失。请查看右上角的「登录与插件状态」。",
                           systemImage: "exclamationmark.triangle")
@@ -4269,20 +4285,17 @@ struct AppleMusicDownloadView: View {
                     }
                     .transition(.opacity)
                 }
-                sectionToggle(iconsOnly: iconsOnly)
-                    .id(iconsOnly)
+                sectionToggle
                 statusControl(catalogExpired: catalogExpired)
             }
             .frame(width: bounds.size.width, height: headerControlHeight)
             .onChange(of: searchFits, initial: true) { _, fits in
                 searchCanExpand = fits
-                withAnimation(detailAnimation) { searchExpanded = fits }
-                if !fits { searchFocused = false }
+                if !fits && !searchFocused { searchExpanded = false }
             }
-            .animation(detailAnimation, value: searchFits)
         }
         .frame(height: headerControlHeight)
-        .padding(.leading, sidebarCollapsed ? 0 : -12)
+        .padding(.leading, -headerOverhang)
         .padding(.trailing, -12)
     }
 
@@ -4320,7 +4333,7 @@ struct AppleMusicDownloadView: View {
 
     /// 右侧「下载 / 设置」分段按钮。
     /// 搜索页没有单独的切换按钮：点左侧返回或直接输入关键词即可回到搜索。
-    private func sectionToggle(iconsOnly: Bool) -> some View {
+    private var sectionToggle: some View {
         let segmentSpacing: CGFloat = 6
         return HStack(spacing: segmentSpacing) {
             ForEach([MusicSection.download, .settings]) { section in
@@ -4586,7 +4599,7 @@ struct AppleMusicDownloadView: View {
     private var artistPageAnimation: Animation? { detailAnimation }
 
     private var detailAnimation: Animation? {
-        reduceMotion ? nil : .easeInOut(duration: 0.24)
+        AppMotion.page(reduceMotion: reduceMotion)
     }
 
     private var detailPageChangeAnimation: Animation? {
@@ -4718,49 +4731,44 @@ struct AppleMusicDownloadView: View {
     }
 
     /// 「浏览分类」卡片墙：复刻 Apple Music 网页版搜索页未输入时的分类入口。
-    /// 自适应列数：按可用宽度算出能放下几张最小宽 170pt 的卡片，最少两列。
+    /// 按可用宽度排列最小宽度为 170pt 的卡片。
     @State private var browseCategories: [BrowseCategory]?
     @State private var browseLoadFailed = false
     @State private var browseReloadID = 0
     @State private var lastBrowseLoad: (storefront: String, reload: Int, date: Date)?
 
     private var browseCategoriesGrid: some View {
-        GeometryReader { proxy in
-            let spacing: CGFloat = 12
-            let minWidth: CGFloat = 170
-            let columns = max(2, Int((proxy.size.width + spacing) / (minWidth + spacing)))
-            browseScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("浏览分类")
-                        .font(.title3.weight(.semibold))
-                        .padding(.leading, 2)
+        browseScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("浏览分类")
+                    .font(.title3.weight(.semibold))
+                    .padding(.leading, 2)
 
-                    if browseLoadFailed {
-                        ContentUnavailableView {
-                            Label("无法加载浏览分类", systemImage: "wifi.exclamationmark")
-                        } actions: {
-                            Button("重试") { browseReloadID += 1 }
-                        }
-                    } else if browseCategories == nil {
-                        ProgressView("正在加载浏览分类…")
-                            .frame(maxWidth: .infinity, alignment: .center)
+                if browseLoadFailed {
+                    ContentUnavailableView {
+                        Label("无法加载浏览分类", systemImage: "wifi.exclamationmark")
+                    } actions: {
+                        Button("重试") { browseReloadID += 1 }
                     }
+                } else if browseCategories == nil {
+                    ProgressView("正在加载浏览分类…")
+                        .frame(maxWidth: .infinity, alignment: .center)
+                }
 
-                    LazyVGrid(
-                        columns: Array(repeating: GridItem(.flexible(), spacing: spacing), count: columns),
-                        spacing: spacing
-                    ) {
-                        ForEach(browseCategories ?? []) { category in
-                            BrowseCategoryCard(category: category) {
-                                browseScrollOffsets["category-\(category.id)"] = nil
-                                categoryTitleScroll = nil
-                                model.openCategory(category)
-                            }
+                LazyVGrid(
+                    columns: [GridItem(.adaptive(minimum: 170), spacing: 12)],
+                    spacing: 12
+                ) {
+                    ForEach(browseCategories ?? []) { category in
+                        BrowseCategoryCard(category: category) {
+                            browseScrollOffsets["category-\(category.id)"] = nil
+                            categoryTitleScroll = nil
+                            model.openCategory(category)
                         }
                     }
                 }
-                .padding(.bottom, transportBottomInset)
             }
+            .padding(.bottom, transportBottomInset)
         }
         .task(id: browseReloadID) {
             let storefront = (model.configValue("storefront") ?? "us").lowercased()
@@ -5244,7 +5252,7 @@ struct AppleMusicDownloadView: View {
     @State private var artistSelection: (artistID: String, collection: ArtistCollection)?
 
     @State private var artistShelfWidth: CGFloat = 0
-    @State private var artistSongHeadingOffset: CGFloat = 0
+    @State private var artistSongShelfMinX: CGFloat?
 
     @ViewBuilder
     private func artistSectionHeading(_ title: String, onViewAll: (() -> Void)?) -> some View {
@@ -5480,14 +5488,57 @@ struct AppleMusicDownloadView: View {
     private func artistHeader(_ artist: ArtistProfile) -> some View {
         let media = artist.headerMedia
         let portrait = media?.portrait ?? artist.artworkURL
-        let hasBanner = media?.banner != nil || media?.video != nil
-        VStack(alignment: .leading, spacing: 0) {
+        let hasBanner = !compactBrowser && (media?.banner != nil || media?.video != nil)
+        let squareSize = max(1, browserSize.width)
+        let bannerHeight = min(650, max(340, browserSize.width * 0.48 + 100))
+        let headingScale = min(1.5, max(0.8, browserSize.width / 740))
+        VStack(alignment: .center, spacing: 0) {
             if hasBanner {
                 Spacer(minLength: 0)
-                artistHeading(artist)
+                artistHeading(artist, scale: headingScale)
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
-                    .padding(.bottom, 32)
+                    .padding(.bottom, 32 * headingScale)
+            } else if compactBrowser {
+                VStack(spacing: 0) {
+                    AsyncImage(url: squareArtistArtwork(artist)) { phase in
+                        if let image = phase.image {
+                            image.resizable().scaledToFill()
+                                .frame(width: squareSize, height: squareSize)
+                                .overlay {
+                                    image.resizable().scaledToFill()
+                                        .frame(width: squareSize, height: squareSize)
+                                        .clipped()
+                                        .blur(radius: 22)
+                                        .mask {
+                                            LinearGradient(stops: [
+                                                .init(color: .clear, location: 0.69),
+                                                .init(color: .black, location: 0.93)
+                                            ], startPoint: .top, endPoint: .bottom)
+                                        }
+                                }
+                        } else {
+                            Rectangle().fill(.quaternary).overlay {
+                                Image(systemName: "person.fill").foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .frame(width: squareSize, height: squareSize)
+                    .clipped()
+                    .mask {
+                        LinearGradient(stops: [
+                            .init(color: .black, location: 0.74),
+                            .init(color: .clear, location: 1)
+                        ], startPoint: .top, endPoint: .bottom)
+                    }
+                    .padding(.horizontal, -24)
+                    .accessibilityHidden(true)
+
+                    artistHeading(artist, scale: 1.3)
+                        .padding(.top, -squareSize * 0.22)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.bottom, 20)
             } else {
                 VStack(spacing: 20) {
                     AsyncImage(url: portrait) { phase in
@@ -5509,17 +5560,17 @@ struct AppleMusicDownloadView: View {
                 .padding(.bottom, 36)
             }
         }
-        .padding(.top, titlebarClearance + 68)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(minHeight: hasBanner ? 540 : 0, alignment: .bottomLeading)
+        .padding(.top, compactBrowser ? 0 : titlebarClearance + 68)
+        .frame(maxWidth: .infinity)
+        .frame(minHeight: hasBanner ? bannerHeight : 0, alignment: .bottom)
         .background {
             Group {
                 if hasBanner {
                     ArtistBanner(poster: media?.banner, fallbackPoster: portrait, video: media?.video,
-                                 mirrorSides: !compactBrowser && media?.video != nil && !reduceMotion,
+                                 mirrorSides: true,
                                  leadingExtension: max(0, shelfInsets.leading - 24),
                                  trailingExtension: max(0, shelfInsets.trailing - 24)) { video, palette in
-                        guard showsArtistPage, visiblePage.artist?.id == artist.id,
+                        guard showsArtistPage, !compactBrowser, visiblePage.artist?.id == artist.id,
                               visiblePage.artist?.headerMedia?.video == video, detailPaletteNeedsVideo else { return }
                         withAnimation(detailAnimation) {
                             artistVideoTheme = (artist.id, video, palette)
@@ -5559,7 +5610,7 @@ struct AppleMusicDownloadView: View {
     }
 
     @ViewBuilder
-    private func artistSaveMenu(_ artist: ArtistProfile) -> some View {
+    private func artistSaveMenu(_ artist: ArtistProfile, scale: CGFloat) -> some View {
         let media = artist.headerMedia
         let background = media?.banner ?? (media?.video == nil ? media?.portrait ?? artist.artworkURL : nil)
         if media?.logo != nil || background != nil || media?.video != nil || !artist.albums.isEmpty || !artist.musicVideos.isEmpty {
@@ -5596,14 +5647,14 @@ struct AppleMusicDownloadView: View {
                 }
             } label: {
                 Image(systemName: "arrow.down.to.line")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 15 * scale, weight: .semibold))
                     .foregroundStyle(controlTint)
-                    .frame(width: 36, height: 36)
+                    .frame(width: 36 * scale, height: 36 * scale)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
-            .frame(width: 36, height: 36)
+            .frame(width: 36 * scale, height: 36 * scale)
             .background(controlTint.opacity(0.18), in: Circle())
             .disabled(savingArtistAsset)
             .accessibilityLabel("下载艺人素材")
@@ -5684,7 +5735,29 @@ struct AppleMusicDownloadView: View {
         let rowSpacing: CGFloat = 5
         let rowHeight = (artistReleaseArtworkSize - 2 * rowSpacing) / 3
 
-        if artist.latestRelease != nil || !artist.topSongs.isEmpty {
+        if compactBrowser {
+            VStack(alignment: .leading, spacing: 22) {
+                artistLatestRelease(artist.latestRelease)
+                if !artist.topSongs.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        artistSectionHeading("热门歌曲") {
+                            artistSelection = (artist.id, .songs)
+                        }
+                        ForEach(Array(artist.topSongs.prefix(5).enumerated()), id: \.element.id) { index, song in
+                            if index > 0 { Divider().padding(.leading, 54) }
+                            let subtitle = [song.collectionName, song.releaseYear]
+                                .compactMap { $0 }.joined(separator: " · ")
+                            MusicResultTile(result: song, subtitle: subtitle, artworkSize: 44,
+                                            isArtist: false, showsMenu: true,
+                                            badges: qualityBadges(for: song.audioTraits)) {
+                                playArtistSong(song)
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                    }
+                }
+            }
+        } else if artist.latestRelease != nil || !artist.topSongs.isEmpty {
             browseHorizontalScrollView(key: "artist-\(artist.id)-release-and-songs") {
                 HStack(alignment: .top, spacing: 24) {
                     artistLatestRelease(artist.latestRelease)
@@ -5694,13 +5767,13 @@ struct AppleMusicDownloadView: View {
                                 artistSelection = (artist.id, .songs)
                             }
                             .frame(height: 22, alignment: .leading)
-                            .offset(x: artistSongHeadingOffset)
+                            .offset(x: max(0, shelfInsets.leading - (artistSongShelfMinX ?? shelfInsets.leading)))
                             songShelfGrid(artist.topSongs, showAlbum: true, rowHeight: rowHeight,
                                           rowSpacing: rowSpacing, play: playArtistSong)
                             .onGeometryChange(for: CGFloat.self) { geometry in
                                 geometry.frame(in: .named("artistReleaseAndSongs")).minX
                             } action: { minX in
-                                artistSongHeadingOffset = max(0, shelfInsets.leading - minX)
+                                artistSongShelfMinX = minX
                             }
                         }
                     }
@@ -5712,12 +5785,30 @@ struct AppleMusicDownloadView: View {
         }
     }
 
+    private func localizedArtistReleaseDate(_ caption: String) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        for format in ["yyyy-MM-dd", "d MMM yyyy", "d MMMM yyyy", "MMM d, yyyy", "MMMM d, yyyy"] {
+            formatter.dateFormat = format
+            if let date = formatter.date(from: caption) {
+                formatter.locale = Locale(identifier: "zh_CN")
+                formatter.dateFormat = "yyyy年M月d日"
+                return formatter.string(from: date)
+            }
+        }
+        return caption
+    }
+
     @ViewBuilder
     private func artistLatestRelease(_ release: MusicSearchResult?) -> some View {
         if let release {
+            let artworkSize = compactBrowser ? 100 : artistReleaseArtworkSize
             VStack(alignment: .leading, spacing: 10) {
-                artistSectionHeading(release.shelfHeading ?? "最新发行", onViewAll: nil)
-                    .frame(height: 22, alignment: .leading)
+                if !compactBrowser {
+                    artistSectionHeading(release.shelfHeading ?? "最新发行", onViewAll: nil)
+                        .frame(height: 22, alignment: .leading)
+                }
                 Button { openAlbumIfAvailable(release) } label: {
                     HStack(spacing: 14) {
                         AsyncImage(url: release.artworkURL) { image in
@@ -5725,24 +5816,51 @@ struct AppleMusicDownloadView: View {
                         } placeholder: {
                             Rectangle().fill(.quaternary)
                         }
-                        .frame(width: artistReleaseArtworkSize, height: artistReleaseArtworkSize)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .frame(width: artworkSize, height: artworkSize)
+                        .clipShape(RoundedRectangle(cornerRadius: compactBrowser ? 10 : 8))
 
                         VStack(alignment: .leading, spacing: 5) {
                             if let date = release.releaseCaption ?? release.releaseYear {
-                                Text(date).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                                Text(localizedArtistReleaseDate(date))
+                                    .font(compactBrowser ? .callout : .caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
                             }
                             Text(release.title).font(.callout.weight(.semibold)).lineLimit(2)
                             if let count = release.trackCountCaption {
-                                Text(count).font(.callout).foregroundStyle(.secondary)
+                                Text(count.replacingOccurrences(of: #"^([0-9][0-9,]*)\s+(?:songs?|tracks?)$"#,
+                                                                with: "$1 首歌曲",
+                                                                options: [.regularExpression, .caseInsensitive]))
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
                             }
-                            Image(systemName: "chevron.right")
+                            if !compactBrowser {
+                                Image(systemName: "chevron.right")
                                 .font(.caption.weight(.semibold))
                                 .frame(width: 26, height: 26)
                                 .background(.quaternary, in: Circle())
-                                .padding(.top, 4)
+                                    .padding(.top, 4)
+                            }
                         }
-                        .frame(width: 118, alignment: .leading)
+                        .frame(width: compactBrowser ? nil : 118, alignment: .leading)
+                        .frame(maxWidth: compactBrowser ? .infinity : nil, alignment: .leading)
+
+                        if compactBrowser {
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .frame(width: 32, height: 32)
+                                .background(.quaternary, in: Circle())
+                        }
+                    }
+                    .padding(compactBrowser ? 12 : 0)
+                    .background {
+                        if compactBrowser {
+                            RoundedRectangle(cornerRadius: 20)
+                                .fill(.quaternary)
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 20)
+                                        .strokeBorder(.primary.opacity(0.12), lineWidth: 1)
+                                }
+                        }
                     }
                 }
                 .buttonStyle(.plain)
@@ -5750,7 +5868,7 @@ struct AppleMusicDownloadView: View {
                     MusicCardActions(label: "打开专辑", icon: "arrow.right",
                                      action: { openAlbumIfAvailable(release) }, result: release)
                 }
-                .help("打开\(release.title)")
+                .help("\(release.shelfHeading ?? "最新发行") · 打开\(release.title)")
             }
         }
     }
@@ -5818,18 +5936,19 @@ struct AppleMusicDownloadView: View {
         }
     }
 
-    private func artistHeading(_ artist: ArtistProfile) -> some View {
-        VStack(alignment: .center, spacing: artist.headerMedia?.logo == nil ? 6 : 14) {
-            ArtistLogoTitle(name: artist.name, url: artist.headerMedia?.logo, alternateURL: artist.headerMedia?.alternateLogo)
+    private func artistHeading(_ artist: ArtistProfile, scale: CGFloat = 1) -> some View {
+        VStack(alignment: .center, spacing: (artist.headerMedia?.logo == nil ? 6 : 14) * scale) {
+            ArtistLogoTitle(name: artist.name, url: artist.headerMedia?.logo,
+                            alternateURL: artist.headerMedia?.alternateLogo, scale: scale)
                 .multilineTextAlignment(.center)
                 .accessibilityAddTraits(.isHeader)
-            HStack(spacing: 16) {
+            HStack(spacing: 16 * scale) {
                 Button { artistInfo = artist } label: {
                     Image(systemName: "info")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: 15 * scale, weight: .semibold))
                         .foregroundStyle(controlTint)
-                        .frame(width: 36, height: 36)
-                        .background(controlTint.opacity(0.18), in: Circle())
+                        .frame(width: 36 * scale, height: 36 * scale)
+                        .background((compactBrowser ? Color.primary.opacity(0.10) : controlTint.opacity(0.18)), in: Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("艺人信息")
@@ -5838,8 +5957,8 @@ struct AppleMusicDownloadView: View {
                     if let song = artist.topSongs.first { playArtistSong(song) }
                 } label: {
                     Image(systemName: "play.fill")
-                        .font(.title2.weight(.semibold))
-                        .frame(width: 48, height: 48)
+                        .font(.system(size: 22 * scale, weight: .semibold))
+                        .frame(width: (compactBrowser ? 54 : 48) * scale, height: (compactBrowser ? 54 : 48) * scale)
                         .foregroundStyle(.black)
                         .background(controlTint, in: Circle())
                 }
@@ -5847,7 +5966,11 @@ struct AppleMusicDownloadView: View {
                 .disabled(artist.topSongs.isEmpty)
                 .accessibilityLabel("播放热门歌曲")
 
-                artistSaveMenu(artist)
+                ZStack {
+                    Color.clear.frame(width: 36 * scale, height: 36 * scale)
+                    artistSaveMenu(artist, scale: scale)
+                }
+                .frame(width: 36 * scale, height: 36 * scale)
             }
         }
     }
@@ -6759,7 +6882,7 @@ struct AppleMusicDownloadView: View {
                     .disabled(model.loginInProgress || model.needsTwoFactor)
             }
         }
-        .animation(.easeInOut(duration: 0.22), value: model.needsTwoFactor)
+        .animation(AppMotion.transition(reduceMotion: reduceMotion), value: model.needsTwoFactor)
     }
 
     private var loginButtonTitle: String {
@@ -8364,7 +8487,7 @@ private struct AlbumArtworkView: View {
                 .padding(.leading, -reflectionWidth)
                 .padding(.trailing, -trailingReflectionWidth)
         }
-        .animation(.easeInOut(duration: 0.3), value: id)
+        .animation(AppMotion.page(reduceMotion: reduceMotion), value: id)
         .task(id: artworkURL) { await loadStaticArtwork() }
         .task(id: videoURL) {
             guard let videoURL else {
@@ -8636,6 +8759,7 @@ private struct ArtistLogoTitle: View {
     let name: String
     let url: URL?
     let alternateURL: URL?
+    let scale: CGFloat
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var image: NSImage?
@@ -8646,14 +8770,14 @@ private struct ArtistLogoTitle: View {
                 Image(nsImage: image)
                     .resizable()
                     .scaledToFit()
-                    .frame(maxWidth: 220, maxHeight: 72, alignment: .center)
+                    .frame(maxWidth: 220 * scale, maxHeight: 72 * scale, alignment: .center)
                     .transition(.opacity)
             } else {
                 Text(name).font(.largeTitle.bold()).lineLimit(2)
                     .transition(.opacity)
             }
         }
-        .frame(minHeight: url == nil ? 0 : 72)
+        .frame(minHeight: url == nil ? 0 : 72 * scale)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(name)
         .task(id: url) {

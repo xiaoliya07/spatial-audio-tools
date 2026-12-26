@@ -181,9 +181,7 @@ struct PlaybackTransportView: View {
 
             HStack(spacing: 8) {
                 Button {
-                    withAnimation(AppMotion.transition(reduceMotion: reduceMotion)) {
-                        lyricsPresented.toggle()
-                    }
+                    lyricsPresented.toggle()
                 } label: {
                     Image(systemName: "quote.bubble")
                         .font(.system(size: 15, weight: .medium))
@@ -199,9 +197,7 @@ struct PlaybackTransportView: View {
                 .accessibilityValue(lyricsPresented ? "已展开" : "已隐藏")
 
                 Button {
-                    withAnimation(AppMotion.transition(reduceMotion: reduceMotion)) {
-                        playlistPresented.toggle()
-                    }
+                    playlistPresented.toggle()
                 } label: {
                     Image(systemName: "list.bullet")
                         .font(.system(size: 15, weight: .medium))
@@ -215,7 +211,6 @@ struct PlaybackTransportView: View {
                 .help(inspectorAvailable ? "显示或隐藏播放列表" : "拉宽窗口后可显示播放列表")
                 .accessibilityLabel("播放列表")
                 .accessibilityValue(playlistPresented ? "已展开" : "已隐藏")
-                .keyboardShortcut("l", modifiers: [.command, .option])
 
                 Button { volumePresented.toggle() } label: {
                     Image(systemName: volumeSymbol)

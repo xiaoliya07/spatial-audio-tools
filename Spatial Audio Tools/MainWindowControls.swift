@@ -3,18 +3,12 @@ import SwiftUI
 
 /// Position the native controls in their existing titlebar responder hierarchy.
 struct MainWindowControls: NSViewRepresentable {
-    var onAttach: ((NSWindow) -> Void)?
-    func makeNSView(context: Context) -> WindowControlsAnchor {
-        let anchor = WindowControlsAnchor()
-        anchor.onAttach = onAttach
-        return anchor
-    }
+    func makeNSView(context: Context) -> WindowControlsAnchor { WindowControlsAnchor() }
     func updateNSView(_ view: WindowControlsAnchor, context: Context) { view.install() }
     static func dismantleNSView(_ view: WindowControlsAnchor, coordinator: ()) { view.detach() }
 }
 
 final class WindowControlsAnchor: NSView {
-    var onAttach: ((NSWindow) -> Void)?
     private var observers: [NSObjectProtocol] = []
     private var geometryObservers: [NSObjectProtocol] = []
     private var observedGeometry: Set<ObjectIdentifier> = []
@@ -29,11 +23,7 @@ final class WindowControlsAnchor: NSView {
         detach()
         guard let window else { return }
         install()
-        DispatchQueue.main.async { [weak self, weak window] in
-            guard let self, let window, self.window === window else { return }
-            self.install()
-            self.onAttach?(window)
-        }
+        scheduleInstall()
         for name in [NSWindow.didUpdateNotification, NSWindow.didResizeNotification, NSWindow.didEndLiveResizeNotification, NSWindow.didExitFullScreenNotification] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {

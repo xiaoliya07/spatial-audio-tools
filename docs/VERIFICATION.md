@@ -16,7 +16,7 @@
 
 ## Cruel Summer 独立对象链路（2026-10-20）
 
-- Release `SPATIAL_BUILD_DIR=/tmp/SpatialAudioTools-listening-build ./script/build_and_run.sh --verify` 构建、打包与启动成功。
+- Release `SPATIAL_BUILD_DIR="$(mktemp -d)" ./script/build_and_run.sh --verify` 构建、打包与启动成功。
 - `script/spec_joc_test.sh <EASY>` 通过：新增全部 32 种 trim 标志组合、Cruel Summer 精确 47 位 trim 内容、状态复用、对象属性不变及严格导出拒绝；原有 E-AC-3／QMF／JOC／OAMD 与 EASY 5,144 帧回归通过。
 - 新打包的 `SpecJOC/specjoc inspect <Cruel Summer>` 通过：5,592 帧 PCM／CRC、JOC 系数与 OAMD 属性完整解析，各失败列表为空；正确识别 warp=1、配置 1 的环绕 −4.5 dB／高度 −6 dB、配置 4 的环绕／高度 −3 dB。
 - `script/spec_custom_trim_playback_test.sh` 通过：测试资源中不提供 CavernRenderer 或 OpenJOC/openjoc；真实 PlaybackModel 使用 Dolby 对象引擎、Reference Player 扬声器解码，严格配置拒绝后显式开启兼容模式恢复暂停状态，实际 Core Audio 时钟推进，0% 输出、暂停及 90／170／10 秒跳转通过。整首歌输出 48 kHz、16 声道、8,589,312 个采样帧，包含 15 对象及 LFE，无缺失或重复采样。
@@ -26,7 +26,7 @@
 
 ## 空间视图控件范围与 360RA 矩阵（2026-10-20）
 
-- Release `SPATIAL_BUILD_DIR=/tmp/SpatialAudioTools-listening-build ./script/build_and_run.sh --verify` 构建启动通过。
+- Release `SPATIAL_BUILD_DIR="$(mktemp -d)" ./script/build_and_run.sh --verify` 构建启动通过。
 - `script/monitor_performance_test.sh` 通过：实际 22.2 扬声器在 Logic／Room／Person 的原生节点高度为 0／0.5／1，方位投影到矩阵边缘，保留声道编号、身份和信号；三种样式的层可见性及原 Atmos Person 高度映射通过。22 个节点更新 p95 0.048 ms，帧间隔 p95 9.46 ms。
 - `script/monitor_lifecycle_test.sh` 通过，覆盖相机过渡精确终点、原生视图复用、全窗口往返和 25 个观察角度。
 - `script/unified_player_test.sh` 通过：真实 MPEG-H 源切换四种样式并检查实际原生场景，全窗口沿用选择，WalkMix 初始角度为 0°／6°；原有音频路由与导航回归通过。
@@ -34,7 +34,7 @@
 
 ## 空间视图横向玻璃角度控制（2026-10-20）
 
-- Release `SPATIAL_BUILD_DIR=/tmp/SpatialAudioTools-listening-build ./script/build_and_run.sh --verify` 构建启动成功。
+- Release `SPATIAL_BUILD_DIR="$(mktemp -d)" ./script/build_and_run.sh --verify` 构建启动成功。
 - `script/monitor_lifecycle_test.sh` 通过：原生相机中间帧、精确终点、25 个视点旋转中心、视图／场景复用及全窗口往返继续通过。
 - 主应用无障碍树确认普通／全窗口空间视图包含新的六段角度控件。独立原生预览使用产品控件，真实点击“俯视”后回调和选中状态由“角度”切换到“俯视”，截图检查横向胶囊玻璃与高亮；未将主应用因状态变化而未执行的点击计为通过。
 
@@ -49,11 +49,11 @@
 - `script/playback_visual_test.sh` 通过：普通／全窗口歌词中独立括号段落未显示及退场后与无该段落的对照布局一致；同一组行在播放时间推进／回退时正确展开收合，显示时仅一行，保留真实词时间。
 - 新背景以粉／黄双色、灰阶和透明封面检查取色，并从真实 Core Animation presentation layer 验证流动、暂停冻结、恢复续接；减少动态效果／透明度、空状态、窗口尺寸覆盖和移除清理均通过。原生渐变截图使用实际 Looks Can Kill 封面检查，不上传本地封面。
 - `script/playback_lyrics_performance_test.sh` 的字幕间距、进退场、收合连续性、逐字与末句保留等检查通过。首次与 Release 编译并行时 120 Hz CPU 预算断言失败（p95 8.468 ms）；单独重跑通过：30 行 p95 7.935 ms，600 行 p95 7.239 ms，真实窗口 119.8/120 Hz，间隔 p95 8.71 ms。未放宽断言。
-- 最终 Release `SPATIAL_BUILD_DIR=/tmp/SpatialAudioTools-listening-build ./script/build_and_run.sh --verify` 构建启动成功。主应用实际封面颜色与“알고 느껴 It's surreal”后续歌词间距检查通过；`git diff --check` 通过。
+- 最终 Release `SPATIAL_BUILD_DIR="$(mktemp -d)" ./script/build_and_run.sh --verify` 构建启动成功。主应用实际封面颜色与“알고 느껴 It's surreal”后续歌词间距检查通过；`git diff --check` 通过。
 
 ## 球形监视器取景（2026-10-20）
 
-- Release `SPATIAL_BUILD_DIR=/tmp/SpatialAudioTools-listening-build ./script/build_and_run.sh --verify` 构建启动成功。
+- Release `SPATIAL_BUILD_DIR="$(mktemp -d)" ./script/build_and_run.sh --verify` 构建启动成功。
 - `script/monitor_performance_test.sh` 通过：以真实 SceneKit `projectPoint` 检查球体边界与 22.2 扬声器标签／光晕几何边界，覆盖 530×640、320×760、700×700、1100×340 pt，以及斜视、正视和俯视三个角度，全部位于画面边缘以内。
 - 原生旋转、主题切换、节点复用、暂停／恢复及相机动画回归通过；两秒采集到 251 个渲染间隔，帧耗时中位数 8.33 ms、p95 9.31 ms。
 - 重跑并导出 530×640 pt 原生 SceneKit 渲染截图，人工检查球体与两侧声道标签完整，无左右裁切；未切换用户当前正在播放的歌曲。
@@ -82,13 +82,13 @@
 - 统一播放器回归通过：实际歌词层在滚动时取消模糊、停稳后恢复模糊，当前行保持清晰；原有字号、阅读位置、点击跳转、普通侧栏恢复及格式路由检查继续通过。
 - 原生滑杆的 target/action 已验证更新实际 `PlaybackModel.volume`，归零、静音及恢复先前音量通过。独立窗口使用同一产品滑杆和 SwiftUI Binding 进行真实鼠标拖动，确认 100% → 22% → 78% → 0%，避免把程序设值当作鼠标拖动验证。
 - 主应用轨道点击确认 100% → 29%，扬声器按钮确认归零。初版原生滑杆拖动未更新，后续已替换成直接处理 responder 鼠标事件；以上独立窗口拖动验证使用最终实现。
-- 最终 `SPATIAL_BUILD_DIR=/tmp/SpatialAudioTools-listening-build ./script/build_and_run.sh --verify`、`script/unified_player_test.sh` 和 `git diff --check` 均通过，Release 已更新并启动。
+- 最终 `SPATIAL_BUILD_DIR="$(mktemp -d)" ./script/build_and_run.sh --verify`、`script/unified_player_test.sh` 和 `git diff --check` 均通过，Release 已更新并启动。
 
 ## 全窗口封面与歌词（2026-10-19）
 
 - 三状态与后续细节调整后，再次通过 Release 构建及启动。运行界面确认灰色空状态可从播放条进入；播放与暂停分别展开／缩小封面，曲目信息与控制栏不移位；当前句放大并清晰，前后句模糊，格式标志和编码横排居于 6 pt 进度条下方中央。
 - 统一播放器回归再次通过，新增实际文本字号增大 20%、前后两行模糊而当前行清晰、切回侧栏恢复字号的检查。音量滑杆的实际界面操作确认模型由 100% 更新到 65%；扬声器图标已具有静音／恢复操作及正确无障碍名称，恢复音量保存在播放器中。
-- `SPATIAL_BUILD_DIR=/tmp/SpatialAudioTools-listening-build ./script/build_and_run.sh --verify` 通过，Release 已同步到 `build/Spatial Audio Tools.app` 并成功启动；使用独立 DerivedData 避免其他构建占用数据库。
+- `SPATIAL_BUILD_DIR="$(mktemp -d)" ./script/build_and_run.sh --verify` 通过，Release 已同步到 `build/Spatial Audio Tools.app` 并成功启动；使用独立 DerivedData 避免其他构建占用数据库。
 - `script/unified_player_test.sh` 通过：新增全窗口歌词中部阅读位置、原始时间戳跳转与切回普通侧栏位置恢复检查；主页与各页面的模式往返、普通／全窗口的格式路由和既有格式标志检查均通过。
 - `script/monitor_window_slide_test.sh` 通过：验证全窗口音乐模式隐藏重复播放条、空间模式恢复播放条、切换与关闭保留底层页面，以及原有滑动、反向、缩放和减少动态效果行为。
 - 真实应用以 HOT 文件验证：封面进入全窗口，大封面、右侧同步歌词、封面配色背景和浮动控制正常显示；空间视图与封面歌词往返保留播放进度；Esc 收起后恢复空间音频播放器及原歌词侧栏。无障碍控件分别显示正确的收起、空间视图、音量和播放控制名称。
@@ -195,7 +195,7 @@
 
 - 字体、CJK 回退和 TTML 词组范围按歌词行缓存；副歌词直接使用解析器生成的连续索引，取消逐帧线性查找。屏幕外仅更新运动状态，回到视野时同步文字；光晕与扫色的临时透明画布按字形范围分配。
 - 文字位图在独立串行队列绘制，每行最多一个运行任务和一个替换快照；主线程仅提交共享位图和滚动位置。锐利图层直接使用 `contents`，不再生成重复 backing store 或额外栅格化；完全透明的模糊副本隐藏。显示回调请求当前屏幕的最高刷新率。
-- `script/playback_lyrics_performance_test.sh` 通过：亚像素抬升、长音扩张、外部光晕、屏幕外恢复、暂停、回退、字体缩放，以及异步任务中的缩放/回退、最终位图内容和锐利/模糊副本共享。可见窗口 10 秒回归在本机 120 Hz 屏幕测到平均回调 119.6 fps、间隔 P95 8.71 ms；这衡量主线程收到的回调，包含 CA 提交循环，未测量显示面板逐帧扫描。此前同步绘制的同类窗口约 88.7 fps、间隔 P95 16.67 ms。
+- `script/playback_lyrics_performance_test.sh` 通过：亚像素抬升、长音扩张、外部光晕、屏幕外恢复、暂停、回退、字体缩放，以及异步任务中的缩放/回退、最终位图内容和锐利/模糊副本共享。可见窗口 10 秒回归在刷新率为 120 Hz 的测试屏幕上测得平均回调 119.6 fps、间隔 P95 8.71 ms；这衡量主线程收到的回调，包含 CA 提交循环，未测量显示面板逐帧扫描。此前同步绘制的同类窗口约 88.7 fps、间隔 P95 16.67 ms。
 - 设置 `SPATIAL_LYRICS_FRAME_METRICS=1` 后，`LyricsFrames` 日志每五秒输出一次活跃显示回调统计，默认关闭。已通过可见窗口测试验证日志。Release 构建并启动通过，原生播放器歌词画面方向及清晰度已检查。
 - 原有 `script/playback_lyrics_test.sh` 在修改前已于第 465 行前奏提前滚动断言失败，本次未更改该时序行为；未声明旧完整测试通过。
 
@@ -205,7 +205,7 @@
 - 3D 对象渲染引擎新增 Dolby，明确标注公开规范实验实现，并保留 Cavern/OpenJOC。默认严格检查；缺少 codecdatae 时明确报错，用户可开启兼容模式，只允许这一差异。引擎无其他解码器回退；扬声器 PCM 引擎仍是独立选择。
 - Xcode Stage Audio Engines 从 Swift 源码编译并打包 SpecJOC/specjoc，处理第一段 15 秒后继续整曲，ADM XML 与经过增益/24-bit 量化的实际对象 PCM 使用同一时间线。修复短段零输入 QMF 收尾造成约 15 秒处的样本误差：多解码后续上下文，交接时排除短段补零收尾，并跳过完整重放的已提交 PCM。
 - `script/spec_joc_test.sh` 通过：E-AC-3、CRC、OAMD 状态与插值、JOC/QMF、BWF/RF64 与失败清理。
-- `script/spec_monitor_test.sh` 仅提供新引擎可执行文件，使用 EASY 实测 15 个动态对象 + LFE，48 kHz、7,901,184 帧。首批同步内容约 0.72 秒，整曲重放约 55.42 秒；此为本机本次运行，不代表所有输入的固定速度。整条监视器 PCM 与此前独立验证的 ADM BWF 逐字节相同，六个跳转位置的对象身份与坐标一致，LFE 峰值与参考 PCM 一致。严格拒绝、兼容处理、取消及损坏输入通过。
+- `script/spec_monitor_test.sh` 仅提供新引擎可执行文件，使用 EASY 实测 15 个动态对象 + LFE，48 kHz、7,901,184 帧。首批同步内容约 0.72 秒，整曲重放约 55.42 秒；这些耗时来自上述样本的单次运行，不代表所有输入的固定速度。整条监视器 PCM 与此前独立验证的 ADM BWF 逐字节相同，六个跳转位置的对象身份与坐标一致，LFE 峰值与参考 PCM 一致。严格拒绝、兼容处理、取消及损坏输入通过。
 - `script/spec_playback_test.sh` 不提供外部解码器，直接读取独立生成的 ADM BWF；Core Audio 就绪门控、暂停冻结、40 秒定位、对象 M/S、共享采样时钟与清空队列通过，测试音量为零。
 - Xcode Debug/Release 构建通过，Release 进程启动验证通过。原生界面确认 3D 引擎菜单包含 Cavern、OpenJOC、Dolby。构建入口现在同步并从项目 `build/Spatial Audio Tools.app` 启动，避免再次打开旧副本。
 - 尚无外部杜比一致性测试向量或完整 Dolby ADM profile 认证；支持分支仍受独立引擎 README 中的限制约束，不宣称恢复原始制作主文档。
@@ -280,7 +280,7 @@
 - 修正 ADM 路径电平表系统性偏高：`layoutChannelLevels` 原先直接把对象源通道峰值贴到最近扬声器，漏掉 `PlaybackPCM.setObjects` 施加的层增益 `1/√(max(1, n/2))`。真实 ADM BWF（15 个对象）实测：对象源峰值 −4.00 dBFS，层增益 −8.75 dB，本应用立体声渲染 L −12.43 dBFS。修正后表上 L 由 −4.00 变为 −12.75 dBFS，与渲染实测吻合 0.3 dB；同时删除 `refreshMeters` 中用 `objectPCM.peaks` 覆盖布局电平的分支（该覆盖同样绕过层增益）。声床与 LFE 一并乘该系数。
 - 口径边界（不要误读成 DRP 渲染值）：Dolby Reference Player 将同一素材渲染到 9.1.6 后 L 实测 −17.14 dBFS，与本应用立体声渲染相差约 4.4 dB，差值来自 VBAP 分摊、OAMD trim 与扬声器求和。已验证样本级 VBAP 复算无法逼近（与 DRP 偏差可达 ±26 dB），故电平表显示的是本应用实际出声链的电平，不做反推。`DRPCore` 也无法解析 ADM BWF（实测 `FFmpeg demux failed`，退出码 8），因此 ADM 模式下拿不到 DRP 渲染 PCM。
 - OpenJOC 首段流复制增加到前 15 秒，首段与完整流均由 OpenJOC 自己重构。完整 Atmos 文件测试确认首段和完整时间线的对象名称一致，没有替换为 Cavern 名称；15 秒对象音频在全曲完成前可用。
-- `script/adm_monitor_test.sh` 通过：15 秒交接附近的 8192 帧对象 PCM 与独立导出的实际 ADM BWF 对齐，误差小于 24-bit 量化容差；全新播放会话连续播放超过 17 秒，最长观测帧钟停顿约 64 ms，没有原先的 2 秒后等待。此为本机 EASY.m4a 测试结果，不代表所有输入文件和设备的启动耗时。
+- `script/adm_monitor_test.sh` 通过：15 秒交接附近的 8192 帧对象 PCM 与独立导出的实际 ADM BWF 对齐，误差小于 24-bit 量化容差；全新播放会话连续播放超过 17 秒，最长观测帧钟停顿约 64 ms，没有原先的 2 秒后等待。这些数据来自 EASY.m4a 的测试，不代表所有输入文件和设备的启动耗时。
 - 同一测试验证对象 M/S 自动切到 ADM 输出，电平表 M/S 自动切到扬声器布局；暂停时从 9.1.6 换到 7.1.4 保留 1.5 秒位置，播放时改为 5.1 恢复原歌曲，队列不清空。
 - `script/playlist_test.sh` 通过：音量边界、0% 静音、+17 dB 扬声器布局与 +6 dB ADM BWF 输出补偿、补偿前电平读数、M/S、元数据、删除与清空、自动下一首通过。预热后短样本首次播放约 0.42–0.51 秒，缓存定位约 0.11–0.18 秒。
 - `script/monitor_lifecycle_test.sh` 使用包含对象列表的合并监视器，6 次折叠/页面隐藏切换复用同一原生场景，无残留 resize overlay。
@@ -349,7 +349,7 @@
 - SHA-256：`3b7203bea3fdac6b90f828a9c23cfd49dd62c0bfe6670637d19a9401bd4723d9`。
 - 进程退出码全部为 0。
 
-原始简要结果保存在 `docs/verification-results.txt`。生成的 PCM/ADM 样本位于 `/tmp/SpatialAudioOriginalSmoke.87H8E0/outputs`（临时验证目录，系统清理后可重跑脚本）。
+原始简要结果保存在 `docs/verification-results.txt`。重跑验证脚本可重新生成 PCM 和 ADM 样本，输出路径以脚本运行时显示的临时目录为准。
 
 ## 验证范围
 
@@ -448,6 +448,6 @@
 ## 5.1 标签与全窗口细节（2026-10-20）
 
 - `script/channel_audio_playback_test.sh` 通过：5.1／5.1.x 渲染目标使用 Lrs／Rrs，单声道选择仍对应 PCM 索引 4／5，拆分文件名为 `_05.Lrs.wav`／`_06.Rrs.wav`；7.1 保留侧／后环绕两对。源文件头映射、逐采样校验及实际播放回归通过。
-- Release 构建及启动通过：`SPATIAL_BUILD_DIR=/tmp/SpatialAudioTools-listening-build ./script/build_and_run.sh --verify`。全窗口角度条使用悬浮布局，封面增加两层柔和投影。
+- Release 构建及启动通过：`SPATIAL_BUILD_DIR="$(mktemp -d)" ./script/build_and_run.sh --verify`。全窗口角度条使用悬浮布局，封面增加两层柔和投影。
 - 后续上移角度条并增加监视器投影：Release 再次构建、启动通过；原生界面检查角度与俯视两种视角，俯视控制条底部与房间上沿保持间距，房间轮廓周围可见柔和阴影。
 - 统一播放器测试以 `-Onone -g` 调试构建通过：歌词、原生音量、静音循环封面、普通／全窗口多格式路由，以及 WalkMix／Logic／Dolby Room／Person 监视器切换。测试补齐异步分类及真实视图就绪等待，替代样式切换后的固定 250 ms 等待；测试视频编码禁用标准输入，避免终端模式暂停。优化构建中先前的样式断言失败已据此定位到测试时序。

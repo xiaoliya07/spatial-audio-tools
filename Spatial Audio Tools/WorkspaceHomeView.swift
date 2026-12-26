@@ -4,7 +4,16 @@ enum OtherDecoders {
     static let storageKey = "workspaceShowsOtherDecoders"
 }
 
+enum ADMEncodingPagePreference {
+    static let storageKey = "workspaceShowsADMEncodingPage"
+    static var isAvailable: Bool {
+        guard let resources = Bundle.main.resourceURL else { return false }
+        return FileManager.default.fileExists(atPath: resources.appendingPathComponent("ADMEncoder").path)
+    }
+}
+
 struct WorkspaceHomeView: View {
+    @AppStorage(ADMEncodingPagePreference.storageKey) private var showsADMEncoding = false
     let openPage: (WorkspacePage) -> Void
 
     var body: some View {
@@ -14,7 +23,7 @@ struct WorkspaceHomeView: View {
                     Text("Spatial Audio Tools")
                         .font(.largeTitle.weight(.bold))
                         .accessibilityAddTraits(.isHeader)
-                    Text("在 Mac 上播放 Dolby Atmos、360 Reality Audio 和 Audio Vivid，用 3D 监视器查看声音对象与通道电平。也可以解码和渲染音频、优化 ADM BWF，或导出监视器视频。")
+                    Text("在 Mac 上播放 Dolby Atmos、360 Reality Audio 和 Audio Vivid，用 3D 监视器查看声音对象与通道电平。也可以将消费端音频解码为多声道 PCM 或重构为 ADM BWF，或导出监视器视频。")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -31,7 +40,9 @@ struct WorkspaceHomeView: View {
                 }
 
                 tools("渲染与制作") {
-                    destination(.admRendering, "将 ADM BWF 渲染为 Dolby Atmos。")
+                    if ADMEncodingPagePreference.isAvailable && showsADMEncoding {
+                        destination(.admRendering, "将 ADM BWF 编码为消费端音频格式。")
+                    }
                     destination(.admOptimization, "分析和优化 ADM 对象。")
                     destination(.monitorVideoExport, "把 3D 对象监视器导出为视频。")
                     destination(.speakerLayout, "查看和调整 3D 扬声器布局。")
@@ -39,8 +50,8 @@ struct WorkspaceHomeView: View {
 
             }
             .frame(maxWidth: 960, alignment: .leading)
-            .padding(.horizontal, 24)
-            .padding(.top, 20)
+            .padding(.horizontal, 8)
+            .padding(.top, 16)
             .padding(.bottom, PlaybackTransportView.contentClearance + 24)
             .frame(maxWidth: .infinity)
         }
@@ -49,7 +60,7 @@ struct WorkspaceHomeView: View {
     private func tools<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(title).font(.headline).accessibilityAddTraits(.isHeader)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 194), spacing: 12, alignment: .topLeading)],
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 194, maximum: 310), spacing: 12, alignment: .topLeading)],
                       alignment: .leading, spacing: 12, content: content)
         }
     }
@@ -91,7 +102,7 @@ private struct PlaybackGainSettings: View {
     @ObservedObject var player: PlaybackModel
 
     var body: some View {
-        Section {
+        Section("音量补偿") {
             Toggle("双耳音量补偿测试", isOn: $player.gainTest.enabled)
                 .toggleStyle(.switch)
             if player.gainTest.enabled {
@@ -127,7 +138,7 @@ private struct PlaybackGainSettings: View {
 
 struct WorkspaceSettingsView: View {
     let player: PlaybackModel
-    @AppStorage(OtherDecoders.storageKey) private var showsOtherDecoders = false
+    @AppStorage(ADMEncodingPagePreference.storageKey) private var showsADMEncoding = false
     @AppStorage(WorkspacePlaybackBackground.storageKey) private var followsPlaybackBackground = false
     @AppStorage(AppAppearance.storageKey) private var appearance = AppAppearance.system
     @AppStorage(AppThemeAccent.storageKey) private var accent = AppThemeAccent.system
@@ -152,10 +163,8 @@ struct WorkspaceSettingsView: View {
                 if category == .general {
                     general
                 } else {
-                    if category == .binaural {
-                        PlaybackGainSettings(player: player)
-                    }
-                    BinauralSettingsView(controller: .shared, category: category)
+                    BinauralSettingsView(controller: .shared)
+                    PlaybackGainSettings(player: player)
                 }
                 #else
                 general
@@ -186,6 +195,11 @@ struct WorkspaceSettingsView: View {
     #endif
 
     @ViewBuilder private var general: some View {
+        if ADMEncodingPagePreference.isAvailable {
+            Section("音频工具") {
+                Toggle("显示 Dolby Atmos 渲染器", isOn: $showsADMEncoding)
+            }
+        }
         Section("外观") {
             Picker("外观模式", selection: $appearance) {
                 ForEach(AppAppearance.allCases) { option in

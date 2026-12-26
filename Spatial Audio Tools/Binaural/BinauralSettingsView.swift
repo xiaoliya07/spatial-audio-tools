@@ -3,16 +3,11 @@ import UniformTypeIdentifiers
 
 enum SettingsCategory: String, CaseIterable {
   case general = "通用"
-  case monitor = "监听"
   case binaural = "双耳渲染"
-  case room = "虚拟房间"
-  case tone = "音色与低频"
-  case export = "录制与导出"
 }
 
 struct BinauralSettingsView: View {
   @ObservedObject var controller: BinauralAudioController
-  let category: SettingsCategory
   @ObservedObject private var tracking = HeadphoneTracking.shared
   @ObservedObject private var capture = MonitorRecorder.shared
   @State private var devices: [BinauralDevice] = []
@@ -57,14 +52,11 @@ struct BinauralSettingsView: View {
       if !controller.message.isEmpty {
         Text(controller.message).foregroundStyle(.orange)
       }
-      switch category {
-      case .general: EmptyView()
-      case .monitor: monitoring
-      case .binaural: response
-      case .room: room
-      case .tone: tone
-      case .export: recording
-      }
+      monitoring
+      response
+      room
+      tone
+      recording
     }
   }
 

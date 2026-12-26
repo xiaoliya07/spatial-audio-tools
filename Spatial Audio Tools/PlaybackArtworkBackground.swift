@@ -302,9 +302,18 @@ struct PlaybackArtworkPalette {
     private var pastelSurface: NSColor? = nil
 
     // Keep the original edge hue before the playback palette adjusts it for lyrics.
-    var albumSurfaceColor: NSColor {
-        if let pastelSurface { return pastelSurface }
+    func albumSurfaceColor(for appearance: ColorScheme? = nil) -> NSColor {
         let base = dominantColor.usingColorSpace(.sRGB)!
+        if appearance == .light {
+            if let pastel = pastelSurface?.usingColorSpace(.sRGB) {
+                return NSColor(hue: pastel.hueComponent,
+                               saturation: min(0.38, pastel.saturationComponent * 1.5),
+                               brightness: pastel.brightnessComponent, alpha: 1)
+            }
+            // Mix the original hue with white before any dark playback toning.
+            return base.blended(withFraction: 0.62, of: .white) ?? base
+        }
+        if appearance == nil, let pastelSurface { return pastelSurface }
         let saturation = base.saturationComponent
         let value = min(0.27, max(0.10, base.brightnessComponent * 0.34))
         let chroma = saturation < 0.08 ? 0 : min(0.63, saturation * 2.15)

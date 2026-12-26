@@ -94,7 +94,7 @@ static int demux_mp4(Input *in,const char *path,int firstFrameOnly) {
     if(_NSGetExecutablePath(executable,&size)!=0 || !realpath(executable,resolved))
         return fail("Cannot locate bundled MP4 demuxer.");
     char *slash=strrchr(resolved,'/');if(!slash)return fail("Invalid decoder path.");*slash=0;
-    if(snprintf(ffmpeg,sizeof(ffmpeg),"%s/../OpenJOC/ffmpeg",resolved)>=(int)sizeof(ffmpeg))
+    if(snprintf(ffmpeg,sizeof(ffmpeg),"%s/../FFmpeg/ffmpeg",resolved)>=(int)sizeof(ffmpeg))
         return fail("MP4 demuxer path is too long.");
     int fds[2];if(pipe(fds)<0)return fail("Cannot create MP4 demux pipe.");
     posix_spawn_file_actions_t actions;posix_spawn_file_actions_init(&actions);

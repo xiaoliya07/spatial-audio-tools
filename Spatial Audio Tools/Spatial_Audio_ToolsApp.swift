@@ -116,6 +116,8 @@ struct Spatial_Audio_ToolsApp: App {
         .windowToolbarStyle(.unifiedCompact)
         .commands {
             WorkspacePanelCommands()
+            WorkspacePageCommands()
+            WorkspacePlaybackCommands()
             CommandGroup(replacing: .appSettings) {
                 Button("设置…") {
                     NotificationCenter.default.post(name: .openWorkspacePreferences, object: nil)
@@ -129,21 +131,107 @@ extension Notification.Name {
     static let openWorkspacePreferences = Notification.Name("SpatialAudioTools.openWorkspacePreferences")
 }
 
+extension FocusedValues {
+    @Entry var workspacePage: Binding<WorkspacePage>?
+    @Entry var workspaceSidebar: Binding<Bool>?
+    @Entry var workspaceInspector: Binding<Bool>?
+    @Entry var workspacePlaylist: Binding<Bool>?
+    @Entry var workspaceLyrics: Binding<Bool>?
+}
+
+private struct WorkspacePageCommands: Commands {
+    @FocusedValue(\.workspacePage) private var selection
+    @AppStorage(ADMEncodingPagePreference.storageKey) private var showsADMEncoding = false
+
+    var body: some Commands {
+        CommandMenu("页面") {
+            ForEach(WorkspacePage.mainPages) { page in pageItem(page) }
+            Divider()
+            ForEach(WorkspacePage.audioToolPages(showsADMEncoding: showsADMEncoding)) { page in pageItem(page) }
+            Divider()
+            ForEach(WorkspacePage.otherPages) { page in pageItem(page) }
+        }
+    }
+
+    private func pageItem(_ page: WorkspacePage) -> some View {
+        Toggle(page.title, isOn: Binding(
+            get: { selection?.wrappedValue == page },
+            set: { _ in selection?.wrappedValue = page }
+        ))
+        .keyboardShortcut(page.menuShortcut)
+        .disabled(selection == nil)
+    }
+}
+
+private extension WorkspacePage {
+    var menuShortcut: KeyboardShortcut? {
+        switch self {
+        case .home: KeyboardShortcut("1")
+        case .appleMusicDownload: KeyboardShortcut("2")
+        case .spatialPlayback: KeyboardShortcut("3")
+        case .atmosRendering: KeyboardShortcut("4")
+        case .admOptimization: KeyboardShortcut("5")
+        case .monitorVideoExport: KeyboardShortcut("6")
+        case .speakerLayout: KeyboardShortcut("7")
+        case .settings: KeyboardShortcut("8")
+        case .admRendering: KeyboardShortcut("9")
+        case .decode360RA, .decodeAudioVivid: nil
+        }
+    }
+}
+
 private struct WorkspacePanelCommands: Commands {
-    @FocusedObject private var navigation: WorkspaceNavigation?
-    @AppStorage("workspace.sidebarCollapsed") private var collapsed = false
+    @FocusedValue(\.workspaceSidebar) private var sidebar
+    @FocusedValue(\.workspaceInspector) private var inspector
+    @FocusedValue(\.workspacePlaylist) private var playlist
+    @FocusedValue(\.workspaceLyrics) private var lyrics
 
     var body: some Commands {
         CommandGroup(after: .sidebar) {
-            Button(collapsed ? "显示边栏" : "隐藏边栏") { collapsed.toggle() }
-                .keyboardShortcut("s", modifiers: [.control, .command])
-                .disabled(navigation == nil)
-            Button(navigation?.inspectorPresented == true ? "隐藏检查器" : "显示检查器") {
-                guard let navigation else { return }
-                navigation.inspector = navigation.inspectorPresented ? nil : navigation.lastInspector
+            Button(sidebar?.wrappedValue == true ? "隐藏边栏" : "显示边栏") {
+                sidebar?.wrappedValue.toggle()
+            }
+            .keyboardShortcut("s", modifiers: [.control, .command])
+            .disabled(sidebar == nil)
+            Button(playlist?.wrappedValue == true ? "隐藏播放列表" : "显示播放列表") {
+                playlist?.wrappedValue.toggle()
+            }
+            .keyboardShortcut("l", modifiers: [.option, .command])
+            .disabled(playlist == nil)
+            Button(lyrics?.wrappedValue == true ? "隐藏歌词" : "显示歌词") {
+                lyrics?.wrappedValue.toggle()
+            }
+            .disabled(lyrics == nil)
+            Divider()
+            Button(inspector?.wrappedValue == true ? "隐藏检查器" : "显示检查器") {
+                inspector?.wrappedValue.toggle()
             }
             .keyboardShortcut("i", modifiers: [.option, .command])
-            .disabled(navigation == nil)
+            .disabled(inspector == nil)
+        }
+    }
+}
+
+private struct WorkspacePlaybackCommands: Commands {
+    @FocusedObject private var player: PlaybackModel?
+
+    var body: some Commands {
+        CommandGroup(after: .newItem) {
+            Button("添加音频…") { player?.chooseFile() }
+                .keyboardShortcut("o", modifiers: .command)
+                .disabled(player == nil)
+        }
+        CommandMenu("播放") {
+            Button(player?.playing == true && player?.paused == false ? "暂停" : "播放") {
+                guard let player else { return }
+                if player.playing { player.pause() } else { player.play() }
+            }
+            .disabled(player?.file == nil)
+            Divider()
+            Button("上一首") { player?.previousTrack() }
+                .disabled(player?.file == nil)
+            Button("下一首") { player?.nextTrack() }
+                .disabled(player?.canPlayNext != true)
         }
     }
 }

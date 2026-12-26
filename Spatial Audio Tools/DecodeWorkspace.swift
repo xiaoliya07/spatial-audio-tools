@@ -231,7 +231,7 @@ private struct DecodeDisclosureLayout: Layout {
 struct DecodePanelLayout: Layout {
     var minimum: CGFloat = 262
     var maximumColumns = 3
-    private let spacing: CGFloat = 12
+    var spacing: CGFloat = 12
 
     private func arrange(width: CGFloat, subviews: Subviews, origin: CGPoint? = nil) -> CGFloat {
         let capacity = (width + spacing) / (minimum + spacing)

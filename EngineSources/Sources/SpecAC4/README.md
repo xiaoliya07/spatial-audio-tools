@@ -1,6 +1,6 @@
 # SpecAC4
 
-独立的 AC‑4 解码 CLI，读取 AC‑4 裸流或 MP4 中的 AC‑4 音轨，可输出 Float32 PCM WAV 或带 ADM 的 24 位 WAV。工程参考 MacinDecodeAC4 的分层思路，实际码流解码由独立构建的 ICLForge 进程完成。逐帧诊断和部分合成原语使用 Python 3.10+ 标准库。
+独立的 AC‑4 解码 CLI，读取 AC‑4 裸流或 MP4 中的 AC‑4 音轨，可输出 Float32 PCM WAV 或带 ADM 的 24 位 WAV。码流解码由 ICLForge 完成。逐帧诊断和部分合成原语使用 Python 3.10+ 标准库。
 
 ## 构建和使用
 
@@ -21,7 +21,7 @@ presentations 输出呈现索引、语言、可选状态和子流组。decode �
 
 后端固定在 [ICLForge 源码版本 63eec33](https://github.com/iainchesworthlabs/iclforge/tree/63eec33fa2a919fd59cef8120423201ff2ebf4ca)，许可证为 GPL‑3.0。构建脚本把源码和程序放在工作区的 build/specac4/，并应用对象 ADM 的轨道写入与峰值检查补丁。可用 SPECAC4_BUILD_DIR 改用其他构建目录，或用 SPECAC4_FORGE 指向已经构建的程序。
 
-先构建后端，再从工作区运行 script/build_and_run.sh。App 会打包已构建的后端，在「解码 → Dolby Atmos 解码 → ADM BWF 重构引擎」选择「杜比A-JOC」，进入同页的 Dolby AC-4 设置。可从处理队列或播放列表选取 AC-4 文件，也可直接打开文件，然后选呈现、导出 PCM 或 ADM，并把结果加入播放列表。「MacindecodeAC4」保留原解码路径。此解码器使用 App 随附的 Python 运行时。
+先构建 SpecAC4 后端，再运行 `script/build_and_run.sh`。在「音频工具 → Dolby Atmos 解码」打开 Dolby AC-4 设置，选择文件和呈现。IMS 和声道型呈现可导出 PCM，支持的 A-JOC 呈现可重构为 ADM BWF。App 使用随附的 Python 运行时。
 
 「导出全部呈现」逐个导出可解码的呈现，分别保存 PCM 和 ADM，并对含 A‑JOC 的呈现额外保存基础层。基础层解码使用 A‑JOC 上混前的码流信号。默认 PCM 扬声器渲染布局为 7.1.4（12 声道）。PCM 保存扬声器渲染，ADM 保存解码后的独立对象及其位置。每份 ADM 保留该呈现使用的对象，包括与其他呈现共用的对象。呈现关系图以横向卡片显示子流组及跨呈现引用，导出目录中的 Presentations.json 按编码子流和信号序号记录共同对象及其在各 ADM 内的名称，也列出具体失败的呈现、层和格式。
 

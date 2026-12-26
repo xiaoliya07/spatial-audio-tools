@@ -21,12 +21,12 @@ App 及其解码器已打包为可独立运行的应用；运行时不需要 Xco
 | OpenJOC | 21 轨 ADM BWF，24 位整数 PCM |
 | 公开规范 Dolby 实验实现（SpecJOC） | 16 轨 ADM BWF，24 位整数 PCM；使用应用兼容模式 |
 
-详细检查记录保存在本机 `build/MaterialPreview/standalone-audit.json`、`standalone-runtime-results.json` 和 `standalone-*.log`。
+此次独立运行验证生成的记录包括 `build/MaterialPreview/standalone-audit.json`、`standalone-runtime-results.json` 和 `standalone-*.log`。
 
 ## 运行条件与验证范围
 
 - 主程序是 **arm64**，当前包面向 Apple Silicon Mac，不是 Intel 通用版。
-- Dolby Reference Player 内核、GStreamer 和包装程序是 **x86_64**；在 Apple Silicon 上使用此引擎需要 **Rosetta 2**。本机已验证能够运行。Cavern、OpenJOC 和 SpecJOC 是原生 arm64。
+- Dolby Reference Player 内核、GStreamer 和包装程序是 **x86_64**；在 Apple Silicon 上使用此引擎需要 **Rosetta 2**。测试在安装 Rosetta 2 的 Apple Silicon Mac 上通过。Cavern、OpenJOC 和 SpecJOC 是原生 arm64。
 - Info.plist 声明最低 macOS 14.0；本次实测系统为 27.0.1，没有在 macOS 14 或另一台电脑上实测。
-- 当前构建不是 Developer ID 签名、公证后的发布包。本机 Gatekeeper 处于禁用状态，因此本次启动成功不能证明另一台启用 Gatekeeper 的 Mac 会直接允许首次打开。
+- 当前构建不是 Developer ID 签名、公证后的发布包。运行验证时 Gatekeeper 处于禁用状态，因此本次启动成功不能证明另一台启用 Gatekeeper 的 Mac 会直接允许首次打开。
 - 上述验证覆盖独立启动、资源依赖和代表性解码，不代替所有音频文件、系统版本及全部 UI 功能的完整兼容性验证。
