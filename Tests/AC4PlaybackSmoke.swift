@@ -92,12 +92,33 @@ import Foundation
         let l4 = URL(fileURLWithPath: CommandLine.arguments[3])
         let resources = URL(fileURLWithPath: CommandLine.arguments[4], isDirectory: true)
         let player = PlaybackModel(resources: resources)
+        if let source = ProcessInfo.processInfo.environment["AC4_RENDER_TEST_INPUT"] {
+            defer { player.clearPlaylist() }
+            let input = URL(fileURLWithPath: source)
+            player.volume = 0.1
+            player.layout = RenderLayout.supported.first { $0.name == "9.1.6" }!
+            player.addFiles([input])
+            try await wait(player, timeout: 30, until: {
+                player.playing && !player.isDecoding && player.elapsed > 0.5
+                    && player.outputLevels.contains(where: { $0 > 0.0001 })
+            })
+            try check(player.isAC4AJOC && player.levels.count == 16
+                      && (0..<16).allSatisfy(player.channelControlsAvailable),
+                      "Missing 9.1.6 speaker controls")
+            let wide = player.meterNames.firstIndex(of: "Lw")!
+            player.toggle(wide, soloMode: false)
+            try check(!player.channelEnabled(wide) && player.muted.contains(wide), "Lw mute did not engage")
+            player.toggle(wide, soloMode: false)
+            try check(player.channelEnabled(wide), "Lw did not unmute")
+            player.toggle(wide, soloMode: true)
+            try check(player.channelEnabled(wide) && !player.channelEnabled(0), "Lw solo did not engage")
+            player.toggle(wide, soloMode: true)
+            try check(player.channelEnabled(0), "Clearing Lw solo did not restore L")
+            print("PASS AC-4 A-JOC 9.1.6 playback output and Lw M/S controls")
+            return
+        }
         player.volume = 0
         defer { player.clearPlaylist() }
-        // Keep the low-latency legacy-path tests explicit. Normal AC-4
-        // playback defaults to Dolby A-JOC and is verified independently below.
-        player.ac4ObjectRenderer = .macindecodeAC4
-
         try await verifyImmediateSeek(player, file: l3, format: "AC-4 L3", seconds: 15)
         try await verifyImmediateSeek(player, file: l3, format: "AC-4 L3", seconds: 60)
         try await verifyImmediateSeek(player, file: l4, format: "AC-4 L4", seconds: 15)
@@ -137,6 +158,7 @@ import Foundation
                       "\(expectedFormat) did not start from decoded object PCM/OAMD or lost full seek duration: duration=\(player.duration), objects=\(player.objectPositions.count)")
             try await verifyAJOCStartupLatency(player, format: expectedFormat)
             try await verifyContinuousPlayback(player)
+            try check(!player.renderMeterUnavailable && player.levels.count == player.meterNames.count && player.levels.contains(where: { $0 > 0 }), "Missing A-JOC meter levels")
             player.pause()
             let seekStarted = Date()
             player.seek(to: 60)

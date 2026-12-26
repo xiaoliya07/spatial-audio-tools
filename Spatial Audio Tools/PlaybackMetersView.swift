@@ -118,7 +118,7 @@ private struct PlaybackMetersView: View {
             }
         } else {
             // Native PCM and TrueHD base layouts belong to their meter pages.
-            let fixed = fixedRenderSettings && !player.isTrueHDAtmos
+            let fixed = fixedRenderSettings && !player.isTrueHDAtmos && !player.isAC4AJOC
             let selection = fixed ? Binding.constant(player.atmosLayout) : $player.layout
             MonitorSettingField("渲染布局") {
                 Picker("渲染布局", selection: selection) {

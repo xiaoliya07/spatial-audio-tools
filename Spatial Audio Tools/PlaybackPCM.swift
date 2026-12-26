@@ -463,7 +463,7 @@ extension PlaybackPCM {
         let scale: Float = outputGain == 0 ? 0 : volume
         for c in 0..<channels {
             let audible = timed != nil ? processor.active[c] : (leftWeights[c] != 0 || rightWeights[c] != 0)
-            let enabled = audible && !coreDisabledChannels.contains(c)
+            let enabled = audible && !disabledSpeakerChannels.contains(c) && !coreDisabledChannels.contains(c)
             var peak:Float=0
             for i in 0..<count {
                 let value=samples[(readIndex+i*channels+c)%capacity]
