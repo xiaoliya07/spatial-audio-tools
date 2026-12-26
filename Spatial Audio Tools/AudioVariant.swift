@@ -128,7 +128,7 @@ struct TrackAudioProfile: Identifiable, @unchecked Sendable {
     ///
     /// 规则：同时有无损与杜比全景声时两行都显示；只有其一时显示对应那行；
     /// 没有无损时显示最高 AAC 档位。每行用换行分隔。
-    /// 例：ALAC 2ch 24bit 48kHz / EAC3JOC 16ch 768kbps
+    /// 例：ALAC 48/24、EAC3 768/16。
     var bestQualityDescription: String? {
         /// channels 可能是 "2"、"16/JOC"、"2/-/BINAURAL"，只取开头的声道数。
         func channelCount(_ raw: String) -> String {
@@ -138,13 +138,12 @@ struct TrackAudioProfile: Identifiable, @unchecked Sendable {
 
         var lines: [String] = []
         if let alac = bestALAC {
-            var fields = ["ALAC", "\(channelCount(alac.channels))ch"]
-            if let bit = alac.bitDepth, bit > 0 { fields.append("\(bit)bit") }
-            if alac.bitrateOrSampleRate > 0 {
-                let rate = Double(alac.bitrateOrSampleRate) / 1000
-                fields.append("\(rate.formatted(.number.precision(.fractionLength(0...3))))kHz")
+            let rate = alac.bitrateOrSampleRate / 1000
+            if rate > 0, let depth = alac.bitDepth, depth > 0 {
+                lines.append("ALAC \(rate)/\(depth)")
+            } else {
+                lines.append(rate > 0 ? "ALAC \(rate)" : "ALAC")
             }
-            lines.append(fields.joined(separator: " "))
         }
         if let atmos = bestAtmos {
             let bitrate = switch atmos.bitrateOrSampleRate {
@@ -152,8 +151,12 @@ struct TrackAudioProfile: Identifiable, @unchecked Sendable {
             case 2448: 448
             default: atmos.bitrateOrSampleRate
             }
-            let rate = bitrate > 0 ? " \(bitrate)kbps" : ""
-            lines.append("EAC3JOC \(channelCount(atmos.channels))ch\(rate)")
+            let channels = channelCount(atmos.channels)
+            if bitrate > 0 {
+                lines.append(channels.isEmpty ? "EAC3 \(bitrate)" : "EAC3 \(bitrate)/\(channels)")
+            } else {
+                lines.append("EAC3")
+            }
         }
         if bestALAC == nil,
            let aac = aacVariants.max(by: { $0.bitrateOrSampleRate < $1.bitrateOrSampleRate }) {

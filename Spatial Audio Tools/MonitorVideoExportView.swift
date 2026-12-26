@@ -163,13 +163,15 @@ struct MonitorVideoExportView: View {
         .frame(maxWidth: .infinity)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             HStack(spacing: 16) {
-                if !queue.exportStatus.isEmpty {
-                    Text(queue.exportStatus).font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                VStack(alignment: .leading, spacing: 6) {
+                    if !queue.exportStatus.isEmpty {
+                        Text(queue.exportStatus).font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                    if let activeSource = queue.activeSource {
+                        ProgressView(value: queue.queueProgress[activeSource] ?? 0).frame(maxWidth: 150)
+                    }
                 }
-                Spacer()
-                if let activeSource = queue.activeSource {
-                    ProgressView(value: queue.queueProgress[activeSource] ?? 0).frame(width: 150)
-                }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 Button {
                     if isExporting { queue.exportTask?.cancel() }
                     else { beginExport() }
@@ -204,69 +206,69 @@ struct MonitorVideoExportView: View {
     }
 
     private var settings: some View {
-        HStack(alignment: .top, spacing: 20) {
-                GroupBox {
-                    VStack(alignment: .leading, spacing: MonitorExportPanelMetrics.rowSpacing) {
-                        HStack {
-                            Text("视频分辨率")
-                            Spacer()
-                            Picker("视频分辨率", selection: $resolution) {
-                                Text("1920 × 1080").tag("1920 × 1080")
-                                Text("2560 × 1440").tag("2560 × 1440")
-                                Text("3840 × 2160").tag("3840 × 2160")
-                            }
-                            .labelsHidden().pickerStyle(.menu).fixedSize()
+        DecodePanelLayout(minimum: 302, maximumColumns: 2, spacing: 20) {
+            GroupBox {
+                VStack(alignment: .leading, spacing: MonitorExportPanelMetrics.rowSpacing) {
+                    HStack {
+                        Text("视频分辨率")
+                        Spacer()
+                        Picker("视频分辨率", selection: $resolution) {
+                            Text("1920 × 1080").tag("1920 × 1080")
+                            Text("2560 × 1440").tag("2560 × 1440")
+                            Text("3840 × 2160").tag("3840 × 2160")
                         }
-                        .frame(height: MonitorExportPanelMetrics.settingRowHeight)
-                        HStack {
-                            Text("视频帧率")
-                            Spacer()
-                            Picker("视频帧率", selection: $frameRate) {
-                                Text("24 fps").tag("24 fps")
-                                Text("30 fps").tag("30 fps")
-                                Text("60 fps").tag("60 fps")
-                            }
-                            .labelsHidden().pickerStyle(.menu).fixedSize()
-                        }
-                        .frame(height: MonitorExportPanelMetrics.settingRowHeight)
-                        HStack(spacing: 10) {
-                            Text("视频背景")
-                            Spacer(minLength: 0)
-                            Picker("视频背景", selection: $videoBackground) {
-                                ForEach(MonitorVideoBackground.allCases) { background in
-                                    Text(background.title).tag(background)
-                                }
-                            }
-                            .labelsHidden()
-                            .pickerStyle(.menu)
-                            .fixedSize()
-                        }
-                            .frame(height: MonitorExportPanelMetrics.settingRowHeight)
+                        .labelsHidden().pickerStyle(.menu).fixedSize()
                     }
-                    .padding(MonitorExportPanelMetrics.contentPadding)
-                    .frame(maxWidth: .infinity, minHeight: MonitorExportPanelMetrics.panelContentHeight,
-                           alignment: .topLeading)
-                } label: { Text("视频设置").font(.headline) }
-                GroupBox {
-                    VStack(alignment: .leading, spacing: MonitorExportPanelMetrics.rowSpacing) {
-                        HStack {
-                            Text("输出文件").foregroundStyle(.secondary)
-                            Spacer()
-                            Button("选择文件…", action: chooseDestination)
+                    .frame(height: MonitorExportPanelMetrics.settingRowHeight)
+                    HStack {
+                        Text("视频帧率")
+                        Spacer()
+                        Picker("视频帧率", selection: $frameRate) {
+                            Text("24 fps").tag("24 fps")
+                            Text("30 fps").tag("30 fps")
+                            Text("60 fps").tag("60 fps")
                         }
-                        Text(queue.destination?.path ?? "请选择 MP4 输出文件")
-                            .font(.footnote).foregroundStyle(.secondary)
-                            .lineLimit(2).truncationMode(.middle).textSelection(.enabled)
-                        HStack {
-                            Spacer()
-                            Button("打开输出文件夹", action: openOutputFolder)
-                                .disabled(queue.destination == nil && exportURL == nil)
-                        }
+                        .labelsHidden().pickerStyle(.menu).fixedSize()
                     }
-                    .padding(MonitorExportPanelMetrics.contentPadding)
-                    .frame(maxWidth: .infinity, minHeight: MonitorExportPanelMetrics.panelContentHeight,
-                           alignment: .topLeading)
-                } label: { Text("保存位置").font(.headline) }
+                    .frame(height: MonitorExportPanelMetrics.settingRowHeight)
+                    HStack(spacing: 10) {
+                        Text("视频背景")
+                        Spacer(minLength: 0)
+                        Picker("视频背景", selection: $videoBackground) {
+                            ForEach(MonitorVideoBackground.allCases) { background in
+                                Text(background.title).tag(background)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .fixedSize()
+                    }
+                        .frame(height: MonitorExportPanelMetrics.settingRowHeight)
+                }
+                .padding(MonitorExportPanelMetrics.contentPadding)
+                .frame(maxWidth: .infinity, minHeight: MonitorExportPanelMetrics.panelContentHeight,
+                       alignment: .topLeading)
+            } label: { Text("视频设置").font(.headline) }
+            GroupBox {
+                VStack(alignment: .leading, spacing: MonitorExportPanelMetrics.rowSpacing) {
+                    HStack {
+                        Text("输出文件").foregroundStyle(.secondary)
+                        Spacer()
+                        Button("选择文件…", action: chooseDestination)
+                    }
+                    Text(queue.destination?.path ?? "请选择 MP4 输出文件")
+                        .font(.footnote).foregroundStyle(.secondary)
+                        .lineLimit(2).truncationMode(.middle).textSelection(.enabled)
+                    HStack {
+                        Spacer()
+                        Button("打开输出文件夹", action: openOutputFolder)
+                            .disabled(queue.destination == nil && exportURL == nil)
+                    }
+                }
+                .padding(MonitorExportPanelMetrics.contentPadding)
+                .frame(maxWidth: .infinity, minHeight: MonitorExportPanelMetrics.panelContentHeight,
+                       alignment: .topLeading)
+            } label: { Text("保存位置").font(.headline) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .disabled(isExporting)

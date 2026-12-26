@@ -13,7 +13,12 @@ for relative in DRPCore/Contents/Frameworks/GStreamer.framework AppIcon.icns; do
         exit 1
     fi
 done
-/usr/bin/ditto "$RUNTIME" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
+if [ "${CONFIGURATION:-}" = Release ]; then
+    /bin/rm -rf "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/ADMEncoder"
+    /usr/bin/rsync -a --exclude '/ADMEncoder/' "$RUNTIME/" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/"
+else
+    /usr/bin/ditto "$RUNTIME" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
+fi
 FFMPEG_BIN_DIR="${FFMPEG_BIN_DIR:-/opt/homebrew/bin}"
 FFMPEG_RESOURCES="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/FFmpeg"
 /bin/mkdir -p "$FFMPEG_RESOURCES"
@@ -85,6 +90,10 @@ SPEC_AC4_RESOURCES="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/SpecAC4
 /bin/mkdir -p "$SPEC_AC4_RESOURCES"
 /bin/cp "$SPEC_AC4_SOURCE"/adm_export_metadata.py "$SPEC_AC4_SOURCE"/adm_master.py "$SPEC_AC4_SOURCE"/wave_adm.py "$SPEC_AC4_RESOURCES/"
 if [ -x "$SPEC_AC4_BUILD/forge-build/bin/forge" ] && [ -f "$SPEC_AC4_BUILD/iclforge/LICENSE" ]; then
+    if /usr/bin/strings "$SPEC_AC4_BUILD/forge-build/bin/forge" | /usr/bin/grep 'this build was not configured with -DICLFORGE_BUILD_ADM=ON' >/dev/null; then
+        echo "error: A-JOC playback requires ADM. Run EngineSources/Sources/SpecAC4/build_backend.sh."
+        exit 1
+    fi
     /bin/bash "$SRCROOT/script/build_ajoctest.sh" "$SPEC_AC4_BUILD" "$GST_RESOURCES" \
         "$RUNTIME/DRPCore/Contents/PlugIns/gst-plugins-libs" "$SPEC_AC4_RESOURCES"
     /bin/cp "$SPEC_AC4_BUILD/forge-build/bin/forge" "$SPEC_AC4_RESOURCES/forge"

@@ -4,6 +4,12 @@ Spatial Audio Tools 是 macOS 上的 Dolby Atmos 音频解码与播放工具。�
 
 ## 主要功能
 
+### 实时播放与监视
+
+- **实时解码**。播放时实时解码支持的空间音频，可直接监听。
+- **3D 对象监视器**。播放时查看音频对象的位置变化和声道电平。
+- **多声道实时渲染**。按所选扬声器布局渲染并输出多声道音频，也可切换到耳机双耳监听。
+
 ### Dolby Atmos 音频解码
 
 | Dolby 格式 | 扬声器 PCM 输出 | ADM BWF 重构 |
@@ -26,7 +32,7 @@ Spatial Audio Tools 是 macOS 上的 Dolby Atmos 音频解码与播放工具。�
 - **多声道 PCM**。按所选扬声器布局导出多声道 WAV／CAF 或独立声道 WAV，支持的格式最高可输出 9.1.6（16 声道）。
 - **双耳渲染**。将空间音频渲染为耳机用的两声道输出，支持实时监听，并可将支持的音源导出为双耳 WAV。
 
-播放时可使用扬声器或双耳监听，并查看 3D 对象位置和电平。JOC 的 ADM 重构范围见 [SpecJOC 文档](EngineSources/Sources/SpecJOC/README.md)。
+JOC 的 ADM 重构范围见 [SpecJOC 文档](EngineSources/Sources/SpecJOC/README.md)。
 
 ### Apple Music
 

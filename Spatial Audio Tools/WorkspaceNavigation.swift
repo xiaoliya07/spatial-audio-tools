@@ -92,6 +92,15 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
     static let decoderFormats: [Self] = [.atmosRendering, .decode360RA, .decodeAudioVivid]
     var isDecoder: Bool { Self.decoderFormats.contains(self) }
 
+    static let mainPages: [Self] = [.home, .appleMusicDownload]
+    static let otherPages: [Self] = [.admOptimization, .monitorVideoExport, .speakerLayout, .settings]
+
+    static func audioToolPages(showsADMEncoding: Bool) -> [Self] {
+        ADMEncodingPagePreference.isAvailable && showsADMEncoding
+            ? [.spatialPlayback, .atmosRendering, .admRendering]
+            : [.spatialPlayback, .atmosRendering]
+    }
+
     var title: String {
         switch self {
         case .home: "主页"
@@ -138,7 +147,7 @@ final class WorkspaceNavigation: ObservableObject {
     @Published var atmosOutputMode: RenderOutputMode = .speakerLayout
     @Published var creditTaps = 0
     private(set) var lastInspector: Inspector = .playlist
-    @Published var inspector: Inspector? = .playlist {
+    @Published var inspector: Inspector? {
         didSet { if let inspector { lastInspector = inspector } }
     }
     var inspectorPresented: Bool {

@@ -88,10 +88,10 @@
 				};
 			};
 			buildConfigurationList = 62EBF3283079328A0059E55C /* Build configuration list for PBXProject "Spatial Audio Tools" */;
-			developmentRegion = en;
+			developmentRegion = "zh-Hans";
 			hasScannedForEncodings = 0;
 			knownRegions = (
-				en,
+				"zh-Hans",
 				Base,
 			);
 			mainGroup = 62EBF3243079328A0059E55C;

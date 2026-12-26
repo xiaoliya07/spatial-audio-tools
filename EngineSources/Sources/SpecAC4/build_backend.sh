@@ -21,9 +21,12 @@ for patch in "$source_dir/forge-adm.patch" "$source_dir/forge-presentation-gain.
         git -C "$work/iclforge" apply "$patch"
     fi
 done
-boost=()
+boost=("-DCMAKE_POLICY_DEFAULT_CMP0167=OLD")
 if [[ -n "${BOOST_ROOT:-}" ]]; then
-    boost=("-DCMAKE_PREFIX_PATH=$BOOST_ROOT")
+    boost+=("-DCMAKE_PREFIX_PATH=$BOOST_ROOT")
+    if [[ -f "$BOOST_ROOT/boost/version.hpp" ]]; then
+        boost+=("-DBoost_INCLUDE_DIR=$BOOST_ROOT" -DBoost_NO_BOOST_CMAKE=ON)
+    fi
 fi
 platform=()
 if [[ "$(uname -s)" == Darwin ]]; then

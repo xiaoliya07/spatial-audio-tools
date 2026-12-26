@@ -6,6 +6,10 @@ enum OtherDecoders {
 
 enum ADMEncodingPagePreference {
     static let storageKey = "workspaceShowsADMEncodingPage"
+    static var isAvailable: Bool {
+        guard let resources = Bundle.main.resourceURL else { return false }
+        return FileManager.default.fileExists(atPath: resources.appendingPathComponent("ADMEncoder").path)
+    }
 }
 
 struct WorkspaceHomeView: View {
@@ -36,7 +40,7 @@ struct WorkspaceHomeView: View {
                 }
 
                 tools("渲染与制作") {
-                    if showsADMEncoding {
+                    if ADMEncodingPagePreference.isAvailable && showsADMEncoding {
                         destination(.admRendering, "将 ADM BWF 编码为消费端音频格式。")
                     }
                     destination(.admOptimization, "分析和优化 ADM 对象。")
@@ -46,8 +50,8 @@ struct WorkspaceHomeView: View {
 
             }
             .frame(maxWidth: 960, alignment: .leading)
-            .padding(.horizontal, 24)
-            .padding(.top, 20)
+            .padding(.horizontal, 8)
+            .padding(.top, 16)
             .padding(.bottom, PlaybackTransportView.contentClearance + 24)
             .frame(maxWidth: .infinity)
         }
@@ -56,7 +60,7 @@ struct WorkspaceHomeView: View {
     private func tools<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(title).font(.headline).accessibilityAddTraits(.isHeader)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 194), spacing: 12, alignment: .topLeading)],
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 194, maximum: 310), spacing: 12, alignment: .topLeading)],
                       alignment: .leading, spacing: 12, content: content)
         }
     }
@@ -191,8 +195,10 @@ struct WorkspaceSettingsView: View {
     #endif
 
     @ViewBuilder private var general: some View {
-        Section("音频工具") {
-            Toggle("显示 Dolby Atmos 渲染器", isOn: $showsADMEncoding)
+        if ADMEncodingPagePreference.isAvailable {
+            Section("音频工具") {
+                Toggle("显示 Dolby Atmos 渲染器", isOn: $showsADMEncoding)
+            }
         }
         Section("外观") {
             Picker("外观模式", selection: $appearance) {
