@@ -36,7 +36,19 @@ JOC 的 ADM 重构范围见 [SpecJOC 文档](EngineSources/Sources/SpecJOC/READM
 
 ### Apple Music
 
-在专用页面搜索 Apple Music 曲库、浏览专辑与曲目、查看可用音质并管理下载任务。下载和音源获取由独立的 `amdl` 后端负责。若要随应用打包该后端，请先构建 amdl，再将环境变量 `AMDL_SOURCE_ROOT` 设为 amdl 仓库根目录。后端项目见 [itouakirai/apple-music-downloader](https://github.com/itouakirai/apple-music-downloader)。
+在专用页面搜索 Apple Music 曲库，浏览歌曲、专辑、艺人、播放列表和音乐视频，查看可用音质并管理下载任务。
+
+| 内容 | 支持的类型 |
+| --- | --- |
+| 音频 | AAC 高品质、ALAC 无损、杜比全景声。支持单曲下载，以及按专辑、播放列表或艺人批量加入队列。 |
+| 歌词 | LRC 歌词、TTML 逐句歌词、TTML 逐字歌词。 |
+| 音乐视频 | 支持单个音乐视频和艺人页的音乐视频批量下载。 |
+| 动态插图 | 支持曲库提供的 1:1 方形和 3:4 竖版动态封面。 |
+| 艺人素材 | 支持保存艺人标志（PNG）、背景图片（JPEG）和动态背景（MP4）。 |
+
+可选音质、歌词格式和素材取决于曲库条目提供的资源。
+
+下载和音源获取由独立的 `amdl` 后端负责。若要随应用打包该后端，请先构建 amdl，再将环境变量 `AMDL_SOURCE_ROOT` 设为 amdl 仓库根目录。后端项目见 [itouakirai/apple-music-downloader](https://github.com/itouakirai/apple-music-downloader)。
 
 ### 附加功能
 
