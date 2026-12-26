@@ -235,6 +235,18 @@ final class PlaybackDecodeSession: @unchecked Sendable {
     }
 
     let ac4OutputConfig: String?
+    // Forge writes WAV speaker order, while playback uses the selected layout order.
+    private var ac4PCMChannelOrder: [Int]? {
+        guard channelAudioInfo == nil else { return nil }
+        switch ac4OutputConfig {
+        case "7.1": return [0, 1, 2, 3, 6, 7, 4, 5]
+        case "7.1.2": return [0, 1, 2, 3, 6, 7, 4, 5, 8, 9]
+        case "7.1.4": return [0, 1, 2, 3, 6, 7, 4, 5, 8, 9, 10, 11]
+        case "9.1.6": return [0, 1, 2, 3, 6, 7, 4, 5, 14, 15, 9, 12, 10, 13, 11, 8]
+        default: return nil
+        }
+    }
+
     private var usesForgeAC4PCM: Bool {
         isAC4IMS || ac4OutputConfig != nil
     }
@@ -553,6 +565,7 @@ final class PlaybackDecodeSession: @unchecked Sendable {
                 lock.withLock { origin = Int64((sourceOrigin / sourceRate * Double(sampleRate)).rounded()) }
             }
             lock.withLock { rate = Double(sampleRate) }
+            let ac4PCMChannelOrder = self.ac4PCMChannelOrder
             var pending = Data()
             var committed: Int64 = 0
             while !lock.withLock({ cancelled }) {
@@ -565,7 +578,21 @@ final class PlaybackDecodeSession: @unchecked Sendable {
                 pending.append(block)
                 let size = pending.count / (layout.channels * 4) * (layout.channels * 4)
                 guard size > 0 else { continue }
-                try writer?.write(contentsOf: pending.prefix(size))
+                if let channelOrder = ac4PCMChannelOrder {
+                    let samples = pending.withUnsafeBytes { bytes -> [UInt32] in
+                        var ordered = [UInt32]()
+                        ordered.reserveCapacity(size / 4)
+                        for frame in stride(from: 0, to: size, by: layout.channels * 4) {
+                            for channel in channelOrder {
+                                ordered.append(bytes.loadUnaligned(fromByteOffset: frame + channel * 4, as: UInt32.self))
+                            }
+                        }
+                        return ordered
+                    }
+                    try writer?.write(contentsOf: samples.withUnsafeBytes { Data($0) })
+                } else {
+                    try writer?.write(contentsOf: pending.prefix(size))
+                }
                 pending.removeFirst(size)
                 committed += Int64(size / (layout.channels * 4))
                 lock.withLock { frames = committed }

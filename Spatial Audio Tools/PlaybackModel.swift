@@ -171,6 +171,11 @@ final class PlaybackModel: ObservableObject {
     private static let trueHDBaseLayouts = RenderLayout.supported.filter { ["2.0", "5.1", "7.1"].contains($0.name) }
 
     var availableSpeakerLayouts: [RenderLayout] {
+        if isAC4AJOC {
+            return RenderLayout.supported.filter {
+                ["2.0", "5.1", "5.1.2", "5.1.4", "7.1", "7.1.2", "7.1.4", "9.1.6"].contains($0.name)
+            }
+        }
         if isTrueHDBase { return Self.trueHDBaseLayouts }
         if isTrueHDCBI { return TrueHDInput.cbiLayouts }
         if let channelAudioInfo { return [channelAudioInfo.layout] }
@@ -382,7 +387,6 @@ final class PlaybackModel: ObservableObject {
     enum MPEGHSignalKind { case channels, objects, mixed }
     @Published private(set) var mpegHSignalKind = MPEGHSignalKind.channels
     var renderMeterUnavailable: Bool {
-        isAC4AJOC ||
         (isMPEGH && trackPages == [.core,.meters]) || (isAudioVivid && (audioVividHasObjects || vividInputInfo == nil))
     }
     var isSpeakerOnly: Bool { isTrueHDInput || isMPEGH || isAudioVivid || (isAC4 && !isAC4AJOC) || isChannelAudio }
@@ -425,7 +429,7 @@ final class PlaybackModel: ObservableObject {
     @Published var layout = RenderLayout.supported.first { $0.name == "9.1.6" }! {
         didSet {
             guard !isCorrectingVividLayout else { return }
-            if (isAudioVivid || isTrueHDCBI || isTrueHDBase), !availableSpeakerLayouts.contains(layout) {
+            if (isAC4AJOC || isAudioVivid || isTrueHDCBI || isTrueHDBase), !availableSpeakerLayouts.contains(layout) {
                 isCorrectingVividLayout = true
                 layout = availableSpeakerLayouts.contains(oldValue) ? oldValue : availableSpeakerLayouts.max { $0.channels < $1.channels }!
                 isCorrectingVividLayout = false
@@ -433,7 +437,7 @@ final class PlaybackModel: ObservableObject {
             if (!isSpeakerOnly || isMPEGH) && !isADMObjectInput && RenderLayout.supported.contains(layout) {
                 atmosLayout = layout
             }
-            if (isTrueHDBase || (!isMPEGH && !isChannelAudio && !isAC4)) && layout != oldValue { reconfigureSpeakerPlayback(resetChannels: true) }
+            if (isAC4AJOC || isTrueHDBase || (!isMPEGH && !isChannelAudio && !isAC4)) && layout != oldValue { reconfigureSpeakerPlayback(resetChannels: true) }
         }
     }
     @Published var playing = false {
@@ -501,7 +505,7 @@ final class PlaybackModel: ObservableObject {
     var supportsAtmosPassthrough: Bool { inputFormat == "E-AC-3 JOC" }
     var audioOutputTitle: String { usesSystemALACPlayback ? "系统播放" : audioOutput.title }
 
-    var supportsSpeakerLayoutPlayback: Bool { !isADMBWF && !isAC4AJOC }
+    var supportsSpeakerLayoutPlayback: Bool { !isADMBWF }
     var supportsSystemMultichannelPlayback: Bool {
         supportsSpeakerLayoutPlayback && ac4PresentationRoute != .objectDialoguePresentation
             && meterLayout.channels > 2
@@ -554,7 +558,8 @@ final class PlaybackModel: ObservableObject {
 
     var audioOutput: PlaybackAudioOutput {
         get {
-            if isADMObjectInput { return .admBWF }
+            if isAC4AJOC { return .speakerLayout }
+            if isADMBWF { return .admBWF }
             if let override = currentOutputOverride {
                 if override == .admBWF && (isChannelAudio || isMPEGH || isTrueHDInput) { return .speakerLayout }
                 if override != .atmosPassthrough || supportsAtmosPassthrough { return override }
@@ -708,7 +713,7 @@ final class PlaybackModel: ObservableObject {
         return channelAudioInfo?.names ?? (isMPEGH ? mpegHLayout.playbackNames : layout.exportChannelNames)
     }
     var meterNames: [String] {
-        if isADMObjectInput { return admBedChannels.map(\.name) }
+        if isADMBWF { return admBedChannels.map(\.name) }
         if isMPEGH { return mpegHLayout.channelLabels }
         if isAudioVivid, let info = vividInputInfo {
             return Array(info.sourceChannelNames.prefix(max(0, info.channels - (info.objectCount ?? 0))))
@@ -724,7 +729,7 @@ final class PlaybackModel: ObservableObject {
         // 不能走下面的「从声床反推」分支，否则 5.1 的声床会盖掉用户选的
         // 9.1.6，电平表就只剩 6 路而不是 16 路。
         if audioOutput == .atmosPassthrough { return layout }
-        guard isADMObjectInput else { return layout }
+        guard isADMBWF else { return layout }
         let lfe = admBedChannels.filter { $0.id == ADMObjectPosition.lfeID }.count
         let height = admBedChannels.filter { $0.id != ADMObjectPosition.lfeID && $0.z > 0.01 }.count
         let ground = admBedChannels.count - lfe - height
@@ -750,7 +755,7 @@ final class PlaybackModel: ObservableObject {
         if audioOutput == .atmosPassthrough, !isChannelAudio {
             return meterLayout.exportChannelNames
         }
-        if isADMObjectInput { return admBedChannels.map(\.name) }
+        if isADMBWF { return admBedChannels.map(\.name) }
         if let channelAudioInfo { return channelAudioInfo.names }
         if isAudioVivid { return meterNames }
         return layout.exportChannelNames
@@ -1502,7 +1507,7 @@ final class PlaybackModel: ObservableObject {
             let at = objectPlaybackStart + Double(frames) / max(sampleRate, 1)
             peaks = meterWaveformSession?.peakLevels(endingAt: at, windowDuration: SpatialAudioRefresh.interval)
                 ?? Array(repeating: 0, count: meterNames.count)
-        } else if let session = objectSession {
+        } else if !isAC4AJOC, let session = objectSession {
             let at = objectPlaybackStart + Double(frames) / max(sampleRate, 1)
             let mapped = layoutChannelLevels(at: at, session: session)
             let count = max(meterNames.count, 1)
@@ -1512,7 +1517,7 @@ final class PlaybackModel: ObservableObject {
         } else if isAudioVivid { peaks = Array(peaks.prefix(meterNames.count)) }
         if let objectPCM {
             objectPCM.lock.withLock {
-                if isADMObjectInput || audioOutput == .admBWF { outputs = objectPCM.outputPeaks; deviceAlarms = objectPCM.outputAlarms }
+                if isADMBWF || audioOutput == .admBWF { outputs = objectPCM.outputPeaks; deviceAlarms = objectPCM.outputAlarms }
                 // 这里不再用 objectPCM.peaks 覆盖 peaks。
                 //
                 // 那是对象的源通道峰值，既没有层增益 1/√(n/2)，也不含声像
@@ -1606,7 +1611,7 @@ final class PlaybackModel: ObservableObject {
     }
 
     private func reconfigureSpeakerPlayback(resetChannels: Bool) {
-        guard !isADMObjectInput else { return }
+        guard !isADMBWF else { return }
         let resume = playing, position = elapsed, wasPaused = paused
         cancelDecodedSessions()
         if resetChannels { muted = []; solo = [] }
@@ -1637,10 +1642,10 @@ final class PlaybackModel: ObservableObject {
         let presentationIndex = isAC4 && url == file ? activeAC4PresentationIndex : 0
         let ac4Route = AC4PresentationRoute(minimalCompatibilityLevel: ac4Level, hasDialogue: dialogueOutput != nil)
         let isAC4IMS = isAC4 && ac4Route == .immersiveStereo
-        guard !isAC4 || !ac4Route.supportsAJOCAudio else { return nil }
-        let ac4Output = isAC4 ? dialogueOutput ?? AC4PresentationRoute.channelOutput(for: ac4Level, nativeLayout: nativeLayout)?.config : nil
-        // IMS and channel presentations use the AC-4 PCM adapter.
-        // A-JOC is handled separately by the object session.
+        let ac4Output = isAC4
+            ? (ac4Route.supportsAJOCAudio ? (availableSpeakerLayouts.contains(layout) ? layout.name : "9.1.6")
+               : dialogueOutput ?? AC4PresentationRoute.channelOutput(for: ac4Level, nativeLayout: nativeLayout)?.config)
+            : nil
         guard !isAC4 || isAC4IMS || ac4Output != nil else { return nil }
         let isJOC = (url == file ? inputFormat : metadata[url]?.audioFormat) == "E-AC-3 JOC"
         let channels = isAC4
@@ -2291,7 +2296,7 @@ final class PlaybackModel: ObservableObject {
 
 
     func setChannel(_ channel: Int, soloMode: Bool, enabled: Bool) {
-        if isADMObjectInput {
+        if isADMBWF {
             guard admBedChannels.indices.contains(channel) else { return }
             guard !objectMonitor.isAutomaticallyMuted(admBedChannels[channel].id) else { return }
             // 点对象的 M/S 说明要听 ADM 声道本身，切到跟随 ADM BWF。
@@ -2328,7 +2333,7 @@ final class PlaybackModel: ObservableObject {
     }
 
     private func syncADMBedControls() {
-        guard isADMObjectInput else { return }
+        guard isADMBWF else { return }
         if admHasSolo != !objectMonitor.solo.isEmpty { admHasSolo = !objectMonitor.solo.isEmpty }
         let nextMuted = Set(admBedChannels.indices.filter { objectMonitor.controlIsActive(admBedChannels[$0].id, soloMode: false) })
         let nextSolo = Set(admBedChannels.indices.filter { objectMonitor.controlIsActive(admBedChannels[$0].id, soloMode: true) })
@@ -2337,7 +2342,7 @@ final class PlaybackModel: ObservableObject {
     }
 
     func channelEnabled(_ index: Int) -> Bool {
-        if isADMObjectInput {
+        if isADMBWF {
             guard admBedChannels.indices.contains(index) else { return false }
             let id = admBedChannels[index].id
             return !objectMonitor.controlIsActive(id, soloMode: false) && (!admHasSolo || objectMonitor.solo.contains(id))
@@ -2346,7 +2351,7 @@ final class PlaybackModel: ObservableObject {
     }
 
     func channelControlsAvailable(_ index: Int) -> Bool {
-        guard isADMObjectInput else { return true }
+        guard isADMBWF else { return true }
         guard admBedChannels.indices.contains(index) else { return false }
         return !objectMonitor.isAutomaticallyMuted(admBedChannels[index].id)
     }
@@ -2524,7 +2529,7 @@ final class PlaybackModel: ObservableObject {
             playSpeakerStream(file: file, start: start, initiallyPaused: initiallyPaused)
             return
         }
-        let directADM = isADMObjectInput || (supportsAtmosPassthrough && audioOutput == .admBWF)
+        let directADM = isADMBWF || (supportsAtmosPassthrough && audioOutput == .admBWF)
         playingWithoutLayoutPCM = directADM && supportsAtmosPassthrough
         let sourceIsADMBWF = isADMBWF
         let objects = objectSession(for: file, at: start)
@@ -2545,7 +2550,7 @@ final class PlaybackModel: ObservableObject {
         let state = PlaybackPCM(names: names, playbackSource: .rendered)
         state.setChannels(muted: muted, solo: solo)
         state.volume = Float(volume)
-        state.outputGain = PlaybackAudioOutput.playbackGain(for: audioOutput)
+        state.outputGain = isAC4AJOC ? 1 : PlaybackAudioOutput.playbackGain(for: audioOutput)
         state.outputMuted = outputMuted; state.outputSolo = outputSolo
         state.paused = initiallyPaused
         pcm = state; playing = true
@@ -2819,7 +2824,7 @@ final class PlaybackModel: ObservableObject {
 
         pcm?.lock.withLock {
             pcm?.followsADM = !isMPEGH && !isChannelAudio &&
-                (isADMObjectInput || audioVividHasObjects || mode == .admBWF)
+                (isADMBWF || audioVividHasObjects || mode == .admBWF)
         }
 
         // 存在 AVPlayer 或 AVAudioEngine 任一时，尽量不重建引擎，
@@ -3745,7 +3750,7 @@ final class PlaybackModel: ObservableObject {
         let requestedLayout = monitoringLayout ?? outputChannelLayout
         let channelMap = Self.outputChannelMap(from: state.names, to: requestedLayout.exportChannelNames)
         let useSystem = allowsSystemMultichannel && !forceStereo && audioOutput == .speakerLayout
-            && requestedLayout.channels > 2 && channelMap.allSatisfy { $0 >= 0 }
+            && !isAC4AJOC && requestedLayout.channels > 2 && channelMap.allSatisfy { $0 >= 0 }
             && !state.lock.withLock { state.followsADM }
         let systemOutput = useSystem ? SystemMultichannelPlayback(layout: requestedLayout, rate: rate) : nil
         if useSystem && systemOutput == nil {
