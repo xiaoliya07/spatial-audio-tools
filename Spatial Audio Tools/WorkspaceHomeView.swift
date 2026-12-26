@@ -4,7 +4,12 @@ enum OtherDecoders {
     static let storageKey = "workspaceShowsOtherDecoders"
 }
 
+enum ADMEncodingPagePreference {
+    static let storageKey = "workspaceShowsADMEncodingPage"
+}
+
 struct WorkspaceHomeView: View {
+    @AppStorage(ADMEncodingPagePreference.storageKey) private var showsADMEncoding = false
     let openPage: (WorkspacePage) -> Void
 
     var body: some View {
@@ -14,7 +19,7 @@ struct WorkspaceHomeView: View {
                     Text("Spatial Audio Tools")
                         .font(.largeTitle.weight(.bold))
                         .accessibilityAddTraits(.isHeader)
-                    Text("在 Mac 上播放 Dolby Atmos、360 Reality Audio 和 Audio Vivid，用 3D 监视器查看声音对象与通道电平。也可以解码和渲染音频、优化 ADM BWF，或导出监视器视频。")
+                    Text("在 Mac 上播放 Dolby Atmos、360 Reality Audio 和 Audio Vivid，用 3D 监视器查看声音对象与通道电平。也可以将消费端音频解码为多声道 PCM 或重构为 ADM BWF，或导出监视器视频。")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -31,6 +36,9 @@ struct WorkspaceHomeView: View {
                 }
 
                 tools("渲染与制作") {
+                    if showsADMEncoding {
+                        destination(.admRendering, "将 ADM BWF 编码为消费端音频格式。")
+                    }
                     destination(.admOptimization, "分析和优化 ADM 对象。")
                     destination(.monitorVideoExport, "把 3D 对象监视器导出为视频。")
                     destination(.speakerLayout, "查看和调整 3D 扬声器布局。")
@@ -126,7 +134,7 @@ private struct PlaybackGainSettings: View {
 
 struct WorkspaceSettingsView: View {
     let player: PlaybackModel
-    @AppStorage(OtherDecoders.storageKey) private var showsOtherDecoders = false
+    @AppStorage(ADMEncodingPagePreference.storageKey) private var showsADMEncoding = false
     @AppStorage(WorkspacePlaybackBackground.storageKey) private var followsPlaybackBackground = false
     @AppStorage(AppAppearance.storageKey) private var appearance = AppAppearance.system
     @AppStorage(AppThemeAccent.storageKey) private var accent = AppThemeAccent.system
@@ -183,6 +191,9 @@ struct WorkspaceSettingsView: View {
     #endif
 
     @ViewBuilder private var general: some View {
+        Section("音频工具") {
+            Toggle("显示 Dolby Atmos 渲染器", isOn: $showsADMEncoding)
+        }
         Section("外观") {
             Picker("外观模式", selection: $appearance) {
                 ForEach(AppAppearance.allCases) { option in

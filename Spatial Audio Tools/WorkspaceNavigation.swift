@@ -82,6 +82,7 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
     case atmosRendering
     case decode360RA
     case decodeAudioVivid
+    case admRendering
     case monitorVideoExport
     case admOptimization
     case settings
@@ -100,6 +101,7 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
         case .decode360RA: "360RA 解码"
         case .decodeAudioVivid: "Audio Vivid 解码"
         case .atmosRendering: "空间音频解码"
+        case .admRendering: "Dolby Atmos 渲染器"
         case .monitorVideoExport: "导出监视器视频"
         case .admOptimization: "ADM 优化"
         case .settings: "设置"
@@ -115,6 +117,7 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
         case .decode360RA: "waveform.circle"
         case .decodeAudioVivid: "waveform"
         case .atmosRendering: "hifispeaker.2"
+        case .admRendering: "waveform.path.ecg"
         case .monitorVideoExport: "rectangle.inset.filled.and.person.filled"
         case .admOptimization: "slider.horizontal.3"
         case .settings: "gearshape"

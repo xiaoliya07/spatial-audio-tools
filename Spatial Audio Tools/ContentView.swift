@@ -22,6 +22,7 @@ struct ContentView: View {
     @StateObject private var navigation = WorkspaceNavigation()
     @StateObject private var raDecoder = RADecoderModel()
     @StateObject private var vividDecoder = RADecoderModel(format: .audioVivid)
+    @StateObject private var admEncoder = ADMEncodingModel()
     @StateObject private var admOptimization = RecoverySession()
     // 下载器状态提升到这里：切换页面时视图会被销毁重建，模型必须活在更外层，
     // 否则搜索结果与专辑详情会丢失。
@@ -34,6 +35,7 @@ struct ContentView: View {
     @AppStorage("listeningRoom.layoutID") private var listeningRoomLayoutID = "5.1.2"
     @State private var monitorCanvas = MonitorCanvasReference()
     @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(ADMEncodingPagePreference.storageKey) private var showsADMEncoding = false
     @AppStorage(OtherDecoders.storageKey) private var showsOtherDecoders = false
     @AppStorage(AppAppearance.storageKey) private var appAppearance = AppAppearance.system
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -61,6 +63,11 @@ struct ContentView: View {
             .onChange(of: showsOtherDecoders, initial: true) { _, enabled in
                 guard !enabled else { return }
                 restoreStandardDecoders()
+            }
+            .onChange(of: showsADMEncoding) { _, enabled in
+                if !enabled && navigation.page == .admRendering {
+                    navigation.page = .settings
+                }
             }
             .accessibilityHidden(navigation.objectMonitorFullscreen)
             .modifier(AppThemeModifier())
@@ -315,6 +322,9 @@ struct ContentView: View {
                 } else if navigation.page == .decodeAudioVivid {
                     RADecodeView(model: vividDecoder, addToPlaylist: { player.addFiles([$0]) })
                         .transition(AppMotion.pageTransition(reduceMotion: reduceMotion))
+                } else if showsADMEncoding && navigation.page == .admRendering {
+                    ADMEncodingView(model: admEncoder, addToPlaylist: { player.addFiles([$0]) })
+                        .transition(AppMotion.pageTransition(reduceMotion: reduceMotion))
                 } else if navigation.page == .admOptimization {
                     ADMOptimizationView()
                         .environmentObject(admOptimization)
@@ -367,13 +377,14 @@ struct ContentView: View {
         }
         .onAppear {
             model.usesDecodeProfiles = true
-            registerShutdown(shutdownID) { [player, model, raDecoder, vividDecoder, admOptimization] in
+            registerShutdown(shutdownID) { [player, model, raDecoder, vividDecoder, admEncoder, admOptimization] in
                 player.stop()
                 player.cancelDecodedSessions()
                 player.cancelObjectSessions()
                 MusicPlaybackBridge.shared.cleanPlaybackCache()
                 raDecoder.cancelBatch()
                 vividDecoder.cancelBatch()
+                admEncoder.cancel()
                 admOptimization.cancel()
                 admOptimization.stopAudio()
                 if model.isBusy || model.canCancelRender { model.cancel() }
@@ -458,6 +469,7 @@ struct ContentView: View {
         switch page {
         case .atmosRendering:
             if model.outputMode != .speakerLayout { model.setOutputMode(.speakerLayout) }
+        case .admRendering: break
         default: break
         }
     }
@@ -498,7 +510,9 @@ struct ContentView: View {
                             sidebarButton(.home, compact: compact)
                             sidebarButton(.appleMusicDownload, compact: compact)
                         }
-                        sidebarSection("音频工具", compact: compact, pages: [.spatialPlayback, .atmosRendering])
+                        sidebarSection("音频工具", compact: compact, pages: showsADMEncoding
+                            ? [.spatialPlayback, .atmosRendering, .admRendering]
+                            : [.spatialPlayback, .atmosRendering])
                         sidebarSection("其他", compact: compact, pages: [.admOptimization, .monitorVideoExport, .speakerLayout, .settings])
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -898,6 +912,7 @@ struct ContentView: View {
         case .spatialPlayback: return "空间音频播放器"
         case .atmosRendering:
             return navigation.page.title
+        case .admRendering: return "Dolby Atmos 渲染器"
         case .decode360RA, .decodeAudioVivid: return navigation.page.title
         case .monitorVideoExport, .admOptimization, .settings: return navigation.page.title
         }

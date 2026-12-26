@@ -38,6 +38,8 @@ struct WorkspaceModuleLogoPattern: View {
             Style(assetName: "Sidebar360RA")
         case .decodeAudioVivid:
             Style(assetName: "SidebarAudioVivid")
+        case .admRendering:
+            Style(assetName: "SidebarAtmos")
         default:
             nil
         }

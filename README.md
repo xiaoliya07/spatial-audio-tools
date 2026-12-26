@@ -1,6 +1,6 @@
 # Spatial Audio Tools
 
-在 macOS 上解码和播放 Dolby 音频，批量导出 PCM，或将支持的对象音频重构为 ADM BWF。应用内也可浏览 Apple Music 曲库和管理下载。
+Spatial Audio Tools 的核心功能是在 macOS 上将消费端 Dolby 音频解码为最高 9.1.6（16 声道）的多声道 PCM，并将支持的对象音频重构为 ADM BWF。应用内也可浏览 Apple Music 曲库和管理下载。
 
 ## 主要功能
 
@@ -37,8 +37,6 @@ JOC 的 ADM 重构范围见 [SpecJOC 文档](EngineSources/Sources/SpecJOC/READM
 ```
 
 构建脚本会生成并打开 `build/Spatial Audio Tools.app`。启用 AC-4 解码前，先运行 `bash EngineSources/Sources/SpecAC4/build_backend.sh`，再构建应用。
-
-GitHub 版省略「Dolby Atmos 渲染器」模块，即将 ADM BWF 编码为 E-AC-3 JOC 的功能。
 
 Dolby 音频解码与 ADM BWF 重构仍是项目功能。构建脚本在本机提供 `EngineRuntime/DRPCore` 时会构建 Dolby Reference Player 和 TrueHD 解码工具。GitHub 源码归档未附带这套原厂解码运行库。
 
