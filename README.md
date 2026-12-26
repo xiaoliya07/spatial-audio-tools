@@ -13,7 +13,9 @@
 | Dolby TrueHD | TrueHD、TrueHD Atmos |
 | Dolby AC-4 | IMS、声道型呈现、A-JOC |
 
-可批量导出多声道 WAV／CAF、独立声道 WAV 和支持的 ADM BWF。播放器提供扬声器与双耳监听，并可查看对象的 3D 位置和电平。部分格式需要下方所列运行库。
+可以检查音轨和 AC-4 呈现，批量导出多声道 WAV／CAF 或独立声道 WAV，也可将支持的对象音频重构为 ADM BWF。部分格式需要下方所列运行库。
+
+播放器支持本地播放列表、同步歌词、扬声器和耳机双耳监听。可在播放时查看声道电平和 3D 对象位置。双耳设置可调整 SOFA／HRTF 耳机响应、头部追踪和虚拟房间。
 
 JOC 的 ADM 重构范围见 [SpecJOC 文档](EngineSources/Sources/SpecJOC/README.md)。
 
