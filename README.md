@@ -6,14 +6,22 @@ Spatial Audio Tools 的核心功能是在 macOS 上将消费端 Dolby 音频解�
 
 ### Dolby 音频解码
 
-| 格式 | 支持的音频或呈现 |
-| --- | --- |
-| Dolby Digital | AC-3 |
-| Dolby Digital Plus | E-AC-3、Dolby Atmos（JOC） |
-| Dolby TrueHD | TrueHD、TrueHD Atmos |
-| Dolby AC-4 | IMS、声道型呈现、A-JOC |
+| Dolby 格式 | 扬声器 PCM 输出 | ADM BWF 重构 |
+| --- | --- | --- |
+| AC-3（Dolby Digital） | 2.0、3.1、5.1 | — |
+| E-AC-3（Dolby Digital Plus） | 2.0、3.1、5.1。8 声道音轨另支持 7.1 | — |
+| E-AC-3 JOC（Dolby Atmos） | 2.0 ～ 9.1.6 | 最多 15.1 元素，保留支持的对象轨迹 |
+| TrueHD（声道型） | 2.0、5.1、7.1 | — |
+| TrueHD Atmos | 2.0 ～ 9.1.6 | 支持带对象元数据的音轨 |
+| TrueHD Atmos CBI | 2.0、3.1、5.1、7.1、7.1.4 | — |
+| AC-4 IMS | 2.0 沉浸式立体声 | — |
+| AC-4 声道型 | 随源呈现，例如 5.1、5.1.4 或 7.1.4 | — |
+| AC-4 A-JOC（L3/L4） | 2.0 ～ 9.1.6 | 支持，元素数量取决于源呈现 |
+| AC-4 PBDE（多呈现） | 随所选呈现布局 | 支持可重构的呈现 |
 
-可以检查音轨和 AC-4 呈现，批量导出多声道 WAV／CAF 或独立声道 WAV，也可将支持的对象音频重构为 ADM BWF。部分格式需要下方所列运行库。
+扬声器布局表示 PCM 输出的声道配置。ADM BWF 保存音频元素及其元数据，元素数量由源音轨决定。
+
+可以检查音轨和 AC-4 呈现，批量导出多声道 WAV／CAF 或独立声道 WAV，也可将支持的对象音频重构为 ADM BWF。Dolby Reference Player 与 TrueHD 解码需要 Rosetta 2。
 
 播放器支持本地播放列表、同步歌词、扬声器和耳机双耳监听。可在播放时查看声道电平和 3D 对象位置。双耳设置可调整 SOFA／HRTF 耳机响应、头部追踪和虚拟房间。
 
@@ -38,10 +46,8 @@ JOC 的 ADM 重构范围见 [SpecJOC 文档](EngineSources/Sources/SpecJOC/READM
 
 构建脚本会生成并打开 `build/Spatial Audio Tools.app`。启用 AC-4 解码前，先运行 `bash EngineSources/Sources/SpecAC4/build_backend.sh`，再构建应用。
 
-Dolby 音频解码与 ADM BWF 重构仍是项目功能。构建脚本在本机提供 `EngineRuntime/DRPCore` 时会构建 Dolby Reference Player 和 TrueHD 解码工具。GitHub 源码归档未附带这套原厂解码运行库。
-
 ADM 优化所需的 Numba 运行库可通过 `script/prepare_adm_optimizer_runtime.py` 从本机 Python 环境补齐。
 
 构建与解码验证记录见 [验证文档](docs/VERIFICATION.md)。
 
-GitHub Releases 提供带版本号的源码归档。macOS 应用可按上述步骤在本机构建。
+GitHub Releases 提供 macOS 应用和完整构建源码。

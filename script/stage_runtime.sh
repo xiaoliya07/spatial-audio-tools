@@ -1,6 +1,18 @@
 #!/bin/sh
 set -eu
 RUNTIME="$SRCROOT/EngineRuntime"
+for relative in eac3dec_helper; do
+    if [ ! -x "$RUNTIME/$relative" ]; then
+        echo "error: Missing executable: EngineRuntime/$relative" >&2
+        exit 1
+    fi
+done
+for relative in DRPCore/Contents/Frameworks/GStreamer.framework AppIcon.icns; do
+    if [ ! -e "$RUNTIME/$relative" ]; then
+        echo "error: Missing runtime resource: EngineRuntime/$relative" >&2
+        exit 1
+    fi
+done
 /usr/bin/ditto "$RUNTIME" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
 FFMPEG_BIN_DIR="${FFMPEG_BIN_DIR:-/opt/homebrew/bin}"
 FFMPEG_RESOURCES="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/FFmpeg"
@@ -39,26 +51,23 @@ if [ -x "$AMDL_BINARY" ]; then
         /bin/cp /usr/local/bin/ffmpeg "$AMDL_RESOURCES/ffmpeg"
     fi
 fi
-# Build the optional decoder helpers when the local DRP runtime is available.
-if [ -d "$RUNTIME/DRPCore/Contents/Frameworks/GStreamer.framework" ]; then
-    # Compile the small wrapper when its source changes; bundled DRP stays pinned.
-    HELPER_BUILD="$DERIVED_FILE_DIR/DolbyHelper"
-    /bin/mkdir -p "$HELPER_BUILD"
-    HELPER_SOURCE="$SRCROOT/EngineSources/Sources/DolbyHelper/eac3dec_helper.c"
-    GST_RESOURCES="$RUNTIME/DRPCore/Contents/Frameworks/GStreamer.framework/Versions/1_16/Resources"
-    for name in eac3dec_helper truededecode; do
-        HELPER="$HELPER_BUILD/$name"
-        set --
-        if [ "$name" = truededecode ]; then set -- -DTRUEHD_DECODER; fi
-        if [ ! -x "$HELPER" ] || [ "$HELPER_SOURCE" -nt "$HELPER" ] || [ "${HELPER_SOURCE%/*}/truehd_cbi.h" -nt "$HELPER" ] || [ "$0" -nt "$HELPER" ]; then
-            xcrun clang -arch x86_64 -O2 -Wall "$@" "$HELPER_SOURCE" -o "$HELPER" \
-                -L"$GST_RESOURCES/lib" -lgstreamer-1.0.0 -mmacosx-version-min=14.0 \
-                '-Wl,-rpath,@loader_path/DRPCore/Contents/Frameworks/GStreamer.framework/Versions/1_16/Resources' \
-                '-Wl,-rpath,@loader_path/DRPCore/Contents/PlugIns/gst-plugins-libs'
-        fi
-        /bin/cp "$HELPER" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/$name"
-    done
-fi
+# Compile the small wrapper when its source changes; bundled DRP stays pinned.
+HELPER_BUILD="$DERIVED_FILE_DIR/DolbyHelper"
+/bin/mkdir -p "$HELPER_BUILD"
+HELPER_SOURCE="$SRCROOT/EngineSources/Sources/DolbyHelper/eac3dec_helper.c"
+GST_RESOURCES="$RUNTIME/DRPCore/Contents/Frameworks/GStreamer.framework/Versions/1_16/Resources"
+for name in eac3dec_helper truededecode; do
+    HELPER="$HELPER_BUILD/$name"
+    set --
+    if [ "$name" = truededecode ]; then set -- -DTRUEHD_DECODER; fi
+    if [ ! -x "$HELPER" ] || [ "$HELPER_SOURCE" -nt "$HELPER" ] || [ "${HELPER_SOURCE%/*}/truehd_cbi.h" -nt "$HELPER" ] || [ "$0" -nt "$HELPER" ]; then
+        xcrun clang -arch x86_64 -O2 -Wall "$@" "$HELPER_SOURCE" -o "$HELPER" \
+            -L"$GST_RESOURCES/lib" -lgstreamer-1.0.0 -mmacosx-version-min=14.0 \
+            '-Wl,-rpath,@loader_path/DRPCore/Contents/Frameworks/GStreamer.framework/Versions/1_16/Resources' \
+            '-Wl,-rpath,@loader_path/DRPCore/Contents/PlugIns/gst-plugins-libs'
+    fi
+    /bin/cp "$HELPER" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/$name"
+done
 SPEC_BUILD="$DERIVED_FILE_DIR/SpecJOC"
 /bin/bash "$SRCROOT/script/build_spec_joc.sh" "$SPEC_BUILD"
 SPEC_RESOURCES="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/SpecJOC"

@@ -16,8 +16,4 @@ Spatial Audio Tools-*-source.zip
 /SpeakerLayoutCheck.swiftmodule
 /SpeakerLayoutCheck.swiftsourceinfo
 
-# Local runtime dependencies excluded from the GitHub distribution
-/EngineRuntime/ADMEncoder/
-/EngineRuntime/DRPCore/
-/EngineRuntime/eac3dec_helper
-**/libllvmlite.dylib
+/EngineRuntime/ADMEncoder/engine/license.lic
