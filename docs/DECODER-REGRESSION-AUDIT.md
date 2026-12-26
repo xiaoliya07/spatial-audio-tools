@@ -36,18 +36,17 @@
 ## 复现入口
 
 ```sh
+audit_dir="$(mktemp -d)"
 ./script/spec_joc_test.sh
-./script/spec_decoder_corpus_audit.sh '<音乐目录>' /tmp/spatial-decoder-corpus-audit.json
+./script/spec_decoder_corpus_audit.sh '<音乐目录>' "${audit_dir}/corpus.json"
 # 第三个参数为逐文件帧数上限；0 表示全曲。每首开头两帧实际合成 PCM。
-./script/spec_decoder_corpus_audit.sh '<抽样目录>' /tmp/spatial-decoder-full-audit.json 0
+./script/spec_decoder_corpus_audit.sh '<抽样目录>' "${audit_dir}/full.json" 0
 ./script/spec_custom_trim_playback_test.sh
 ./script/spec_seek_dsp_test.sh '<Cruel Summer 文件>'
-SPATIAL_BUILD_DIR=/tmp/SpatialAudioTools-listening-build ./script/build_and_run.sh --verify
+SPATIAL_BUILD_DIR="$audit_dir/build" ./script/build_and_run.sh --verify
 ```
 
-本机详细输出位于 `/tmp/spatial-decoder-{corpus,full}-audit.json`、
-`/tmp/spatial-decoder-boundary-final.log`、`/tmp/spatial-decoder-playback-regression.log`、
-`/tmp/spatial-decoder-seek-regression.log` 和 `/tmp/spatial-decoder-release-build.log`。
+语料检查与全曲抽样的 JSON 报告分别写入 `audit_dir` 下的 `corpus.json` 和 `full.json`。
 
 ## 尚未覆盖
 

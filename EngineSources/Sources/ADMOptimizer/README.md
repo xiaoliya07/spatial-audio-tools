@@ -1,6 +1,6 @@
 # ADM 优化
 
-从本机项目 `/Users/lichongxuan/Desktop/obj解` 导入的 JOTR 分析器与测试。主应用在“其他 → ADM 优化”提供原 SwiftUI 工作流：导入、整理 ADM、分离对象、试听复核、母版对照和 ADM BWF 导出。原项目的实验分析窗口未加入主导航。
+此目录包含 ADM 优化功能使用的 JOTR 分析器和测试。主应用在“其他 → ADM 优化”提供原 SwiftUI 工作流：导入、整理 ADM、分离对象、试听复核、母版对照和 ADM BWF 导出。原项目的实验分析窗口未加入主导航。
 
 SwiftUI 集成位于 `Spatial Audio Tools/ADMOptimization/`，模型由主窗口持有，切页不会丢失进度；离开页面会停止对象试听，关闭窗口时取消处理。
 

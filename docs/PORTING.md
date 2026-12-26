@@ -1,6 +1,6 @@
 # eac3decode 移植来源与适配
 
-来源：`/Users/lichongxuan/Desktop/eac3decode`，Git HEAD `0396f175828bd5fe7d344f8b105f454dc07a5f46`，采用移植时该目录实际文件内容（包含本地工作区状态）。运行资源来自 `dist/E-AC-3 JOC Decoder 1.4.0.app/Contents/Resources`。
+代码移植自 eac3decode，基于提交 `0396f175828bd5fe7d344f8b105f454dc07a5f46` 及移植时尚未提交的改动。运行资源取自 E-AC-3 JOC Decoder 1.4.0 应用包内的 `Contents/Resources`。
 
 ## 保留的原实现
 

@@ -84,7 +84,7 @@ SpatialCheck 48 kHz 测试使用 KEMAR、16 路默认顺序、6 dB 余量。10�
 
 LFE 延时按当前采样率取整到最近采样点，范围 0 到 10 ms，默认 0 ms。只延时 LFE，并在 512 帧内交叉淡化两个延时抽头。实测低频按钮一次设置 +4.8 dB、4.2 ms 和 120 Hz 一阶低通。默认按钮恢复 −6 dB、0 ms 和开启低通。实测值来自 Probe-Music 与 Spicy，不能视为其他 HRTF 或母带的通用校准。先调低监听音量。
 
-测试取 Spicy 的 10–20、30–40、100–110 秒，使用 54 路 ADM，关闭扩散场 EQ、距离处理和附加短反射。每段使用双耳共同时间偏移和共同 RMS 增益对齐 Apple Music 参考，残差按 10 log10(差值平方和 / 参考平方和) 计算。Probe-Music 低频调整前后分别为 −10.23 和 −14.37 dB，系统 HRTFHQ 同一低频设置为 −7.60 dB。调参与验证使用了相同片段，不能外推其他内容。运行 BINAURAL_SYSTEM=1 bash script/binaural_test.sh 可额外测试本机 HRTFHQ 的采样率转换和左右定位。
+测试取 Spicy 的 10–20、30–40、100–110 秒，使用 54 路 ADM，关闭扩散场 EQ、距离处理和附加短反射。每段使用双耳共同时间偏移和共同 RMS 增益对齐 Apple Music 参考，残差按 10 log10(差值平方和 / 参考平方和) 计算。Probe-Music 低频调整前后分别为 −10.23 和 −14.37 dB，系统 HRTFHQ 同一低频设置为 −7.60 dB。调参与验证使用了相同片段，不能外推其他内容。运行 BINAURAL_SYSTEM=1 bash script/binaural_test.sh 可额外测试 macOS 系统 HRTFHQ 的采样率转换和左右定位。
 
 ### 中央明亮度
 

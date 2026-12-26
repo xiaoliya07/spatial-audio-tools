@@ -1,6 +1,6 @@
 # JOC implementation comparison — 2026-10-14
 
-Reference examined: `/Users/lichongxuan/Downloads/Tool-main/src/dolbytool/core/atmos`.
+The comparison used the `src/dolbytool/core/atmos` module from the Tool project.
 This is a public-spec Python implementation under AGPL-3.0-or-later, not an
 official Dolby SDK. Its code is not copied into or bundled with this application.
 Only its pure Python numerical modules were run as a local comparison oracle;

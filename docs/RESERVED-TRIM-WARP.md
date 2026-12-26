@@ -1,8 +1,7 @@
 # Reserved trim warp in object monitoring — 2026-10-14
 
-Reproduced the user's `reserved trim warp code 3 at sample 0` in:
-`/Users/lichongxuan/Desktop/MUSIC/Spatial Audio Music/K-POP/IVE/LOVE DIVE - Single/01. LOVE DIVE.m4a`.
-The other track in the current playlist, `I AM -Japanese ver.-`, has valid warp
+The E-AC-3 JOC test file for IVE’s “LOVE DIVE” reproduced `reserved trim warp code 3 at sample 0`.
+The comparison track, `I AM -Japanese ver.-`, has valid warp
 0 with configurations 1/2 disabled and does not reproduce this error.
 
 Three complete LOVE DIVE syncframes were extracted without decoding. Native
