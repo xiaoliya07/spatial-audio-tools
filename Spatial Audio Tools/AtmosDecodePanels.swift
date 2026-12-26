@@ -212,7 +212,12 @@ struct AtmosDecodePanels: View {
                             }
                         case .ac4L3L4:
                             fixedDecodeOption("对象解码", value: "Dolby AC-4")
-                            fixedDecodeOption("扬声器渲染", value: "Dolby AC-4")
+                            if profile.layout.wrappedValue.name == "9.1.6" {
+                                decodeOptionMenu(title: "扬声器渲染", selection: profile.ac4SpeakerRenderer,
+                                                 items: [(.ajoctest, "ajoctest"), (.dolbyAC4, "Dolby AC-4")])
+                            } else {
+                                fixedDecodeOption("扬声器渲染", value: "Dolby AC-4")
+                            }
                             VStack(alignment: .leading, spacing: 4) {
                                 decodeLayoutMenu(selection: profile.layout, layouts: RenderLayout.supported)
                             }
