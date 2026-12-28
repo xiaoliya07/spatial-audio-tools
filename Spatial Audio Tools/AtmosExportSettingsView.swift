@@ -13,10 +13,10 @@ struct AtmosExportSettingsView: View {
   let chooseOutputFolder: () -> Void
 
   private var speakerMode: Bool {
-    model.isAC4IMSInput || (!model.isAC4AJOCInput && model.outputMode == .speakerLayout)
+    model.isAC4IMSInput || model.isAC4AJOCInput || model.outputMode == .speakerLayout
   }
   private var admEngine: Binding<RenderEngine> {
-    if model.isAC4AJOCInput { return .constant(.dolbyAC4) }
+    if model.isAC4AJOCInput { return .constant(.ac4PCM) }
     return speakerMode ? $model.admEngine : $model.engine
   }
   var speakerEngine: Binding<RenderEngine> {
@@ -30,7 +30,7 @@ struct AtmosExportSettingsView: View {
     @AppStorage(OtherDecoders.storageKey) private var showsOtherDecoders = false
 
   var speakerEngineOptions: [RenderEngine] {
-    if model.isTrueHDInput || model.isAC4IMSInput { return model.availableSpeakerEngines }
+    if model.isTrueHDInput || model.isAC4IMSInput || model.isAC4AJOCInput { return model.availableSpeakerEngines }
     return RenderEngine.speakerOptions(showingOtherDecoders: showsOtherDecoders)
   }
   var admMenuSelection: Binding<ADMEngineMenuOption> {

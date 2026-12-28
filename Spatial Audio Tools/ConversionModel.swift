@@ -656,7 +656,7 @@ final class ConversionModel: ObservableObject {
     /// Keep the engine selection appropriate for the selected output family.
     /// ADM reconstruction defaults to Dolby JOC; speaker rendering uses Dolby Reference Player.
     func setOutputMode(_ mode: RenderOutputMode) {
-        guard !isAC4IMSInput && !isAC4AJOCInput else { return }
+        guard !isAC4IMSInput else { return }
         if mode == .admBWFAtmos {
             if outputMode != .admBWFAtmos || !RenderEngine.admEngines.contains(engine) {
                 engine = admEngine
@@ -678,7 +678,7 @@ final class ConversionModel: ObservableObject {
     var availableSpeakerEngines: [RenderEngine] {
         if isTrueHDInput { return [.dolbyTrueHD] }
         if isAC4IMSInput { return [.dolbyAC4IMS] }
-        if isAC4AJOCInput { return [] }
+        if isAC4AJOCInput { return [.ac4PCM] }
         return RenderEngine.speakerEngines
     }
 
@@ -728,7 +728,7 @@ final class ConversionModel: ObservableObject {
     }
 
     var selectedMonoIndices: [Int] {
-        guard !isAC4IMSInput && !isAC4AJOCInput else { return [] }
+        guard !isAC4IMSInput else { return [] }
         guard outputMonoFiles else { return [] }
         return layout.exportChannelNames.indices.filter {
             selectedMonoChannels?.contains(layout.exportChannelNames[$0]) ?? true
@@ -740,7 +740,7 @@ final class ConversionModel: ObservableObject {
     }
 
     func setMonoChannel(_ name: String, selected: Bool) {
-        guard !isAC4IMSInput && !isAC4AJOCInput else { return }
+        guard !isAC4IMSInput else { return }
         var names = Set(selectedMonoIndices.map { layout.exportChannelNames[$0] })
         guard layout.exportChannelNames.contains(name) else { return }
         if selected {
@@ -757,19 +757,19 @@ final class ConversionModel: ObservableObject {
     }
 
     func setMultichannelOutput(_ selected: Bool) {
-        guard !isAC4IMSInput && !isAC4AJOCInput else { return }
+        guard !isAC4IMSInput else { return }
         outputMultichannel = selected
         updateOutputNames()
     }
 
     func setADMOutput(_ selected: Bool) {
-        guard !isAC4IMSInput && !isAC4AJOCInput else { return }
+        guard !isAC4IMSInput else { return }
         outputADM = selected
         updateOutputNames()
     }
 
     func selectAllMonoChannels(_ selected: Bool) {
-        guard !isAC4IMSInput && !isAC4AJOCInput else { return }
+        guard !isAC4IMSInput else { return }
         selectedMonoChannels = selected ? nil : []
         outputMonoFiles = selected
         updateOutputNames()
@@ -777,7 +777,12 @@ final class ConversionModel: ObservableObject {
 
     private var configuredPasses: [RenderOutputMode] {
         if isAC4IMSInput { return [.speakerLayout] }
-        if isAC4AJOCInput { return [.admBWFAtmos] }
+        if isAC4AJOCInput {
+            var passes: [RenderOutputMode] = []
+            if outputMultichannel || !selectedMonoIndices.isEmpty { passes.append(.speakerLayout) }
+            if outputADM { passes.append(.admBWFAtmos) }
+            return passes.isEmpty ? [.speakerLayout] : passes
+        }
         if outputMode == .admBWFAtmos { return [.admBWFAtmos] }
         var passes: [RenderOutputMode] = []
         if outputMultichannel || !selectedMonoIndices.isEmpty { passes.append(.speakerLayout) }
