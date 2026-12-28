@@ -480,9 +480,12 @@ final class ConversionModel: ObservableObject {
         } else {
             objectDecoder = profile.objectDecoder
         }
+        let supportsAJOCTest = !ims && target.name == "9.1.6" &&
+            AC4PresentationRoute(minimalCompatibilityLevel: level).supportsAJOCAudio &&
+            profile.ac4SpeakerRenderer == .ajoctest
         return DecodePlan(layout: target, renderer: renderer,
                           objectDecoder: objectDecoder,
-                          useAJOCTest: format == .ac4L3L4 && profile.ac4SpeakerRenderer == .ajoctest,
+                          useAJOCTest: supportsAJOCTest,
                           passes: passes, multichannel: multichannel, mono: mono, presentation: presentation)
     }
 
@@ -1535,7 +1538,10 @@ final class ConversionModel: ObservableObject {
             var environment = ProcessInfo.processInfo.environment
             environment["SPECAC4_QUEUE_PROGRESS"] = "1"
             environment.removeValue(forKey: "SPECAC4_AJOCTEST")
-            if engine == .ac4PCM && renderLayout.name == "9.1.6" && activeDecodePlan?.useAJOCTest == true {
+            let useAJOCTest = engine == .ac4PCM && activeDecodePlan?.useAJOCTest == true
+            appendLog("AC-4 渲染器：\(useAJOCTest ? "ajoctest · 9.1.6 多声道" : "Dolby AC-4")",
+                      module: "Export")
+            if useAJOCTest {
                 environment["SPECAC4_AJOCTEST"] = "1"
             }
             environment["SPECAC4_FORGE"] = runtime.appendingPathComponent("forge").path

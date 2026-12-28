@@ -197,12 +197,6 @@ struct AtmosDecodePanels: View {
                                     decodeLayoutMenu(selection: profile.layout, layouts: RenderLayout.supported)
                                 }
                             }
-                        case .ac4, .ac4PBDE:
-                            if format == .ac4PBDE {
-                                fixedDecodeOption("对象解码", value: "自动识别 A-JOC")
-                            }
-                            fixedDecodeOption("渲染解码", value: "Dolby AC-4")
-                            fixedDecodeOption("导出呈现", value: format == .ac4PBDE ? "跟随队列选择" : "第一呈现")
                         case .ac4IMS:
                             VStack(alignment: .leading, spacing: 4) {
                                 fixedDecodeOption("渲染解码", value: RenderEngine.dolbyAC4IMS.title)
@@ -210,9 +204,9 @@ struct AtmosDecodePanels: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 fixedDecodeOption("渲染布局", value: "2.0")
                             }
-                        case .ac4L3L4:
-                            fixedDecodeOption("对象解码", value: "Dolby AC-4")
-                            if profile.layout.wrappedValue.name == "9.1.6" {
+                        case .ac4, .ac4PBDE, .ac4L3L4:
+                            fixedDecodeOption("对象解码", value: format == .ac4L3L4 ? "Dolby AC-4" : "自动识别 A-JOC")
+                            if profile.layout.wrappedValue.name == "9.1.6" && format != .ac4IMS {
                                 decodeOptionMenu(title: "扬声器渲染", selection: profile.ac4SpeakerRenderer,
                                                  items: [(.ajoctest, "ajoctest"), (.dolbyAC4, "Dolby AC-4")])
                             } else {
@@ -220,6 +214,9 @@ struct AtmosDecodePanels: View {
                             }
                             VStack(alignment: .leading, spacing: 4) {
                                 decodeLayoutMenu(selection: profile.layout, layouts: RenderLayout.supported)
+                            }
+                            if format != .ac4L3L4 {
+                                fixedDecodeOption("导出呈现", value: format == .ac4PBDE ? "跟随队列选择" : "第一呈现")
                             }
                         case .eac3:
                             fixedDecodeOption("渲染解码", value: RenderEngine.dolbyReferencePlayer.title)
