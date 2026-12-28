@@ -315,6 +315,22 @@ struct PlaybackView: View {
                             .labelsHidden()
                             .pickerStyle(.segmented)
                         }
+                        #if !BINAURAL_APP
+                        MonitorSettingField("输出设备") {
+                            Picker("输出设备", selection: $player.ac4SpeakerDevice) {
+                                Text("系统默认").tag(UInt32(0))
+                                ForEach(BinauralDevice.outputs()) { device in
+                                    Text(device.name).tag(device.id)
+                                }
+                            }
+                            .labelsHidden()
+                        }
+                        if !player.outputLayoutNote.isEmpty {
+                            Text(player.outputLayoutNote)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        #endif
                     }
                     if usesSpeakerMonitor && !player.usesDolbyChannelSettings {
                         let monitor = speakerMonitor()
