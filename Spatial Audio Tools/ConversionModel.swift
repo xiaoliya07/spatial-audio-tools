@@ -495,7 +495,10 @@ final class ConversionModel: ObservableObject {
             }
             return [.eac3JOC, .ac4L3L4, .ac4PBDE].contains(format)
         case .channels:
-            return ![.ac4, .ac4IMS, .ac4L3L4, .ac4PBDE].contains(format)
+            // AC-4 L3/L4 is rendered by ajoctest as a real 9.1.6 PCM bus.
+            // Expose that bus to the same multichannel and per-channel export
+            // path used by the other speaker renderers.
+            return ![.ac4, .ac4IMS, .ac4PBDE].contains(format)
         case .wav:
             return true
         }
