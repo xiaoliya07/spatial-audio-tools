@@ -1,5 +1,4 @@
 import AVFoundation
-import CoreAudio
 import SwiftUI
 import Combine
 import UniformTypeIdentifiers
@@ -474,14 +473,6 @@ final class PlaybackModel: ObservableObject {
         }
     }
     var offersAC4SpeakerRenderer: Bool { isAC4AJOC && layout.name == "9.1.6" }
-    @Published var ac4SpeakerDevice: AudioDeviceID = 0 {
-        didSet {
-            if offersAC4SpeakerRenderer && oldValue != ac4SpeakerDevice {
-                reconfigureSpeakerPlayback(resetChannels: false)
-            }
-        }
-    }
-
     @Published var ac4SpeakerRenderer: AC4SpeakerRenderer = .ajoctest {
         didSet {
             if offersAC4SpeakerRenderer && oldValue != ac4SpeakerRenderer {
@@ -3772,7 +3763,7 @@ final class PlaybackModel: ObservableObject {
         let requestedLayout = monitoringLayout ?? outputChannelLayout
         let channelMap = Self.outputChannelMap(from: state.names, to: requestedLayout.exportChannelNames)
         let useSystem = allowsSystemMultichannel && !forceStereo && audioOutput == .speakerLayout
-            && !isAC4AJOC && requestedLayout.channels > 2 && channelMap.allSatisfy { $0 >= 0 }
+            && requestedLayout.channels > 2 && channelMap.allSatisfy { $0 >= 0 }
             && !state.lock.withLock { state.followsADM }
         let systemOutput = useSystem ? SystemMultichannelPlayback(layout: requestedLayout, rate: rate) : nil
         if useSystem && systemOutput == nil {
@@ -3791,21 +3782,8 @@ final class PlaybackModel: ObservableObject {
         let controller = BinauralAudioController.shared
         state.lock.withLock { state.binauralPending = true }
         #else
-        if offersAC4SpeakerRenderer && ac4SpeakerDevice != 0 && !forceStereo {
-            var device = ac4SpeakerDevice
-            guard let unit = audio.outputNode.audioUnit,
-                  AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global,
-                                       0, &device, UInt32(MemoryLayout<AudioDeviceID>.size)) == noErr else {
-                stop()
-                status = "无法连接所选多声道输出设备。"
-                return
-            }
-        }
-        let deviceChannels = audio.outputNode.outputFormat(forBus: 0).channelCount
+        let deviceChannels = (engine ?? audio).outputNode.outputFormat(forBus: 0).channelCount
         let outLayout = forceStereo || requestedLayout.channels > deviceChannels ? stereoLayout : requestedLayout
-        if offersAC4SpeakerRenderer && !forceStereo {
-            logPlayback("Core Audio 设备输出 \(deviceChannels) 路 · 请求 \(requestedLayout.channels) 路")
-        }
         #endif
         guard let format = Self.makeLayoutFormat(channels: outLayout.channels, rate: rate) else {
             status = "无法创建 \(outLayout.channels) 声道输出格式。"
@@ -3937,9 +3915,7 @@ final class PlaybackModel: ObservableObject {
             if outputLayout.channels > 2 {
                 outputLayoutNote = "\(outputLayout.name) 多声道 PCM（\(outputLayout.channels) 声道）"
             } else if requestedLayout.channels > 2 {
-                outputLayoutNote = deviceChannels < requestedLayout.channels
-                    ? "设备支持 \(deviceChannels) 路 · 已下混为 2.0"
-                    : "所选 \(requestedLayout.name) · 已下混为 2.0 立体声"
+                outputLayoutNote = "所选 \(requestedLayout.name) · 已下混为 2.0 立体声"
             } else {
                 outputLayoutNote = "2.0 立体声"
             }

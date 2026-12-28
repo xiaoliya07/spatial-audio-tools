@@ -107,6 +107,10 @@ import Foundation
                       "Missing 9.1.6 speaker controls")
             try check(player.meterWaveformSession?.ac4SpeakerRendererInUse == .ajoctest,
                       "9.1.6 playback did not use ajoctest: \(player.status)")
+            #if !BINAURAL_APP
+            try check(player.outputLayoutNote.contains("系统空间音频"),
+                      "ajoctest PCM did not reach system multichannel output: \(player.outputLayoutNote)")
+            #endif
             let wide = player.meterNames.firstIndex(of: "Lw")!
             player.toggle(wide, soloMode: false)
             try check(!player.channelEnabled(wide) && player.muted.contains(wide), "Lw mute did not engage")

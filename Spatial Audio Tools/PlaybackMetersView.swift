@@ -45,14 +45,6 @@ private struct PlaybackMetersView: View {
         return nil
     }
 
-    private var ac4AJOCSelection: Binding<ADMEngineMenuOption> {
-        Binding(get: {
-            .dolbyAJOC
-        }, set: { choice in
-            player.ac4ObjectRenderer = .dolbyAJOC
-        })
-    }
-
     init(player: PlaybackModel, mode360RA: Bool, optionsOnly: Bool = false) {
         self.player = player
         self.mode360RA = mode360RA
@@ -70,12 +62,15 @@ private struct PlaybackMetersView: View {
         MonitorSettingField("渲染解码") {
             if player.isAC4 {
                 if player.isAC4AJOC {
-                    Picker("渲染解码", selection: ac4AJOCSelection) {
-                        ForEach(ADMEngineMenuOption.menuOptions(showingOtherDecoders: showsOtherDecoders).filter(\.isAC4Engine)) { option in
-                            Text(option.rawValue.replacingOccurrences(of: "Dolby", with: "杜比")).tag(option)
+                    if player.offersAC4SpeakerRenderer {
+                        Picker("渲染解码", selection: $player.ac4SpeakerRenderer) {
+                            Text("ajoctest").tag(AC4SpeakerRenderer.ajoctest)
+                            Text("Dolby AC-4").tag(AC4SpeakerRenderer.dolbyAC4)
                         }
+                        .labelsHidden()
+                    } else {
+                        Text("Dolby A-JOC").foregroundStyle(.secondary)
                     }
-                    .labelsHidden()
                 } else if let fixedAC4Engine {
                     Text(fixedAC4Engine.title).foregroundStyle(.secondary)
                 } else {
@@ -108,7 +103,8 @@ private struct PlaybackMetersView: View {
     }
 
     private var fixedRenderSettings: Bool {
-        player.isADMBWF || player.isAC4 || player.isChannelAudio || player.isTrueHDInput
+        player.isADMBWF || (player.isAC4 && !player.offersAC4SpeakerRenderer)
+            || player.isChannelAudio || player.isTrueHDInput
     }
 
     @ViewBuilder private var meterLayoutControl: some View {
