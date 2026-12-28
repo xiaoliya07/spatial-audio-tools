@@ -519,7 +519,7 @@ def _canonical_dolby_chunks(chunks: dict[bytes, bytes],
     if reference_dbmd is not None:
         raise ValueError("Transplanting reference dbmd is unsupported; use a Dolby authoring tool")
     chunks.pop(b"dbmd", None)
-    # Preserve source BWF provenance. Reserve room for a possible ds64 upgrade.
+    # Source JUNK is padding and may repeat. Reserve fresh space for ds64.
     chunks[b"JUNK"] = bytes(64)
 
 
@@ -628,7 +628,7 @@ def rebuild_adm_with_candidates(source: str | Path, analysis_json: str | Path,
 
     # Build candidate ADM objects from cloned structural metadata. Their spatial
     # automation is removed because the latent source's position is unobserved.
-    chunks = read_wave_chunks(source, {b"axml", b"bext", b"JUNK", b"dbmd"})
+    chunks = read_wave_chunks(source, {b"axml", b"bext", b"dbmd"})
     root = ET.fromstring(chunks[b"axml"])
     objects, parents = _id_map(root, "audioObject", "audioObjectID")
     packs, _ = _id_map(root, "audioPackFormat", "audioPackFormatID")
@@ -901,7 +901,7 @@ def rebuild_adm_with_sore_stems(source: str | Path, stem_manifest: str | Path,
                           "track": track, "source_element_id": element_id,
                           "factors": factors})
 
-    chunks = read_wave_chunks(source, {b"axml", b"bext", b"JUNK", b"dbmd"})
+    chunks = read_wave_chunks(source, {b"axml", b"bext", b"dbmd"})
     root = ET.fromstring(chunks[b"axml"])
     objects, parents = _id_map(root, "audioObject", "audioObjectID")
     packs, _ = _id_map(root, "audioPackFormat", "audioPackFormatID")
@@ -1632,7 +1632,7 @@ def _write_adm_with_extras(source: Path, output: Path, metadata: dict[str, Any],
                            groups: list[dict[str, Any]], info: Any,
                            reference_dbmd: bytes | None = None) -> dict[str, Any]:
     """Write an ADM BWF that keeps every source track and appends extra Objects."""
-    chunks = read_wave_chunks(source, {b"axml", b"bext", b"JUNK", b"dbmd"})
+    chunks = read_wave_chunks(source, {b"axml", b"bext", b"dbmd"})
     root = ET.fromstring(chunks[b"axml"])
     objects, parents = _id_map(root, "audioObject", "audioObjectID")
     packs, _ = _id_map(root, "audioPackFormat", "audioPackFormatID")
@@ -1994,8 +1994,15 @@ def rebuild_adm_with_merged_replace(source: str | Path, stem_manifest: str | Pat
     omit_silence = (recovery and bool(out_items or groups)
                     and manifest.get("export_mode") in {"integrated", "compact"})
     residual_activity = manifest.get("residual_activity_frames", {})
+    preserved = set(manifest.get("preserved_elements", ())) if recovery else set()
     for index, track in enumerate(element_tracks):
         element_id = f"element_{index + 1:02d}"
+        if element_id in preserved:
+            if element_id in ownership:
+                raise ValueError(f"Preserved Element also assigned to a stem: {element_id}")
+            out_items.append({"kind": "preserved", "source_index": int(track["track_index"]) - 1,
+                              "track": track, "source_element_id": element_id})
+            continue
         owned = [g for g in groups if owner[g["stable_object_id"]] == element_id]
         out_items.extend({"kind": "factor", "candidate": g, "source_track": track}
                          for g in owned)
@@ -2017,7 +2024,7 @@ def _write_adm_replacing(source: Path, output: Path, metadata: dict[str, Any],
                          reference_dbmd: bytes | None = None,
                          recovery: bool = False, original_source: str | None = None) -> dict[str, Any]:
     """Write the replace-with-residual layout and verify exact reconstruction."""
-    chunks = read_wave_chunks(source, {b"axml", b"bext", b"JUNK", b"dbmd"})
+    chunks = read_wave_chunks(source, {b"axml", b"bext", b"dbmd"})
     if recovery:
         chunks.setdefault(b"bext", bytes(602))
     root = ET.fromstring(chunks[b"axml"])
@@ -2062,6 +2069,13 @@ def _write_adm_replacing(source: Path, output: Path, metadata: dict[str, Any],
     for item in out_items:
         if item["kind"] == "bed":
             output_records.append(item["track"])
+            continue
+        if item["kind"] == "preserved":
+            output_records.append(item["track"])
+            residual_map.append({"source_element_id": item["source_element_id"],
+                                 "output_adm_object_id": item["track"]["original_adm_object_id"],
+                                 "held_position_intervals": [], "unknown_position_intervals": [],
+                                 "complementary_factor_ids": []})
             continue
         if item["kind"] == "factor":
             serial += 1
@@ -2250,7 +2264,7 @@ def _write_adm_replacing(source: Path, output: Path, metadata: dict[str, Any],
                     mixed_values[group["audio_path"]] = contributions
                 columns: list[np.ndarray] = []
                 for item in out_items:
-                    if item["kind"] == "bed":
+                    if item["kind"] in {"bed", "preserved"}:
                         columns.append(block[:, item["source_index"]])
                     elif item["kind"] == "factor":
                         path = str(item["candidate"]["audio_path"])

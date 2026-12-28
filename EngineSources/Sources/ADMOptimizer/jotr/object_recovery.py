@@ -15,7 +15,7 @@ from scipy.signal import correlate, correlation_lags
 
 from .adm_rebuild import neutral_object_carriers, rebuild_adm_with_merged_replace
 from .dwell_identity import dwell_fingerprints, programme_common_mode
-from .io import read_embedded_adm
+from .io import coincident_fixed_tracks, read_embedded_adm
 from .validation import validate_adm_bwf
 
 
@@ -2322,13 +2322,46 @@ def spatial_mixture_intervals(blocks, audio, rate):
     return held
 
 
-def object_plan(tracks, audio, rate, controls, limit, *, integrated=False, neutral_carriers=()):
+def _separate_adm_static_groups(groups, tracks, budget):
+    """Keep inferred static stems within one source Object, even after late joins."""
+    result = []
+    available = budget - len(groups)
+    for group in groups:
+        if group["kind"] != "static" or group.get("input_id"):
+            result.append(group)
+            continue
+        by_object = defaultdict(list)
+        for span in group["spans"]:
+            by_object[tracks[span.carrier]["original_adm_object_id"]].append(span)
+        if len(by_object) == 1:
+            result.append(group)
+            continue
+        if len(by_object) - 1 > available:
+            # Unallocated audio stays on its own carrier with its original automation.
+            available += 1
+            continue
+        available -= len(by_object) - 1
+        for spans in by_object.values():
+            dwell = Counter()
+            for span in spans:
+                dwell[span.end_position or span.position] += span.end - span.start
+            anchor = dwell.most_common(1)[0][0]
+            result.append({"kind": "static", "identity_source": "adm_object_position",
+                           "spans": [replace(span, position=anchor) for span in spans]})
+    return result
+
+
+def object_plan(tracks, audio, rate, controls, limit, *, integrated=False, neutral_carriers=(),
+                preserved_carriers=(), embedded_adm=False):
     frames = len(audio)
     blocks = [list(observed_blocks(track, frames, rate)) for track in tracks]
+    confirmed, claimed, ambiguities = confirmed_associations(controls, blocks, frames)
+    # Keep original fixed Objects out of all inferred joins, including late PCM sums.
+    for index in preserved_carriers:
+        blocks[index] = []
     runs = [merge_runs(carrier) for carrier in blocks]
     resolution = spatial_resolution(blocks)
     common = programme_common_mode(audio, rate)
-    confirmed, claimed, ambiguities = confirmed_associations(controls, blocks, frames)
     spatial_mixtures = spatial_mixture_intervals(blocks, audio, rate)
     for carrier, intervals in spatial_mixtures.items():
         claimed[carrier].extend(intervals)
@@ -2713,6 +2746,8 @@ def object_plan(tracks, audio, rate, controls, limit, *, integrated=False, neutr
             if spans:
                 guarded.append(dict(group, spans=spans))
         selected = guarded
+    if embedded_adm:
+        selected = _separate_adm_static_groups(selected, tracks, budget)
     selected_motion_spans = {span for group in selected if group["kind"] == "dynamic"
                              for span in group["spans"]}
     recovered_static = [group for group in selected if group["kind"] == "static"]
@@ -2955,17 +2990,26 @@ def write_coincident_stem(path, pcm, associations, columns):
 
 
 def _recover_positioned(source, directory, object_limit, info, controls, tracks, original, progress, integrated):
-    if not 1 <= len(tracks) <= 15 or len({t["track_index"] for t in tracks}) != len(tracks):
-        raise ValueError("Recovery requires 1–15 discrete Elements mapped by ADM")
-    if not len(tracks) <= object_limit <= 108:
-        raise ValueError("Object limit must include all residuals and cannot exceed 108")
+    if not tracks or len({t["track_index"] for t in tracks}) != len(tracks):
+        raise ValueError("Recovery requires discrete Elements mapped by ADM")
+    if object_limit is None:
+        object_limit = 65535
+    if object_limit < len(tracks):
+        raise ValueError("Object limit must include all residuals")
     columns = [t["track_index"] - 1 for t in tracks]
     audio = sf.read(source, dtype="float32", always_2d=True)[0][:, columns]
     progress("plan")
+    # A PCM sidecar gets synthetic carrier IDs. Only embedded ADM declares Objects.
+    fixed = coincident_fixed_tracks(tracks) if source == original else set()
+    explicit = {row["element"] - 1 for row in controls.get("objectAssociations", [])}
+    preserved = {i for i, track in enumerate(tracks)
+                 if track["track_index"] in fixed and i not in explicit}
     neutral = neutral_object_carriers(source, tracks) if integrated else ()
     groups, report = object_plan(tracks, audio, info.samplerate, controls, object_limit,
-                                 integrated=integrated, neutral_carriers=neutral)
+                                 integrated=integrated, neutral_carriers=neutral,
+                                 preserved_carriers=preserved, embedded_adm=source == original)
     manifest = make_manifest(groups, info.samplerate, info.frames, report, audio)
+    manifest["preserved_elements"] = [f"element_{i + 1:02d}" for i in sorted(preserved)]
     manifest["export_mode"] = ("compact" if integrated and object_limit == COMPACT_OBJECT_LIMIT
                                else "integrated" if integrated else "detailed")
     manifest["object_limit"] = object_limit
@@ -2979,6 +3023,10 @@ def _recover_positioned(source, directory, object_limit, info, controls, tracks,
         (directory / "oamd-controls.json").write_text(json.dumps(controls, indent=2))
     progress("stems")
     with sf.SoundFile(source) as pcm:
+        for element in manifest["preserved_elements"]:
+            write_recovered_stem(stem_dir / f"{element}.wav", pcm, [
+                {"element": element, "start_frame": 0, "end_frame": info.frames}
+            ], columns)
         for group in manifest["stems"]:
             path = stem_dir / f"{group['stable_object_id']}.wav"
             writer = write_coincident_stem if group["sums_coincident_pcm"] else write_recovered_stem
@@ -2989,6 +3037,30 @@ def _recover_positioned(source, directory, object_limit, info, controls, tracks,
     output = directory / "重建.adm.wav"
     progress("write")
     result = rebuild_adm_with_merged_replace(source, manifest_path, output)
+    from .adm_organize import remove_silent_object_tracks
+    removed_silent = remove_silent_object_tracks(output)
+    if removed_silent:
+        provenance_path = Path(result["provenance_path"])
+        provenance = json.loads(provenance_path.read_text())
+        removed_rows = [row for row in provenance["objects"] + provenance["residuals"]
+                        if row["output_adm_object_id"] in removed_silent]
+        provenance["objects"] = [row for row in provenance["objects"]
+                                 if row["output_adm_object_id"] not in removed_silent]
+        provenance["residuals"] = [row for row in provenance["residuals"]
+                                   if row["output_adm_object_id"] not in removed_silent]
+        provenance["removed_silent_objects"] = removed_rows
+        provenance["extra_object_count"] = len(provenance["objects"])
+        provenance["residual_track_count"] = len(provenance["residuals"])
+        pruned = validate_adm_bwf(output)
+        provenance["channels"] = pruned["channels"]
+        provenance["output_object_count"] = pruned["object_count"]
+        provenance_path.write_text(json.dumps(provenance, ensure_ascii=False, indent=2))
+        result["channels"] = pruned["channels"]
+        result["adm_object_count"] = pruned["object_count"]
+        result["unmodified_bed_count"] = pruned["bed_track_count"]
+        result["merged_object_count"] = len(provenance["objects"])
+        result["residual_track_count"] = len(provenance["residuals"])
+        result["removed_silent_object_ids"] = removed_silent
     progress("validate")
     validation = validate_adm_bwf(output)
     if validation["valid"] and validation["object_count"] > object_limit:

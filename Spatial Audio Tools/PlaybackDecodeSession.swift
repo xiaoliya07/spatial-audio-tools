@@ -189,8 +189,8 @@ final class PlaybackDecodeSession: @unchecked Sendable {
     let isAudioVivid: Bool
     let rawAudioVividSource: Bool
     let isAC4IMS: Bool
-    // Forge streams float32 WAVE. Consume its container before copying the PCM.
-    private static func readForgeWaveHeader(_ reader: FileHandle) throws -> Data {
+    // AC-4 renderers write float32 WAVE or RF64. Leave the reader at the PCM.
+    private static func readAC4WaveHeader(_ reader: FileHandle) throws -> Data {
         func read(_ count: Int) throws -> Data {
             var data = Data()
             while data.count < count {
@@ -202,7 +202,8 @@ final class PlaybackDecodeSession: @unchecked Sendable {
             return data
         }
         let riff = try read(12)
-        guard riff.prefix(4) == Data("RIFF".utf8), riff.suffix(4) == Data("WAVE".utf8) else {
+        guard ["RIFF", "RF64"].contains(String(decoding: riff.prefix(4), as: UTF8.self)),
+              riff.suffix(4) == Data("WAVE".utf8) else {
             throw CocoaError(.fileReadCorruptFile)
         }
         var pcmHeader: Data?
@@ -235,6 +236,7 @@ final class PlaybackDecodeSession: @unchecked Sendable {
     }
 
     let ac4OutputConfig: String?
+    let ac4SpeakerRenderer: AC4SpeakerRenderer
     // Forge writes WAV speaker order, while playback uses the selected layout order.
     private var ac4PCMChannelOrder: [Int]? {
         guard channelAudioInfo == nil else { return nil }
@@ -274,12 +276,14 @@ final class PlaybackDecodeSession: @unchecked Sendable {
     private var finished = false
     private var failure: String?
     private var diagnostics = Data()
+    private var activeAC4SpeakerRenderer: AC4SpeakerRenderer?
     private var timings: [String: TimeInterval] = [:]
     private let onLog: (@Sendable (String, OutputLogLevel) -> Void)?
 
     var startupTimings: [String: TimeInterval] { lock.withLock { timings } }
+    var ac4SpeakerRendererInUse: AC4SpeakerRenderer? { lock.withLock { activeAC4SpeakerRenderer } }
 
-    init(file: URL, decoder: RenderEngine, layout: RenderLayout, duration: Double, resources: URL, startSeconds: Double = 0, mpegHLayout: RASpeakerLayout? = nil, mpegHEngine: MPEGHEngine = .mpegh3ddc, isAudioVivid: Bool = false, rawAudioVividSource: Bool = false, isAC4IMS: Bool = false, ac4OutputConfig: String? = nil, ac4PresentationIndex: Int = 0, channelAudioInfo: ChannelAudioInfo? = nil, trueHDAtmos: Bool = false, audioTrackIndex: Int = 0, qualityOfService: DispatchQoS.QoSClass = .userInitiated, onLog: (@Sendable (String, OutputLogLevel) -> Void)? = nil) {
+    init(file: URL, decoder: RenderEngine, layout: RenderLayout, duration: Double, resources: URL, startSeconds: Double = 0, mpegHLayout: RASpeakerLayout? = nil, mpegHEngine: MPEGHEngine = .mpegh3ddc, isAudioVivid: Bool = false, rawAudioVividSource: Bool = false, isAC4IMS: Bool = false, ac4OutputConfig: String? = nil, ac4SpeakerRenderer: AC4SpeakerRenderer = .dolbyAC4, ac4PresentationIndex: Int = 0, channelAudioInfo: ChannelAudioInfo? = nil, trueHDAtmos: Bool = false, audioTrackIndex: Int = 0, qualityOfService: DispatchQoS.QoSClass = .userInitiated, onLog: (@Sendable (String, OutputLogLevel) -> Void)? = nil) {
         requestedUntil = startSeconds + 15
         self.trueHDAtmos = trueHDAtmos
         self.audioTrackIndex = audioTrackIndex
@@ -287,6 +291,7 @@ final class PlaybackDecodeSession: @unchecked Sendable {
         self.channelAudioInfo = channelAudioInfo
         self.isAC4IMS = isAC4IMS
         self.ac4OutputConfig = ac4OutputConfig
+        self.ac4SpeakerRenderer = ac4SpeakerRenderer
         self.ac4PresentationIndex = ac4PresentationIndex
         self.isAudioVivid = isAudioVivid
         self.rawAudioVividSource = rawAudioVividSource
@@ -394,6 +399,97 @@ final class PlaybackDecodeSession: @unchecked Sendable {
         try? FileManager.default.removeItem(at: work)
     }
 
+    /// Returns false when the first window requires the Forge speaker renderer.
+    private func decodeAJOCTest(to writer: FileHandle) throws -> Bool {
+        let output = work.appendingPathComponent("ajoctest-window.wav")
+        let sampleRate = 48_000.0
+        let stride = Int64(layout.channels * MemoryLayout<Float>.size)
+        var cursor: Int64?
+        while !isCancelled {
+            let target = cursor.map { Double($0) / sampleRate } ?? startSeconds
+            if cursor != nil {
+                while !lock.withLock({ cancelled || max(requestedUntil, waveformRequestedUntil) > target }) {
+                    Thread.sleep(forTimeInterval: 0.02)
+                }
+                if isCancelled { break }
+            }
+            // Keep enough audio buffered for the next renderer launch and its preroll.
+            let windowDuration = cursor == nil ? 2.0 : target - startSeconds < 5 ? 4.0 : ADMVisualizationSession.priorityDuration
+            let end = target + windowDuration
+            let window = try DolbyAJOCWindow.decode(file: file, resources: resources, to: output,
+                                                   presentation: ac4PresentationIndex, start: target,
+                                                   end: end, renderSpeakers: true) { task in
+                try lock.withLock {
+                    if cancelled { throw CancellationError() }
+                    try task.run()
+                    process = task
+                }
+                task.waitUntilExit()
+                try lock.withLock {
+                    process = nil
+                    if cancelled { throw CancellationError() }
+                }
+            }
+            if let reason = window.unsupportedScene {
+                guard cursor == nil else {
+                    throw NSError(domain: "AC4AJOC", code: -12, userInfo: [NSLocalizedDescriptionKey:
+                        "ajoctest 无法继续渲染当前声场：\(reason)"])
+                }
+                onLog?("ajoctest 不支持当前声场（\(reason)），改用 Dolby AC-4。", .warning)
+                return false
+            }
+            if window.eof, window.originSeconds == nil, cursor != nil { return true }
+            guard let seconds = window.originSeconds, let count = window.frames, count > 0 else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            let windowStart = Int64((seconds * sampleRate).rounded())
+            let windowEnd = windowStart + count
+            let nextFrame = cursor ?? max(windowStart, Int64((startSeconds * sampleRate).rounded(.down)))
+            guard windowStart <= nextFrame, nextFrame < windowEnd else {
+                throw NSError(domain: "AC4AJOC", code: -13, userInfo: [NSLocalizedDescriptionKey:
+                    "ajoctest 分段 PCM 与播放时间线不连续。"])
+            }
+            let reader = try FileHandle(forReadingFrom: output)
+            defer {
+                try? reader.close()
+                try? FileManager.default.removeItem(at: output)
+            }
+            let header = try Self.readAC4WaveHeader(reader)
+            let (rate, channels) = header.withUnsafeBytes {
+                (UInt32(littleEndian: $0.loadUnaligned(as: UInt32.self)),
+                 UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: 4, as: UInt32.self)))
+            }
+            let dataOffset = try reader.offset()
+            guard Double(rate) == sampleRate, channels == layout.channels,
+                  try reader.seekToEnd() == dataOffset + UInt64(count * stride) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            try reader.seek(toOffset: dataOffset + UInt64((nextFrame - windowStart) * stride))
+            if cursor == nil {
+                lock.withLock {
+                    origin = nextFrame
+                    self.rate = sampleRate
+                    activeAC4SpeakerRenderer = .ajoctest
+                }
+                onLog?("ajoctest 扬声器渲染 · 9.1.6", .info)
+            }
+            var frame = nextFrame
+            while frame < windowEnd, !isCancelled {
+                let chunk = min(4096, windowEnd - frame)
+                guard let pcm = try reader.read(upToCount: Int(chunk * stride)), pcm.count == Int(chunk * stride) else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                // ajoctest has already put PCM in RenderLayout order.
+                try writer.write(contentsOf: pcm)
+                frame += chunk
+                lock.withLock { frames = frame - origin }
+            }
+            cursor = frame
+            if window.eof { return true }
+        }
+        throw CancellationError()
+    }
+
     private func decode() {
         lock.withLock { timings["decodeWorker"] = Date.timeIntervalSinceReferenceDate }
         let task = Process(), output = Pipe(), errors = Pipe()
@@ -423,12 +519,15 @@ final class PlaybackDecodeSession: @unchecked Sendable {
             guard FileManager.default.createFile(atPath: pcmURL.path, contents: nil) else {
                 throw CocoaError(.fileWriteUnknown)
             }
-            writer = try FileHandle(forWritingTo: pcmURL)
+            let pcmWriter = try FileHandle(forWritingTo: pcmURL)
+            writer = pcmWriter
             let originURL = work.appendingPathComponent("audio-origin.json")
             let source = try isIntegerPCM && audioTrackIndex > 0
                 ? JOCTrackInput.extract(file, ordinal: audioTrackIndex, resources: resources, work: work)
                 : EB3Burst.decoderInput(file, in: work)
             if usesForgeAC4PCM {
+                if ac4SpeakerRenderer == .ajoctest, try decodeAJOCTest(to: pcmWriter) { return }
+                lock.withLock { activeAC4SpeakerRenderer = .dolbyAC4 }
                 task.executableURL = resources.appendingPathComponent("SpecAC4/forge")
                 let outputConfig = isAC4IMS ? "2.0" : (ac4OutputConfig ?? layout.name)
                 let outputOption = outputConfig == "2.0" ? "channels=2" : "speakers=\(outputConfig)"
@@ -529,7 +628,7 @@ final class PlaybackDecodeSession: @unchecked Sendable {
             let reader = output.fileHandleForReading
             var header = Data()
             if usesForgeAC4PCM {
-                header = try Self.readForgeWaveHeader(reader)
+                header = try Self.readAC4WaveHeader(reader)
             } else if let channelAudioInfo, !isAC4IMS, ac4OutputConfig == nil {
                 // FFmpeg emits raw float PCM, with the input's channel count,
                 // rate and order. No -ac, pan, upmix or target layout is applied.

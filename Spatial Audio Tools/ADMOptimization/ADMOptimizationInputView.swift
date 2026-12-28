@@ -7,14 +7,10 @@ struct RecoveryInput: View {
 
     var body: some View {
         RecoverySheet {
-            RecoveryHeading("第 1 步 · 添加音频或 ADM 文件", subtitle: "先选择要处理的文件。添加后点选列表中的文件，再按下方按钮继续。")
-            HStack(alignment: .top, spacing: 16) {
-                route("Dolby Atmos 音频", detail: "E-AC-3 JOC 或 AC-4 A-JOC\n自动识别并先解码成 ADM。", icon: "waveform.path")
-                route("ADM BWF 文件", detail: "已带有空间对象和位置的 WAV\n检查后直接进入下一步。", icon: "doc.badge.gearshape")
-            }
+            RecoveryHeading("添加音频或 ADM", subtitle: "选择文件后开始检查。原文件会保留。")
             VStack(spacing: 0) {
                 HStack {
-                    Label("待处理文件", systemImage: "list.bullet").font(.headline)
+                    Label("文件", systemImage: "list.bullet").font(.headline)
                     Text("\(session.inputs.count)").foregroundStyle(.secondary).monospacedDigit()
                     Spacer()
                     Button("清空", action: session.clearInputs).disabled(session.inputs.isEmpty || session.working)
@@ -23,13 +19,10 @@ struct RecoveryInput: View {
                 }.padding(14)
                 Divider()
                 if session.inputs.isEmpty {
-                    VStack(spacing: 10) {
-                        Image(systemName: "tray.and.arrow.down").font(.system(size: 30)).foregroundStyle(Color.accentColor)
-                        Text("把文件拖到这里，或点击选择文件").font(.headline)
-                        Text("支持 Dolby Atmos E-AC-3 JOC / AC-4 A-JOC、ADM BWF；也可从 M4A、MP4、MKV 等容器读取音轨。")
-                            .font(.callout).foregroundStyle(.secondary)
-                        Button("选择文件…", action: session.chooseSource).buttonStyle(.borderedProminent)
-                    }.frame(maxWidth: .infinity, minHeight: 170).padding(20)
+                    VStack(spacing: 8) {
+                        Image(systemName: "tray.and.arrow.down").font(.system(size: 26)).foregroundStyle(.secondary)
+                        Text("拖入文件，或点击“添加文件…”").font(.callout.weight(.medium))
+                    }.frame(maxWidth: .infinity, minHeight: 116).padding(16)
                 } else {
                     List(selection: Binding(get: { session.selectedInputID }, set: { id in
                         if let id { session.selectInput(id) }
@@ -41,22 +34,19 @@ struct RecoveryInput: View {
                         }
                     }
                     .listStyle(.inset)
+                    .scrollContentBackground(.hidden)
                     .frame(height: min(340, max(120, CGFloat(session.inputs.count) * 82)))
                 }
                 Divider()
-                HStack(spacing: 8) {
-                    Image(systemName: "arrow.down.doc").foregroundStyle(.secondary)
-                    Text("Atmos 会自动解码；ADM 文件直接检查。普通立体声 WAV 不含 ADM 时无法继续。")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    if !session.inputs.isEmpty {
+                if !session.inputs.isEmpty {
+                    HStack {
                         Text("已就绪 \(session.inputs.filter { $0.state == .ready }.count)/\(session.inputs.count)")
                             .font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                    }
-                }.padding(12)
+                        Spacer()
+                    }.padding(10)
+                }
             }
-            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
-            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.quaternary) }
+            .background(.quaternary.opacity(0.16), in: RoundedRectangle(cornerRadius: 10))
             .modifier(FileImportDropTarget(title: "ADM 优化", enabled: !session.working,
                 itemCounts: session.$inputs.map(\.count).eraseToAnyPublisher()) { providers in
                     guard !session.working else { return false }
@@ -112,14 +102,7 @@ struct RecoveryInput: View {
                 Spacer()
                 Button("批量检查/解码") { session.prepareInputs(all: true, advance: false) }
                     .disabled(!session.canPrepareInputs)
-                if session.canOrganize, session.source == session.selectedInput?.preparedURL {
-                    Button("整理 ADM") { session.chooseTarget(.organize) }
-                }
-                Button(primaryTitle) {
-                    if session.inspection?.hasADM == true, session.source == session.selectedInput?.preparedURL {
-                        session.page = .target
-                    } else { session.prepareInputs() }
-                }
+                Button(primaryTitle) { session.prepareInputs(advance: false) }
                 .buttonStyle(.borderedProminent)
                 .disabled(!session.hasSelectedInput || session.working)
                 }
@@ -134,7 +117,7 @@ struct RecoveryInput: View {
     private var primaryTitle: String {
         guard let selected = session.selectedInput else { return "选择文件后继续" }
         if selected.preparedURL != nil, session.inspection?.hasADM == true,
-           session.source == selected.preparedURL { return "下一步：选择处理方式" }
+           session.source == selected.preparedURL { return "重新检查" }
         if selected.state == .failed { return "重试并继续" }
         if selected.kind == .adm { return "检查 ADM 并继续" }
         if selected.kind == .joc || selected.kind == .ac4 { return "解码并继续" }
@@ -150,17 +133,6 @@ struct RecoveryInput: View {
         }
     }
 
-    private func route(_ title: String, detail: String, icon: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: icon).font(.title3).foregroundStyle(Color.accentColor).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 6) {
-                Text(title).font(.headline)
-                Text(detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 0)
-        }.padding(14).frame(maxWidth: .infinity, alignment: .topLeading)
-            .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 10))
-    }
 }
 
 private struct ADMInputRow: View {

@@ -17,12 +17,6 @@ cat > "$TEST_APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict><key>CFBundleExecutable</key><string>AC4Playback</string><key>CFBundleIdentifier</key><string>com.xiaoliya.spatools.ac4playback</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>
 PLIST
-SOURCES=()
-for name in ConversionModel OutputLog ChannelAudioInfo PlaybackTrackMetadata PlaybackSliderValues PlaybackDecodeSession \
-    AC4DecoderOptions PlaybackEngineWarmup PlaybackPCM PlaybackModel RADecoderModel RASpeakerLayout+Playback ADMObjectTimeline ADMBWFInput ADMVisualizationSession ADMObjectAudio AudioVividDecoder; do
-    SOURCES+=("$PROJECT_ROOT/Spatial Audio Tools/$name.swift")
-done
-xcrun swiftc -O -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
-    "${SOURCES[@]}" "$PROJECT_ROOT/Tests/AC4PlaybackSmoke.swift" \
-    -o "$TEST_APP/Contents/MacOS/AC4Playback"
+source "$PROJECT_ROOT/script/compile_app_smoke.sh"
+compile_app_smoke "$PROJECT_ROOT/Tests/AC4PlaybackSmoke.swift" "$TEST_APP/Contents/MacOS/AC4Playback"
 "$TEST_APP/Contents/MacOS/AC4Playback" "$IMS" "$L3" "$L4" "$RESOURCES"

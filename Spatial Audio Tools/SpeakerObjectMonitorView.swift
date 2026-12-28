@@ -172,7 +172,7 @@ struct SpeakerObjectMonitorView: View {
                             if let monitorStyleSelection {
                                 Picker("监视器样式", selection: monitorStyleSelection) {
                                     Text("Logic Pro").tag(ObjectMonitorStyle.logicPro)
-                                    Text("Dolby Atmos Renderer").tag(ObjectMonitorStyle.dolbyAtmosRenderer)
+                                    Text("杜比全景声编码器").tag(ObjectMonitorStyle.dolbyAtmosRenderer)
                                 }
                                 .pickerStyle(.menu)
                                 .labelsHidden()

@@ -129,8 +129,6 @@ enum ADMVisualizationEngine: String, CaseIterable, Identifiable, Sendable {
 /// position blocks using its consumed PCM sample clock.
 final class ADMVisualizationSession: @unchecked Sendable {
     static let priorityDuration = 15.0
-    private static let dolbyAJOCStartupDuration = 0.5
-    private static let dolbyAJOCStartupRefillDuration = 5.0
     static let ac4AJOCPriorityDuration = 0.2
     static let ac4AJOCPlaybackLookahead = 5.0
     static let ac4AJOCSeekPrerollDuration = 5.0
@@ -595,18 +593,6 @@ final class ADMVisualizationSession: @unchecked Sendable {
         commit(prepared.timeline)
     }
 
-    private struct DolbyAJOCWindow: Decodable {
-        struct Track: Decodable, Equatable {
-            let name: String
-            let substream: Int
-            let signal: Int
-            let group: Int?
-        }
-        let originSeconds: Double?
-        let eof: Bool
-        let tracks: [Track]?
-    }
-
     private func reconstructDolbyAJOC() throws {
         let output = work.appendingPathComponent("dolby-ajoc-window.wav")
         var expectedTracks: [DolbyAJOCWindow.Track]?
@@ -621,17 +607,14 @@ final class ADMVisualizationSession: @unchecked Sendable {
                 if lock.withLock({ cancelled }) { throw CancellationError() }
             }
 
-            // Publish enough PCM to start, then fill the normal playback horizon.
-            let windowDuration: Double
-            if first {
-                windowDuration = Self.dolbyAJOCStartupDuration
-            } else if target - startSeconds < Self.dolbyAJOCStartupRefillDuration {
-                windowDuration = Self.dolbyAJOCStartupRefillDuration
-            } else {
-                windowDuration = Self.priorityDuration
+            let end = target + DolbyAJOCWindow.duration(first: first, elapsed: target - startSeconds)
+            let window = try DolbyAJOCWindow.decode(file: file, resources: resources, to: output,
+                                                   presentation: ac4PresentationIndex,
+                                                   start: target, end: end) { task in
+                try lock.withLock { if cancelled { throw CancellationError() }; try task.run(); process = task }
+                task.waitUntilExit()
+                try lock.withLock { process = nil; if cancelled { throw CancellationError() } }
             }
-            let end = target + windowDuration
-            let window = try decodeDolbyAJOC(to: output, start: target, end: end)
             if let origin = window.originSeconds, let input = try ADMBWFInput(url: output),
                let windowTracks = window.tracks {
                 defer { try? FileManager.default.removeItem(at: output) }
@@ -667,42 +650,6 @@ final class ADMVisualizationSession: @unchecked Sendable {
             }
             if window.eof { return }
         }
-    }
-
-    private func decodeDolbyAJOC(to output: URL, start: Double, end: Double) throws -> DolbyAJOCWindow {
-        let runtime = resources.appendingPathComponent("SpecAC4")
-        let python = resources.appendingPathComponent("ADMOptimizer/run-python")
-        let script = runtime.appendingPathComponent("specac4.py")
-        guard FileManager.default.isExecutableFile(atPath: python.path),
-              FileManager.default.fileExists(atPath: script.path) else {
-            throw NSError(domain: "AC4AJOC", code: -9, userInfo: [NSLocalizedDescriptionKey: "Dolby A-JOC 运行时缺失。"])
-        }
-        let task = Process(); task.executableURL = python
-        task.arguments = [script.path, "playback-window", file.path, output.path,
-                          "--presentation", String(ac4PresentationIndex), "--start", String(start),
-                          "--end", String(end), "--preroll", String(Self.ac4AJOCSeekPrerollDuration)]
-        var environment = ProcessInfo.processInfo.environment
-        environment["SPECAC4_FORGE"] = runtime.appendingPathComponent("forge").path
-        task.environment = environment
-        let log = work.appendingPathComponent("dolby-ajoc.log")
-        FileManager.default.createFile(atPath: log.path, contents: nil)
-        let handle = try FileHandle(forWritingTo: log); defer { try? handle.close() }
-        try handle.truncate(atOffset: 0)
-        let result = work.appendingPathComponent("dolby-ajoc-window.json")
-        FileManager.default.createFile(atPath: result.path, contents: nil)
-        let stdout = try FileHandle(forWritingTo: result); defer { try? stdout.close() }
-        try stdout.truncate(atOffset: 0)
-        task.standardOutput = stdout; task.standardError = handle
-        try lock.withLock { if cancelled { throw CancellationError() }; try task.run(); process = task }
-        task.waitUntilExit(); lock.withLock { process = nil }
-        if lock.withLock({ cancelled }) { throw CancellationError() }
-        guard task.terminationStatus == 0 else {
-            let detail = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
-            throw NSError(domain: "AC4AJOC", code: Int(task.terminationStatus), userInfo: [NSLocalizedDescriptionKey: "Dolby A-JOC 解码失败：\(detail.suffix(1200))"])
-        }
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        return try decoder.decode(DolbyAJOCWindow.self, from: Data(contentsOf: result))
     }
 
     static func decoderFailure(engine: String, status: Int32, signalled: Bool,
@@ -885,4 +832,64 @@ final class ADMVisualizationSession: @unchecked Sendable {
     }
 
     deinit { try? FileManager.default.removeItem(at: work) }
+}
+
+struct DolbyAJOCWindow: Decodable {
+    struct Track: Decodable, Equatable {
+        let name: String
+        let substream: Int
+        let signal: Int
+        let group: Int?
+    }
+    let originSeconds: Double?
+    let eof: Bool
+    let tracks: [Track]?
+    let frames: Int64?
+    let unsupportedScene: String?
+
+    static func duration(first: Bool, elapsed: Double) -> Double {
+        if first { return 0.5 }
+        if elapsed < 5 { return 5 }
+        return ADMVisualizationSession.priorityDuration
+    }
+
+    static func decode(file: URL, resources: URL, to output: URL, presentation: Int,
+                       start: Double, end: Double, renderSpeakers: Bool = false,
+                       run: (Process) throws -> Void) throws -> DolbyAJOCWindow {
+        let work = output.deletingLastPathComponent()
+        let runtime = resources.appendingPathComponent("SpecAC4")
+        let python = resources.appendingPathComponent("ADMOptimizer/run-python")
+        let script = runtime.appendingPathComponent("specac4.py")
+        guard FileManager.default.isExecutableFile(atPath: python.path),
+              FileManager.default.fileExists(atPath: script.path) else {
+            throw NSError(domain: "AC4AJOC", code: -9, userInfo: [NSLocalizedDescriptionKey: "Dolby A-JOC 运行时缺失。"])
+        }
+        let task = Process(); task.executableURL = python
+        task.arguments = [script.path, "playback-window", file.path, output.path,
+                          "--presentation", String(presentation), "--start", String(start),
+                          "--end", String(end), "--preroll", String(ADMVisualizationSession.ac4AJOCSeekPrerollDuration)]
+        if renderSpeakers { task.arguments?.append("--ajoctest") }
+        var environment = ProcessInfo.processInfo.environment
+        environment["SPECAC4_FORGE"] = runtime.appendingPathComponent("forge").path
+        task.environment = environment
+        let log = work.appendingPathComponent("dolby-ajoc.log")
+        FileManager.default.createFile(atPath: log.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: log); defer { try? handle.close() }
+        try handle.truncate(atOffset: 0)
+        let result = work.appendingPathComponent("dolby-ajoc-window.json")
+        FileManager.default.createFile(atPath: result.path, contents: nil)
+        let stdout = try FileHandle(forWritingTo: result); defer { try? stdout.close() }
+        try stdout.truncate(atOffset: 0)
+        task.standardOutput = stdout; task.standardError = handle
+        try run(task)
+        let engine = renderSpeakers ? "ajoctest" : "Dolby A-JOC"
+        guard task.terminationStatus == 0 else {
+            let detail = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
+            throw NSError(domain: "AC4AJOC", code: Int(task.terminationStatus), userInfo: [NSLocalizedDescriptionKey: "\(engine) 解码失败：\(detail.suffix(1200))"])
+        }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(DolbyAJOCWindow.self, from: Data(contentsOf: result))
+    }
+
 }

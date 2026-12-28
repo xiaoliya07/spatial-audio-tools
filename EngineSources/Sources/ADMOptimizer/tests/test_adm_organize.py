@@ -94,6 +94,129 @@ def _set_channel_spans(channel, spans, *, interpolation=0):
             ET.SubElement(block, "jumpPosition", interpolationLength=str(interpolation)).text = "1"
 
 
+def test_organize_repairs_rounded_overlap_and_overlong_ramp(tmp_path):
+    source = _write_replace_fixture(tmp_path, objects=1, frames=48000)
+    root = ET.fromstring(read_wave_chunks(source, {b"axml"})[b"axml"])
+    element = read_embedded_adm(source)["element_tracks"][0]
+    channel = next(node for node in root.iter()
+                   if node.get("audioChannelFormatID") == element["audio_channel_format_id"])
+    _set_channel_spans(channel, [(0, 0.00495, (0, 0, 0)), (0.00495, 1, (1, 0, 0))],
+                       interpolation=0.00521)
+    channel[0].set("duration", "00:00:00.00496")
+    rounded = tmp_path / "rounded.wav"
+    _replace_axml(source, rounded, _serialize_adm_xml(root))
+
+    output = tmp_path / "organized.wav"
+    result = organize_static_objects(rounded, output)
+
+    assert result["validation"]["valid"]
+    xml = ET.fromstring(read_wave_chunks(output, {b"axml"})[b"axml"])
+    written = next(node for node in xml.iter()
+                   if node.get("audioChannelFormatID") == element["audio_channel_format_id"])
+    assert written[0].get("duration") == "00:00:00.004950000"
+    assert float(written[0].find("{*}jumpPosition").get("interpolationLength")) == 0.00495
+    assert written[1].get("rtime") == "00:00:00.00495"
+    assert read_wave_chunks(rounded, {b"data"}) == read_wave_chunks(output, {b"data"})
+
+
+@pytest.mark.parametrize("mode", ["organize", "detailed", "integrated", "compact"])
+@pytest.mark.parametrize("timing", ["simultaneous", "alternating", "silent"])
+def test_distinct_fixed_objects_at_same_position_keep_independent_pcm(tmp_path, mode, timing):
+    from jotr.object_recovery import COMPACT_OBJECT_LIMIT, recover_objects
+    from jotr.workbench import review
+
+    rate = 48000
+    source = _write_replace_fixture(tmp_path, frames=rate * 10)
+    root = ET.fromstring(read_wave_chunks(source, {b"axml"})[b"axml"])
+    root.find(".//audioProgramme").set("end", "00:00:10.00000")
+    for channel in root.iter("audioChannelFormat"):
+        _set_channel_spans(channel, [(0, 5, (0., 1., 0.)), (5, 10, (0., 1., 0.))])
+    if timing != "simultaneous":
+        samples, _ = sf.read(source, dtype="int32")
+        samples[5 * rate:, 0] = 0
+        samples[:5 * rate, 1] = 0
+        if timing == "silent":
+            samples[:, 1] = 0
+        with source.open("r+b") as stream:
+            data = next(entry for entry in wave_chunks(source)[1] if entry["id"] == b"data")
+            stream.seek(data["offset"])
+            stream.write(samples.astype("<i4").view(np.uint8).reshape(-1, 4)[:, 1:].tobytes())
+    staged = tmp_path / "coincident.wav"
+    _replace_axml(source, staged, _serialize_adm_xml(root))
+    if mode == "organize":
+        output = tmp_path / "organized.wav"
+        organize_static_objects(staged, output)
+    else:
+        result = recover_objects(staged, tmp_path / "result", integrated=mode != "detailed",
+                                 object_limit=COMPACT_OBJECT_LIMIT if mode == "compact" else 108)
+        output = result["path"]
+        objects = review(tmp_path / "result")["objects"]
+        assert [obj["kind"] for obj in objects] == (
+            ["static"] if timing == "silent" else ["static", "static"])
+        if timing == "silent":
+            assert [obj["channel"] for obj in objects] == [1]
+        else:
+            assert [obj["channel"] for obj in objects] == [1, 2]
+        for obj in objects:
+            samples, _ = sf.read(obj["stem"], dtype="int32")
+            np.testing.assert_array_equal(samples, sf.read(staged, dtype="int32")[0][:, obj["channel"] - 1])
+
+    assert validate_adm_bwf(output)["valid"]
+    before = read_embedded_adm(staged)["element_tracks"]
+    after = read_embedded_adm(output)["element_tracks"]
+    expected_ids = [track["original_adm_object_id"] for track in before]
+    if timing == "silent":
+        expected_ids = expected_ids[:1]
+    assert [t["original_adm_object_id"] for t in after] == expected_ids
+    assert [t["trajectory"] for t in after] == [t["trajectory"] for t in before[:len(after)]]
+    output_pcm = sf.read(output, dtype="int32")[0]
+    source_pcm = sf.read(staged, dtype="int32")[0]
+    if timing == "silent":
+        np.testing.assert_array_equal(output_pcm, source_pcm[:, 0])
+    else:
+        np.testing.assert_array_equal(output_pcm, source_pcm)
+
+
+@pytest.mark.parametrize("mode", ["organize", "detailed", "integrated", "compact"])
+@pytest.mark.parametrize("offset", [0., .02])
+def test_shared_holds_from_animated_objects_keep_separate_audio(tmp_path, mode, offset):
+    from jotr.object_recovery import recover_objects
+    from jotr.workbench import review
+
+    rate = 48000
+    source = _write_replace_fixture(tmp_path, frames=rate * 10)
+    root = ET.fromstring(read_wave_chunks(source, {b"axml"})[b"axml"])
+    root.find(".//audioProgramme").set("end", "00:00:10.00000")
+    first, second = root.iter("audioChannelFormat")
+    _set_channel_spans(first, [(0, 5, (0., 1., 0.)), (5, 10, (-1., 0., 0.))])
+    _set_channel_spans(second, [(0, 5, (1., 0., 0.)), (5, 10, (offset, 1., 0.))])
+    staged = tmp_path / "animated.wav"
+    _replace_axml(source, staged, _serialize_adm_xml(root))
+    if mode == "organize":
+        output = tmp_path / "organized.wav"
+        report = organize_static_objects(staged, output)
+        groups = report["merged_position_groups"]
+        assert all(len(group["objects"]) == 1 for group in groups)
+        shared = {group["source_intervals"][0]["track_index"]: group["track_index"]
+                  for group in groups if group["position"][1] == 1.}
+    else:
+        result = recover_objects(staged, tmp_path / "result", integrated=mode != "detailed",
+                                 object_limit=50 if mode == "compact" else 108)
+        output = result["path"]
+        objects = review(tmp_path / "result")["objects"]
+        assert all(len(obj["carriers"]) == 1 for obj in objects)
+        shared = {int(obj["carriers"][0][-2:]): obj["channel"] for obj in objects
+                  if obj["kind"] == "static" and obj["path"][0][2] == 1.}
+    assert validate_adm_bwf(output)["valid"]
+    assert set(shared) == {1, 2}
+    original = sf.read(staged, dtype="int32")[0]
+    actual = sf.read(output, dtype="int32")[0][:, [shared[1] - 1, shared[2] - 1]]
+    expected = original.copy()
+    expected[rate * 5:, 0] = 0
+    expected[:rate * 5, 1] = 0
+    np.testing.assert_array_equal(actual, expected)
+
+
 def test_organize_extracts_position_audio_and_keeps_original_tracks(tmp_path):
     sample_rate = 48000
     source = _write_replace_fixture(tmp_path, objects=3, frames=sample_rate * 5)
@@ -122,36 +245,41 @@ def test_organize_extracts_position_audio_and_keeps_original_tracks(tmp_path):
 
     assert report["input_object_count"] == 3
     assert report["output_object_count"] == 4
-    assert report["extracted_position_count"] == 1
-    assert len(report["merged_position_groups"]) == 1
+    assert report["extracted_position_count"] == 2
+    assert len(report["merged_position_groups"]) == 2
     by_id_before = {track["original_adm_object_id"]: track for track in before["element_tracks"]}
     by_id_after = {track["original_adm_object_id"]: track for track in after["element_tracks"]}
-    assert set(by_id_before).issubset(by_id_after)
-    new_id = (set(by_id_after) - set(by_id_before)).pop()
+    empty_original = before["element_tracks"][0]["original_adm_object_id"]
+    assert set(by_id_before) - {empty_original} <= set(by_id_after)
+    new_ids = set(by_id_after) - set(by_id_before)
     _, out_chunks = wave_chunks(output)
     with output.open("rb") as stream:
         axml = next(entry for entry in out_chunks if entry["id"] == b"axml")
         stream.seek(axml["offset"])
         out_root = ET.fromstring(stream.read(axml["size"]))
-    assert any((node.text or "").strip() == new_id for node in out_root.iter()
-               if node.tag.split("}")[-1] == "audioObjectIDRef")
-    new_trajectory = by_id_after[new_id]["trajectory"]
-    assert new_trajectory[0]["x"] == -100.0
-    assert new_trajectory[0]["y"] == -18.8
-    assert new_trajectory[0]["z"] == 33.3
-    assert new_trajectory[0]["time_seconds"] == 0.0
-    assert new_trajectory[0]["duration_seconds"] == 5.0
+    refs = {node.text.strip() for node in out_root.iter("audioObjectIDRef")}
+    assert new_ids <= refs
+    for new_id in new_ids:
+        point = by_id_after[new_id]["trajectory"][0]
+        assert tuple(point[axis] for axis in "xyz") == target
+        assert point["time_seconds"] == 0.0
+        assert point["duration_seconds"] == 5.0
 
     input_pcm, _ = sf.read(source_with_automation, dtype="int32", always_2d=True)
     output_pcm, _ = sf.read(output, dtype="int32", always_2d=True)
-    np.testing.assert_array_equal(output_pcm[:, 0], np.zeros(len(input_pcm), dtype=np.int32))
-    np.testing.assert_array_equal(output_pcm[:sample_rate, 1], input_pcm[:sample_rate, 1])
-    np.testing.assert_array_equal(output_pcm[sample_rate:, 1], 0)
-    np.testing.assert_array_equal(output_pcm[:, 2], input_pcm[:, 2])
-    expected_mix = input_pcm[:, 0].astype(np.int64)
-    expected_mix[sample_rate:] += input_pcm[sample_rate:, 1].astype(np.int64)
-    np.testing.assert_array_equal(output_pcm[:, 3], expected_mix.astype(np.int32))
+    expected_remaining = input_pcm[:, 1].copy()
+    expected_remaining[sample_rate:] = 0
+    np.testing.assert_array_equal(output_pcm[:, 0], expected_remaining)
+    np.testing.assert_array_equal(output_pcm[:, 1], input_pcm[:, 2])
+    for index, track in enumerate(before["element_tracks"][:2]):
+        group = next(g for g in report["merged_position_groups"]
+                     if g["objects"] == [track["original_adm_object_id"]])
+        expected = input_pcm[:, index].copy()
+        if index == 1:
+            expected[:sample_rate] = 0
+        np.testing.assert_array_equal(output_pcm[:, group["track_index"] - 1], expected)
     assert report["dynamic_objects_preserved"] == [before["element_tracks"][2]["original_adm_object_id"]]
+    assert report["removed_silent_object_ids"] == [empty_original]
     assert sf.info(output).channels == 4
     assert validate_adm_bwf(output)["valid"]
     _, output_chunks = wave_chunks(output)
@@ -189,7 +317,7 @@ def test_organize_creates_separate_tracks_for_mirrored_static_positions(tmp_path
     after = read_embedded_adm(output)
 
     assert report["extracted_position_count"] == 2
-    assert report["output_object_count"] == 5
+    assert report["output_object_count"] == 3
     positions = {tuple(round(value, 5) for value in group["position"])
                  for group in report["merged_position_groups"]}
     assert positions == {left, right}
@@ -197,6 +325,26 @@ def test_organize_creates_separate_tracks_for_mirrored_static_positions(tmp_path
     assert [(track["trajectory"][0]["x"], track["trajectory"][0]["y"],
              track["trajectory"][0]["z"]) for track in new_tracks] == [left, right]
     assert validate_adm_bwf(output)["valid"]
+
+
+def test_organize_extracts_two_second_static_hold_by_default(tmp_path):
+    rate = 48000
+    source = _write_replace_fixture(tmp_path, objects=1, frames=rate * 4)
+    root = ET.fromstring(read_wave_chunks(source, {b"axml"})[b"axml"])
+    channel = next(node for node in root.iter() if _local_test(node) == "audioChannelFormat")
+    programme = next(node for node in root.iter() if _local_test(node) == "audioProgramme")
+    programme.set("end", "00:00:04.00000")
+    target = (-0.7, 0.2, 0.3)
+    _set_channel_spans(channel, [(0, 2, target), (2, 4, (0.7, 0.2, 0.3))], interpolation=0)
+    automated = tmp_path / "two_second_hold.wav"
+    _replace_axml(source, automated, _serialize_adm_xml(root))
+
+    report = organize_static_objects(automated, tmp_path / "two_second_hold_organized.wav")
+
+    assert report["minimum_dwell_seconds"] == 2.0
+    assert report["extracted_position_count"] == 2
+    assert {tuple(group["position"]) for group in report["merged_position_groups"]} == {
+        target, (0.7, 0.2, 0.3)}
 
 
 def test_organize_extracts_recurrent_holds_from_abrupt_switches(tmp_path):
@@ -293,12 +441,12 @@ def test_organize_caps_objects_without_muting_skipped_tracks(tmp_path, monkeypat
 
     report = organize_static_objects(staged, output)
 
-    assert report["output_object_count"] == 3
+    assert report["output_object_count"] == 2
     assert report["skipped_position_count"] == 1
     original, _ = sf.read(staged, dtype="int32", always_2d=True)
     result, _ = sf.read(output, dtype="int32", always_2d=True)
-    np.testing.assert_array_equal(result[:, 1], original[:, 1])
-    np.testing.assert_array_equal(result[:, 0].astype(np.int64) + result[:, 2], original[:, 0])
+    np.testing.assert_array_equal(result[:, 0], original[:, 1])
+    np.testing.assert_array_equal(result[:, 1], original[:, 0])
 
 
 def test_organize_repairs_stale_chna_format_references(tmp_path):
@@ -410,6 +558,7 @@ def test_recurrence_counts_unique_audible_visits_and_assigns_each_span_once(tmp_
     groups = _position_groups(audible, .04, 4., minimum_occurrences=2)
     assert len(groups) == 1
     assert tuple(groups[0]["anchor"]) == tuple(right)
+
     assert groups[0]["by_track"][0] == [(.20, .30)]
 
     groups = _position_groups({**audible, 0: [*audible[0], (5.6, 5.7, left)]},
@@ -418,6 +567,30 @@ def test_recurrence_counts_unique_audible_visits_and_assigns_each_span_once(tmp_
     assert sum((.20, .30) in group["by_track"].get(0, []) for group in groups) == 1
     assert next(group for group in groups if tuple(group["anchor"]) == tuple(left))[
         "short_occurrence_count"] == 2
+
+
+def test_same_position_non_overlapping_groups_merge_but_overlapping_groups_stay_separate():
+    from jotr.adm_organize import _merge_non_overlapping_position_groups
+
+    position = np.array([-.7, .2, .3])
+
+    def group(track, start, end):
+        return {
+            "anchor": position.copy(),
+            "by_track": {track: [(start, end)]},
+            "coverage_seconds": end - start,
+            "long_dwell_count": 1,
+            "short_occurrence_count": 0,
+        }
+
+    merged = _merge_non_overlapping_position_groups(
+        [group(0, 0., 2.), group(1, 2., 4.)], .04)
+    assert len(merged) == 1
+    assert merged[0]["by_track"] == {0: [(0., 2.)], 1: [(2., 4.)]}
+
+    separate = _merge_non_overlapping_position_groups(
+        [group(0, 0., 2.), group(1, 1., 3.)], .04)
+    assert len(separate) == 2
 
 
 def test_nearby_and_waveform_similar_single_tracks_are_adjacent(monkeypatch):
@@ -536,7 +709,12 @@ def test_interpolated_recurrent_path_does_not_become_static_objects(tmp_path, in
     assert report["extracted_position_count"] == 1
     original, _ = sf.read(automated, dtype="int32", always_2d=True)
     result, _ = sf.read(output, dtype="int32", always_2d=True)
-    np.testing.assert_array_equal(result[960:, 1], original[960:, 1])
+    input_tracks = read_embedded_adm(automated)["element_tracks"]
+    output_tracks = read_embedded_adm(output)["element_tracks"]
+    moving_id = input_tracks[1]["original_adm_object_id"]
+    moving_channel = next(track["track_index"] - 1 for track in output_tracks
+                          if track["original_adm_object_id"] == moving_id)
+    np.testing.assert_array_equal(result[960:, moving_channel], original[960:, 1])
     np.testing.assert_array_equal(result.astype(np.int64).sum(axis=1),
                                   original.astype(np.int64).sum(axis=1))
 

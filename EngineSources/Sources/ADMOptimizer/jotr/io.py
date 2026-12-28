@@ -46,6 +46,19 @@ def adm_block_position(block: ET.Element) -> tuple[float, float, float] | None:
     return position
 
 
+def coincident_fixed_tracks(tracks):
+    """Identify existing fixed Objects by ADM identity, independent of PCM activity."""
+    by_position = {}
+    for track in tracks:
+        positions = {tuple(round(point[axis], 8) for axis in "xyz")
+                     for point in track.get("trajectory", [])}
+        if len(positions) == 1:
+            by_position.setdefault(positions.pop(), []).append(track)
+    return {track["track_index"] for group in by_position.values()
+            if len({track["original_adm_object_id"] for track in group}) > 1
+            for track in group}
+
+
 def read_embedded_adm(path: str | Path) -> dict[str, Any]:
     """Read ADM axml/chna chunks from a RIFF/WAVE or BW64 file."""
     p = Path(path)

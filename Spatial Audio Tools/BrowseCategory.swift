@@ -15,6 +15,7 @@ struct BrowseCategory: Identifiable, Hashable {
     /// 该分类的 curator 页面地址。有值时运行时抓取页面内的分区数据，
     /// 复刻 music.apple.com 的编辑推荐页；没有则回退 genre 排行榜。
     var curatorURL: String = ""
+    var originalArtwork: CatalogArtworkImage? = nil
 
     var id: String { curatorURL }
     var usesScrollingTitle: Bool { isFeatured || query == "K-Pop" }
@@ -81,6 +82,7 @@ extension BrowseCategory {
         name = metadata?.name ?? title
         query = title
         artwork = image?["url"] as? String ?? ""
+        originalArtwork = CatalogArtworkImage(original: image, uncropped: true)
         tint = image?["bgColor"] as? String ?? ""
         genreID = metadata?.genre
         curatorURL = address

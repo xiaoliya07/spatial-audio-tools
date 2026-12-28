@@ -20,8 +20,6 @@ def inspect(source, metadata=None):
     has_adm = bool(elements)
     count = len(elements) if has_adm else info.channels
     reasons = []
-    if not 1 <= count <= 15:
-        reasons.append("恢复输入必须包含 1–15 路已解码 Elements。原始 ADM 请放在母版对照栏。")
     if info.subtype not in ("PCM_16", "PCM_24", "PCM_32"):
         reasons.append("请选择 16、24 或 32 bit 整数 PCM。")
     if has_adm and len({t["track_index"] for t in elements}) != count:
@@ -56,17 +54,22 @@ def review(folder):
     audio = folder / "重建.adm.wav"
     tracks = {t["original_adm_object_id"]: t for t in read_embedded_adm(audio)["element_tracks"]}
     groups = {g["stable_object_id"]: g for g in manifest["stems"]}
+    preserved = set(manifest.get("preserved_elements", ()))
     objects = []
     rate = manifest["sample_rate"]
     residual_activity = manifest.get("residual_activity_frames", {})
     for row in provenance["objects"] + provenance["residuals"]:
         track = tracks[row["output_adm_object_id"]]
         group = groups.get(row.get("stable_object_id"))
+        original = not group and row["source_element_id"] in preserved
         stem = folder / "stems" / f"{row.get('stable_object_id')}.wav" if group else None
         associations = [(s["start_frame"], s["end_frame"], s["element"])
                         for s in group["associations"]] if group else []
         intervals = ([(start, end) for start, end, _ in associations] if group
                      else residual_activity.get(row["source_element_id"], []))
+        if original:
+            stem = folder / "stems" / f"{row['source_element_id']}.wav"
+            associations = [(start, end, row["source_element_id"]) for start, end in intervals]
         trajectory = []
         for point in track["trajectory"]:
             xyz = [point[k] for k in "xyz"]
@@ -75,9 +78,9 @@ def review(folder):
         objects.append({
             "id": row.get("stable_object_id", track["original_adm_object_id"]),
             "admID": track["original_adm_object_id"], "channel": track["track_index"],
-            "kind": group["object_kind"] if group else "residual",
+            "kind": group["object_kind"] if group else "static" if original else "residual",
             "carriers": group["source_element_ids"] if group else [row["source_element_id"]],
-            "confidence": group.get("identity_confidence") if group else None,
+            "confidence": group.get("identity_confidence") if group else "adm_declared" if original else None,
             "evidence": group.get("identity_source") if group else None,
             "spanTimes": [[start / rate, end / rate] for start, end, _ in associations],
             "spanCarriers": [element for _, _, element in associations],
@@ -129,14 +132,15 @@ def main():
         result = organize_static_objects(
             args.path, args.output, tolerance=args.tolerance,
             minimum_occurrences=args.minimum_occurrences,
-            short_fragment_seconds=args.short_fragment_seconds)
+            short_fragment_seconds=args.short_fragment_seconds,
+            progress=lambda stage: print(f"JOTR_STAGE {stage}", file=sys.stderr, flush=True))
     elif args.action == "review":
         result = review(args.path)
     elif args.action == "recover":
         if args.output is None:
             parser.error("--output is required for recovery")
         recover_objects(args.path, args.output, metadata=args.metadata,
-                        object_limit=COMPACT_OBJECT_LIMIT if args.export_mode == "compact" else 108,
+                        object_limit=COMPACT_OBJECT_LIMIT if args.export_mode == "compact" else None,
                         integrated=args.export_mode != "detailed",
                         progress=lambda stage: print(f"JOTR_STAGE {stage}", file=sys.stderr, flush=True))
         result = review(args.output)

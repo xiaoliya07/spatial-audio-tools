@@ -1,14 +1,34 @@
 from dataclasses import replace
 import json
+import struct
 import xml.etree.ElementTree as ET
 
 import numpy as np
 import pytest
 import soundfile as sf
 
+from jotr.bwf import wave_chunks
 from jotr.io import read_embedded_adm
 from jotr.object_recovery import recover_objects
 from jotr.validation import validate_adm_bwf
+from test_pipeline import _write_replace_fixture
+
+
+def test_recovery_rebuilds_adm_with_repeated_junk_chunks(tmp_path):
+    source = _write_replace_fixture(tmp_path, objects=1, frames=480)
+    raw = source.read_bytes()
+    first_junk = struct.pack("<4sI", b"JUNK", 64) + bytes(64)
+    last_junk = struct.pack("<4sI", b"JUNK", 3) + b"pad\0"
+    body = raw[8:12] + first_junk + raw[12:] + last_junk
+    source.write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
+
+    result = recover_objects(source, tmp_path / "result")
+
+    assert validate_adm_bwf(result["path"])["valid"]
+    assert [entry["size"] for entry in wave_chunks(result["path"])[1] if entry["id"] == b"JUNK"] == [64]
+    source_pcm, _ = sf.read(source, dtype="int32")
+    output_pcm, _ = sf.read(result["path"], dtype="int32", always_2d=True)
+    np.testing.assert_array_equal(output_pcm.sum(axis=1), source_pcm)
 
 
 @pytest.mark.parametrize("bits", (16, 24, 32))
@@ -67,7 +87,7 @@ def test_recovery_preserves_decoder_handoff_and_static_cross_carrier_timing(tmp_
     }))
     result = recover_objects(source, tmp_path / "result", metadata=metadata)
     assert result["emitted_by_kind"] == {"dynamic": 1, "static": 1}
-    assert result["adm_object_count"] == 4
+    assert result["adm_object_count"] == 2
     assert validate_adm_bwf(result["path"])["valid"]
     manifest = json.loads((tmp_path / "result/trajectory-stems.json").read_text())
     assert {tuple(row["span_elements"]) for row in manifest["stems"]} == {
@@ -111,7 +131,7 @@ def test_matching_static_coordinates_do_not_merge_simultaneous_audio(tmp_path):
     }))
     result = recover_objects(source, tmp_path / "result", metadata=metadata)
     assert result["emitted_by_kind"] == {"static": 2}
-    assert result["adm_object_count"] == 4
+    assert result["adm_object_count"] == 2
     manifest = json.loads((tmp_path / "result/trajectory-stems.json").read_text())
     assert len({stem["stable_object_id"] for stem in manifest["stems"]}) == 2
 

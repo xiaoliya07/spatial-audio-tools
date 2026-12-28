@@ -2,18 +2,160 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct ADMOptimizationView: View {
+    var body: some View {
+        HStack(alignment: .top, spacing: 16) {
+            ADMOperationModule(target: .organize)
+            ADMOperationModule(target: .separate)
+        }.padding(24)
+    }
+}
+
+private struct ADMOperationModule: View {
+    let target: ProcessingTarget
+    @StateObject private var session = RecoverySession()
+    @State private var pending = false
+    @State private var dropTargeted = false
+    private var title: String { target == .organize ? "整理 ADM" : "拆分 ADM" }
+    private var accent: Color { target == .organize ? .blue : .purple }
+    private var symbol: String { target == .organize ? "square.3.layers.3d" : "waveform.path" }
+    var body: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 14) {
+                    Image(systemName: symbol)
+                        .font(.system(size: 26, weight: .medium)).foregroundStyle(accent)
+                        .frame(width: 56, height: 56)
+                        .background(accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 16))
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(title).font(.system(size: 25, weight: .semibold))
+                        Text(target == .organize ? "归整固定声源，梳理对象轨道" : "展开声音片段，保留空间轨迹")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                }.padding(.bottom, 8)
+                VStack(spacing: 14) {
+                    Image(systemName: session.selectedInput == nil ? "arrow.down.doc" : "doc.waveform")
+                        .font(.system(size: 34, weight: .light)).foregroundStyle(accent)
+                    Text(session.selectedInput?.url.lastPathComponent ?? "将音频文件拖到这里")
+                        .font(.headline).lineLimit(2).multilineTextAlignment(.center)
+                    Text(session.selectedInput == nil ? "支持 ADM BWF、E-AC-3 JOC 与 AC-4" : "已添加素材，点击下方按钮开始处理")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button(session.selectedInput == nil ? "浏览文件…" : "更换文件…", action: session.chooseSource)
+                        .disabled(session.working)
+                }.padding(24).frame(maxWidth: .infinity, minHeight: 230)
+                .background(accent.opacity(dropTargeted ? 0.12 : 0.035), in: RoundedRectangle(cornerRadius: 16))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 16)
+                        .strokeBorder(accent.opacity(dropTargeted ? 0.8 : 0.25), style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
+                }
+                .contentShape(Rectangle())
+                .onDrop(of: [UTType.fileURL.identifier], isTargeted: $dropTargeted) { providers in
+                    guard !session.working else { return false }
+                    Task { session.addInputs(await FileImportDrop.urls(from: providers)) }
+                    return true
+                }
+                VStack(alignment: .leading, spacing: 13) {
+                    Label(target == .organize ? "合并同位置且互不重叠的片段" : "拆分独立音频片段与对象自动化", systemImage: target == .organize ? "arrow.triangle.merge" : "arrow.triangle.branch")
+                    Label(target == .organize ? "清理空白 Object，识别声床位置" : "保留播放时间与空间运动信息", systemImage: target == .organize ? "slider.horizontal.3" : "point.topleft.down.to.point.bottomright.curvepath")
+                    Label(target == .organize ? "保留动态对象的空间轨迹" : "按精细模式输出独立对象", systemImage: "waveform")
+                }
+                .font(.callout).foregroundStyle(.secondary).padding(.vertical, 8)
+                if let stage = session.stage {
+                    Text(stage).font(.callout)
+                    if let progress = session.progress { ProgressView(value: progress) }
+                    else { ProgressView().controlSize(.small) }
+                    if !session.activityDetail.isEmpty {
+                        Text(session.activityDetail).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                }
+                if let file = session.selectedInput?.url {
+                    Button("打开输出文件夹") {
+                        NSWorkspace.shared.open(file.deletingLastPathComponent())
+                    }
+                }
+                if let message = session.completionMessage {
+                    Label(message, systemImage: "checkmark.circle.fill")
+                        .font(.callout.weight(.semibold)).foregroundStyle(.green)
+                }
+                if let info = session.inspection {
+                    HStack(spacing: 20) {
+                        Metric("\(info.elements)", "Object 音轨")
+                        Metric("\(info.beds)", "声床声道")
+                        Metric(String(format: "%.1f s", Double(info.frames) / Double(info.rate)), "音频时长")
+                    }
+                }
+                if let error = session.error { Text(error).foregroundStyle(.orange).textSelection(.enabled) }
+                if let result = session.organization {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Label("整理完成", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                        HStack(spacing: 20) {
+                            Metric("\(result.inputObjectCount) → \(result.outputObjectCount)", "整理前后对象数")
+                            Metric("\(result.mergedPositionGroups.count)", "固定位置组")
+                            Metric("\(result.pairedPositionCount)", "左右配对")
+                        }
+                        Text("保留动态对象 \(result.dynamicObjectsPreserved.count) 个")
+                            .font(.caption).foregroundStyle(.secondary)
+                        if let skipped = result.skippedPositionCount, skipped > 0 {
+                            Text("达到整理容量，\(skipped) 组保留在原轨道").font(.caption).foregroundStyle(.orange)
+                        }
+                    }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.green.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+                    Button("显示整理结果") { session.reveal(URL(fileURLWithPath: result.output)) }
+                }
+                if let result = session.review {
+                    Button("显示拆分结果") { session.reveal(URL(fileURLWithPath: result.audio)) }
+                }
+                Spacer(minLength: 0)
+                Divider()
+                Label("结果自动保存到原文件所在目录", systemImage: "folder")
+                    .font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    if session.working { Button("停止") { pending = false; session.cancel() } }
+                    Spacer()
+                    Button(target == .organize ? "开始整理" : "开始拆分") {
+                        pending = true
+                        if session.inspection?.hasADM == true { begin() }
+                        else { session.prepareInputs(advance: false) }
+                    }.buttonStyle(.borderedProminent).controlSize(.large)
+                        .disabled(session.working || session.selectedInput == nil)
+                }
+            }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .tint(accent)
+        .onChange(of: session.inspection?.hasADM) { _, hasADM in
+            if hasADM == true && pending && !session.working { begin() }
+        }
+        .onChange(of: session.working) { _, working in
+            if !working && pending {
+                if session.inspection?.hasADM == true { begin() }
+                else if session.error != nil { pending = false }
+            }
+        }
+    }
+    private func begin() {
+        pending = false
+        session.chooseTarget(target)
+        if target == .organize { session.organizeADM(deleteOriginal: false) }
+        else { session.recover() }
+    }
+}
+private struct LegacyADMOptimizationView: View {
     @State private var showingSettings = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var session: RecoverySession
 
     var body: some View {
         VStack(spacing: 12) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) { workflowSteps; Spacer(minLength: 0); workspaceActions }
-                VStack(alignment: .leading, spacing: 10) {
-                    ScrollView(.horizontal) { HStack(spacing: 8) { workflowSteps } }
-                    HStack { Spacer(); workspaceActions }
+            HStack {
+                Picker("处理方式", selection: Binding(
+                    get: { session.selectedTarget ?? .organize },
+                    set: { session.chooseTarget($0) }
+                )) {
+                    Text("整理 ADM").tag(ProcessingTarget.organize)
+                    Text("拆分 ADM").tag(ProcessingTarget.separate)
                 }
+                .pickerStyle(.segmented).frame(maxWidth: 300).disabled(session.working)
+                Spacer()
+                workspaceActions
             }
             VStack(spacing: 0) {
                 if let error = session.error {
@@ -38,22 +180,37 @@ struct ADMOptimizationView: View {
                     .transition(.opacity)
                 }
                 if let stage = session.stage {
-                    HStack {
-                        ProgressView().controlSize(.small)
-                        Text(stage).fontWeight(.medium)
-                        Spacer()
-                        Button("停止", action: session.cancel).disabled(!session.canCancel)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            ProgressView().controlSize(.small)
+                            Text(stage).fontWeight(.medium)
+                            Spacer()
+                            Button("停止", action: session.cancel).disabled(!session.canCancel)
+                        }
+                        if let progress = session.progress {
+                            ProgressView(value: progress)
+                                .progressViewStyle(.linear)
+                                .accessibilityLabel("ADM 整理进度")
+                        }
                     }
                     .padding(12).background(.quaternary.opacity(0.35))
                     .transition(.opacity)
                 }
                 Group {
-                    switch session.page ?? .input {
-                    case .input: RecoveryInput()
-                    case .target: RecoveryTarget()
-                    case .organize: ADMOrganizer()
-                    case .recovery: RecoveryRun()
-                    case .export: RecoveryExport()
+                    if session.page == .export {
+                        RecoveryExport()
+                    } else {
+                        VStack(spacing: 0) {
+                            RecoveryInput()
+                            if session.inspection?.hasADM == true {
+                                Divider()
+                                if session.selectedTarget == .separate {
+                                    RecoveryRun()
+                                } else {
+                                    ADMOrganizer()
+                                }
+                            }
+                        }
                     }
                 }
                 .id(session.page)
@@ -91,26 +248,22 @@ struct ADMOptimizationView: View {
     private var guidedStages: [GuidedWorkflowStage] {
         let page = session.page ?? .input
         let inputComplete = session.source != nil && session.inspection?.hasADM == true
-        let input = GuidedWorkflowStage(id: 1, title: "添加文件", page: .input,
+        let input = GuidedWorkflowStage(id: 1, title: "文件", page: .input,
                                         current: page == .input, complete: inputComplete,
                                         available: true)
-        let target = GuidedWorkflowStage(id: 2, title: "选择任务", page: .target,
+        let target = GuidedWorkflowStage(id: 2, title: "任务", page: .target,
                                          current: page == .target,
                                          complete: session.selectedTarget != nil,
                                          available: session.canVisit(.target))
         let separate = session.selectedTarget == .separate
         let workPage: RecoveryPage = separate ? .recovery : .organize
-        let workTitle = session.selectedTarget == nil ? "开始处理" : separate ? "恢复并检查" : "整理 ADM"
+        let workTitle = "处理"
         let workComplete = separate ? session.review != nil : session.organization != nil
         let work = GuidedWorkflowStage(id: 3, title: workTitle, page: workPage,
                                        current: page == workPage || (separate && page == .export),
                                        complete: workComplete,
                                        available: session.canVisit(workPage))
-        guard separate, session.review != nil else { return [input, target, work] }
-        let export = GuidedWorkflowStage(id: 4, title: "保存结果", page: .export,
-                                         current: page == .export, complete: session.exported != nil,
-                                         available: session.canVisit(.export))
-        return [input, target, work, export]
+        return [input, target, work]
     }
 
     private var workspaceActions: some View {
@@ -173,7 +326,7 @@ private struct RecoveryTarget: View {
 
     var body: some View {
         RecoverySheet {
-            RecoveryHeading("第 2 步 · 选择要做的工作", subtitle: "选好后，程序会按对应方式处理当前文件；原文件会保留。")
+            RecoveryHeading("选择任务", subtitle: "选择一种处理方式。")
             if let source = session.source {
                 GroupBox {
                     HStack(spacing: 12) {
@@ -189,24 +342,19 @@ private struct RecoveryTarget: View {
                 }
             }
             DecodePanelLayout(minimum: 270, maximumColumns: 2, spacing: 16) {
-                WorkflowCard(title: "合并固定位置的声音",
-                             subtitle: "适合已有 ADM 里有很多声音停在相同位置的情况。把这些片段整理到新的 ADM 对象里；移动中的声音和原时间都会保留。",
-                             note: "输入：ADM BWF　·　输出：整理后的 ADM 文件",
+                WorkflowCard(title: "整理 ADM",
+                             subtitle: "提取固定位置片段，保留原始时间和移动轨迹。",
                              icon: "scope", actionTitle: "整理 ADM",
                              disabled: !session.canOrganize) {
                     session.chooseTarget(.organize)
                 }
-                WorkflowCard(title: "从音轨恢复独立对象",
-                             subtitle: "适合想把已解码的声音轨重新整理成动态、固定等独立对象，并检查它们的轨迹和来源。",
-                             note: "输入：含 1–15 条对象音轨的 ADM BWF　·　输出：恢复后的音轨与 ADM",
-                             icon: "point.3.connected.trianglepath.dotted", actionTitle: "恢复对象",
+                WorkflowCard(title: "拆分 ADM",
+                             subtitle: "从已解码音轨恢复动态、固定和未分类对象。",
+                             icon: "point.3.connected.trianglepath.dotted", actionTitle: "拆分 ADM",
                              disabled: !session.ready) {
                     session.chooseTarget(.separate)
                 }
             }
-            Label("已有 ADM 文件要合并固定位置时，选择「整理 ADM」。要从已解码音轨重建对象时，选择「恢复对象」。",
-                  systemImage: "questionmark.circle")
-                .font(.callout).foregroundStyle(.secondary).padding(.top, 2)
             if let inspection = session.inspection, !inspection.hasADM {
                 GroupBox {
                     VStack(alignment: .leading, spacing: 8) {
@@ -219,7 +367,7 @@ private struct RecoveryTarget: View {
             } else if let inspection = session.inspection, !inspection.blockers.isEmpty {
                 GroupBox {
                     VStack(alignment: .leading, spacing: 8) {
-                        Label("当前文件可以整理，但不能恢复对象", systemImage: "exclamationmark.triangle")
+                        Label("当前文件可以整理，但不能拆分 ADM", systemImage: "exclamationmark.triangle")
                             .font(.headline).foregroundStyle(.orange)
                         Text("右侧功能需要 ADM 中包含 1–15 条已解码对象音轨和有效位置。左侧“整理 ADM”仍可继续。")
                             .foregroundStyle(.secondary)
@@ -235,7 +383,7 @@ private struct RecoveryTarget: View {
 }
 
 private struct WorkflowCard: View {
-    let title, subtitle, note, icon, actionTitle: String
+    let title, subtitle, icon, actionTitle: String
     let disabled: Bool
     let action: () -> Void
 
@@ -245,10 +393,9 @@ private struct WorkflowCard: View {
                 Image(systemName: icon).font(.system(size: 28, weight: .medium)).foregroundStyle(Color.accentColor)
                 Text(title).font(.title2.weight(.semibold))
                 Text(subtitle).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Text(note).font(.caption).foregroundStyle(.secondary)
                 Spacer(minLength: 4)
                 Button(actionTitle, action: action).buttonStyle(.borderedProminent).disabled(disabled)
-                }.frame(maxWidth: .infinity, minHeight: 240, alignment: .topLeading).padding(8)
+                }.frame(maxWidth: .infinity, minHeight: 170, alignment: .topLeading).padding(8)
         }.frame(maxWidth: .infinity)
     }
 }
@@ -260,7 +407,7 @@ private struct ADMOrganizer: View {
     var body: some View {
         if let source = session.source {
             RecoverySheet {
-                RecoveryHeading("第 3 步 · 合并固定位置的声音", subtitle: "声音对象就是带有空间位置的音轨。此操作会把不同音轨中停在相同位置的声音整理到一起。")
+                RecoveryHeading("整理 ADM", subtitle: "整理固定位置片段并另存新文件。")
                 GroupBox {
                     HStack(spacing: 12) {
                         Image(systemName: "waveform").font(.title3).foregroundStyle(.secondary)
@@ -278,7 +425,7 @@ private struct ADMOrganizer: View {
                         Label("处理后会发生什么", systemImage: "checklist")
                             .font(.headline)
                         workflowNote("1", "找出确实停在固定位置的声音片段。")
-                        workflowNote("2", "将同位置片段整理成新的对象，并保留原来的播放时间。")
+                        workflowNote("2", "在每个原始对象内按位置整理片段，保留原播放时间。")
                         workflowNote("3", "移动中的声音继续留在原对象，坐标动画不会被改写。")
                         Divider()
                         Label("原文件不会被覆盖", systemImage: "lock.doc")
@@ -289,7 +436,7 @@ private struct ADMOrganizer: View {
                 }
                 DisclosureGroup("整理规则与高级选项") {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("持续运动的对象保留原轨迹，连续停留至少 4 秒的片段可以提取。在固定位置间瞬跳的对象可按位置整理。结果最多保留 108 个对象。")
+                        Text("持续运动的对象保留原轨迹，同一位置连续停留至少 2 秒的片段可以提取。在固定位置间瞬跳的对象可按位置整理。结果最多保留 108 个对象。")
                             .foregroundStyle(.secondary)
                         if session.selectedInput?.kind == .adm || session.selectedInput == nil {
                             Toggle("成功后将原文件移到废纸篓", isOn: $deleteOriginal)
@@ -306,7 +453,7 @@ private struct ADMOrganizer: View {
                             Text(URL(fileURLWithPath: result.output).lastPathComponent)
                                 .textSelection(.enabled)
                             HStack(spacing: 24) {
-                                Metric("\(result.mergedPositionGroups.count)", "固定位置")
+                                Metric("\(result.mergedPositionGroups.count)", "提取的固定对象")
                                 Metric("\(result.dynamicObjectsPreserved.count)", "保留运动的原对象")
                                 Metric("\(result.outputObjectCount)", "整理后对象")
                             }.padding(.vertical, 4)
@@ -326,7 +473,7 @@ private struct ADMOrganizer: View {
                 }
                 Spacer(minLength: 0)
                 HStack {
-                    Button("上一步：选择任务") { session.page = .target }
+
                     Spacer()
                     Button(session.working ? "正在整理文件…" : session.organization == nil ? "开始整理并另存为…" : "再次整理并另存为…") {
                         session.organizeADM(deleteOriginal: deleteOriginal && (session.selectedInput?.kind == .adm || session.selectedInput == nil))
@@ -355,17 +502,9 @@ private struct RecoveryRun: View {
             ObjectReview()
         } else {
             RecoverySheet {
-            RecoveryHeading("第 3 步 · 从音轨恢复对象", subtitle: "程序会把已解码的 ADM 音轨重新整理成可单独查看和试听的空间对象。")
+            RecoveryHeading("拆分 ADM", subtitle: "从已解码音轨拆分 ADM并检查结果。")
             GroupBox {
                 VStack(alignment: .leading, spacing: 10) {
-                    Picker("对象数量与合并方式", selection: $session.exportMode) {
-                        ForEach(RecoveryExportMode.allCases) { mode in
-                            Text(mode == .compact ? "最多 50 个（推荐）" : mode.title).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.menu).disabled(session.working)
-                    Text(session.exportMode.detail)
-                        .foregroundStyle(.secondary)
                     Label("原始 ADM 不会被覆盖；处理完成后，可检查对象、试听并另存新文件。",
                           systemImage: "info.circle")
                         .font(.callout).foregroundStyle(.secondary)
@@ -375,7 +514,7 @@ private struct RecoveryRun: View {
                 VStack(alignment: .leading, spacing: 16) {
                     runStep("移动的声音", "按原来的空间轨迹整理，并保留播放时间。", "point.3.connected.trianglepath.dotted")
                     Divider()
-                    runStep("固定位置的声音", "将位置相同、分时出现的片段归到一起。", "scope")
+                    runStep("固定位置的声音", "按原始 ADM 对象整理同位置的片段。", "scope")
                     Divider()
                     runStep("无法确定来源的声音", "单独保留，不会静音或丢弃。", "waveform.path")
                 }.padding(10)
@@ -395,7 +534,7 @@ private struct RecoveryRun: View {
             HStack {
                 Button("返回导入") { session.page = .input }
                 Spacer()
-                Button(session.working ? "正在分析音轨…" : "开始恢复并检查", action: session.recover)
+                Button(session.working ? "正在分析音轨…" : "开始拆分并检查", action: session.recover)
                     .buttonStyle(.borderedProminent).disabled(!session.ready)
             }
             }
@@ -428,7 +567,7 @@ private struct ObjectReview: View {
                     : AnyLayout(HStackLayout(spacing: 14))
                 VStack(alignment: .leading, spacing: 12) {
                     header {
-                        RecoveryHeading("第 3 步 · 检查恢复结果", subtitle: "选择对象查看空间位置和出现时间。有音频片段时可试听。确认后进入保存。")
+                        RecoveryHeading("检查结果", subtitle: "查看对象、位置和音频片段。")
                         if !compact { Spacer(minLength: 0) }
                         Button("下一步：保存 ADM") { session.page = .export }
                     }
@@ -611,6 +750,7 @@ private struct ObjectInspector: View {
 
     private var provenance: String {
         if object.kind == "residual" { return "混合残差 · 未确定对象归属" }
+        if object.confidence == "adm_declared" { return "静态 · 原始 ADM 对象" }
         if object.confidence == "decoder_declared" { return "\(object.type) · 解码器关联" }
         return "\(object.type) · 根据载体证据推断"
     }
@@ -698,7 +838,7 @@ private struct RecoveryExport: View {
     var body: some View {
         if let review = session.review {
             RecoverySheet {
-                RecoveryHeading("第 4 步 · 保存 ADM 文件", subtitle: "结果已通过结构检查。保存会创建一份新的 ADM BWF 音频文件，原始文件与检查资料都会保留。")
+                RecoveryHeading("保存 ADM", subtitle: "生成新的 ADM BWF 文件，原始文件保留。")
                 GroupBox {
                     VStack(alignment: .leading, spacing: 16) {
                         HStack(spacing: 25) {
@@ -815,8 +955,8 @@ struct RecoverySheet<Content: View>: View {
     @ViewBuilder let content: Content
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 19) { content }
-                .frame(maxWidth: 850, alignment: .leading).padding(24)
+            VStack(alignment: .leading, spacing: 15) { content }
+                .frame(maxWidth: 850, alignment: .leading).padding(20)
                 .frame(maxWidth: .infinity, alignment: .center)
         }
     }
@@ -827,7 +967,7 @@ struct RecoveryHeading: View {
     init(_ title: String, subtitle: String) { self.title = title; self.subtitle = subtitle }
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(title).font(.largeTitle.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            Text(title).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
             Text(subtitle).foregroundStyle(.secondary)
         }
     }

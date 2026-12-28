@@ -95,16 +95,18 @@ import Foundation
         if let source = ProcessInfo.processInfo.environment["AC4_RENDER_TEST_INPUT"] {
             defer { player.clearPlaylist() }
             let input = URL(fileURLWithPath: source)
-            player.volume = 0.1
+            player.volume = 0
             player.layout = RenderLayout.supported.first { $0.name == "9.1.6" }!
             player.addFiles([input])
             try await wait(player, timeout: 30, until: {
                 player.playing && !player.isDecoding && player.elapsed > 0.5
-                    && player.outputLevels.contains(where: { $0 > 0.0001 })
+                    && player.levels.contains(where: { $0 > 0.0001 })
             })
             try check(player.isAC4AJOC && player.levels.count == 16
                       && (0..<16).allSatisfy(player.channelControlsAvailable),
                       "Missing 9.1.6 speaker controls")
+            try check(player.meterWaveformSession?.ac4SpeakerRendererInUse == .ajoctest,
+                      "9.1.6 playback did not use ajoctest: \(player.status)")
             let wide = player.meterNames.firstIndex(of: "Lw")!
             player.toggle(wide, soloMode: false)
             try check(!player.channelEnabled(wide) && player.muted.contains(wide), "Lw mute did not engage")
@@ -114,9 +116,33 @@ import Foundation
             try check(player.channelEnabled(wide) && !player.channelEnabled(0), "Lw solo did not engage")
             player.toggle(wide, soloMode: true)
             try check(player.channelEnabled(0), "Clearing Lw solo did not restore L")
-            print("PASS AC-4 A-JOC 9.1.6 playback output and Lw M/S controls")
+            try await verifyContinuousPlayback(player, seconds: 20)
+            let target = 60.0
+            try check(player.duration > target + 2, "ajoctest seek test requires at least 62 seconds of audio")
+            player.pause()
+            player.seek(to: target)
+            try await wait(player, timeout: 30, until: {
+                player.playing && player.paused && !player.isDecoding && !player.seeking
+            })
+            try check(abs(player.elapsed - target) < 0.1 && !player.objectPositions.isEmpty
+                      && player.meterWaveformSession?.ac4SpeakerRendererInUse == .ajoctest
+                      && player.meterWaveformSession?.snapshot.origin == 2_880_000,
+                      "ajoctest seek did not prepare aligned object and speaker PCM")
+            player.pause()
+            try await verifyContinuousPlayback(player, seconds: 5)
+            player.pause()
+            let switchPosition = player.elapsed
+            player.ac4SpeakerRenderer = .dolbyAC4
+            try await wait(player, timeout: 30, until: {
+                player.playing && player.paused && !player.isDecoding && !player.seeking
+            })
+            try check(abs(player.elapsed - switchPosition) < 0.1
+                      && player.meterWaveformSession?.ac4SpeakerRendererInUse == .dolbyAC4,
+                      "Changing speaker renderer lost the position or did not reload speaker PCM")
+            print("PASS ajoctest 9.1.6 output, Lw mute/solo, random seek and Dolby AC-4 switch")
             return
         }
+        player.ac4SpeakerRenderer = .dolbyAC4
         player.volume = 0
         defer { player.clearPlaylist() }
         try await verifyImmediateSeek(player, file: l3, format: "AC-4 L3", seconds: 15)

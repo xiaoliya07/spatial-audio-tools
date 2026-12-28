@@ -30,7 +30,7 @@ enum ObjectMonitorStyle: String, CaseIterable, Identifiable {
     var displayName: String {
         switch self {
         case .logicPro: "Logic Pro"
-        case .dolbyAtmosRenderer: "Dolby Reference Player - Room"
+        case .dolbyAtmosRenderer: "杜比全景声编码器"
         case .dolbyReferencePlayerPerson: "Dolby Atmos Renderer - Person"
         }
     }

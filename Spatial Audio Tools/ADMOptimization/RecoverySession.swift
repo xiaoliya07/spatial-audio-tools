@@ -145,7 +145,7 @@ enum RecoveryPage: String, CaseIterable, Identifiable {
     }
 }
 
-enum ProcessingTarget {
+enum ProcessingTarget: Hashable {
     case organize
     case separate
 }
@@ -158,7 +158,7 @@ final class RecoverySession: ObservableObject {
 
     @Published var page: RecoveryPage? = .input
     @Published var selectedTarget: ProcessingTarget?
-    @Published var exportMode: RecoveryExportMode = .compact
+    @Published var exportMode: RecoveryExportMode = .detailed
     @Published var source: URL?
     @Published var metadata: URL?
     @Published var master: URL?
@@ -167,6 +167,9 @@ final class RecoverySession: ObservableObject {
     @Published var review: RecoveryReview?
     @Published var reference: ReferenceCheck?
     @Published var stage: String?
+    @Published var progress: Double?
+    @Published var activityDetail = ""
+    @Published var completionMessage: String?
     @Published var working = false
     @Published var error: String?
     @Published var details = ""
@@ -222,7 +225,7 @@ final class RecoverySession: ObservableObject {
     }
 
     func organizeADM(deleteOriginal: Bool) {
-        guard !working, selectedTarget == .organize, let source else {
+        guard !working, let source else {
             error = "请先在“导入素材”中选择需要整理的 ADM BWF。"
             return
         }
@@ -230,21 +233,18 @@ final class RecoverySession: ObservableObject {
             error = "当前素材没有检测到嵌入 ADM。请导入 ADM BWF 后再整理。"
             return
         }
-        let panel = NSSavePanel()
-        panel.directoryURL = expanded(outputPath)
-        panel.canCreateDirectories = true
-        panel.allowedContentTypes = [.wav]
-        panel.title = "选择整理后 ADM 文件的保存位置"
-        panel.nameFieldStringValue = source.deletingPathExtension().lastPathComponent + " · ADM 整理后.wav"
-        guard panel.runModal() == .OK, let destination = panel.url else { return }
-        guard !isSameFile(source, destination) else {
-            error = "输出文件必须使用新文件名，以保护原始 ADM。"
-            return
+        let original = selectedInput?.url ?? source
+        let parent = original.deletingLastPathComponent()
+        let stem = original.deletingPathExtension().lastPathComponent
+        var destination = parent.appendingPathComponent(stem + " · ADM 整理后.wav")
+        while FileManager.default.fileExists(atPath: destination.path) {
+            destination = parent.appendingPathComponent(stem + " · ADM 整理后 · " + UUID().uuidString.prefix(8) + ".wav")
         }
         organization = nil
         run(["organize", source.path, "--output", destination.path], status: "正在锁定静态 Object 坐标") { [weak self] (result: ADMOrganizationResult) in
             guard let self else { return }
             self.organization = result
+            self.completionMessage = "整理完成，ADM 已保存并通过校验"
             if deleteOriginal {
                 do { try FileManager.default.trashItem(at: source, resultingItemURL: nil) }
                 catch { self.error = "导出成功，但原文件未能移到废纸篓。"; self.details = error.localizedDescription }
@@ -289,12 +289,13 @@ final class RecoverySession: ObservableObject {
     func prepareRecovery() {
         guard !working else { return }
         selectedTarget = .separate
+        exportMode = .detailed
         resetReview()
         page = .recovery
     }
 
     func chooseTarget(_ target: ProcessingTarget) {
-        guard target == .organize ? canOrganize : ready else { return }
+        guard !working else { return }
         selectedTarget = target
         switch target {
         case .organize:
@@ -326,7 +327,7 @@ final class RecoverySession: ObservableObject {
 
     func recover() {
         guard ready, let source else { return }
-        let parent = expanded(outputPath)
+        let parent = (selectedInput?.url ?? source).deletingLastPathComponent()
         let stem = source.deletingPathExtension().lastPathComponent.prefix(80)
         let label = exportMode == .detailed ? "" : " · \(exportMode.title)"
         let folder = parent.appendingPathComponent("\(stem)\(label) · \(UUID().uuidString.prefix(8))", isDirectory: true)
@@ -517,6 +518,9 @@ final class RecoverySession: ObservableObject {
         error = nil
         details = ""
         stage = status
+        progress = nil
+        activityDetail = ""
+        completionMessage = nil
     }
 
     private func finish() {
@@ -524,6 +528,7 @@ final class RecoverySession: ObservableObject {
         stageTimer?.invalidate()
         stageTimer = nil
         stage = nil
+        progress = nil
         working = false
     }
 
@@ -590,9 +595,24 @@ final class RecoverySession: ObservableObject {
                     guard let self, !self.cancelled, self.process?.isRunning == true else { return }
                     guard let log = try? String(contentsOf: stderr, encoding: .utf8),
                           let line = log.split(separator: "\n").last(where: { $0.hasPrefix("JOTR_STAGE ") }) else { return }
+                    let key = String(line.dropFirst(11))
+                    let fields = key.split(separator: " ")
+                    if fields.count == 3, let completed = Double(fields[1]),
+                       let total = Double(fields[2]), total > 0 {
+                        self.progress = min(1, completed / total)
+                        self.stage = ["scan": "扫描音轨有效信号与位置片段",
+                                      "levels": "测量对象峰值与输出增益",
+                                      "pcm": "写入整理后的对象音频"][String(fields[0])] ?? status
+                        self.activityDetail = "当前阶段 · \(Int(completed)) / \(Int(total)) 帧"
+                        return
+                    }
+                    self.activityDetail = ""
                     self.stage = ["read": "读取载体和坐标", "plan": "分析动态轨迹与静态位置",
-                                  "stems": "按原始时间写入对象音频", "write": "写入 ADM BWF 和混合残差",
-                                  "validate": "校验 ADM 结构"][String(line.dropFirst(11))] ?? status
+                                  "merge": "合并同位置音频片段", "stems": "按原始时间写入对象音频",
+                                  "write": "写入 ADM BWF 和混合残差",
+                                  "cleanup": "清理空白 Object 并重写音轨，请稍候",
+                                  "validate": "校验 ADM 结构"][key] ?? status
+                    self.progress = nil
                 }
             }
         } catch {

@@ -158,7 +158,7 @@ final class PlaybackModel: ObservableObject {
     private var playbackEngineTitle: String {
         if isTrueHDInput { return RenderEngine.dolbyTrueHD.title }
         if isAC4IMS { return "Dolby AC-4 IMS" }
-        if isAC4AJOC { return ac4ObjectRenderer.rawValue }
+        if isAC4AJOC { return meterDecodeSession?.ac4SpeakerRendererInUse?.rawValue ?? ac4ObjectRenderer.rawValue }
         return isADMBWF ? "ADM BWF" : decoder.title
     }
     let outputLog = DecoderOutputLog()
@@ -470,6 +470,14 @@ final class PlaybackModel: ObservableObject {
             let resume = playing, position = elapsed, wasPaused = paused
             cancelObjectSessions()
             if resume { play(from: position, initiallyPaused: wasPaused) }
+        }
+    }
+    var offersAC4SpeakerRenderer: Bool { isAC4AJOC && layout.name == "9.1.6" }
+    @Published var ac4SpeakerRenderer: AC4SpeakerRenderer = .ajoctest {
+        didSet {
+            if offersAC4SpeakerRenderer && oldValue != ac4SpeakerRenderer {
+                reconfigureSpeakerPlayback(resetChannels: false)
+            }
         }
     }
     @Published var objectRenderer: ADMVisualizationEngine = .dolby {
@@ -1663,12 +1671,15 @@ final class PlaybackModel: ObservableObject {
                 : (url == file ? layout : atmosLayout)
             target = channels?.layout ?? (isRA ? mpegHLayout.playbackLayout : spatialLayout)
         }
-        let supportsRange = !trueHDAtmos && !isRA && !isVivid && channels == nil &&
-            !isAC4 && selectedDecoder == .dolbyReferencePlayer
+        let speakerRenderer: AC4SpeakerRenderer = isAC4 && ac4Route.supportsAJOCAudio &&
+            ac4Output == "9.1.6" && target.name == "9.1.6" ? ac4SpeakerRenderer : .dolbyAC4
+        let supportsRange = speakerRenderer == .ajoctest || (!trueHDAtmos && !isRA && !isVivid &&
+            channels == nil && !isAC4 && selectedDecoder == .dolbyReferencePlayer)
         if let cached = decodedSessions.reversed().first(where: {
             guard $0.file == url, (isRA || isVivid || channels != nil || $0.decoder == selectedDecoder), $0.layout == target,
                   $0.isAC4IMS == isAC4IMS,
                   $0.ac4OutputConfig == ac4Output, $0.trueHDAtmos == trueHDAtmos,
+                  $0.ac4SpeakerRenderer == speakerRenderer,
                   $0.ac4PresentationIndex == presentationIndex,
                   $0.channelAudioInfo == channels, $0.audioTrackIndex == audioTrackIndex,
                   (!isRA || $0.mpegHEngine == mpegHEngine), $0.mpegHLayout == (isRA ? mpegHLayout : nil), $0.isAudioVivid == isVivid,
@@ -1698,6 +1709,7 @@ final class PlaybackModel: ObservableObject {
                                             rawAudioVividSource: isVivid && ((url == file ? vividInputInfo : metadata[url]?.audioVividInfo)?.objectCount ?? 0) > 0,
                                             isAC4IMS: isAC4IMS,
                                             ac4OutputConfig: ac4Output,
+                                            ac4SpeakerRenderer: speakerRenderer,
                                             ac4PresentationIndex: presentationIndex,
                                             channelAudioInfo: channels, trueHDAtmos: trueHDAtmos, audioTrackIndex: audioTrackIndex,
                                             qualityOfService: preparationSeconds == nil ? .userInitiated : .utility,
@@ -1733,7 +1745,7 @@ final class PlaybackModel: ObservableObject {
     }
 
     var meterWaveformSession: PlaybackDecodeSession? {
-        if inputFormat == "E-AC-3 JOC", let meterDecodeSession { return meterDecodeSession }
+        if (inputFormat == "E-AC-3 JOC" || isAC4AJOC), let meterDecodeSession { return meterDecodeSession }
         if isTrueHDInput {
             return decodedSessions.last {
                 $0.file == file && $0.decoder == .dolbyTrueHD && $0.layout == meterLayout &&
@@ -1755,8 +1767,9 @@ final class PlaybackModel: ObservableObject {
     private func configureDolbyMeterSession(for url: URL, at seconds: Double,
                                             reusing playbackSession: PlaybackDecodeSession? = nil) {
         guard inputFormat == "E-AC-3 JOC" else {
-            releaseMeterDecodeSession()
-            meterDecodeSession = nil
+            let session = isAC4AJOC ? playbackSession : nil
+            releaseMeterDecodeSession(keeping: session)
+            meterDecodeSession = session
             return
         }
         let session: PlaybackDecodeSession?
@@ -2560,7 +2573,7 @@ final class PlaybackModel: ObservableObject {
         beginPreparationProgress(session: session, adm: admSession, id: id)
         let expectsDirectPCM = sourceIsADMBWF
         if admSession.ac4AJOC {
-            status = "正在解码 · \(admSession.renderer.rawValue)…"
+            status = "正在渲染 · \(session?.ac4SpeakerRenderer.rawValue ?? admSession.renderer.rawValue)…"
         } else if sourceIsADMBWF {
             status = start > 0 ? "正在定位 ADM BWF PCM · \(Int(start)) 秒…" : "正在准备 ADM BWF PCM…"
         } else {

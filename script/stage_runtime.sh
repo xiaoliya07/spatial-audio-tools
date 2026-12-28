@@ -21,14 +21,7 @@ else
 fi
 FFMPEG_BIN_DIR="${FFMPEG_BIN_DIR:-/opt/homebrew/bin}"
 FFMPEG_RESOURCES="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/FFmpeg"
-/bin/mkdir -p "$FFMPEG_RESOURCES"
-for tool in ffmpeg ffprobe; do
-    if [ ! -x "$FFMPEG_BIN_DIR/$tool" ]; then
-        echo "error: Missing $tool. Set FFMPEG_BIN_DIR to an independent FFmpeg installation." >&2
-        exit 1
-    fi
-    /usr/bin/install -m 755 "$FFMPEG_BIN_DIR/$tool" "$FFMPEG_RESOURCES/$tool"
-done
+python3 "$SRCROOT/script/bundle_ffmpeg.py" "$FFMPEG_BIN_DIR" "$FFMPEG_RESOURCES"
 ADM_OPTIMIZER="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/ADMOptimizer"
 if [ ! -x "$ADM_OPTIMIZER/run-python" ]; then
     echo "error: Missing ADM optimization runtime; run script/prepare_adm_optimizer_runtime.py" >&2
@@ -48,13 +41,7 @@ if [ -x "$AMDL_BINARY" ]; then
         /bin/cp "$AMDL_SOURCE_ROOT/LICENSE" "$AMDL_RESOURCES/LICENSE"
     fi
     /bin/cp "$AMDL_SOURCE_ROOT/cmd/amdl-gui/config.yaml.example" "$AMDL_RESOURCES/config.yaml.example"
-    if [ -x /opt/homebrew/bin/ffmpeg ]; then
-    /bin/rm -f "$AMDL_RESOURCES/ffmpeg"
-    /bin/cp /opt/homebrew/bin/ffmpeg "$AMDL_RESOURCES/ffmpeg"
-    elif [ -x /usr/local/bin/ffmpeg ]; then
-        /bin/rm -f "$AMDL_RESOURCES/ffmpeg"
-        /bin/cp /usr/local/bin/ffmpeg "$AMDL_RESOURCES/ffmpeg"
-    fi
+    /bin/ln -sfn ../FFmpeg/ffmpeg "$AMDL_RESOURCES/ffmpeg"
 fi
 # Compile the small wrapper when its source changes; bundled DRP stays pinned.
 HELPER_BUILD="$DERIVED_FILE_DIR/DolbyHelper"

@@ -78,7 +78,7 @@ def prepare_scene(source, info, scene):
                 print(*values, file=out)
 
 
-def render(source, destination, work, run):
+def render(source, destination, work, run, *, registry=None):
     runtime = Path(__file__).resolve().parent
     dolby = runtime.parent / 'DRPCore' / 'Contents'
     gst = dolby / 'Frameworks/GStreamer.framework/Versions/1_16/Resources'
@@ -87,7 +87,7 @@ def render(source, destination, work, run):
                GST_PLUGIN_PATH_1_0=':'.join(map(str, (plugins / 'gst-plugins', plugins / 'gst-plugins-libs',
                                                      gst / 'lib/gstreamer-1.0'))),
                GST_PLUGIN_SCANNER_1_0=str(gst / 'libexec/gst-plugin-scanner'),
-               GST_REGISTRY_1_0=str(work / 'ajoctest-registry.bin'), ORC_CODE='backup')
+               GST_REGISTRY_1_0=str(registry or work / 'ajoctest-registry.bin'), ORC_CODE='backup')
     info = read_wave(source)
     if (info.encoding, info.bit_depth, info.sample_rate) != (1, 24, 48000) or info.channels > 32:
         raise UnsupportedScene('expected 48 kHz object PCM with at most 32 tracks')

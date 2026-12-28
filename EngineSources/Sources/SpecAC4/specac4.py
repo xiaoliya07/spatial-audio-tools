@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 
+import ajoctest
 from checkpoint import read_document, synthesize
 from decode import backend, decode, decode_all, probe, run
 
@@ -198,7 +199,7 @@ def playback_index(source, cache):
     return source, result
 
 
-def playback_window(source, destination, *, presentation, start, end, preroll):
+def playback_window(source, destination, *, presentation, start, end, preroll, render_speakers=False):
     if not all(math.isfinite(value) for value in (start, end, preroll)) or not 0 <= start < end or preroll < 0:
         raise ValueError('invalid playback window')
     raw, index = playback_index(source.resolve(strict=True), destination.parent)
@@ -213,7 +214,9 @@ def playback_window(source, destination, *, presentation, start, end, preroll):
     for attempt in range(sync_index, max(-1, sync_index - 8), -1):
         first = sync[attempt]
         with tempfile.TemporaryDirectory(dir=destination.parent) as directory:
-            section = Path(directory) / 'window.ac4'
+            work = Path(directory)
+            section = work / 'window.ac4'
+            adm = work / 'window.wav' if render_speakers else destination
             with raw.open('rb') as stream, section.open('wb') as output:
                 stream.seek(offsets[first])
                 remaining = offsets[last] - offsets[first]
@@ -222,17 +225,27 @@ def playback_window(source, destination, *, presentation, start, end, preroll):
                     output.write(data)
                     remaining -= len(data)
             try:
-                result = decode(section, destination, output_format='adm', presentation=presentation,
+                result = decode(section, adm, output_format='adm', presentation=presentation,
                                 layout=None, output_level=None, headroom_db=0)
                 rate = result['sample_rate']
                 origin = round(times[last] * rate) - result['frames']
                 if abs(origin - round(times[first] * rate)) > 1:
-                    destination.unlink()
+                    adm.unlink()
                     raise ValueError('decoded AC-4 samples do not match the indexed range')
-                return dict(origin_seconds=max(0, origin) / rate, eof=last == len(times) - 1,
-                            tracks=result['objects'])
             except ValueError as error:
                 last_error = error
+                continue
+            window = dict(origin_seconds=max(0, origin) / rate, eof=last == len(times) - 1,
+                          tracks=result['objects'], frames=result['frames'])
+            if render_speakers:
+                try:
+                    rendered = work / 'speakers.wav'
+                    ajoctest.render(adm, rendered, work, run,
+                                    registry=destination.parent / 'ajoctest-registry.bin')
+                    os.link(rendered, destination)
+                except ajoctest.UnsupportedScene as error:
+                    window['unsupported_scene'] = str(error)
+            return window
     raise last_error
 
 
@@ -263,6 +276,7 @@ def main():
     window.add_argument('--start', required=True, type=float)
     window.add_argument('--end', required=True, type=float)
     window.add_argument('--preroll', required=True, type=float)
+    window.add_argument('--ajoctest', action='store_true', help='render the window to 9.1.6 Float32 WAV')
     batch = commands.add_parser('decode-all', help='export each selectable presentation and its A-JOC core')
     batch.add_argument('input', type=Path)
     batch.add_argument('output', type=Path, help='new output directory')
@@ -286,8 +300,10 @@ def main():
                     pass
         elif args.command == 'playback-window':
             os.environ["SPECAC4_PLAYBACK_OBJECT_GAIN"] = "1"
+            os.environ.pop("SPECAC4_QUEUE_PROGRESS", None)
             result = playback_window(args.input, args.output, presentation=args.presentation,
-                                     start=args.start, end=args.end, preroll=args.preroll)
+                                     start=args.start, end=args.end, preroll=args.preroll,
+                                     render_speakers=args.ajoctest)
         elif args.command in ('decode', 'decode-all'):
             if args.output_level is not None and not -60 <= args.output_level <= 0:
                 raise ValueError('output level must be between -60 and 0 dBFS')

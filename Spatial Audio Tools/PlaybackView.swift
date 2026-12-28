@@ -306,6 +306,16 @@ struct PlaybackView: View {
                             ForEach(RASpeakerLayout.all, id: \.cicp) { Text($0.title).tag($0) }
                         }
                     }
+                    if player.offersAC4SpeakerRenderer {
+                        MonitorSettingField("扬声器渲染") {
+                            Picker("扬声器渲染", selection: $player.ac4SpeakerRenderer) {
+                                Text(AC4SpeakerRenderer.ajoctest.rawValue).tag(AC4SpeakerRenderer.ajoctest)
+                                Text(AC4SpeakerRenderer.dolbyAC4.rawValue).tag(AC4SpeakerRenderer.dolbyAC4)
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.segmented)
+                        }
+                    }
                     if usesSpeakerMonitor && !player.usesDolbyChannelSettings {
                         let monitor = speakerMonitor()
                         Text("监视器选项").font(.callout.weight(.medium)).foregroundStyle(.secondary)

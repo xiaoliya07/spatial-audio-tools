@@ -1,5 +1,46 @@
 import SwiftUI
 
+struct CatalogArtworkImage: Hashable {
+    let url: URL
+    var width: Int? = nil
+    var height: Int? = nil
+
+    init?(url: URL) {
+        guard url.scheme == "https", url.host?.hasSuffix(".mzstatic.com") == true else { return nil }
+        self.url = url
+    }
+
+    init?(original dictionary: [String: Any]?, uncropped: Bool = false) {
+        guard let dictionary, let template = dictionary["url"] as? String,
+              let width = dictionary["width"] as? Int, width > 0,
+              let height = dictionary["height"] as? Int, height > 0 else { return nil }
+        let format = template.contains(".png/") ? "png" : "jpg"
+        var address = template
+            .replacingOccurrences(of: "{w}", with: String(width))
+            .replacingOccurrences(of: "{h}", with: String(height))
+            .replacingOccurrences(of: "{c}", with: "bb")
+            .replacingOccurrences(of: "{f}", with: format)
+        if uncropped {
+            address = address.replacingOccurrences(of: #"(?<=\d)sr(?=\.)"#, with: "bb", options: .regularExpression)
+        }
+        guard let url = URL(string: address), !address.contains("{") else { return nil }
+        self.init(url: url)
+        self.width = width
+        self.height = height
+    }
+}
+
+struct CatalogArtworkMotion {
+    let square: URL?
+    let tall: URL?
+
+    init?(square: URL?, tall: URL?) {
+        guard square != nil || tall != nil else { return nil }
+        self.square = square
+        self.tall = square == tall ? nil : tall
+    }
+}
+
 /// 编辑推荐页的一个分区（如 Playlists、Hot Tracks、Videos）。
 /// 数据取自 music.apple.com 的 curator 页面服务端渲染内容，
 /// 打开分类时从 Apple Music 请求并解析。
@@ -31,6 +72,13 @@ struct CuratorItem: Identifiable {
     var audioTraits: [String] = []
     /// 是否属于顶部「新品推荐」大横幅（flowcaseLockup）。这类封面是宽幅图。
     var isHero: Bool = false
+    var originalArtwork: CatalogArtworkImage? = nil
+    var originalCoverArtwork: CatalogArtworkImage? = nil
+
+    var downloadableCover: CatalogArtworkImage? {
+        if isHero { return originalCoverArtwork }
+        return originalArtwork ?? artworkURL(side: 500).flatMap(CatalogArtworkImage.init(url:))
+    }
 
     var id: String { "\(kind.rawValue)-\(itemID.isEmpty ? title : itemID)" }
 
@@ -96,6 +144,63 @@ struct CuratorItem: Identifiable {
 }
 
 enum CuratorScraper {
+    struct PlaylistTrack {
+        let title: String
+        let artist: String
+        let album: String
+        let link: String
+    }
+
+    struct PlaylistListing {
+        let tracks: [PlaylistTrack]
+        let isComplete: Bool
+    }
+
+    static func publicCatalogPage(_ address: String, kind: String) -> URL? {
+        guard let url = URL(string: address), url.scheme == "https", url.host == "music.apple.com",
+              url.pathComponents.dropFirst().dropFirst().first == kind else { return nil }
+        return url
+    }
+
+    static func fetchPlaylistListing(_ url: URL) async throws -> PlaylistListing {
+        let sections = try await detailSections(url)
+        let tracks = sections.filter { ($0["itemKind"] as? String) == "trackLockup" }
+            .flatMap { $0["items"] as? [[String: Any]] ?? [] }
+            .compactMap { track -> PlaylistTrack? in
+                guard let title = track["title"] as? String else { return nil }
+                let descriptor = track["contentDescriptor"] as? [String: Any]
+                let album = (track["tertiaryLinks"] as? [[String: Any]])?.first?["title"] as? String
+                return PlaylistTrack(title: title, artist: track["artistName"] as? String ?? "",
+                                     album: album ?? "", link: descriptor?["url"] as? String ?? "")
+            }
+        let count = detailHeader(sections)?["trackCount"] as? Int
+        return PlaylistListing(tracks: tracks, isComplete: count.map { $0 == tracks.count } ?? !tracks.isEmpty)
+    }
+
+    static func fetchEditorialMotion(_ url: URL) async throws -> CatalogArtworkMotion? {
+        let sections = try await detailSections(url)
+        guard let header = detailHeader(sections) else { throw URLError(.cannotParseResponse) }
+        func video(_ key: String, _ motionKey: String) -> URL? {
+            let artwork = header[key] as? [String: Any]
+            let dictionary = artwork?["dictionary"] as? [String: [String: Any]]
+            return (dictionary?[motionKey]?["video"] as? String).flatMap { URL(string: $0) }
+        }
+        return CatalogArtworkMotion(square: video("videoArtwork", "motionDetailSquare"),
+                                    tall: video("tallVideoArtwork", "motionDetailTall"))
+    }
+
+    private static func detailSections(_ url: URL) async throws -> [[String: Any]] {
+        guard let html = await fetchHTML(url), let sections = sections(from: html) else {
+            throw URLError(.cannotLoadFromNetwork)
+        }
+        return sections
+    }
+
+    private static func detailHeader(_ sections: [[String: Any]]) -> [String: Any]? {
+        let header = sections.first { ($0["itemKind"] as? String) == "containerDetailHeaderLockup" }
+        return (header?["items"] as? [[String: Any]])?.first
+    }
+
     static func fetchCharts(storefront: String) async -> [CuratorSection]? {
         guard storefront.count == 2, storefront.utf8.allSatisfy({ (97...122).contains($0) }) else { return nil }
         return await fetch(pageURL: "https://music.apple.com/\(storefront)/new/top-charts")
@@ -120,7 +225,8 @@ enum CuratorScraper {
                                    subtitle: attributes["artistName"] as? String ?? attributes["curatorName"] as? String ?? "",
                                    url: attributes["url"] as? String ?? "", itemID: id,
                                    artwork: artwork?["url"] as? String ?? "",
-                                   audioTraits: attributes["audioTraits"] as? [String] ?? [])
+                                   audioTraits: attributes["audioTraits"] as? [String] ?? [],
+                                   originalArtwork: CatalogArtworkImage(original: artwork))
             }
             guard !items.isEmpty else { return nil }
             return CuratorSection(id: group.type, title: localized(group.title), items: items)
@@ -331,13 +437,8 @@ enum CuratorScraper {
         guard !title.isEmpty else { return nil }
         let subtitle = text("subtitleLinks", "subtitle")
 
-        // 封面模板：去掉已有的尺寸后缀，保留到 .png/.jpg 之前的部分。
-        var artwork = ""
-        if let art = item["artwork"] as? [String: Any],
-           let dict = art["dictionary"] as? [String: Any],
-           let template = dict["url"] as? String {
-            artwork = template
-        }
+        let artwork = (item["artwork"] as? [String: Any])?["dictionary"] as? [String: Any]
+        let coverArtwork = (item["coverArtwork"] as? [String: Any])?["dictionary"] as? [String: Any]
 
         // id：播放列表取 pl.xxx，其余取 url 末段数字。
         let identifiers = descriptor["identifiers"] as? [String: Any]
@@ -351,11 +452,13 @@ enum CuratorScraper {
         }
 
         return CuratorItem(kind: kind, title: title, subtitle: subtitle,
-                           url: urlString, itemID: itemID, artwork: artwork,
-                           coverArtwork: ((item["coverArtwork"] as? [String: Any])?["dictionary"] as? [String: Any])?["url"] as? String ?? "",
+                           url: urlString, itemID: itemID, artwork: artwork?["url"] as? String ?? "",
+                           coverArtwork: coverArtwork?["url"] as? String ?? "",
                            description: item["description"] as? String ?? "",
                            heading: item["heading"] as? String ?? "",
-                           isHero: isHero)
+                           isHero: isHero,
+                           originalArtwork: CatalogArtworkImage(original: artwork, uncropped: isHero),
+                           originalCoverArtwork: CatalogArtworkImage(original: coverArtwork))
     }
 
     /// 取 `"sections":[ ... ]` 的原始字节，按括号配平截断（跳过字符串内的括号）。
