@@ -158,7 +158,10 @@ final class PlaybackModel: ObservableObject {
     private var playbackEngineTitle: String {
         if isTrueHDInput { return RenderEngine.dolbyTrueHD.title }
         if isAC4IMS { return "Dolby AC-4 IMS" }
-        if isAC4AJOC { return meterDecodeSession?.ac4SpeakerRendererInUse?.rawValue ?? ac4ObjectRenderer.rawValue }
+        if isAC4AJOC {
+            if audioOutput == .admBWF { return ac4ObjectRenderer.rawValue }
+            return meterDecodeSession?.ac4SpeakerRendererInUse?.rawValue ?? ac4ObjectRenderer.rawValue
+        }
         return isADMBWF ? "ADM BWF" : decoder.title
     }
     let outputLog = DecoderOutputLog()
@@ -566,7 +569,7 @@ final class PlaybackModel: ObservableObject {
 
     var audioOutput: PlaybackAudioOutput {
         get {
-            if isAC4AJOC { return .speakerLayout }
+            if isAC4AJOC { return currentOutputOverride == .admBWF ? .admBWF : .speakerLayout }
             if isADMBWF { return .admBWF }
             if let override = currentOutputOverride {
                 if override == .admBWF && (isChannelAudio || isMPEGH || isTrueHDInput) { return .speakerLayout }
@@ -2829,6 +2832,11 @@ final class PlaybackModel: ObservableObject {
         guard !isALAC else { return }
         let wasPassthrough = passthroughRenderer != nil || isPreparingPassthrough
         let willPassthrough = mode == .atmosPassthrough
+
+        if isAC4AJOC, playing {
+            play(from: elapsed, initiallyPaused: paused, preservingObjects: true)
+            return
+        }
 
         if mode == .speakerLayout, playingWithoutLayoutPCM, playing {
             play(from: elapsed, initiallyPaused: paused, preservingObjects: true)
