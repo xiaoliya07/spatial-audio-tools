@@ -237,7 +237,7 @@ private struct MonitorSettingSwitch: View {
 
     var body: some View {
         MonitorSettingField(title) {
-            Toggle(title, isOn: $isOn)
+            Toggle(LocalizedStringKey(title), isOn: $isOn)
                 .labelsHidden()
                 .toggleStyle(.switch)
         }

@@ -81,7 +81,7 @@ struct PlaybackSection<Content: View>: View {
         .buttonStyle(.plain)
         .highPriorityGesture(reorderGesture ?? AnyGesture(DragGesture()),
                              including: fullscreen || reorderGesture == nil ? .none : .all)
-        .accessibilityLabel(title)
+        .accessibilityLabel(Text(LocalizedStringKey(title)))
         .accessibilityValue(fullscreen || expanded ? "已展开" : "已折叠")
         .overlay(alignment: .trailing) {
             HStack(spacing: 12) {
@@ -95,8 +95,8 @@ struct PlaybackSection<Content: View>: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help(label)
-                    .accessibilityLabel(label)
+                    .help(Text(LocalizedStringKey(label)))
+                    .accessibilityLabel(Text(LocalizedStringKey(label)))
                     .keyboardShortcut(fullscreen ? KeyboardShortcut(.escape, modifiers: []) : nil)
                 }
             }

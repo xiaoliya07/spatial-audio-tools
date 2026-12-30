@@ -676,7 +676,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Show All Channels"
+            "value": "Expand Full List"
           }
         }
       }
@@ -8637,6 +8637,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "Graphite"
+          }
+        }
+      }
+    },
+    "依据公开 Dolby / ETSI 规范自行实现的 Dolby JOC 实验引擎。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Experimental Dolby JOC decoder based on public Dolby and ETSI specifications."
+          }
+        }
+      }
+    },
+    "Dolby AC-4 A-JOC 解码引擎，支持边播边解和跳转预卷。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dolby AC-4 A-JOC decoder with streaming playback and seek preroll."
+          }
+        }
+      }
+    },
+    "收起完整列表": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Collapse Full List"
           }
         }
       }
