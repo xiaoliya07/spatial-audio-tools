@@ -9100,6 +9100,16 @@
           }
         }
       }
+    },
+    "双耳渲染": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Binaural Rendering"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
