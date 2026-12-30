@@ -379,6 +379,7 @@ enum CuratorScraper {
 
     /// 把分区名转成中文；未收录的保留原名，并把「X in Spatial Audio」统一改写。
     private static func localized(_ title: String) -> String {
+        if MusicCatalogRequests.prefersEnglish { return title }
         if let mapped = sectionNameMap[title] { return mapped }
         if title.hasSuffix(" in Spatial Audio") {
             let prefix = String(title.dropLast(" in Spatial Audio".count))
@@ -402,7 +403,7 @@ enum CuratorScraper {
             }
         }
         if (section["itemKind"] as? String) == "flowcaseLockup" {
-            return "新品推荐"
+            return MusicCatalogRequests.prefersEnglish ? "New Releases" : "新品推荐"
         }
         return nil
     }
@@ -517,7 +518,12 @@ actor MusicCatalogRequests {
 
     init(session: URLSession = .shared) { self.session = session }
 
-    func data(for request: URLRequest) async throws -> Reply {
+    nonisolated static var prefersEnglish: Bool {
+        UserDefaults.standard.string(forKey: "workspace.language") == "en"
+    }
+
+    func data(for originalRequest: URLRequest) async throws -> Reply {
+        var request = originalRequest
         try Task.checkCancellation()
         guard let url = request.url, url.scheme == "https", request.httpMethod == "GET",
               let host = url.host, ["amp-api.music.apple.com", "api.music.apple.com",
@@ -525,7 +531,18 @@ actor MusicCatalogRequests {
               host == "music.apple.com" || host == "itunes.apple.com" || url.path.hasPrefix("/v1/catalog/")
         else { return try await session.data(for: request) }
 
-        let key = Key(url: url, headers: request.allHTTPHeaderFields ?? [:], policy: request.cachePolicy.rawValue)
+        if Self.prefersEnglish {
+            request.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
+            if host != "itunes.apple.com", var components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+                var query = components.queryItems ?? []
+                query.removeAll { $0.name == "l" }
+                query.append(URLQueryItem(name: "l", value: "en-US"))
+                components.queryItems = query
+                request.url = components.url ?? url
+            }
+        }
+        let requestToSend = request
+        let key = Key(url: requestToSend.url ?? url, headers: request.allHTTPHeaderFields ?? [:], policy: request.cachePolicy.rawValue)
         if let hit = cached[key], hit.saved.duration(to: .now) < .seconds(60) {
             return hit.reply
         }
@@ -539,7 +556,7 @@ actor MusicCatalogRequests {
                 }
                 let task = Task {
                     do {
-                        let reply = try await session.data(for: request)
+                        let reply = try await session.data(for: requestToSend)
                         try Task.checkCancellation()
                         finish(key, .success(reply))
                     } catch {

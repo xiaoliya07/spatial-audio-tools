@@ -1,6 +1,10 @@
 import SwiftUI
 
 struct DolbyDecoderGuideView: View {
+    @Environment(\.locale) private var locale
+
+    private var isEnglish: Bool { locale.language.languageCode?.identifier == "en" }
+
     private struct Chapter: Identifiable {
         let id: String
         let commonName: String
@@ -31,7 +35,7 @@ struct DolbyDecoderGuideView: View {
     var body: some View {
         HStack(spacing: 0) {
             List(Self.chapters, selection: $selection) { chapter in
-                Text(verbatim: chapter.commonName)
+                Text(LocalizedStringKey(chapter.commonName))
                     .tag(chapter.id)
             }
             .listStyle(.sidebar)
@@ -59,10 +63,10 @@ struct DolbyDecoderGuideView: View {
         let fields = chapter.fields
         return VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 7) {
-                Text(verbatim: fields["中文常用"] ?? chapter.commonName)
+                Text(verbatim: fields[isEnglish ? "传播名" : "中文常用"] ?? chapter.commonName)
                     .font(.title.bold())
                     .accessibilityAddTraits(.isHeader)
-                Text(verbatim: fields["完整全称"] ?? "")
+                Text(LocalizedStringKey(fields["完整全称"] ?? ""))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -84,7 +88,7 @@ struct DolbyDecoderGuideView: View {
 
     private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title)
+            Text(LocalizedStringKey(title))
                 .font(.subheadline.bold())
                 .accessibilityAddTraits(.isHeader)
             VStack(alignment: .leading, spacing: 0, content: content)
@@ -101,10 +105,10 @@ struct DolbyDecoderGuideView: View {
                 Divider().opacity(0.6)
             }
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text(key == "可重构为ADM" ? "ADM 重构" : key)
+                Text(LocalizedStringKey(key == "可重构为ADM" ? "ADM 重构" : key))
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .frame(width: 76, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(width: isEnglish ? 135 : 76, alignment: .leading)
 
                 Text(verbatim: detailValue(fields[key], for: key))
                     .fontWeight(.medium)
@@ -125,6 +129,6 @@ struct DolbyDecoderGuideView: View {
                 .map { $0.trimmingCharacters(in: .whitespaces) }
                 .joined(separator: key == "扩展名" ? "   " : " · ")
         }
-        return value.replacingOccurrences(of: "\\n", with: "\n")
+        return WorkspaceLanguage.text(value, locale: locale).replacingOccurrences(of: "\\n", with: "\n")
     }
 }

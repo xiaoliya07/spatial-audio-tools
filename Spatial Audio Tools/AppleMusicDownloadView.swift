@@ -1185,7 +1185,7 @@ final class AppleMusicDownloadModel: ObservableObject {
             // K-Pop 的中国大陆编辑页使用独立的 curator ID。
             if category.genreID == "51",
                let sections = await CuratorScraper.fetch(
-                   pageURL: "https://music.apple.com/cn/curator/apple-music-k-pop/1019399551?l=zh-Hans-CN"
+                   pageURL: "https://music.apple.com/cn/curator/apple-music-k-pop/1019399551"
                ) {
                 guard !Task.isCancelled, generation == detailGeneration, openedCategory == category else { return }
                 categorySections = sections
@@ -3826,6 +3826,7 @@ struct LightAlbumSurfaceKey: PreferenceKey {
 }
 
 struct AppleMusicDownloadView: View {
+    @Environment(\.locale) private var locale
     @State private var musicVideo: MusicVideoRequest?
 
     private func openMusicVideo(id: String?, title: String, url: String, artist: String? = nil, artwork: URL? = nil) {
@@ -4784,7 +4785,7 @@ struct AppleMusicDownloadView: View {
     @State private var browseCategories: [BrowseCategory]?
     @State private var browseLoadFailed = false
     @State private var browseReloadID = 0
-    @State private var lastBrowseLoad: (storefront: String, reload: Int, date: Date)?
+    @State private var lastBrowseLoad: (storefront: String, language: String, reload: Int, date: Date)?
 
     private var browseCategoriesGrid: some View {
         browseScrollView {
@@ -4819,13 +4820,13 @@ struct AppleMusicDownloadView: View {
             }
             .padding(.bottom, transportBottomInset)
         }
-        .task(id: browseReloadID) {
+        .task(id: "\(locale.identifier)-\(browseReloadID)") {
             let storefront = (model.configValue("storefront") ?? "us").lowercased()
             let reload = browseReloadID
             if let lastBrowseLoad, lastBrowseLoad.storefront == storefront,
-               lastBrowseLoad.reload == reload, browseCategories != nil,
+               lastBrowseLoad.language == locale.identifier, lastBrowseLoad.reload == reload, browseCategories != nil,
                Date().timeIntervalSince(lastBrowseLoad.date) < 300 { return }
-            if lastBrowseLoad?.storefront != storefront { browseCategories = nil }
+            if lastBrowseLoad?.storefront != storefront || lastBrowseLoad?.language != locale.identifier { browseCategories = nil }
             browseLoadFailed = false
             let preferredStorefront = await model.browseStorefront(configured: storefront)
             guard !Task.isCancelled else { return }
@@ -4833,7 +4834,7 @@ struct AppleMusicDownloadView: View {
             guard !Task.isCancelled else { return }
             if let categories {
                 browseCategories = categories
-                lastBrowseLoad = (storefront, reload, Date())
+                lastBrowseLoad = (storefront, locale.identifier, reload, Date())
             }
             browseLoadFailed = browseCategories == nil
         }

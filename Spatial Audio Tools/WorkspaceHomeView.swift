@@ -194,7 +194,7 @@ struct WorkspaceSettingsView: View {
     private var categories: some View {
         Picker("设置分类", selection: $category) {
             ForEach(SettingsCategory.allCases, id: \.self) { item in
-                Text(item.rawValue).tag(item)
+                Text(LocalizedStringKey(item.rawValue)).tag(item)
             }
         }
         .labelsHidden()

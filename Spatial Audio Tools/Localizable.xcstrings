@@ -8670,6 +8670,436 @@
           }
         }
       }
+    },
+    "名称对照": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Format Names"
+          }
+        }
+      }
+    },
+    "码流架构": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bitstream Architecture"
+          }
+        }
+      }
+    },
+    "压缩方式": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compression"
+          }
+        }
+      }
+    },
+    "典型码率": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Typical Bit Rate"
+          }
+        }
+      }
+    },
+    "扩展名": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File Extensions"
+          }
+        }
+      }
+    },
+    "基础层结构": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Base Layer"
+          }
+        }
+      }
+    },
+    "空间元数据": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spatial Metadata"
+          }
+        }
+      }
+    },
+    "解码与重构能力": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Decoding and Reconstruction"
+          }
+        }
+      }
+    },
+    "可解码布局": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Decodable Layouts"
+          }
+        }
+      }
+    },
+    "ADM重构": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ADM Reconstruction"
+          }
+        }
+      }
+    },
+    "否": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No"
+          }
+        }
+      }
+    },
+    "是": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yes"
+          }
+        }
+      }
+    },
+    "无": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "None"
+          }
+        }
+      }
+    },
+    "ADM 重构": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ADM Reconstruction"
+          }
+        }
+      }
+    },
+    "有损压缩（MDCT）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lossy (MDCT)"
+          }
+        }
+      }
+    },
+    "有损压缩（增强型 MDCT / 混合变换）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lossy (enhanced MDCT / hybrid transform)"
+          }
+        }
+      }
+    },
+    "有损压缩（MDCT + 联合对象编码 JOC）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lossy (MDCT + Joint Object Coding)"
+          }
+        }
+      }
+    },
+    "无损压缩（MLP）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lossless (MLP)"
+          }
+        }
+      }
+    },
+    "高效率有损压缩（MDCT + QMF 空间子带 + A-JOC）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "High-efficiency lossy (MDCT + QMF subbands + A-JOC)"
+          }
+        }
+      }
+    },
+    "高效率有损压缩（MDCT + QMF 双耳虚拟化）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "High-efficiency lossy (MDCT + QMF binaural virtualization)"
+          }
+        }
+      }
+    },
+    "高效率有损压缩（MDCT + QMF + A-CPL / A-JCC）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "High-efficiency lossy (MDCT + QMF + A-CPL / A-JCC)"
+          }
+        }
+      }
+    },
+    "高效率有损压缩（MDCT + 多子流动态拓扑）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "High-efficiency lossy (MDCT + dynamic substream topology)"
+          }
+        }
+      }
+    },
+    "1.0 / 2.0 / 5.1 平面固定物理声道": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fixed 1.0 / 2.0 / 5.1 ear-level channels"
+          }
+        }
+      }
+    },
+    "5.1 独立核心子流 + 扩展子流（最高 7.1 平面）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Independent 5.1 core and extension substreams (up to 7.1)"
+          }
+        }
+      }
+    },
+    "5.1 / 7.1 向后兼容下混核心声道": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Backward-compatible 5.1 / 7.1 downmix"
+          }
+        }
+      }
+    },
+    "呈现 0 为 2.0 立体声\\n呈现 1 为 5.1 环绕声\\n呈现 2 为 7.1 环绕声": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Presentation 0: 2.0 stereo; 1: 5.1 surround; 2: 7.1 surround"
+          }
+        }
+      }
+    },
+    "呈现 0 为 2.0 立体声\\n呈现 1 为 5.1 环绕声\\n呈现 2 为 7.1 环绕声\\n呈现 3 为 11.1 / 13.1 / 15.1 声音对象": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Presentations 0–2: 2.0, 5.1, and 7.1; presentation 3: 11.1 / 13.1 / 15.1 objects"
+          }
+        }
+      }
+    },
+    "L3：5.1 或 7.1 核心（依码率而定）\\nL4：5.1 / 7.1 / 9.1 / 11.1 核心（依码率而定）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L3: 5.1 or 7.1 core; L4: 5.1, 7.1, 9.1, or 11.1 core, depending on bit rate"
+          }
+        }
+      }
+    },
+    "2.0 离散双声道 + IMS 虚拟化渲染层": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discrete stereo with IMS virtualization"
+          }
+        }
+      }
+    },
+    "2.0 / 5.1 / 7.1 或 5.1.4 / 7.1.4 固定物理声道": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fixed 2.0 / 5.1 / 7.1 or 5.1.4 / 7.1.4 channels"
+          }
+        }
+      }
+    },
+    "独立解耦子流（声床、多语言对白、对象）+ 呈现目录（TOC）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Independent bed, dialogue, and object substreams with a presentation table of contents"
+          }
+        }
+      }
+    },
+    "JOC 联合对象编码参数\\n对象音频元数据（OAMD，描述最多 15.1 声音对象的空间定位）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "JOC parameters and Object Audio Metadata (OAMD) for up to 15.1 objects"
+          }
+        }
+      }
+    },
+    "无损声音对象（11.1 / 13.1 / 15.1）\\n对象音频元数据（OAMD）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lossless audio objects (11.1 / 13.1 / 15.1) and OAMD"
+          }
+        }
+      }
+    },
+    "A-JOC 参数化侧链信息\\n对象音频元数据（OAMD，还原最多 15.1 声音对象）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A-JOC parametric side information and OAMD for up to 15.1 objects"
+          }
+        }
+      }
+    },
+    "预渲染双耳虚拟化空间参数（已烘焙进 2.0，不可分离独立对象）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Binaural spatial cues rendered into stereo"
+          }
+        }
+      }
+    },
+    "取决于所选呈现（A-JOC 参数侧链与 OAMD / 双耳 IMS / 无）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Depends on the presentation: A-JOC with OAMD, binaural IMS, or none"
+          }
+        }
+      }
+    },
+    "是（可由 JOC 重构最多 15.1 声音对象及其轨迹为 ADM，\\n音频为有损精度）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yes. Reconstructs up to 15.1 objects and their trajectories. The audio remains lossy."
+          }
+        }
+      }
+    },
+    "否（若为 5.1.4 / 7.1.4 固定沉浸式声道，可导出声床 ADM）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fixed 5.1.4 or 7.1.4 presentations can be exported as bed ADM."
+          }
+        }
+      }
+    },
+    "视呈现而定\\n含 A-JOC 空间对象时为“是”，纯声道呈现为“否”。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Depends on the presentation. A-JOC objects can be reconstructed. Channel-only presentations cannot."
+          }
+        }
+      }
+    },
+    "最低至 2.0，最高至 9.1.6": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "2.0 through 9.1.6"
+          }
+        }
+      }
+    },
+    "3.0 - 8.0 Mbps (峰值最高 18.0 Mbps)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "3.0–8.0 Mbps (up to 18.0 Mbps peak)"
+          }
+        }
+      }
+    },
+    "动态复合码率（视包含的语言音轨与对象数量而定）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Variable aggregate bit rate, depending on dialogue tracks and object count"
+          }
+        }
+      }
+    },
+    "Dolby AC-4 Immersive Stereo (双耳虚拟化 2.0)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dolby AC-4 Immersive Stereo (Binaural 2.0)"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
