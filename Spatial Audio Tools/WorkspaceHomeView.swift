@@ -59,7 +59,7 @@ struct WorkspaceHomeView: View {
 
     private func tools<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+            Text(LocalizedStringKey(title)).font(.headline).accessibilityAddTraits(.isHeader)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 194, maximum: 310), spacing: 12, alignment: .topLeading)],
                       alignment: .leading, spacing: 12, content: content)
         }
@@ -80,7 +80,7 @@ struct WorkspaceHomeView: View {
                         .foregroundStyle(.secondary)
                         .accessibilityHidden(true)
                 }
-                Text(detail)
+                Text(LocalizedStringKey(detail))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -92,7 +92,7 @@ struct WorkspaceHomeView: View {
         }
         .buttonStyle(AppPressButtonStyle())
         .accessibilityLabel(Text(LocalizedStringKey(page.title)))
-        .accessibilityHint(detail)
+        .accessibilityHint(Text(LocalizedStringKey(detail)))
         .accessibilityIdentifier("home-\(page.rawValue)")
     }
 
@@ -164,6 +164,9 @@ struct WorkspaceSettingsView: View {
                     Text(verbatim: "简体中文").tag("zh-Hans")
                     Text(verbatim: "English").tag("en")
                 }
+                Text("重新打开 App 后，系统菜单和文件对话框会使用所选语言。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 #if BINAURAL_APP
                 if category == .general {
                     general
@@ -208,12 +211,12 @@ struct WorkspaceSettingsView: View {
         Section("外观") {
             Picker("外观模式", selection: $appearance) {
                 ForEach(AppAppearance.allCases) { option in
-                    Text(option.title).tag(option)
+                    Text(LocalizedStringKey(option.title)).tag(option)
                 }
             }
             Picker("主题色", selection: $accent) {
                 ForEach(AppThemeAccent.allCases) { option in
-                    Text(option.title).tag(option)
+                    Text(LocalizedStringKey(option.title)).tag(option)
                 }
             }
         }

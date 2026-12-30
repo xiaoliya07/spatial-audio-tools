@@ -60,7 +60,7 @@ struct PlaybackSection<Content: View>: View {
                     .frame(width: 10)
                     .rotationEffect(.degrees(expanded ? 90 : 0))
                     .opacity(fullscreen ? 0 : 1)
-                Text(title).font(.callout.weight(.medium))
+                Text(LocalizedStringKey(title)).font(.callout.weight(.medium))
                 Spacer(minLength: 0)
                 if expanded && trailingAccessory != nil && toggleFullscreen != nil {
                     Color.clear.frame(width: 132, height: 1)

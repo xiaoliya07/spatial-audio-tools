@@ -27,7 +27,9 @@ struct TrailingMenuPicker<Value: Hashable>: NSViewRepresentable {
     func updateNSView(_ button: NSPopUpButton, context: Context) {
         context.coordinator.selection = $selection
         context.coordinator.values = items.map(\.value)
-        let titles = items.map(\.title)
+        let locale = context.environment.locale
+        let title = WorkspaceLanguage.text(title, locale: locale)
+        let titles = items.map { WorkspaceLanguage.text($0.title, locale: locale) }
         let enabledStates = items.map { !disabledValues.contains($0.value) }
         context.coordinator.enabledValues = enabledStates
         if button.itemTitles != titles || button.menu?.items.map(\.isEnabled) != enabledStates {

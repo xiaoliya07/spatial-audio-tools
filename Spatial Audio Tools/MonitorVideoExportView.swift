@@ -108,6 +108,7 @@ enum MonitorVideoAppearance: String, CaseIterable, Identifiable {
 
 /// Export the monitor as a video from the same workspace layout used by the decoder pages.
 struct MonitorVideoExportView: View {
+    @Environment(\.locale) private var locale
     @ObservedObject var player: PlaybackModel
     @StateObject private var exportPlayer = PlaybackModel()
     let canvasReference: MonitorCanvasReference
@@ -164,8 +165,8 @@ struct MonitorVideoExportView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             HStack(spacing: 16) {
                 VStack(alignment: .leading, spacing: 6) {
-                    if !queue.exportStatus.isEmpty {
-                        Text(queue.exportStatus).font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                    if let exportStatus = queue.exportStatus {
+                        Text(exportStatus).font(.callout).foregroundStyle(.secondary).lineLimit(2)
                     }
                     if let activeSource = queue.activeSource {
                         ProgressView(value: queue.queueProgress[activeSource] ?? 0).frame(maxWidth: 150)
@@ -176,7 +177,7 @@ struct MonitorVideoExportView: View {
                     if isExporting { queue.exportTask?.cancel() }
                     else { beginExport() }
                 } label: {
-                    Label(isExporting ? "停止导出" : "导出视角视频",
+                    Label(LocalizedStringKey(isExporting ? "停止导出" : "导出视角视频"),
                           systemImage: isExporting ? "stop.fill" : "square.and.arrow.up")
                         .frame(minWidth: 150)
                 }
@@ -236,7 +237,7 @@ struct MonitorVideoExportView: View {
                         Spacer(minLength: 0)
                         Picker("视频背景", selection: $videoBackground) {
                             ForEach(MonitorVideoBackground.allCases) { background in
-                                Text(background.title).tag(background)
+                                Text(LocalizedStringKey(background.title)).tag(background)
                             }
                         }
                         .labelsHidden()
@@ -256,7 +257,10 @@ struct MonitorVideoExportView: View {
                         Spacer()
                         Button("选择文件…", action: chooseDestination)
                     }
-                    Text(queue.destination?.path ?? "请选择 MP4 输出文件")
+                    Group {
+                        if let destination = queue.destination { Text(verbatim: destination.path) }
+                        else { Text("请选择 MP4 输出文件") }
+                    }
                         .font(.footnote).foregroundStyle(.secondary)
                         .lineLimit(2).truncationMode(.middle).textSelection(.enabled)
                     HStack {
@@ -327,7 +331,7 @@ struct MonitorVideoExportView: View {
                     Spacer(minLength: 0)
                     Picker("监视器样式", selection: $exportStyle) {
                         ForEach(MonitorVideoExportStyleOptions.allCases) { style in
-                            Text(style.title).tag(style)
+                            Text(LocalizedStringKey(style.title)).tag(style)
                         }
                     }
                     .labelsHidden().pickerStyle(.menu).fixedSize()
@@ -380,12 +384,12 @@ struct MonitorVideoExportView: View {
                         if selected { exportAppearances.remove(appearance) }
                         else { exportAppearances.insert(appearance) }
                     } label: {
-                        Label(appearance.title, systemImage: appearance.symbol)
+                        Label(LocalizedStringKey(appearance.title), systemImage: appearance.symbol)
                             .labelStyle(.titleAndIcon)
                     }
                     .buttonStyle(.bordered)
                     .tint(selected ? Color.accentColor : Color.secondary)
-                    .help("按\(appearance.title)外观导出一条视频")
+                    .help("按\(WorkspaceLanguage.text(appearance.title, locale: locale))外观导出一条视频")
                     .accessibilityValue(selected ? "已选择" : "未选择")
                 }
             }
@@ -403,12 +407,12 @@ struct MonitorVideoExportView: View {
                     else { exportViewpoints.remove(viewpoint) }
                 }
             )
-            Toggle(viewpoint.title, isOn: binding)
+            Toggle(LocalizedStringKey(viewpoint.title), isOn: binding)
                 .toggleStyle(.button)
                 .buttonStyle(.bordered)
                 .tint(binding.wrappedValue ? Color.accentColor : Color.secondary)
                 .frame(minWidth: 60)
-                .help("导出「\(viewpoint.title)」视角的视频")
+                .help("导出「\(WorkspaceLanguage.text(viewpoint.title, locale: locale))」视角的视频")
                 .accessibilityValue(binding.wrappedValue ? "已选择" : "未选择")
         }
     }
@@ -474,7 +478,7 @@ struct MonitorVideoExportView: View {
                             }
                             .font(.footnote).foregroundStyle(.secondary)
                         } else {
-                            Label(fraction == 1 ? "已完成" : "待导出",
+                            Label(LocalizedStringKey(fraction == 1 ? "已完成" : "待导出"),
                                   systemImage: fraction == 1 ? "checkmark.circle.fill" : "circle")
                                 .font(.footnote)
                                 .foregroundStyle(fraction == 1 ? Color.accentColor : .secondary)
@@ -482,7 +486,7 @@ struct MonitorVideoExportView: View {
                     }
                     Spacer(minLength: 8)
                     VStack(alignment: .trailing, spacing: 4) {
-                        Text(selected ? "待导出" : "队列")
+                        Text(LocalizedStringKey(selected ? "待导出" : "队列"))
                             .font(.footnote).foregroundStyle(selected ? Color.accentColor : .secondary)
                     }
                 }

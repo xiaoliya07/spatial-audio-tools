@@ -1,13 +1,14 @@
 import SwiftUI
 
 struct SpeakerLayoutDescriptionView: View {
+    @Environment(\.locale) private var locale
     let layout: SpeakerMonitorLayout
     @Binding var highlightedSpeaker: String?
     @State private var selectedSpeaker: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(layout.speakerSummary)
+            Text(layout.speakerSummary(locale: locale))
                 .fixedSize(horizontal: false, vertical: true)
 
             VStack(spacing: 6.4) {
@@ -25,9 +26,11 @@ struct SpeakerLayoutDescriptionView: View {
                                 .foregroundStyle(.secondary)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        Text(speaker.chineseName)
-                            .font(.system(size: 12, weight: .regular))
-                            .frame(width: 78, alignment: .trailing)
+                        if locale.language.languageCode?.identifier != "en" {
+                            Text(speaker.chineseName)
+                                .font(.system(size: 12, weight: .regular))
+                                .frame(width: 78, alignment: .trailing)
+                        }
                     }
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 6)

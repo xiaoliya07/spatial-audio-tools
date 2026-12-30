@@ -95,6 +95,23 @@ final class DecoderAppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+enum WorkspaceLanguage {
+    static func useForSystemControls(_ language: String) {
+        // AppKit reads the app language when the process starts.
+        let languages = [language]
+        if UserDefaults.standard.stringArray(forKey: "AppleLanguages") != languages {
+            UserDefaults.standard.set(languages, forKey: "AppleLanguages")
+        }
+    }
+
+    static func text(_ key: String, locale: Locale) -> String {
+        guard locale.identifier == "en",
+              let path = Bundle.main.path(forResource: "en", ofType: "lproj"),
+              let bundle = Bundle(path: path) else { return key }
+        return bundle.localizedString(forKey: key, value: key, table: nil)
+    }
+}
+
 @main
 struct Spatial_Audio_ToolsApp: App {
     @NSApplicationDelegateAdaptor(DecoderAppDelegate.self) private var appDelegate
@@ -107,22 +124,25 @@ struct Spatial_Audio_ToolsApp: App {
         // WindowGroup 在 application(_:open:) 被调用时会自动再开一个窗口，
         // 于是两个窗口各持一个 PlaybackModel，表现为「两个窗口一起播放」，
         // 且多出来的那个窗口关不掉。播放器天生只应有一个输出。
-        Window("空间音频工具", id: "main") {
+        Window(WorkspaceLanguage.text("空间音频工具", locale: Locale(identifier: language)), id: "main") {
             ContentView(model: model, windowState: windowState, registerShutdown: appDelegate.registerShutdown)
                 .environmentObject(model)
                 .environmentObject(windowState)
                 .environment(\.locale, Locale(identifier: language))
+                .onChange(of: language, initial: true) { _, language in
+                    WorkspaceLanguage.useForSystemControls(language)
+                }
         }
         .defaultSize(width: MainWindowLayout.size.width, height: MainWindowLayout.size.height)
         .windowResizability(.contentMinSize)
         .windowStyle(.hiddenTitleBar)
         .windowToolbarStyle(.unifiedCompact)
         .commands {
-            WorkspacePanelCommands()
-            WorkspacePageCommands()
-            WorkspacePlaybackCommands()
+            WorkspacePanelCommands(locale: Locale(identifier: language))
+            WorkspacePageCommands(locale: Locale(identifier: language))
+            WorkspacePlaybackCommands(locale: Locale(identifier: language))
             CommandGroup(replacing: .appSettings) {
-                Button("设置…") {
+                Button(WorkspaceLanguage.text("设置…", locale: Locale(identifier: language))) {
                     NotificationCenter.default.post(name: .openWorkspacePreferences, object: nil)
                 }.keyboardShortcut(",", modifiers: .command)
             }
@@ -143,11 +163,12 @@ extension FocusedValues {
 }
 
 private struct WorkspacePageCommands: Commands {
+    let locale: Locale
     @FocusedValue(\.workspacePage) private var selection
     @AppStorage(ADMEncodingPagePreference.storageKey) private var showsADMEncoding = false
 
     var body: some Commands {
-        CommandMenu("页面") {
+        CommandMenu(WorkspaceLanguage.text("页面", locale: locale)) {
             ForEach(WorkspacePage.mainPages) { page in pageItem(page) }
             Divider()
             ForEach(WorkspacePage.audioToolPages(showsADMEncoding: showsADMEncoding)) { page in pageItem(page) }
@@ -157,7 +178,7 @@ private struct WorkspacePageCommands: Commands {
     }
 
     private func pageItem(_ page: WorkspacePage) -> some View {
-        Toggle(page.title, isOn: Binding(
+        Toggle(WorkspaceLanguage.text(page.title, locale: locale), isOn: Binding(
             get: { selection?.wrappedValue == page },
             set: { _ in selection?.wrappedValue = page }
         ))
@@ -184,6 +205,7 @@ private extension WorkspacePage {
 }
 
 private struct WorkspacePanelCommands: Commands {
+    let locale: Locale
     @FocusedValue(\.workspaceSidebar) private var sidebar
     @FocusedValue(\.workspaceInspector) private var inspector
     @FocusedValue(\.workspacePlaylist) private var playlist
@@ -191,22 +213,22 @@ private struct WorkspacePanelCommands: Commands {
 
     var body: some Commands {
         CommandGroup(after: .sidebar) {
-            Button(sidebar?.wrappedValue == true ? "隐藏边栏" : "显示边栏") {
+            Button(WorkspaceLanguage.text(sidebar?.wrappedValue == true ? "隐藏边栏" : "显示边栏", locale: locale)) {
                 sidebar?.wrappedValue.toggle()
             }
             .keyboardShortcut("s", modifiers: [.control, .command])
             .disabled(sidebar == nil)
-            Button(playlist?.wrappedValue == true ? "隐藏播放列表" : "显示播放列表") {
+            Button(WorkspaceLanguage.text(playlist?.wrappedValue == true ? "隐藏播放列表" : "显示播放列表", locale: locale)) {
                 playlist?.wrappedValue.toggle()
             }
             .keyboardShortcut("l", modifiers: [.option, .command])
             .disabled(playlist == nil)
-            Button(lyrics?.wrappedValue == true ? "隐藏歌词" : "显示歌词") {
+            Button(WorkspaceLanguage.text(lyrics?.wrappedValue == true ? "隐藏歌词" : "显示歌词", locale: locale)) {
                 lyrics?.wrappedValue.toggle()
             }
             .disabled(lyrics == nil)
             Divider()
-            Button(inspector?.wrappedValue == true ? "隐藏检查器" : "显示检查器") {
+            Button(WorkspaceLanguage.text(inspector?.wrappedValue == true ? "隐藏检查器" : "显示检查器", locale: locale)) {
                 inspector?.wrappedValue.toggle()
             }
             .keyboardShortcut("i", modifiers: [.option, .command])
@@ -216,24 +238,25 @@ private struct WorkspacePanelCommands: Commands {
 }
 
 private struct WorkspacePlaybackCommands: Commands {
+    let locale: Locale
     @FocusedObject private var player: PlaybackModel?
 
     var body: some Commands {
         CommandGroup(after: .newItem) {
-            Button("添加音频…") { player?.chooseFile() }
+            Button(WorkspaceLanguage.text("添加音频…", locale: locale)) { player?.chooseFile() }
                 .keyboardShortcut("o", modifiers: .command)
                 .disabled(player == nil)
         }
-        CommandMenu("播放") {
-            Button(player?.playing == true && player?.paused == false ? "暂停" : "播放") {
+        CommandMenu(WorkspaceLanguage.text("播放", locale: locale)) {
+            Button(WorkspaceLanguage.text(player?.playing == true && player?.paused == false ? "暂停" : "播放", locale: locale)) {
                 guard let player else { return }
                 if player.playing { player.pause() } else { player.play() }
             }
             .disabled(player?.file == nil)
             Divider()
-            Button("上一首") { player?.previousTrack() }
+            Button(WorkspaceLanguage.text("上一首", locale: locale)) { player?.previousTrack() }
                 .disabled(player?.file == nil)
-            Button("下一首") { player?.nextTrack() }
+            Button(WorkspaceLanguage.text("下一首", locale: locale)) { player?.nextTrack() }
                 .disabled(player?.canPlayNext != true)
         }
     }

@@ -27,19 +27,22 @@ private struct ADMOperationModule: View {
                         .frame(width: 56, height: 56)
                         .background(accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 16))
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(title).font(.system(size: 25, weight: .semibold))
-                        Text(target == .organize ? "归整固定声源，梳理对象轨道" : "展开声音片段，保留空间轨迹")
+                        Text(LocalizedStringKey(title)).font(.system(size: 25, weight: .semibold))
+                        Text(LocalizedStringKey(target == .organize ? "归整固定声源，梳理对象轨道" : "展开声音片段，保留空间轨迹"))
                             .font(.callout).foregroundStyle(.secondary)
                     }
                 }.padding(.bottom, 8)
                 VStack(spacing: 14) {
                     Image(systemName: session.selectedInput == nil ? "arrow.down.doc" : "doc.waveform")
                         .font(.system(size: 34, weight: .light)).foregroundStyle(accent)
-                    Text(session.selectedInput?.url.lastPathComponent ?? "将音频文件拖到这里")
+                    Group {
+                        if let file = session.selectedInput?.url { Text(verbatim: file.lastPathComponent) }
+                        else { Text("将音频文件拖到这里") }
+                    }
                         .font(.headline).lineLimit(2).multilineTextAlignment(.center)
-                    Text(session.selectedInput == nil ? "支持 ADM BWF、E-AC-3 JOC 与 AC-4" : "已添加素材，点击下方按钮开始处理")
+                    Text(LocalizedStringKey(session.selectedInput == nil ? "支持 ADM BWF、E-AC-3 JOC 与 AC-4" : "已添加素材，点击下方按钮开始处理"))
                         .font(.caption).foregroundStyle(.secondary)
-                    Button(session.selectedInput == nil ? "浏览文件…" : "更换文件…", action: session.chooseSource)
+                    Button(LocalizedStringKey(session.selectedInput == nil ? "浏览文件…" : "更换文件…"), action: session.chooseSource)
                         .disabled(session.working)
                 }.padding(24).frame(maxWidth: .infinity, minHeight: 230)
                 .background(accent.opacity(dropTargeted ? 0.12 : 0.035), in: RoundedRectangle(cornerRadius: 16))
@@ -54,17 +57,17 @@ private struct ADMOperationModule: View {
                     return true
                 }
                 VStack(alignment: .leading, spacing: 13) {
-                    Label(target == .organize ? "合并同位置且互不重叠的片段" : "拆分独立音频片段与对象自动化", systemImage: target == .organize ? "arrow.triangle.merge" : "arrow.triangle.branch")
-                    Label(target == .organize ? "清理空白 Object，识别声床位置" : "保留播放时间与空间运动信息", systemImage: target == .organize ? "slider.horizontal.3" : "point.topleft.down.to.point.bottomright.curvepath")
-                    Label(target == .organize ? "保留动态对象的空间轨迹" : "按精细模式输出独立对象", systemImage: "waveform")
+                    Label(LocalizedStringKey(target == .organize ? "合并同位置且互不重叠的片段" : "拆分独立音频片段与对象自动化"), systemImage: target == .organize ? "arrow.triangle.merge" : "arrow.triangle.branch")
+                    Label(LocalizedStringKey(target == .organize ? "清理空白 Object，识别声床位置" : "保留播放时间与空间运动信息"), systemImage: target == .organize ? "slider.horizontal.3" : "point.topleft.down.to.point.bottomright.curvepath")
+                    Label(LocalizedStringKey(target == .organize ? "保留动态对象的空间轨迹" : "按精细模式输出独立对象"), systemImage: "waveform")
                 }
                 .font(.callout).foregroundStyle(.secondary).padding(.vertical, 8)
                 if let stage = session.stage {
                     Text(stage).font(.callout)
                     if let progress = session.progress { ProgressView(value: progress) }
                     else { ProgressView().controlSize(.small) }
-                    if !session.activityDetail.isEmpty {
-                        Text(session.activityDetail).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    if let activityDetail = session.activityDetail {
+                        Text(activityDetail).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     }
                 }
                 if let file = session.selectedInput?.url {
@@ -73,7 +76,7 @@ private struct ADMOperationModule: View {
                     }
                 }
                 if let message = session.completionMessage {
-                    Label(message, systemImage: "checkmark.circle.fill")
+                    Label(LocalizedStringKey(message), systemImage: "checkmark.circle.fill")
                         .font(.callout.weight(.semibold)).foregroundStyle(.green)
                 }
                 if let info = session.inspection {
@@ -83,7 +86,7 @@ private struct ADMOperationModule: View {
                         Metric(String(format: "%.1f s", Double(info.frames) / Double(info.rate)), "音频时长")
                     }
                 }
-                if let error = session.error { Text(error).foregroundStyle(.orange).textSelection(.enabled) }
+                if let error = session.error { Text(LocalizedStringKey(error)).foregroundStyle(.orange).textSelection(.enabled) }
                 if let result = session.organization {
                     VStack(alignment: .leading, spacing: 10) {
                         Label("整理完成", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
@@ -111,7 +114,7 @@ private struct ADMOperationModule: View {
                 HStack {
                     if session.working { Button("停止") { pending = false; session.cancel() } }
                     Spacer()
-                    Button(target == .organize ? "开始整理" : "开始拆分") {
+                    Button(LocalizedStringKey(target == .organize ? "开始整理" : "开始拆分")) {
                         pending = true
                         if session.inspection?.hasADM == true { begin() }
                         else { session.prepareInputs(advance: false) }
@@ -979,7 +982,7 @@ struct Metric: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(value).font(.system(.title3, design: .monospaced).weight(.medium))
-            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(LocalizedStringKey(label)).font(.caption).foregroundStyle(.secondary)
         }
         .accessibilityElement(children: .combine)
     }

@@ -45,7 +45,7 @@ struct RADecodeQueueView: View {
                 .padding(.leading, 8)
             VStack(alignment: .leading, spacing: 4) {
                 Text(job.inputURL.lastPathComponent).font(.body.weight(.medium)).lineLimit(1).truncationMode(.middle)
-                Label(job.isRenderable ? job.state.title : "已跳过",
+                Label(LocalizedStringKey(job.isRenderable ? job.state.title : "已跳过"),
                       systemImage: job.state == .completed ? "checkmark.circle.fill" : "circle")
                     .font(.footnote).foregroundStyle(job.state == .completed ? Color.green : .secondary)
                 if let detail = job.detail {

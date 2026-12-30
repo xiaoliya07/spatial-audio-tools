@@ -22,12 +22,13 @@ extension SpeakerMonitorLayout {
         }
     }
 
-    var speakerSummary: String {
+    func speakerSummary(locale: Locale) -> String {
         let title = Self.presets.first(where: { matches($0) })?.title
             ?? (topCount == 0 ? "\(groundCount).\(lfeCount) 声道" : "\(groundCount).\(lfeCount).\(topCount) 声道")
         let speakers = speakerDescriptions
         let names = speakers.map(\.abbreviation).joined(separator: ", ")
-        return "\(title)：由 \(names) \(speakers.count) 个扬声器组成。"
+        let format = WorkspaceLanguage.text("%@：由 %@ %lld 个扬声器组成。", locale: locale)
+        return String(format: format, locale: locale, WorkspaceLanguage.text(title, locale: locale), names, speakers.count)
     }
 
     private struct CatalogSpeaker {

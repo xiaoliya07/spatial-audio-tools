@@ -80,6 +80,7 @@ struct WorkspaceGlassCapsule: ViewModifier {
 
 /// Shared transport for the real decoder; dragging seeks once on release.
 struct PlaybackTransportView: View {
+    @Environment(\.locale) private var locale
     static let height: CGFloat = 54
     static let bottomMargin: CGFloat = 20
     static let contentClearance: CGFloat = height + bottomMargin + 12
@@ -132,8 +133,8 @@ struct PlaybackTransportView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(AppPressButtonStyle())
-                .help(player.playing && !player.paused ? "暂停" : "播放")
-                .accessibilityLabel(player.playing && !player.paused ? "暂停" : "播放")
+                .help(Text(LocalizedStringKey(player.playing && !player.paused ? "暂停" : "播放")))
+                .accessibilityLabel(Text(LocalizedStringKey(player.playing && !player.paused ? "暂停" : "播放")))
                 .disabled(player.file == nil)
                 transportButton("下一首", symbol: "forward.fill", action: player.nextTrack)
                     .disabled(!player.canPlayNext)
@@ -192,9 +193,9 @@ struct PlaybackTransportView: View {
                 .buttonStyle(AppPressButtonStyle())
                 .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: lyricsPresented)
                 .disabled(!inspectorAvailable)
-                .help(inspectorAvailable ? "显示或隐藏歌词" : "拉宽窗口后可显示歌词")
+                .help(Text(LocalizedStringKey(inspectorAvailable ? "显示或隐藏歌词" : "拉宽窗口后可显示歌词")))
                 .accessibilityLabel("歌词")
-                .accessibilityValue(lyricsPresented ? "已展开" : "已隐藏")
+                .accessibilityValue(Text(LocalizedStringKey(lyricsPresented ? "已展开" : "已隐藏")))
 
                 Button {
                     playlistPresented.toggle()
@@ -208,9 +209,9 @@ struct PlaybackTransportView: View {
                 .buttonStyle(AppPressButtonStyle())
                 .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: playlistPresented)
                 .disabled(!inspectorAvailable)
-                .help(inspectorAvailable ? "显示或隐藏播放列表" : "拉宽窗口后可显示播放列表")
+                .help(Text(LocalizedStringKey(inspectorAvailable ? "显示或隐藏播放列表" : "拉宽窗口后可显示播放列表")))
                 .accessibilityLabel("播放列表")
-                .accessibilityValue(playlistPresented ? "已展开" : "已隐藏")
+                .accessibilityValue(Text(LocalizedStringKey(playlistPresented ? "已展开" : "已隐藏")))
 
                 Button { volumePresented.toggle() } label: {
                     Image(systemName: volumeSymbol)
@@ -244,7 +245,7 @@ struct PlaybackTransportView: View {
                 HStack(spacing: 7) {
                         VStack(alignment: .leading, spacing: 2) {
                             // inset 为负：首字符整体向左挪约一个字符宽度。
-                            ScrollingText(text: player.isBufferingTrack ? (player.bufferingTitle ?? "未选择歌曲") : (player.file.map { player.title(for: $0) } ?? "未选择歌曲"),
+                            ScrollingText(text: player.isBufferingTrack ? (player.bufferingTitle ?? WorkspaceLanguage.text("未选择歌曲", locale: locale)) : (player.file.map { player.title(for: $0) } ?? WorkspaceLanguage.text("未选择歌曲", locale: locale)),
                                           font: .system(size: 14, weight: .semibold),
                                           inset: -7,
                                           sync: scrollSync)
@@ -260,12 +261,12 @@ struct PlaybackTransportView: View {
                         if player.isBufferingTrack {
                             HStack(spacing: 5) {
                                 ProgressView().controlSize(.small)
-                                Text(bufferingLabel)
+                                Text(LocalizedStringKey(bufferingLabel))
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary)
                             }
                             .fixedSize()
-                            .accessibilityLabel(bufferingLabel)
+                            .accessibilityLabel(Text(LocalizedStringKey(bufferingLabel)))
                         } else if player.seeking || player.isDecoding {
                             HStack(spacing: 5) {
                                 ProgressView().controlSize(.small)
@@ -277,7 +278,7 @@ struct PlaybackTransportView: View {
                             .accessibilityLabel("解码中 \(Int(player.decodeProgress * 100))%")
                         }
                     }
-                    .help(player.status)
+                    .help(Text(LocalizedStringKey(player.status)))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -288,10 +289,10 @@ struct PlaybackTransportView: View {
     /// 缓冲时优先显示下载器推来的占位标题，避免播放条短暂空着。
     private var displayTitle: String {
         if player.isBufferingTrack, let title = player.bufferingTitle { return title }
-        return player.file.map { player.title(for: $0) } ?? "未选择歌曲"
+        return player.file.map { player.title(for: $0) } ?? WorkspaceLanguage.text("未选择歌曲", locale: locale)
     }
 
-    private var bufferingLabel: String { player.bufferingMessage ?? "正在缓冲…" }
+    private var bufferingLabel: String { player.bufferingMessage ?? WorkspaceLanguage.text("正在缓冲…", locale: locale) }
 
     private var seekTrack: some View {
         Group {
@@ -391,15 +392,15 @@ struct PlaybackTransportView: View {
     private var trackSubtitle: String {
         if player.isBufferingTrack {
             let parts = [player.bufferingArtist, player.bufferingAlbum].compactMap { $0 }.filter { !$0.isEmpty }
-            return parts.isEmpty ? "正在获取音源…" : parts.joined(separator: " — ")
+            return parts.isEmpty ? WorkspaceLanguage.text("正在获取音源…", locale: locale) : parts.joined(separator: " — ")
         }
         if player.file != nil && (player.duration > 0 && (player.isTrueHDAtmos || scrubbing || hoveredPosition != nil || progressHovered) ||
                                   player.duration <= 0 && player.playing) {
             let current = time(scrubbing ? position : (hoveredPosition ?? clock.elapsed))
             return player.duration > 0 ? "\(current) / \(time(player.duration))" : "\(current) / --:--"
         }
-        guard let file = player.file else { return "从播放列表添加音频" }
-        guard let info = player.metadata[file] else { return "正在读取曲目信息…" }
+        guard let file = player.file else { return WorkspaceLanguage.text("从播放列表添加音频", locale: locale) }
+        guard let info = player.metadata[file] else { return WorkspaceLanguage.text("正在读取曲目信息…", locale: locale) }
         return [info.artist, info.album].filter { !$0.isEmpty }.joined(separator: " — ")
     }
 
@@ -433,8 +434,8 @@ struct PlaybackTransportView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(AppPressButtonStyle())
-        .help(title)
-        .accessibilityLabel(title)
+        .help(Text(LocalizedStringKey(title)))
+        .accessibilityLabel(Text(LocalizedStringKey(title)))
     }
 
     private func time(_ seconds: Double) -> String {

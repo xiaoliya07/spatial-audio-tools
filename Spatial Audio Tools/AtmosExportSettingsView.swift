@@ -197,7 +197,7 @@ struct AtmosExportSettingsView: View {
               .protectsWorkspaceLogoPattern()
           }
           if model.hasRenderableAC4Queue && !model.canRenderAC4Queue {
-            Label(model.blockReason ?? "AC-4 L3/L4 需要独立的 A-JOC ADM BWF 解码路径。",
+            Label(LocalizedStringKey(model.blockReason ?? "AC-4 L3/L4 需要独立的 A-JOC ADM BWF 解码路径。"),
                   systemImage: "info.circle")
               .font(.footnote)
               .foregroundStyle(.secondary)

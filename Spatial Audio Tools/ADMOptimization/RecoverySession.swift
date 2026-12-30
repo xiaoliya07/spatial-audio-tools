@@ -166,9 +166,9 @@ final class RecoverySession: ObservableObject {
     @Published var organization: ADMOrganizationResult?
     @Published var review: RecoveryReview?
     @Published var reference: ReferenceCheck?
-    @Published var stage: String?
+    @Published var stage: LocalizedStringKey?
     @Published var progress: Double?
-    @Published var activityDetail = ""
+    @Published var activityDetail: LocalizedStringKey?
     @Published var completionMessage: String?
     @Published var working = false
     @Published var error: String?
@@ -517,9 +517,9 @@ final class RecoverySession: ObservableObject {
         cancelled = false
         error = nil
         details = ""
-        stage = status
+        stage = LocalizedStringKey(status)
         progress = nil
-        activityDetail = ""
+        activityDetail = nil
         completionMessage = nil
     }
 
@@ -602,16 +602,16 @@ final class RecoverySession: ObservableObject {
                         self.progress = min(1, completed / total)
                         self.stage = ["scan": "扫描音轨有效信号与位置片段",
                                       "levels": "测量对象峰值与输出增益",
-                                      "pcm": "写入整理后的对象音频"][String(fields[0])] ?? status
+                                      "pcm": "写入整理后的对象音频"][String(fields[0])] ?? LocalizedStringKey(status)
                         self.activityDetail = "当前阶段 · \(Int(completed)) / \(Int(total)) 帧"
                         return
                     }
-                    self.activityDetail = ""
+                    self.activityDetail = nil
                     self.stage = ["read": "读取载体和坐标", "plan": "分析动态轨迹与静态位置",
                                   "merge": "合并同位置音频片段", "stems": "按原始时间写入对象音频",
                                   "write": "写入 ADM BWF 和混合残差",
                                   "cleanup": "清理空白 Object 并重写音轨，请稍候",
-                                  "validate": "校验 ADM 结构"][key] ?? status
+                                  "validate": "校验 ADM 结构"][key] ?? LocalizedStringKey(status)
                     self.progress = nil
                 }
             }

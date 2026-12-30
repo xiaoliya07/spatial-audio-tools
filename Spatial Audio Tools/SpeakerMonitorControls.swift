@@ -39,7 +39,7 @@ struct SpeakerMonitorControls: View {
         } label: {
             HStack(spacing: 4) {
                 if layout.matches(preset) { Image(systemName: "checkmark") }
-                Text(preset.title)
+                Text(LocalizedStringKey(preset.title))
                     .lineLimit(1)
                     .minimumScaleFactor(0.9)
             }
@@ -49,7 +49,7 @@ struct SpeakerMonitorControls: View {
         .buttonStyle(.bordered)
         .controlSize(.small)
         .tint(layout.matches(preset) ? Color.accentColor : Color.secondary)
-        .accessibilityLabel(preset.title)
-        .accessibilityValue(layout.matches(preset) ? "已选择" : "未选择")
+        .accessibilityLabel(Text(LocalizedStringKey(preset.title)))
+        .accessibilityValue(Text(LocalizedStringKey(layout.matches(preset) ? "已选择" : "未选择")))
     }
 }

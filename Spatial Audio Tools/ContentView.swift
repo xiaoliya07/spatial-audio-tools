@@ -207,7 +207,7 @@ struct ContentView: View {
                 WorkspaceToolbarButton(label: toggleLabel, symbol: "sidebar.left") {
                     sidebar.wrappedValue.toggle()
                 }
-                .help(toggleLabel + " (⌃⌘S)")
+                .help(Text(LocalizedStringKey(sidebarVisible ? "隐藏边栏 (⌃⌘S)" : "显示边栏 (⌃⌘S)")))
                 .environment(\.colorScheme, panelColorScheme)
                 .padding(.leading, max(92, position.sidebarInset - WorkspaceToolbar.height - 8))
                 .padding(.top, WorkspaceToolbar.top)
@@ -628,7 +628,7 @@ struct ContentView: View {
 
     private func sidebarSection(_ title: String, compact: Bool, pages: [WorkspacePage]) -> some View {
         VStack(alignment: .leading, spacing: compact ? 3 : 6) {
-            Text(title)
+            Text(LocalizedStringKey(title))
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 9)
@@ -738,7 +738,7 @@ struct ContentView: View {
                             else if case .finished = model.phase { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
                             else if case .failed = model.phase { Image(systemName: "xmark.circle.fill").foregroundStyle(.red) }
                             else { Image(systemName: "info.circle").foregroundStyle(.secondary) }
-                            Text(model.status).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                            Text(LocalizedStringKey(model.status)).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
                         }
                     }
                     if model.isBusy && model.phase != .inspecting {
@@ -856,7 +856,7 @@ struct ContentView: View {
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                         if item.status != "待渲染" || !item.isRenderable {
-                            Label(status, systemImage: item.status == "已完成" ? "checkmark.circle.fill" : "circle")
+                            Label(LocalizedStringKey(status), systemImage: item.status == "已完成" ? "checkmark.circle.fill" : "circle")
                                 .font(.caption)
                                 .foregroundStyle(item.status == "已完成" ? Color.green : Color.secondary)
                                 .lineLimit(1)
@@ -1042,7 +1042,7 @@ struct ContentView: View {
         }
     }
 
-    private var buildInformation: String {
+    private var buildInformation: LocalizedStringKey {
         let bundle = Bundle.main
         let version = bundle.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.7.2"
         return "版本 \(version)"
@@ -1182,7 +1182,7 @@ private struct AtmosOutputSettingsPanel: View {
                 AtmosDecodeCardDivider()
                 VStack(alignment: .leading, spacing: 10) {
                     Picker("保存位置", selection: $model.outputLocation) {
-                        ForEach(OutputLocation.allCases) { Text($0.title).tag($0) }
+                        ForEach(OutputLocation.allCases) { Text(LocalizedStringKey($0.title)).tag($0) }
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()

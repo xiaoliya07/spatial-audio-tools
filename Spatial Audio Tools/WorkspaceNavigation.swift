@@ -1,5 +1,6 @@
 import Combine
 import AppKit
+import SwiftUI
 
 @MainActor
 final class MonitorVideoExportQueue: ObservableObject {
@@ -12,7 +13,7 @@ final class MonitorVideoExportQueue: ObservableObject {
     @Published var activeSource: URL?
     @Published var currentSegment = 0
     @Published var totalSegments = 0
-    @Published var exportStatus = ""
+    @Published var exportStatus: LocalizedStringKey?
     var exportTask: Task<Void, Never>?
     @Published var titles: [URL: String] = [:]
     @Published var artworks: [URL: NSImage] = [:]
@@ -58,7 +59,7 @@ final class MonitorVideoExportQueue: ObservableObject {
         activeSource = nil
         currentSegment = 0
         totalSegments = 0
-        exportStatus = ""
+        exportStatus = nil
         exportTask = nil
         titles.removeAll()
         artworks.removeAll()

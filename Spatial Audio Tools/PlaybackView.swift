@@ -251,7 +251,7 @@ struct PlaybackView: View {
                         trailingAccessory: AnyView(Button {
                             showsRoom.toggle()
                         } label: {
-                            Label(showsRoom ? "返回监视器" : "虚拟房间", systemImage: showsRoom ? "cube" : "house")
+                            Label(LocalizedStringKey(showsRoom ? "返回监视器" : "虚拟房间"), systemImage: showsRoom ? "cube" : "house")
                         }.buttonStyle(.borderless).fixedSize()), contentTopOverflow: 30) {
             if fullscreen || !monitorFullscreen {
                 Group {
@@ -345,7 +345,7 @@ struct PlaybackView: View {
         MonitorSettingField("默认输出") {
             Picker("默认输出", selection: $player.defaultAudioOutput) {
                 ForEach(PlaybackOutputOptions.outputs, id: \.self) { output in
-                    Text(output.title).tag(output)
+                    Text(LocalizedStringKey(output.title)).tag(output)
                 }
             }
             .labelsHidden()
@@ -454,7 +454,7 @@ struct PlaybackTrackModePicker: View {
         MonitorViewpointPicker(titles: labels,
             selection: labels.indices.contains(selection) ? labels[selection] : nil,
             accessibilityTitle: "通道列表视图", identifier: "playbackTrackModePicker",
-            tip: { "切换到" + $0 }) { title in
+            toolTipKey: "切换到%@") { title in
                 if let index = labels.firstIndex(of: title) { selection = index }
             }
     }

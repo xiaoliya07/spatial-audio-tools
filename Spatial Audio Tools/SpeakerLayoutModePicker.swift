@@ -60,7 +60,10 @@ struct WorkspaceModePicker: NSViewRepresentable {
         if control.segmentCount != labels.count {
             control.segmentCount = labels.count
         }
-        for (index, label) in labels.enumerated() {
+        let locale = context.environment.locale
+        control.setAccessibilityLabel(WorkspaceLanguage.text(accessibilityLabel, locale: locale))
+        for (index, key) in labels.enumerated() {
+            let label = WorkspaceLanguage.text(key, locale: locale)
             if let imageNames, imageNames.indices.contains(index) {
                 if control.image(forSegment: index)?.accessibilityDescription != label,
                    let image = NSImage(named: imageNames[index])?.copy() as? NSImage {
@@ -74,7 +77,7 @@ struct WorkspaceModePicker: NSViewRepresentable {
             } else if control.label(forSegment: index) != label {
                 control.setLabel(label, forSegment: index)
             }
-            let tip = toolTips.indices.contains(index) ? toolTips[index] : nil
+            let tip = toolTips.indices.contains(index) ? WorkspaceLanguage.text(toolTips[index], locale: locale) : nil
             if control.toolTip(forSegment: index) != tip {
                 control.setToolTip(tip, forSegment: index)
             }

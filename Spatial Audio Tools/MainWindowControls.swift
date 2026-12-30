@@ -136,6 +136,7 @@ struct WorkspaceToolbarButton: NSViewRepresentable {
     }
 
     func updateNSView(_ button: Control, context: Context) {
+        let label = WorkspaceLanguage.text(label, locale: context.environment.locale)
         button.invoke = action
         button.isEnabled = context.environment.isEnabled
         button.title = symbol == nil ? label : ""

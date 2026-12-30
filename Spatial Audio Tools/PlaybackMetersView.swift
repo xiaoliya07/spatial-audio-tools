@@ -72,12 +72,12 @@ private struct PlaybackMetersView: View {
                         Text("Dolby A-JOC").foregroundStyle(.secondary)
                     }
                 } else if let fixedAC4Engine {
-                    Text(fixedAC4Engine.title).foregroundStyle(.secondary)
+                    Text(LocalizedStringKey(fixedAC4Engine.title)).foregroundStyle(.secondary)
                 } else {
                     Text(player.ac4PresentationRoute.formatTitle).foregroundStyle(.secondary)
                 }
             } else if player.isTrueHDInput {
-                Text(RenderEngine.dolbyTrueHD.title).foregroundStyle(.secondary)
+                Text(LocalizedStringKey(RenderEngine.dolbyTrueHD.title)).foregroundStyle(.secondary)
             } else if player.isALAC {
                 Text(player.usesSystemALACPlayback ? "ALAC · 系统解码" : "ALAC · FFmpeg")
                     .foregroundStyle(.secondary)
@@ -88,7 +88,7 @@ private struct PlaybackMetersView: View {
             } else {
                 Picker("渲染引擎", selection: $player.decoder) {
                     ForEach(RenderEngine.speakerOptions(showingOtherDecoders: showsOtherDecoders), id: \.self) { engine in
-                        Text(engine == .dolbyReferencePlayer ? "杜比参考播放器" : engine.title).tag(engine)
+                        Text(LocalizedStringKey(engine == .dolbyReferencePlayer ? "杜比参考播放器" : engine.title)).tag(engine)
                     }
                 }
                 .pickerStyle(.menu)
@@ -231,7 +231,7 @@ struct PlaybackOutputOptions: View {
             Text("房间预设")
             Picker("房间预设", selection: $player.filmRoomPreset) {
                 ForEach(FilmRoomPreset.available, id: \.self) { room in
-                    Text(room.displayName).tag(room)
+                    Text(LocalizedStringKey(room.displayName)).tag(room)
                 }
             }
             .labelsHidden()

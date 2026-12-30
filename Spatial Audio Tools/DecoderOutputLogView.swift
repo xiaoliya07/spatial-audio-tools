@@ -92,7 +92,10 @@ struct DecoderOutputLogPanel: View {
         ScrollViewReader { proxy in
             ScrollView([.horizontal, .vertical]) {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(text.isEmpty ? "暂无符合当前等级的日志" : text)
+                    Group {
+                        if text.isEmpty { Text("暂无符合当前等级的日志") }
+                        else { Text(verbatim: text) }
+                    }
                         .font(.system(.caption, design: .monospaced))
                         .textSelection(.enabled)
                         .fixedSize(horizontal: true, vertical: false)

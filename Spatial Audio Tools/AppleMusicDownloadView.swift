@@ -4377,7 +4377,7 @@ struct AppleMusicDownloadView: View {
                 browseReloadID += 1
             }
         }
-        .help(showsBackButton ? "返回上一级" : "下载器主页")
+        .help(Text(LocalizedStringKey(showsBackButton ? "返回上一级" : "下载器主页")))
     }
 
     /// 右侧「下载 / 设置」分段按钮。
@@ -4391,7 +4391,7 @@ struct AppleMusicDownloadView: View {
                                        selected: model.section == section) {
                     model.section = section
                 }
-                .help(section.rawValue)
+                .help(Text(LocalizedStringKey(section.rawValue)))
             }
         }
         .animation(AppMotion.transition(reduceMotion: reduceMotion), value: model.section)
@@ -6250,7 +6250,7 @@ struct AppleMusicDownloadView: View {
     private func collectionActionLabel(_ title: String, icon: String? = nil, prominent: Bool = false) -> some View {
         HStack(spacing: 5) {
             if let icon { Image(systemName: icon) }
-            Text(title)
+            Text(LocalizedStringKey(title))
         }
         .lineLimit(1)
         .frame(width: compactBrowser ? 68 : 70, height: compactBrowser ? 28 : 24)
@@ -6369,7 +6369,7 @@ struct AppleMusicDownloadView: View {
             .padding(.bottom, anchored ? 2 : 0)
             if let playlist {
                 let count = playlist.tracks.count
-                Text(playlist.hasMoreTracks ? "已加载 \(count) 首歌曲" : "\(count) 首歌曲")
+                Text(playlist.hasMoreTracks ? LocalizedStringKey("已加载 \(count) 首歌曲") : LocalizedStringKey("\(count) 首歌曲"))
                     .font(anchored ? .system(size: 14, weight: .semibold) : .callout)
                     .foregroundStyle(.secondary)
             } else {
@@ -6775,7 +6775,7 @@ struct AppleMusicDownloadView: View {
                                     .frame(width: 150, alignment: .leading)
 
                                 // 第二行：曲目数。
-                                Text(version.trackCount > 0 ? "\(version.trackCount) 首歌曲" : " ")
+                                Text(version.trackCount > 0 ? LocalizedStringKey("\(version.trackCount) 首歌曲") : " ")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                     .frame(width: 150, alignment: .leading)
@@ -7039,7 +7039,10 @@ struct AppleMusicDownloadView: View {
     }
 
     private var modelConfigPath: String { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/amdl/config.yaml").path }
-    private var logView: some View { ScrollViewReader { proxy in ScrollView { Text(model.output.isEmpty ? "等待任务…" : model.output).font(.system(size: 12, design: .monospaced)).foregroundStyle(model.output.isEmpty ? .tertiary : .primary).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled).padding(12).id("tail") }.background(.black.opacity(0.035), in: RoundedRectangle(cornerRadius: 8)).onChange(of: model.output) { _, _ in proxy.scrollTo("tail", anchor: .bottom) } }.frame(minHeight: 140, maxHeight: .infinity) }
+    private var logView: some View { ScrollViewReader { proxy in ScrollView { Group {
+        if model.output.isEmpty { Text("等待任务…") }
+        else { Text(verbatim: model.output) }
+    }.font(.system(size: 12, design: .monospaced)).foregroundStyle(model.output.isEmpty ? .tertiary : .primary).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled).padding(12).id("tail") }.background(.black.opacity(0.035), in: RoundedRectangle(cornerRadius: 8)).onChange(of: model.output) { _, _ in proxy.scrollTo("tail", anchor: .bottom) } }.frame(minHeight: 140, maxHeight: .infinity) }
 
     private var loginSheet: some View {
         VStack(alignment: .leading, spacing: 16) {

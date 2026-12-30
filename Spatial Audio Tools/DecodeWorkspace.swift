@@ -28,7 +28,7 @@ struct DecodeStartButton: View {
         .buttonBorderShape(.capsule)
         .controlSize(.large)
         .disabled(!cancels && !canStart)
-        .help(cancels ? "停止当前任务并取消后续队列" : (reason ?? "按列表顺序解码全部音频任务"))
+        .help(Text(LocalizedStringKey(cancels ? "停止当前任务并取消后续队列" : (reason ?? "按列表顺序解码全部音频任务"))))
         .keyboardShortcut(.return, modifiers: .command)
         .protectsWorkspaceLogoPattern()
     }

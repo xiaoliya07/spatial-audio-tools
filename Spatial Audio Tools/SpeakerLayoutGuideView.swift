@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct SpeakerLayoutGuideView: View {
+    @Environment(\.locale) private var locale
     var viewMode: SpeakerLayoutViewMode = .room
     @Binding var selectedLayoutID: String
     @Binding var rendererStyle: ObjectMonitorStyle
@@ -107,7 +108,7 @@ struct SpeakerLayoutGuideView: View {
         .accessibilityElement(children: .contain)
         .overlay(alignment: .bottomTrailing) {
             if let speaker = listedSpeakers.first(where: { $0.name == sceneHoveredSpeaker }) {
-                Label("\(speaker.name) · \(speaker.chineseName) · \(speaker.englishName)", systemImage: "speaker.wave.2")
+                Label(locale.language.languageCode?.identifier == "en" ? "\(speaker.name) · \(speaker.englishName)" : "\(speaker.name) · \(speaker.chineseName) · \(speaker.englishName)", systemImage: "speaker.wave.2")
                     .font(.callout.weight(.medium))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
@@ -149,7 +150,7 @@ struct SpeakerLayoutGuideView: View {
     }
 
     private var layoutTitle: some View {
-        Text(displayedMode == .room ? layout.title : layout.configuration)
+        Text(LocalizedStringKey(displayedMode == .room ? layout.title : layout.configuration))
             .font(.title2.weight(.semibold).monospacedDigit())
     }
 
@@ -174,7 +175,7 @@ struct SpeakerLayoutGuideView: View {
 
     private func speakerLayer(_ title: String, speakers: [SpeakerRoomLayout.Speaker]) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title)
+            Text(LocalizedStringKey(title))
                 .font(.subheadline.weight(.semibold))
                 .padding(.bottom, 2)
             ForEach(speakers) { speaker in
@@ -194,7 +195,7 @@ struct SpeakerLayoutGuideView: View {
             Text(speaker.englishName)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if showsChineseName {
+            if showsChineseName && locale.language.languageCode?.identifier != "en" {
                 Spacer(minLength: 4)
                 Text(speaker.chineseName)
                     .font(.caption)

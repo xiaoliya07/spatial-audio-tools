@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 
 struct ADMOptimizationInput: Identifiable, Equatable {
     enum Kind: String {

@@ -121,7 +121,7 @@ struct PlaybackObjectMonitorView: View {
 
     private func settingsGroup<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.callout.weight(.medium)).foregroundStyle(.secondary)
+            Text(LocalizedStringKey(title)).font(.callout.weight(.medium)).foregroundStyle(.secondary)
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -136,24 +136,24 @@ struct PlaybackObjectMonitorView: View {
                 } else if ac4AJOC {
                     Picker("AC-4 ADM 解码引擎", selection: admRendererChoice) {
                         ForEach(ADMEngineMenuOption.menuOptions(showingOtherDecoders: showsOtherDecoders).filter(\.isAC4Engine)) {
-                            Text($0 == .dolbyJOCCompatibility ? "杜比 JOC（兼容模式）" : $0.rawValue.replacingOccurrences(of: "Dolby", with: "杜比")).tag($0).disabled(!$0.isAC4Engine)
+                            Text(LocalizedStringKey($0 == .dolbyJOCCompatibility ? "杜比 JOC（兼容模式）" : $0.rawValue)).tag($0).disabled(!$0.isAC4Engine)
                         }
                     }
                         .pickerStyle(.menu)
                         .labelsHidden()
                         .help("选择 AC-4 L3/L4 的解码引擎。")
                 } else if let fixedDecoderTitle {
-                    Text(fixedDecoderTitle).foregroundStyle(.secondary)
+                    Text(LocalizedStringKey(fixedDecoderTitle)).foregroundStyle(.secondary)
                 } else {
                     Picker("ADM 对象重构引擎", selection: admRendererChoice) {
                         ForEach(ADMEngineMenuOption.menuOptions(showingOtherDecoders: showsOtherDecoders).filter { !$0.isAC4Engine }) {
-                            Text($0 == .dolbyJOCCompatibility ? "杜比 JOC（兼容模式）" : $0.rawValue.replacingOccurrences(of: "Dolby", with: "杜比")).tag($0).disabled($0 == .dolbyAJOC)
+                            Text(LocalizedStringKey($0 == .dolbyJOCCompatibility ? "杜比 JOC（兼容模式）" : $0.rawValue)).tag($0).disabled($0 == .dolbyAJOC)
                         }
                     }
                     .pickerStyle(.menu)
                     .labelsHidden()
                         .disabled(directADM)
-                        .help(renderer.help)
+                        .help(Text(LocalizedStringKey(renderer.help)))
                 }
                 if !channelBased && renderer == .dolby && !directADM && fixedDecoderTitle == nil && !ac4AJOC {
                     DolbyMonitorStatus(state: state) { dolbyResearchCompatibility = true }
@@ -171,7 +171,7 @@ struct PlaybackObjectMonitorView: View {
                     case .dolbyAtmosRenderer: "杜比全景声渲染器 · 房间"
                     case .dolbyReferencePlayerPerson: "杜比全景声渲染器 · 人像"
                     }
-                    Text(title).tag(style)
+                    Text(LocalizedStringKey(title)).tag(style)
                 }
             }
             .pickerStyle(.menu)

@@ -64,7 +64,7 @@ struct MonitorViewpointPicker: NSViewRepresentable {
     let selection: String?
     var accessibilityTitle = "空间视图角度"
     var identifier = "monitorViewpointPicker"
-    var tip: (String) -> String = { "切换到\($0)视角" }
+    var toolTipKey = "切换到%@视角"
     let select: (String) -> Void
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -86,23 +86,26 @@ struct MonitorViewpointPicker: NSViewRepresentable {
         if #available(macOS 27.0, *) {
             control.role = .tabs
         }
-        control.setAccessibilityLabel(accessibilityTitle)
+        control.setAccessibilityLabel(WorkspaceLanguage.text(accessibilityTitle, locale: context.environment.locale))
         control.setAccessibilityIdentifier(identifier)
         return control
     }
 
     func updateNSView(_ control: StableSegmentedControl, context: Context) {
+        let locale = context.environment.locale
+        control.setAccessibilityLabel(WorkspaceLanguage.text(accessibilityTitle, locale: locale))
         context.coordinator.titles = titles
         context.coordinator.select = select
         context.coordinator.selection = selection
         if control.segmentCount != titles.count {
             control.segmentCount = titles.count
         }
-        for (index, title) in titles.enumerated() {
+        for (index, key) in titles.enumerated() {
+            let title = WorkspaceLanguage.text(key, locale: locale)
             if control.label(forSegment: index) != title {
                 control.setLabel(title, forSegment: index)
             }
-            let help = tip(title)
+            let help = String(format: WorkspaceLanguage.text(toolTipKey, locale: locale), title)
             if control.toolTip(forSegment: index) != help {
                 control.setToolTip(help, forSegment: index)
             }
@@ -128,7 +131,8 @@ struct MonitorViewpointPicker: NSViewRepresentable {
         // Give each camera choice more horizontal room while keeping the compact height.
         let font = nsView.font ?? .systemFont(ofSize: 12, weight: .medium)
         let width = titles.reduce(CGFloat(6)) { total, title in
-            total + max(30, (title as NSString).size(withAttributes: [.font: font]).width) + 24
+            let label = WorkspaceLanguage.text(title, locale: context.environment.locale)
+            return total + max(30, (label as NSString).size(withAttributes: [.font: font]).width) + 24
         }
         return CGSize(width: ceil(width), height: 34)
     }

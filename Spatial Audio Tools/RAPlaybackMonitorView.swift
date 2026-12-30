@@ -113,9 +113,9 @@ struct RAPlaybackMonitorView: View {
                 Text("监视器样式")
                 if showsMPEGHObjects {
                     Picker("监视器样式", selection: $monitorStyle) {
-                        ForEach(RASpatialMonitorStyle.allCases) { Text($0.displayName).tag($0) }
+                        ForEach(RASpatialMonitorStyle.allCases) { Text(LocalizedStringKey($0.displayName)).tag($0) }
                     }.labelsHidden().fixedSize()
-                } else { Text(style.displayName).foregroundStyle(.secondary) }
+                } else { Text(LocalizedStringKey(style.displayName)).foregroundStyle(.secondary) }
                 Spacer(minLength: 0)
                 Text(player.isTrueHDInput ? "Dolby TrueHD · \(player.meterLayout.name)" : player.isChannelAudio ? "\(player.isAC4ChannelBased ? "AC-4 PCM" : "源文件") · \(player.meterLayout.name)" : (player.isAudioVivid ? "AV3A · \(player.layout.name)" : "CICP \(player.mpegHLayout.cicp) · \(player.mpegHLayout.title)"))
                     .foregroundStyle(.secondary)
@@ -154,11 +154,11 @@ struct RAPlaybackMonitorView: View {
                             Text("监视器样式")
                             if showsMPEGHObjects {
                                 Picker("监视器样式", selection: $monitorStyle) {
-                                    ForEach(RASpatialMonitorStyle.allCases) { Text($0.displayName).tag($0) }
+                                    ForEach(RASpatialMonitorStyle.allCases) { Text(LocalizedStringKey($0.displayName)).tag($0) }
                                 }
                                 .labelsHidden()
                             } else {
-                                Text(style.displayName).foregroundStyle(.secondary)
+                                Text(LocalizedStringKey(style.displayName)).foregroundStyle(.secondary)
                             }
                         }
                         Text(player.isMPEGH ? "CICP \(player.mpegHLayout.cicp) · \(player.mpegHLayout.title)" : player.meterLayout.name)

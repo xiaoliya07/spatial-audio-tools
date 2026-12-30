@@ -55,7 +55,7 @@ struct SpeakerLayoutWorkspaceView: View {
             if state.mode == .room {
                 Picker("扬声器布局", selection: $state.layoutID) {
                     ForEach(SpeakerRoomLayout.allPresets) { preset in
-                        Text(preset.title).tag(preset.id)
+                        Text(LocalizedStringKey(preset.title)).tag(preset.id)
                     }
                 }
             } else {

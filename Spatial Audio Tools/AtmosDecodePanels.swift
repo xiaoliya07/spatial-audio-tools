@@ -3,9 +3,17 @@ import SwiftUI
 struct AtmosDecodePanels: View {
     @ObservedObject var model: ConversionModel
     let showsOtherDecoders: Bool
+    @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("decodePanelNameStyle") private var nameStyle: NameStyle = .common
     @AppStorage("decodePanelOrder") private var savedPanelOrder = ""
+
+    private var showsChineseNames: Bool { locale.language.languageCode?.identifier == "zh" }
+
+    private var displayedNameStyle: NameStyle {
+        if nameStyle == .chinese && !showsChineseNames { return .common }
+        return nameStyle
+    }
 
     private enum NameStyle: String {
         case format, marketing, common, chinese
@@ -75,8 +83,9 @@ struct AtmosDecodePanels: View {
                     .accessibilityAddTraits(.isHeader)
                     .fixedSize()
                 Spacer(minLength: 8)
-                let names = Picker("模块名称", selection: $nameStyle) {
-                    Text("中文常用").tag(NameStyle.chinese)
+                let selection = Binding(get: { displayedNameStyle }, set: { nameStyle = $0 })
+                let names = Picker("模块名称", selection: selection) {
+                    if showsChineseNames { Text(verbatim: "中文常用").tag(NameStyle.chinese) }
                     Text("常用名").tag(NameStyle.common)
                     Text("格式名").tag(NameStyle.format)
                     Text("传播名").tag(NameStyle.marketing)
@@ -89,7 +98,7 @@ struct AtmosDecodePanels: View {
                 .frame(maxWidth: 320, alignment: .trailing)
 
                 let allCollapsed = collapsedDecodePanels.count == AtmosQueueFormat.allCases.count
-                Button(allCollapsed ? "全部展开" : "全部折叠") {
+                Button(LocalizedStringKey(allCollapsed ? "全部展开" : "全部折叠")) {
                     withAnimation(decodePanelAnimation) {
                         collapsedDecodePanels = allCollapsed ? [] : Set(AtmosQueueFormat.allCases)
                     }
@@ -130,7 +139,7 @@ struct AtmosDecodePanels: View {
             set: { model.decodeProfiles[format] = $0 }
         )
         return VStack(alignment: .leading, spacing: 0) {
-            AtmosDecodeDisclosureButton(title: nameStyle.title(for: format), isExpanded: !collapsed, showsDragHandle: true) {
+            AtmosDecodeDisclosureButton(title: displayedNameStyle.title(for: format), isExpanded: !collapsed, showsDragHandle: true) {
                 if collapsed { collapsedDecodePanels.remove(format) }
                 else { collapsedDecodePanels.insert(format) }
             }
@@ -356,7 +365,7 @@ struct AtmosDecodeDisclosureButton: View {
                 Image(systemName: "chevron.right")
                     .rotationEffect(.degrees(isExpanded ? 90 : 0))
                     .animation(atmosDecodeDisclosureAnimation(reduceMotion: reduceMotion), value: isExpanded)
-                Text(title)
+                Text(LocalizedStringKey(title))
                     .font(.headline)
                     .fixedSize(horizontal: false, vertical: true)
                 if showsDragHandle {
