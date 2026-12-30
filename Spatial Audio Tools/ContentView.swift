@@ -361,7 +361,7 @@ struct ContentView: View {
                         decoderPicker
                             .padding(.leading, stackActions ? toolbarInset : 0)
                     } else {
-                        Text(pageTitle)
+                        Text(LocalizedStringKey(pageTitle))
                             .lineLimit(1).minimumScaleFactor(0.72)
                             .font(.largeTitle.weight(.semibold))
                             .contentTransition(.opacity)
@@ -655,7 +655,7 @@ struct ContentView: View {
             selectSidebarPage(tab)
         } label: {
             Label {
-                Text(tab.title)
+                Text(LocalizedStringKey(tab.title))
                     .font(.system(size: 14, weight: selected ? .semibold : .regular))
                     .lineLimit(1)
             } icon: {

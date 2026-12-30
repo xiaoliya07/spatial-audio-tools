@@ -4,7 +4,7 @@ import Accelerate
 enum BinauralPlaybackSource: String, CaseIterable, Sendable {
     case core = "基础层"
     case objects = "对象解码"
-    case rendered = "渲染解码"
+    case rendered = "扬声器布局渲染"
 }
 
 struct PlaybackGainTest: Sendable {

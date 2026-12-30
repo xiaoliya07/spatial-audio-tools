@@ -73,7 +73,7 @@ struct WorkspaceHomeView: View {
                 HStack(spacing: 7) {
                     WorkspaceSidebarIcon(page: page)
                         .accessibilityHidden(true)
-                    Text(page.title).font(.callout.weight(.semibold))
+                    Text(LocalizedStringKey(page.title)).font(.callout.weight(.semibold))
                     Spacer(minLength: 0)
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.semibold))
@@ -91,7 +91,7 @@ struct WorkspaceHomeView: View {
             .contentShape(RoundedRectangle(cornerRadius: 12))
         }
         .buttonStyle(AppPressButtonStyle())
-        .accessibilityLabel(page.title)
+        .accessibilityLabel(Text(LocalizedStringKey(page.title)))
         .accessibilityHint(detail)
         .accessibilityIdentifier("home-\(page.rawValue)")
     }
@@ -109,7 +109,7 @@ private struct PlaybackGainSettings: View {
                 ForEach(BinauralPlaybackSource.allCases, id: \.self) { source in
                     let db = player.gainTest[source]
                     HStack(spacing: 8) {
-                        Text(source.rawValue)
+                        Text(LocalizedStringKey(source.rawValue))
                             .foregroundStyle(player.activeGainSource == source ? Color.accentColor : Color.primary)
                         Spacer(minLength: 2)
                         Button { player.gainTest[source] -= 0.5 } label: { Image(systemName: "minus") }
@@ -138,6 +138,7 @@ private struct PlaybackGainSettings: View {
 
 struct WorkspaceSettingsView: View {
     let player: PlaybackModel
+    @AppStorage("workspace.language") private var language = "zh-Hans"
     @AppStorage(ADMEncodingPagePreference.storageKey) private var showsADMEncoding = false
     @AppStorage(WorkspacePlaybackBackground.storageKey) private var followsPlaybackBackground = false
     @AppStorage(AppAppearance.storageKey) private var appearance = AppAppearance.system
@@ -159,6 +160,10 @@ struct WorkspaceSettingsView: View {
             .padding(.vertical, 12)
             #endif
             Form {
+                Picker("界面语言", selection: $language) {
+                    Text(verbatim: "简体中文").tag("zh-Hans")
+                    Text(verbatim: "English").tag("en")
+                }
                 #if BINAURAL_APP
                 if category == .general {
                     general

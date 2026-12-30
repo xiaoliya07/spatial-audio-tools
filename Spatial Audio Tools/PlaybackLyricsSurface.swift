@@ -1220,6 +1220,14 @@ final class PlaybackLyricsCanvas: NSView {
             let eased = LyricsMotion.roll(progress)
             row.y = row.fromY + (row.targetY - row.fromY) * eased
             if progress < 1 && row.fromY != row.targetY { moving = true }
+            let y = row.y + displayedManualOffset
+            let hidden = y + row.height < -4 || y > bounds.height + 4
+            if hidden && !snapAppearance {
+                if !row.layer.isHidden { row.layer.isHidden = true }
+                row.needsTextRefresh = true
+                row.hoverActive = false
+                continue
+            }
             let entering = row.duration == 0 || timestamp >= row.start + row.duration * 0.10
             let hovered = pointerLocation.map {
                 bounds.contains($0) && CGRect(x: 24, y: row.y + displayedManualOffset,
@@ -1284,46 +1292,38 @@ final class PlaybackLyricsCanvas: NSView {
                 if fade < 1 { moving = true }
             }
             if row.highlightUntil > timestamp || (progress < 1 && row.referenceHandoff) { moving = true }
-            let y = row.y + displayedManualOffset
-            let hidden = y + row.height < -4 || y > bounds.height + 4
-            // Keep motion state current while browsing, but defer hidden text
-            // paint until the row re-enters the viewport.
-            if !hidden || snapAppearance {
-                if (!cue.words.isEmpty && (index == activeCue || index == scrollCue || singing || finishing
-                                          || row.opacity != desiredOpacity)) || preparing
-                    || hovered || row.hoverActive || row.needsTextRefresh
-                    || subtitleIsAnimating(for: cue, at: lyricTime) {
-                    let karaoke = cueText(cue, at: lyricTime,
-                                          revealSubtitle: subtitleShouldShow(for: cue),
-                                          reserveSubtitle: subtitleShouldReserveSpace(for: cue),
-                                          layout: row.text.lyricLayout, displayOpacity: row.opacity)
-                    if hovered {
-                        let preview = NSMutableAttributedString(attributedString: karaoke)
-                        let full = NSRange(location: 0, length: preview.length)
-                        preview.enumerateAttribute(.foregroundColor, in: full) { value, range, _ in
-                            if let color = value as? NSColor, color.alphaComponent > 0 {
-                                preview.addAttribute(.foregroundColor, value: color.withAlphaComponent(1), range: range)
-                            }
+            if (!cue.words.isEmpty && (index == activeCue || index == scrollCue || singing || finishing
+                                      || row.opacity != desiredOpacity)) || preparing
+                || hovered || row.hoverActive || row.needsTextRefresh
+                || subtitleIsAnimating(for: cue, at: lyricTime) {
+                let karaoke = cueText(cue, at: lyricTime,
+                                      revealSubtitle: subtitleShouldShow(for: cue),
+                                      reserveSubtitle: subtitleShouldReserveSpace(for: cue),
+                                      layout: row.text.lyricLayout, displayOpacity: row.opacity)
+                if hovered {
+                    let preview = NSMutableAttributedString(attributedString: karaoke)
+                    let full = NSRange(location: 0, length: preview.length)
+                    preview.enumerateAttribute(.foregroundColor, in: full) { value, range, _ in
+                        if let color = value as? NSColor, color.alphaComponent > 0 {
+                            preview.addAttribute(.foregroundColor, value: color.withAlphaComponent(1), range: range)
                         }
-                        preview.removeAttribute(.lyricsSweep, range: full)
-                        row.setText(preview)
-                    } else {
-                        row.setText(karaoke)
                     }
-                    row.karaokeActive = true
-                    if (singing || finishing || preparing) && isPlaying { moving = true }
-                } else if row.karaokeActive {
-                    let normal = cueText(cue, at: lyricTime,
-                                         revealSubtitle: subtitleShouldShow(for: cue),
-                                         reserveSubtitle: subtitleShouldReserveSpace(for: cue), layout: row.text.lyricLayout,
-                                         displayOpacity: row.opacity)
-                    row.setText(normal)
-                    row.karaokeActive = false
+                    preview.removeAttribute(.lyricsSweep, range: full)
+                    row.setText(preview)
+                } else {
+                    row.setText(karaoke)
                 }
-                row.needsTextRefresh = false
-            } else {
-                row.needsTextRefresh = true
+                row.karaokeActive = true
+                if (singing || finishing || preparing) && isPlaying { moving = true }
+            } else if row.karaokeActive {
+                let normal = cueText(cue, at: lyricTime,
+                                     revealSubtitle: subtitleShouldShow(for: cue),
+                                     reserveSubtitle: subtitleShouldReserveSpace(for: cue), layout: row.text.lyricLayout,
+                                     displayOpacity: row.opacity)
+                row.setText(normal)
+                row.karaokeActive = false
             }
+            row.needsTextRefresh = false
             row.hoverActive = hovered
             let rightOffset = document.cues[index].alignsRight ? bounds.width - lyricLayoutWidth : 0
             let position = CGPoint(x: 24 + rightOffset, y: y)

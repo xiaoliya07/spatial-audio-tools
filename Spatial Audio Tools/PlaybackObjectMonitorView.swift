@@ -253,7 +253,7 @@ struct MonitorSettingField<Content: View>: View {
     }
     var body: some View {
         HStack(spacing: 8) {
-            Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            Text(LocalizedStringKey(title)).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             content()

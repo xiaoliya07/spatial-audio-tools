@@ -59,11 +59,11 @@ private struct PlaybackMetersView: View {
     }
 
     private var meterEngineControl: some View {
-        MonitorSettingField("渲染解码") {
+        MonitorSettingField("扬声器布局渲染") {
             if player.isAC4 {
                 if player.isAC4AJOC {
                     if player.offersAC4SpeakerRenderer {
-                        Picker("渲染解码", selection: $player.ac4SpeakerRenderer) {
+                        Picker("扬声器布局渲染", selection: $player.ac4SpeakerRenderer) {
                             Text("ajoctest").tag(AC4SpeakerRenderer.ajoctest)
                             Text("Dolby AC-4").tag(AC4SpeakerRenderer.dolbyAC4)
                         }

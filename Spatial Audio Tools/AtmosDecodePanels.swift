@@ -170,7 +170,7 @@ struct AtmosDecodePanels: View {
                                         .filter { !$0.isAC4Engine }.map { ($0, $0.rawValue) })
                             }
                             VStack(alignment: .leading, spacing: 4) {
-                                decodeOptionMenu(title: "渲染解码", selection: profile.renderer,
+                                decodeOptionMenu(title: "扬声器布局渲染", selection: profile.renderer,
                                     items: RenderEngine.speakerOptions(showingOtherDecoders: showsOtherDecoders).map { ($0, $0.title) })
                             }
                             VStack(alignment: .leading, spacing: 4) {
@@ -182,7 +182,7 @@ struct AtmosDecodePanels: View {
                                 fixedDecodeOption("对象解码", value: RenderEngine.dolbyTrueHD.title)
                             }
                             VStack(alignment: .leading, spacing: 4) {
-                                fixedDecodeOption("渲染解码", value: RenderEngine.dolbyTrueHD.title)
+                                fixedDecodeOption("扬声器布局渲染", value: RenderEngine.dolbyTrueHD.title)
                             }
                             VStack(alignment: .leading, spacing: 4) {
                                 if format == .mlpFBA {
@@ -199,7 +199,7 @@ struct AtmosDecodePanels: View {
                             }
                         case .ac4IMS:
                             VStack(alignment: .leading, spacing: 4) {
-                                fixedDecodeOption("渲染解码", value: RenderEngine.dolbyAC4IMS.title)
+                                fixedDecodeOption("扬声器布局渲染", value: RenderEngine.dolbyAC4IMS.title)
                             }
                             VStack(alignment: .leading, spacing: 4) {
                                 fixedDecodeOption("渲染布局", value: "2.0")
@@ -207,10 +207,10 @@ struct AtmosDecodePanels: View {
                         case .ac4, .ac4PBDE, .ac4L3L4:
                             fixedDecodeOption("对象解码", value: format == .ac4L3L4 ? "Dolby AC-4" : "自动识别 A-JOC")
                             if profile.layout.wrappedValue.name == "9.1.6" && format != .ac4IMS {
-                                decodeOptionMenu(title: "渲染解码", selection: profile.ac4SpeakerRenderer,
+                                decodeOptionMenu(title: "扬声器布局渲染", selection: profile.ac4SpeakerRenderer,
                                                  items: [(.ajoctest, "ajoctest"), (.dolbyAC4, "Dolby AC-4")])
                             } else {
-                                fixedDecodeOption("渲染解码", value: "Dolby AC-4")
+                                fixedDecodeOption("扬声器布局渲染", value: "Dolby AC-4")
                             }
                             VStack(alignment: .leading, spacing: 4) {
                                 decodeLayoutMenu(selection: profile.layout, layouts: RenderLayout.supported)
@@ -219,7 +219,7 @@ struct AtmosDecodePanels: View {
                                 fixedDecodeOption("导出呈现", value: format == .ac4PBDE ? "跟随队列选择" : "第一呈现")
                             }
                         case .eac3:
-                            fixedDecodeOption("渲染解码", value: RenderEngine.dolbyReferencePlayer.title)
+                            fixedDecodeOption("扬声器布局渲染", value: RenderEngine.dolbyReferencePlayer.title)
                             let layouts = AtmosQueueFormat.standardSurroundLayouts
                             let selection = Binding<String>(
                                 get: { profile.wrappedValue.automaticEAC3Layout ? "auto" : profile.layout.wrappedValue.name },
@@ -234,7 +234,7 @@ struct AtmosDecodePanels: View {
                                 items: [("auto", "自动（最高 7.1）")] + layouts.map { ($0.name, $0.name) })
                         case .ac3:
                             VStack(alignment: .leading, spacing: 4) {
-                                fixedDecodeOption("渲染解码", value: RenderEngine.dolbyReferencePlayer.title)
+                                fixedDecodeOption("扬声器布局渲染", value: RenderEngine.dolbyReferencePlayer.title)
                             }
                             VStack(alignment: .leading, spacing: 4) {
                                 let layouts = AtmosQueueFormat.standardSurroundLayouts
@@ -296,7 +296,7 @@ struct AtmosDecodePanels: View {
         title: String, selection: Binding<Value>, items: [(Value, String)]
     ) -> some View {
         HStack(spacing: 6) {
-            Text(title)
+            Text(LocalizedStringKey(title))
                 .fixedSize(horizontal: true, vertical: false)
             Spacer(minLength: 0)
             TrailingMenuPicker(title: title, selection: selection, items: items, controlSize: .small)

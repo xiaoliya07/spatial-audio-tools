@@ -100,6 +100,8 @@ struct Spatial_Audio_ToolsApp: App {
     @NSApplicationDelegateAdaptor(DecoderAppDelegate.self) private var appDelegate
     @StateObject private var model = ConversionModel()
     @StateObject private var windowState = WindowState()
+    @AppStorage("workspace.language") private var language = "zh-Hans"
+
     var body: some Scene {
         // 单窗口：Window 而不是 WindowGroup。
         // WindowGroup 在 application(_:open:) 被调用时会自动再开一个窗口，
@@ -109,6 +111,7 @@ struct Spatial_Audio_ToolsApp: App {
             ContentView(model: model, windowState: windowState, registerShutdown: appDelegate.registerShutdown)
                 .environmentObject(model)
                 .environmentObject(windowState)
+                .environment(\.locale, Locale(identifier: language))
         }
         .defaultSize(width: MainWindowLayout.size.width, height: MainWindowLayout.size.height)
         .windowResizability(.contentMinSize)
