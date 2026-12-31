@@ -54,6 +54,7 @@ struct ContentView: View {
             .frame(minWidth: WorkspacePanels.minimumDetailWidth, minHeight: 679)
             .focusedSceneObject(player)
             .focusedSceneValue(\.workspacePage, Binding(get: { selectedSidebarPage }, set: selectSidebarPage))
+            .focusedSceneObject(windowState)
             .modifier(FileImportDropTarget(title: "播放列表",
                 showsFeedback: false,
                 itemCounts: player.$files.map(\.count).eraseToAnyPublisher(), accept: acceptPlaylistDrop))
@@ -65,6 +66,16 @@ struct ContentView: View {
                 navigation.page = .settings
             }
             .background(MainWindowControls().frame(width: 0, height: 0))
+            .onChange(of: windowState.isLeftSidebarVisible, initial: true) { _, visible in
+                sidebarCollapsed = !visible
+            }
+            .onChange(of: windowState.isRightLyricsVisible, initial: true) { _, visible in
+                if visible {
+                    if navigation.inspector == nil { navigation.inspector = .lyrics }
+                } else if navigation.inspector == .lyrics {
+                    navigation.inspector = nil
+                }
+            }
             .onChange(of: showsOtherDecoders, initial: true) { _, enabled in
                 guard !enabled else { return }
                 restoreStandardDecoders()
@@ -121,6 +132,8 @@ struct ContentView: View {
         let sidebar = Binding(
             get: { sidebarVisible },
             set: { presented in
+                windowState.markManualSidebarChange()
+                windowState.isLeftSidebarVisible = presented
                 if panels.canDockSidebar {
                     sidebarCollapsed = !presented
                 } else {
@@ -132,6 +145,8 @@ struct ContentView: View {
         let inspector = Binding(
             get: { inspectorVisible },
             set: { presented in
+                windowState.markManualSidebarChange()
+                windowState.isRightLyricsVisible = presented
                 setInspector(presented ? navigation.lastInspector : nil, docked: panels.canDockInspector)
             }
         )
@@ -527,7 +542,11 @@ struct ContentView: View {
                                        visible: Bool) -> Binding<Bool> {
         Binding(
             get: { visible && navigation.inspector == selection && !navigation.objectMonitorFullscreen },
-            set: { setInspector($0 ? selection : nil, docked: docked) }
+            set: {
+                windowState.markManualSidebarChange()
+                windowState.isRightLyricsVisible = $0
+                setInspector($0 ? selection : nil, docked: docked)
+            }
         )
     }
 

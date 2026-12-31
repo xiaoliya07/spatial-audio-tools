@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import Combine
 import Foundation
@@ -2442,7 +2443,78 @@ struct QueueAudioInspection: Sendable {
 
 @MainActor
 final class WindowState: ObservableObject {
+    enum LayoutPreset: String, CaseIterable, Identifiable {
+        case narrow, tall, medium, wide
+        var id: Self { self }
+        var title: String {
+            switch self {
+            case .narrow: "iPhone（9:19.5）"
+            case .tall: "偏长（iPad 竖屏 3:4）"
+            case .medium: "中（工作台双栏）"
+            case .wide: "宽（三栏完整模式）"
+            }
+        }
+        var size: NSSize {
+            switch self {
+            case .narrow: NSSize(width: 402, height: 874)
+            case .tall: NSSize(width: 633, height: 844)
+            case .medium: NSSize(width: 1125, height: 844)
+            case .wide: NSSize(width: 1385, height: 844)
+            }
+        }
+        var leftSidebarVisible: Bool { self == .medium || self == .wide }
+        var rightLyricsVisible: Bool { self == .wide }
+    }
+
     @Published var isDropTargeted = false
+    @Published var isLeftSidebarVisible = true
+    @Published var isRightLyricsVisible = true
+    @Published var selectedLayoutPreset: LayoutPreset? = .wide
+    private var resizeObserver: NSObjectProtocol?
+
+    init() {
+        resizeObserver = NotificationCenter.default.addObserver(forName: NSWindow.didEndLiveResizeNotification, object: nil, queue: .main) { [weak self] notification in
+            guard let self, let window = notification.object as? NSWindow, window.isKeyWindow else { return }
+            Task { @MainActor in self.selectedLayoutPreset = nil }
+        }
+    }
+
+
+    func apply(_ preset: LayoutPreset) {
+        isLeftSidebarVisible = preset.leftSidebarVisible
+        isRightLyricsVisible = preset.rightLyricsVisible
+        selectedLayoutPreset = preset
+        guard let window = NSApp.windows.first(where: { $0.canBecomeMain }) else { return }
+        let screen = window.screen ?? NSScreen.main
+        let visible = screen?.visibleFrame ?? window.frame
+        let size: NSSize
+        if preset == .narrow {
+            let aspectWidth: CGFloat = 9.0
+            let aspectHeight: CGFloat = 19.5
+            let target = preset.size
+            let maxAvailableHeight = max(1, visible.height - 24)
+            let fitsWidth = target.width <= visible.width
+            let fitsHeight = target.height <= maxAvailableHeight
+            if fitsWidth && fitsHeight {
+                size = target
+            } else {
+                let finalHeight = min(maxAvailableHeight, visible.width * aspectHeight / aspectWidth)
+                size = NSSize(width: (finalHeight * aspectWidth / aspectHeight).rounded(),
+                              height: finalHeight)
+            }
+        } else {
+            size = NSSize(width: min(preset.size.width, visible.width),
+                          height: min(preset.size.height, visible.height))
+        }
+        let origin = NSPoint(
+            x: min(max(window.frame.minX, visible.minX), visible.maxX - size.width),
+            y: min(max(window.frame.maxY - size.height, visible.minY), visible.maxY - size.height)
+        )
+        window.setFrame(NSRect(origin: origin, size: size), display: true, animate: true)
+    }
+
+    func restoreDefault() { apply(.wide) }
+    func markManualSidebarChange() { selectedLayoutPreset = nil }
 }
 
 private enum ADMOutputValidator {

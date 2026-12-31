@@ -141,6 +141,7 @@ struct Spatial_Audio_ToolsApp: App {
             WorkspacePanelCommands(locale: Locale(identifier: language))
             WorkspacePageCommands(locale: Locale(identifier: language))
             WorkspacePlaybackCommands(locale: Locale(identifier: language))
+            WorkspaceWindowLayoutCommands(locale: Locale(identifier: language))
             CommandGroup(replacing: .appSettings) {
                 Button(WorkspaceLanguage.text("设置…", locale: Locale(identifier: language))) {
                     NotificationCenter.default.post(name: .openWorkspacePreferences, object: nil)
@@ -233,6 +234,25 @@ private struct WorkspacePanelCommands: Commands {
             }
             .keyboardShortcut("i", modifiers: [.option, .command])
             .disabled(inspector == nil)
+        }
+    }
+}
+
+
+private struct WorkspaceWindowLayoutCommands: Commands {
+    let locale: Locale
+    @FocusedObject private var windowState: WindowState?
+
+    var body: some Commands {
+        CommandMenu(WorkspaceLanguage.text("窗口比例", locale: locale)) {
+            ForEach(WindowState.LayoutPreset.allCases) { preset in
+                Toggle(WorkspaceLanguage.text(preset.title, locale: locale), isOn: Binding(
+                    get: { windowState?.selectedLayoutPreset == preset },
+                    set: { selected in if selected { windowState?.apply(preset) } }
+                ))
+            }
+            Divider()
+            Button(WorkspaceLanguage.text("恢复默认", locale: locale)) { windowState?.restoreDefault() }
         }
     }
 }
