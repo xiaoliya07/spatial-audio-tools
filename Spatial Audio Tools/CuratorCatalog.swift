@@ -58,7 +58,7 @@ struct CuratorItem: Identifiable {
     }
 
     let kind: Kind
-    let title: String
+    var title: String
     let subtitle: String
     let url: String
     /// Apple 侧唯一 id：播放列表是 pl.xxx，其余是数字 id。
@@ -81,6 +81,13 @@ struct CuratorItem: Identifiable {
     }
 
     var id: String { "\(kind.rawValue)-\(itemID.isEmpty ? title : itemID)" }
+
+    func withCatalogName(_ names: [String: String]) -> Self {
+        guard kind == .artist || kind == .playlist, let name = names[itemID] else { return self }
+        var item = self
+        item.title = name
+        return item
+    }
 
     /// 按目标展示尺寸生成封面地址。
     ///
@@ -203,7 +210,7 @@ enum CuratorScraper {
 
     static func fetchCharts(storefront: String) async -> [CuratorSection]? {
         guard storefront.count == 2, storefront.utf8.allSatisfy({ (97...122).contains($0) }) else { return nil }
-        return await fetch(pageURL: "https://music.apple.com/\(storefront)/new/top-charts")
+        return await fetch(pageURL: "https://music.apple.com/\(storefront)/new/top-charts", storefront: storefront)
     }
 
     static func parseGenreCharts(data: Data) -> [CuratorSection] {
@@ -233,34 +240,22 @@ enum CuratorScraper {
         }
     }
 
-    /// 抓取并解析一个 curator 页面；失败返回 nil，由调用方回退。
-    static func fetch(pageURL: String) async -> [CuratorSection]? {
-        guard let url = URL(string: pageURL),
-              let html = await fetchHTML(url) else { return nil }
-        return parse(html: html)
-    }
-
-    static func fetchPlaylistArtists(id: String, storefront: String) async -> [CuratorItem] {
-        for region in storefront == "cn" ? ["cn"] : ["cn", storefront] {
-            guard !Task.isCancelled else { return [] }
-            guard let base = URL(string: "https://music.apple.com/\(region)/playlist"),
-                  let html = await fetchHTML(base.appendingPathComponent(id)),
-                  let shelf = sections(from: html)?.first(where: { section in
-                      let header = section["header"] as? [String: Any]
-                      let item = header?["item"] as? [String: Any]
-                      let link = item?["titleLink"] as? [String: Any]
-                      let segue = link?["segue"] as? [String: Any]
-                      let destination = segue?["destination"] as? [String: Any]
-                      let intent = destination?["intent"] as? [String: Any]
-                      return intent?["viewKind"] as? String == "featured-artists"
-                  }) else { continue }
-            var seen = Set<String>()
-            let artists = (shelf["items"] as? [[String: Any]] ?? [])
-                .compactMap { card(from: $0) }
-                .filter { $0.kind == .artist && !$0.itemID.isEmpty && seen.insert($0.itemID).inserted }
-            if !artists.isEmpty { return artists }
+    /// 优先加载账号地区的编辑页，再尝试分类卡片提供的原始地址。
+    static func fetch(pageURL: String, storefront: String) async -> [CuratorSection]? {
+        guard var components = URLComponents(string: pageURL), components.scheme == "https",
+              ["music.apple.com", "itunes.apple.com"].contains(components.host ?? ""),
+              let originalURL = components.url else { return nil }
+        var path = components.path.split(separator: "/").map(String.init)
+        if path.first?.utf8.count == 2 { path.removeFirst() }
+        components.path = "/" + ([storefront] + path).joined(separator: "/")
+        if let accountURL = components.url {
+            if let html = await fetchHTML(accountURL), let sections = parse(html: html) {
+                return sections
+            }
+            if accountURL == originalURL { return nil }
         }
-        return []
+        guard !Task.isCancelled, let html = await fetchHTML(originalURL) else { return nil }
+        return parse(html: html)
     }
 
     static func fetchBrowseCategories(storefront: String) async -> [BrowseCategory]? {
@@ -304,6 +299,7 @@ enum CuratorScraper {
 
         guard let (data, response) = try? await MusicCatalogRequests.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
+              response.url?.pathComponents.dropFirst().first == url.pathComponents.dropFirst().first,
               let html = String(data: data, encoding: .utf8) else { return nil }
 
         return html

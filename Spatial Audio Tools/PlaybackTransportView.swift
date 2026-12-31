@@ -100,10 +100,13 @@ struct PlaybackTransportView: View {
     /// 歌名与副标题共用同一条位移曲线。
     @StateObject private var scrollSync = ScrollingTextSync()
 
-    init(player: PlaybackModel, inspectorAvailable: Bool = true, playlistPresented: Binding<Bool>, lyricsPresented: Binding<Bool>, showFullscreenMonitor: @escaping () -> Void = {}) {
+    private let narrow: Bool
+
+    init(player: PlaybackModel, inspectorAvailable: Bool = true, playlistPresented: Binding<Bool>, lyricsPresented: Binding<Bool>, narrow: Bool = false, showFullscreenMonitor: @escaping () -> Void = {}) {
         self.player = player
         self.clock = player.clock
         self.inspectorAvailable = inspectorAvailable
+        self.narrow = narrow
         self._playlistPresented = playlistPresented
         self._lyricsPresented = lyricsPresented
         self.showFullscreenMonitor = showFullscreenMonitor
@@ -111,15 +114,15 @@ struct PlaybackTransportView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            controls(compact: geometry.size.width < 650)
+            controls(compact: geometry.size.width < 650, narrow: narrow)
                 .frame(width: geometry.size.width, height: geometry.size.height)
         }
         .frame(height: Self.height)
     }
 
-    private func controls(compact: Bool) -> some View {
-        HStack(spacing: compact ? 8 : 14) {
-            HStack(spacing: 4) {
+    private func controls(compact: Bool, narrow: Bool) -> some View {
+        HStack(spacing: narrow ? 4 : (compact ? 8 : 14)) {
+            HStack(spacing: narrow ? 2 : 4) {
                 transportButton("上一首", symbol: "backward.fill", action: player.previousTrack)
                     .disabled(player.file == nil)
                 Button {
@@ -140,12 +143,12 @@ struct PlaybackTransportView: View {
                     .disabled(!player.canPlayNext)
             }
 
-            HStack(spacing: 14) {
+            HStack(spacing: narrow ? 6 : 14) {
                 Button(action: showFullscreenMonitor) { artwork }
                     .buttonStyle(AppPressButtonStyle())
                     .help("全窗口播放")
                     .accessibilityLabel("全窗口播放")
-                trackProgress
+                trackProgress(narrow: narrow)
                     // Keep the transport and seek track geometry independent
                     // of the format label appearing or changing on selection.
                     .padding(.trailing, compact ? 0 : 88)
@@ -180,7 +183,7 @@ struct PlaybackTransportView: View {
                 withAnimation(AppMotion.feedback(reduceMotion: reduceMotion)) { progressHovered = hovering }
             }
 
-            HStack(spacing: 8) {
+            HStack(spacing: narrow ? 2 : 8) {
                 Button {
                     lyricsPresented.toggle()
                 } label: {
@@ -228,7 +231,7 @@ struct PlaybackTransportView: View {
                 .popover(isPresented: $volumePresented, arrowEdge: .top) { volumeControl }
             }
         }
-        .padding(.horizontal, compact ? 12 : 18)
+        .padding(.horizontal, narrow ? 8 : (compact ? 12 : 18))
         .frame(height: Self.height - 4)
         .padding(.vertical, 2)
         .modifier(WorkspaceGlass(shape: Capsule(), interactive: true, darkTint: false, surfaceTint: 0.28))
@@ -239,7 +242,7 @@ struct PlaybackTransportView: View {
         }
     }
 
-    private var trackProgress: some View {
+    private func trackProgress(narrow: Bool) -> some View {
         Group {
             Group {
                 HStack(spacing: 7) {
@@ -261,18 +264,22 @@ struct PlaybackTransportView: View {
                         if player.isBufferingTrack {
                             HStack(spacing: 5) {
                                 ProgressView().controlSize(.small)
-                                Text(LocalizedStringKey(bufferingLabel))
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
+                                if !narrow {
+                                    Text(LocalizedStringKey(bufferingLabel))
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                             .fixedSize()
                             .accessibilityLabel(Text(LocalizedStringKey(bufferingLabel)))
                         } else if player.seeking || player.isDecoding {
                             HStack(spacing: 5) {
                                 ProgressView().controlSize(.small)
-                                Text("解码中 \(Int((player.decodeProgress * 100).rounded(.down)))%")
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
+                                if !narrow {
+                                    Text("解码中 \(Int((player.decodeProgress * 100).rounded(.down)))%")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                             .fixedSize()
                             .accessibilityLabel("解码中 \(Int(player.decodeProgress * 100))%")

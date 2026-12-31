@@ -2443,6 +2443,10 @@ struct QueueAudioInspection: Sendable {
 
 @MainActor
 final class WindowState: ObservableObject {
+    static let minimumWindowWidth: CGFloat = 360
+    static let minimumWindowHeight: CGFloat = 679
+    static let narrowLayoutThreshold: CGFloat = 450
+
     enum LayoutPreset: String, CaseIterable, Identifiable {
         case narrow, tall, medium, wide
         var id: Self { self }
@@ -2470,6 +2474,8 @@ final class WindowState: ObservableObject {
     @Published var isLeftSidebarVisible = true
     @Published var isRightLyricsVisible = true
     @Published var selectedLayoutPreset: LayoutPreset? = .wide
+    @Published private(set) var minimumWidth = WindowState.minimumWindowWidth
+    @Published private(set) var minimumHeight = WindowState.minimumWindowHeight
     private var resizeObserver: NSObjectProtocol?
 
     init() {
@@ -2488,29 +2494,49 @@ final class WindowState: ObservableObject {
         let screen = window.screen ?? NSScreen.main
         let visible = screen?.visibleFrame ?? window.frame
         let size: NSSize
+        let requestedHeight: CGFloat
+        let availableHeight: CGFloat
         if preset == .narrow {
-            let aspectWidth: CGFloat = 9.0
-            let aspectHeight: CGFloat = 19.5
-            let target = preset.size
-            let maxAvailableHeight = max(1, visible.height - 24)
-            let fitsWidth = target.width <= visible.width
-            let fitsHeight = target.height <= maxAvailableHeight
-            if fitsWidth && fitsHeight {
-                size = target
-            } else {
-                let finalHeight = min(maxAvailableHeight, visible.width * aspectHeight / aspectWidth)
-                size = NSSize(width: (finalHeight * aspectWidth / aspectHeight).rounded(),
-                              height: finalHeight)
-            }
+            let currentWidth = window.frame.width
+            let aspectRatio = 19.5 / 9.0
+            let preferredWidth = currentWidth < Self.narrowLayoutThreshold ? currentWidth : preset.size.width
+            requestedHeight = (preferredWidth * aspectRatio).rounded()
+            availableHeight = max(1, visible.height - 24)
+            let fittingWidth = max(1, (min(visible.width, availableHeight / aspectRatio)).rounded(.down))
+            let finalWidth = requestedHeight <= availableHeight && preferredWidth <= visible.width
+                ? preferredWidth
+                : fittingWidth
+            let finalHeight = min(availableHeight, (finalWidth * aspectRatio).rounded())
+            minimumWidth = min(Self.minimumWindowWidth, finalWidth)
+            minimumHeight = min(Self.minimumWindowHeight, finalHeight)
+            window.minSize.width = min(window.minSize.width, finalWidth)
+            window.minSize.height = min(window.minSize.height, finalHeight)
+            size = NSSize(width: finalWidth, height: finalHeight)
         } else {
+            minimumWidth = Self.minimumWindowWidth
+            minimumHeight = Self.minimumWindowHeight
+            requestedHeight = preset.size.height
+            availableHeight = visible.height
             size = NSSize(width: min(preset.size.width, visible.width),
                           height: min(preset.size.height, visible.height))
         }
         let origin = NSPoint(
-            x: min(max(window.frame.minX, visible.minX), visible.maxX - size.width),
+            x: max(visible.minX, min(window.frame.minX, visible.maxX - size.width)),
             y: min(max(window.frame.maxY - size.height, visible.minY), visible.maxY - size.height)
         )
-        window.setFrame(NSRect(origin: origin, size: size), display: true, animate: true)
+        window.disableScreenUpdatesUntilFlush()
+        window.setFrame(NSRect(origin: origin, size: size), display: false, animate: false)
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        #if DEBUG
+        if preset == .narrow {
+            DispatchQueue.main.async { [weak window] in
+                guard let window else { return }
+                let actual = window.frame.size
+                print("iPhone window (pt): requested height \(requestedHeight), screen limit \(availableHeight), minimum height \(window.minSize.height), actual \(actual.width) × \(actual.height)")
+            }
+        }
+        #endif
     }
 
     func restoreDefault() { apply(.wide) }

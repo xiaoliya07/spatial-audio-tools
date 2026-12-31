@@ -61,17 +61,6 @@ final class DecoderAppDelegate: NSObject, NSApplicationDelegate {
            let image = NSImage(contentsOf: url) {
             NSApp.applicationIconImage = image
         }
-        // Apply the requested launch frame every time, including after macOS
-        // restores a previously resized window. Resizing remains available afterward.
-        DispatchQueue.main.async {
-            guard let window = NSApp.windows.first(where: { $0.canBecomeMain }) else { return }
-            let screen = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? window.frame
-            let size = NSSize(width: min(MainWindowLayout.size.width, screen.width),
-                              height: min(MainWindowLayout.size.height, screen.height))
-            let origin = NSPoint(x: screen.midX - size.width / 2,
-                                 y: screen.midY - size.height / 2)
-            window.setFrame(NSRect(origin: origin, size: size), display: true)
-        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -134,6 +123,7 @@ struct Spatial_Audio_ToolsApp: App {
                 }
         }
         .defaultSize(width: MainWindowLayout.size.width, height: MainWindowLayout.size.height)
+        .defaultPosition(.center)
         .windowResizability(.contentMinSize)
         .windowStyle(.hiddenTitleBar)
         .windowToolbarStyle(.unifiedCompact)
@@ -248,7 +238,9 @@ private struct WorkspaceWindowLayoutCommands: Commands {
             ForEach(WindowState.LayoutPreset.allCases) { preset in
                 Toggle(WorkspaceLanguage.text(preset.title, locale: locale), isOn: Binding(
                     get: { windowState?.selectedLayoutPreset == preset },
-                    set: { selected in if selected { windowState?.apply(preset) } }
+                    set: { selected in
+                        if selected || preset == .narrow { windowState?.apply(preset) }
+                    }
                 ))
             }
             Divider()

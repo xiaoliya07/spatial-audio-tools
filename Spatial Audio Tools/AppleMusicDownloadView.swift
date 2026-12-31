@@ -28,8 +28,8 @@ struct MusicArtistCredit: Identifiable {
 struct MusicSearchResult: Identifiable, Decodable {
     let trackId: Int?
     let collectionId: Int?
-    let trackName: String?
-    let collectionName: String?
+    var trackName: String?
+    var collectionName: String?
     let artistName: String?
     let artworkUrl100: String?
     let trackViewUrl: String?
@@ -95,6 +95,20 @@ struct MusicSearchResult: Identifiable, Decodable {
     var title: String { trackName ?? collectionName ?? "未命名" }
     var subtitle: String { collectionName == nil || collectionName == title ? (artistName ?? "Apple Music") : "\(artistName ?? "Apple Music") · \(collectionName!)" }
     var url: String { trackViewUrl ?? collectionViewUrl ?? "" }
+    var playlistID: String? {
+        guard kind == "playlist", let id = URL(string: url)?.lastPathComponent, id.hasPrefix("pl.") else { return nil }
+        return id
+    }
+
+    func withCatalogName(_ names: [String: String]) -> Self {
+        var result = self
+        if kind == "artist", let id = resolvedArtistID, let name = names[id] {
+            result.trackName = name
+        } else if let id = playlistID, let name = names[id] {
+            result.collectionName = name
+        }
+        return result
+    }
     /// 列表缩略图 34pt、播放条 36pt，100×100 已覆盖 2x 屏，无需拉 600×600 大图。
     var artworkURL: URL? { artworkUrl100.flatMap { URL(string: $0) } }
 }
@@ -305,8 +319,8 @@ enum MusicSearchHit: Identifiable {
         switch self {
         case let .album(r): "album-\(r.id)"
         case let .song(r): "song-\(r.id)"
-        case let .artist(r): "artist-\(r.id)"
-        case let .playlist(r): "playlist-\(r.id)"
+        case let .artist(r): "artist-\(r.resolvedArtistID ?? r.id)"
+        case let .playlist(r): "playlist-\(r.playlistID ?? r.id)"
         case let .musicVideo(r): "mv-\(r.id)"
         }
     }
@@ -537,9 +551,14 @@ final class AppleMusicDownloadModel: ObservableObject {
         return FileManager.default.isExecutableFile(atPath: url.path) ? url : nil
     }
 
-    func refresh(checkWrapper: Bool = true) {
-        loginCached = FileManager.default.fileExists(atPath: wrapperData.appendingPathComponent("token_cache.json").path)
+    func refreshLoginStatus() {
+        let cached = FileManager.default.fileExists(atPath: wrapperData.appendingPathComponent("token_cache.json").path)
             || !(configValue("authorization-token") ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if loginCached != cached { loginCached = cached }
+    }
+
+    func refresh(checkWrapper: Bool = true) {
+        refreshLoginStatus()
         ffmpegAvailable = bundledFFmpeg != nil
         guard checkWrapper else { return }
         Task {
@@ -575,6 +594,7 @@ final class AppleMusicDownloadModel: ObservableObject {
         do {
             try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
             try configText.write(to: configURL, atomically: true, encoding: .utf8)
+            refreshLoginStatus()
             append("配置已保存：\(configURL.path)")
         } catch { append("保存配置失败：\(error.localizedDescription)") }
     }
@@ -592,6 +612,7 @@ final class AppleMusicDownloadModel: ObservableObject {
             do {
                 try FileManager.default.createDirectory(at: self.support, withIntermediateDirectories: true)
                 try updated.write(to: self.configURL, atomically: true, encoding: .utf8)
+                self.refreshLoginStatus()
             } catch { self.append("写入配置失败：\(error.localizedDescription)") }
         }
     }
@@ -658,14 +679,6 @@ final class AppleMusicDownloadModel: ObservableObject {
             return
         }
 
-        let storefront = configValue("storefront") ?? "us"
-        let key = "\(storefront)|\(term)"
-        if let cached = searchCache[key], Date().timeIntervalSince(cached.date) < 60 {
-            rankedSearchResults = cached.top
-            searchResults = cached.hits
-            return
-        }
-
         isSearching = true
         let mode = searchMode
         searchRequest = Task {
@@ -674,6 +687,14 @@ final class AppleMusicDownloadModel: ObservableObject {
                     isSearching = false
                     searchRequest = nil
                 }
+            }
+            let storefront = await catalogStorefront()
+            guard generation == searchGeneration, !Task.isCancelled else { return }
+            let key = "\(storefront)|\(MusicCatalogRequests.prefersEnglish)|\(term)"
+            if let cached = searchCache[key], Date().timeIntervalSince(cached.date) < 60 {
+                rankedSearchResults = cached.top
+                searchResults = cached.hits
+                return
             }
             let types = ["artists", "albums", "songs", "playlists", "music-videos"]
             if let page = await fetchCatalogSearch(term: term, storefront: storefront, token: token, types: types) {
@@ -710,7 +731,7 @@ final class AppleMusicDownloadModel: ObservableObject {
                 return
             }
             guard !Task.isCancelled else { return }
-            let legacy = await fetchLegacySearch(term: term, mode: mode)
+            let legacy = await fetchLegacySearch(term: term, mode: mode, storefront: storefront, token: token)
             guard generation == searchGeneration, !Task.isCancelled else { return }
             if let legacy {
                 searchResults = legacy
@@ -863,6 +884,7 @@ final class AppleMusicDownloadModel: ObservableObject {
         }
 
         guard !hits.isEmpty else { return nil }
+        hits = await localizedSearchHits(hits, storefront: storefront, token: token)
         var hitsByURL: [String: MusicSearchHit] = [:]
         for hit in hits where !hit.result.url.isEmpty {
             hitsByURL[hit.result.url] = hit
@@ -882,7 +904,23 @@ final class AppleMusicDownloadModel: ObservableObject {
         return CatalogSearchPage(hits: hits, topResults: topResults, nextByType: nextByType)
     }
 
-    private func fetchLegacySearch(term: String, mode: String) async -> [MusicSearchHit]? {
+    private func localizedSearchHits(_ hits: [MusicSearchHit], storefront: String, token: String) async -> [MusicSearchHit] {
+        let results = hits.map(\.result)
+        let names = await chineseCatalogNames(
+            artistIDs: results.filter { $0.kind == "artist" }.compactMap(\.resolvedArtistID),
+            playlistIDs: results.compactMap(\.playlistID), storefront: storefront, token: token
+        )
+        guard !names.isEmpty else { return hits }
+        return hits.map { hit in
+            switch hit {
+            case .artist(let result): .artist(result.withCatalogName(names))
+            case .playlist(let result): .playlist(result.withCatalogName(names))
+            default: hit
+            }
+        }
+    }
+
+    private func fetchLegacySearch(term: String, mode: String, storefront: String, token: String) async -> [MusicSearchHit]? {
         let entity = mode == "artist" ? "musicArtist" : mode == "album" ? "album" : "song"
         var components = URLComponents(string: "https://itunes.apple.com/search")!
         components.queryItems = [
@@ -890,7 +928,7 @@ final class AppleMusicDownloadModel: ObservableObject {
             URLQueryItem(name: "entity", value: entity),
             URLQueryItem(name: "media", value: "music"),
             URLQueryItem(name: "limit", value: "40"),
-            URLQueryItem(name: "country", value: "us"),
+            URLQueryItem(name: "country", value: storefront),
         ]
         guard let url = components.url,
               let (data, response) = try? await MusicCatalogRequests.shared.data(for: URLRequest(url: url)),
@@ -899,9 +937,12 @@ final class AppleMusicDownloadModel: ObservableObject {
         let hits = decoded.results.map { result -> MusicSearchHit in
             if result.trackId != nil { return .song(result) }
             if result.collectionId != nil { return .album(result) }
-            return .artist(result)
+            var artist = result
+            artist.trackName = result.artistName ?? result.trackName
+            artist.artistID = result.resolvedArtistID
+            return .artist(artist)
         }
-        return hits.isEmpty ? nil : hits
+        return hits.isEmpty ? nil : await localizedSearchHits(hits, storefront: storefront, token: token)
     }
 
     /// Apple Music 的封面模板是 `{w}x{h}bb.jpg`，替换成具体尺寸。
@@ -909,7 +950,8 @@ final class AppleMusicDownloadModel: ObservableObject {
     /// 播放列表的 tracks 关系不返回子关系，只能单独查 songs 端点。
     func resolveTrackAlbum(_ track: MusicSearchResult) async -> MusicSearchResult? {
         guard let id = track.trackId.map(String.init), let token = catalogToken() else { return nil }
-        let relations = await fetchTrackRelations(ids: [id], storefront: configValue("storefront") ?? "us", token: token)
+        let storefront = await catalogStorefront()
+        let relations = await fetchTrackRelations(ids: [id], storefront: storefront, token: token)
         guard let albumID = relations[id]?.album else { return nil }
         var resolved = track
         resolved.albumID = albumID
@@ -1017,23 +1059,22 @@ final class AppleMusicDownloadModel: ObservableObject {
             isLoadingAlbum = true
         }
         albumError = nil
-        let storefront = configValue("storefront") ?? "us"
         // 记录发起时的代次，await 回来后校验是否已过期。
         albumRequest?.cancel()
         let generation = detailGeneration
 
-        let cacheKey = "\(storefront):\(collectionID)" as NSString
-        if let cached = albumDetails.object(forKey: cacheKey),
-           Date().timeIntervalSince(cached.savedAt) < 300 {
-            if isSwitching { detailStack.append(DetailSnapshot(level: .album, album: cached.detail)) }
-            openedAlbum = cached.detail
-            isLoadingAlbum = false
-            refreshTopSnapshot()
-            return
-        }
-
         albumRequest = Task {
             defer { if generation == detailGeneration, !Task.isCancelled { isLoadingAlbum = false } }
+            let storefront = await catalogStorefront()
+            guard generation == detailGeneration, !Task.isCancelled else { return }
+            let cacheKey = "\(storefront):\(collectionID)" as NSString
+            if let cached = albumDetails.object(forKey: cacheKey),
+               Date().timeIntervalSince(cached.savedAt) < 300 {
+                if isSwitching { detailStack.append(DetailSnapshot(level: .album, album: cached.detail)) }
+                openedAlbum = cached.detail
+                refreshTopSnapshot()
+                return
+            }
 
             // 主请求：不带 views，最快返回曲目列表并立即渲染。
             if let token = catalogToken(),
@@ -1043,6 +1084,7 @@ final class AppleMusicDownloadModel: ObservableObject {
                 openedAlbum = detail
                 refreshTopSnapshot()
             } else if !Task.isCancelled, let detail = await fetchAlbumViaLookup(collectionID: collectionID,
+                                                             storefront: storefront,
                                                              name: fallbackName,
                                                              artist: fallbackArtist,
                                                              artworkURL: artworkURL) {
@@ -1059,7 +1101,7 @@ final class AppleMusicDownloadModel: ObservableObject {
             }
 
             isLoadingAlbum = false
-            async let popularity = fetchPopularity(collectionID: collectionID)
+            async let popularity = fetchPopularity(collectionID: collectionID, storefront: storefront)
             if let token = catalogToken() {
                 let albumArtist = openedAlbum?.artist ?? ""
                 let tracks = openedAlbum?.tracks ?? []
@@ -1151,7 +1193,6 @@ final class AppleMusicDownloadModel: ObservableObject {
         categorySections = []
         isLoadingCategory = true
 
-        let storefront = (configValue("storefront") ?? "us").lowercased()
         let genre = chartGenre
         // 与其它详情页一致：捕获代次，过期结果直接丢弃。
         let generation = detailGeneration
@@ -1162,10 +1203,16 @@ final class AppleMusicDownloadModel: ObservableObject {
                 }
             }
 
+            let storefront = await catalogStorefront()
+            guard !Task.isCancelled, generation == detailGeneration else { return }
+            let token = catalogToken()
             if category.isCharts {
                 var sections = await fetchChartSections(genre: genre, storefront: storefront)
                 if genre == "34", sections?.isEmpty != false, !Task.isCancelled {
                     sections = await CuratorScraper.fetchCharts(storefront: storefront)
+                }
+                if let results = sections {
+                    sections = await localizedCatalogSections(results, storefront: storefront, token: token)
                 }
                 guard !Task.isCancelled, generation == detailGeneration, openedCategory == category else { return }
                 categorySections = sections ?? []
@@ -1173,7 +1220,7 @@ final class AppleMusicDownloadModel: ObservableObject {
                     categoryError = "暂时无法加载此榜单。"
                 }
                 isLoadingCategory = false
-                if let sections, let token = catalogToken() {
+                if let sections, let token {
                     let enriched = await enrichChartSongTraits(sections, storefront: storefront, token: token)
                     guard !Task.isCancelled, generation == detailGeneration, openedCategory == category else { return }
                     categorySections = enriched
@@ -1181,26 +1228,29 @@ final class AppleMusicDownloadModel: ObservableObject {
                 return
             }
 
-            // 1) curator 页面：分区内容，不需要 token。
-            // K-Pop 的中国大陆编辑页使用独立的 curator ID。
+            // K-Pop uses a dedicated editorial page. Item details use the account storefront.
             if category.genreID == "51",
-               let sections = await CuratorScraper.fetch(
-                   pageURL: "https://music.apple.com/cn/curator/apple-music-k-pop/1019399551"
+               let results = await CuratorScraper.fetch(
+                   pageURL: "https://music.apple.com/cn/curator/apple-music-k-pop/1019399551", storefront: "cn"
                ) {
+                let sections = await localizedCatalogSections(results, storefront: storefront, token: token)
                 guard !Task.isCancelled, generation == detailGeneration, openedCategory == category else { return }
                 categorySections = sections
                 return
             }
-            guard !Task.isCancelled else { return }
-            if !category.curatorURL.isEmpty,
-               let sections = await CuratorScraper.fetch(pageURL: category.curatorURL) {
+
+            guard !Task.isCancelled, generation == detailGeneration else { return }
+            let curatorURL = category.curatorURL
+            if !curatorURL.isEmpty,
+               let results = await CuratorScraper.fetch(pageURL: curatorURL, storefront: storefront) {
+                let sections = await localizedCatalogSections(results, storefront: storefront, token: token)
                 guard !Task.isCancelled, generation == detailGeneration, openedCategory == category else { return }
                 categorySections = sections
                 return
             }
 
             // 2) 回退：genre 排行榜 / 关键词搜索，需要 token。
-            guard let token = catalogToken() else {
+            guard let token else {
                 guard !Task.isCancelled, generation == detailGeneration, openedCategory == category else { return }
                 categoryError = "需要先登录 Apple Music 才能浏览分类内容。"
                 return
@@ -1225,6 +1275,22 @@ final class AppleMusicDownloadModel: ObservableObject {
     }
 
     private var categoryRequest: Task<Void, Never>?
+
+    private func catalogCardNames(_ items: [CuratorItem], storefront: String, token: String?) async -> [String: String] {
+        await chineseCatalogNames(artistIDs: items.filter { $0.kind == .artist }.map(\.itemID),
+                                  playlistIDs: items.filter { $0.kind == .playlist }.map(\.itemID),
+                                  storefront: storefront, token: token)
+    }
+
+    private func localizedCatalogSections(_ sections: [CuratorSection], storefront: String,
+                                          token: String?) async -> [CuratorSection] {
+        let names = await catalogCardNames(sections.flatMap(\.items), storefront: storefront, token: token)
+        guard !names.isEmpty else { return sections }
+        return sections.map { section in
+            CuratorSection(id: section.id, title: section.title, items: section.items.map { $0.withCatalogName(names) },
+                           seeAllURL: section.seeAllURL)
+        }
+    }
 
     private func enrichChartSongTraits(_ sections: [CuratorSection], storefront: String,
                                        token: String) async -> [CuratorSection] {
@@ -1305,7 +1371,6 @@ final class AppleMusicDownloadModel: ObservableObject {
         artistError = nil
         isLoadingArtist = true
 
-        let storefront = configValue("storefront") ?? "us"
         let generation = detailGeneration
         artistRequest?.cancel()
         artistRequest = Task {
@@ -1316,6 +1381,8 @@ final class AppleMusicDownloadModel: ObservableObject {
                 }
                 return
             }
+            let storefront = await catalogStorefront()
+            guard generation == detailGeneration, !Task.isCancelled else { return }
             if let profile = await fetchArtistProfile(artistID: artistID, storefront: storefront, token: token, generation: generation) {
                 guard generation == detailGeneration, !Task.isCancelled else { return }
                 openedArtist = profile
@@ -1344,7 +1411,6 @@ final class AppleMusicDownloadModel: ObservableObject {
         playlistError = nil
         isLoadingPlaylist = true
 
-        let storefront = configValue("storefront") ?? "us"
         playlistRequest?.cancel()
         let generation = detailGeneration
         playlistRequest = Task {
@@ -1355,19 +1421,15 @@ final class AppleMusicDownloadModel: ObservableObject {
                 }
                 return
             }
+            let storefront = await catalogStorefront()
+            guard generation == detailGeneration, !Task.isCancelled else { return }
             if let detail = await fetchPlaylist(id: id, storefront: storefront, token: token) {
                 guard generation == detailGeneration, !Task.isCancelled else { return }
                 openedPlaylist = detail
                 refreshTopSnapshot()
                 isLoadingPlaylist = false
-                async let artists = CuratorScraper.fetchPlaylistArtists(id: id, storefront: storefront)
-                async let tracks = enrichPlaylistTracks(detail.tracks, storefront: storefront, token: token)
                 var enriched = detail
-                enriched.featuredArtists = await artists
-                guard generation == detailGeneration, !Task.isCancelled else { return }
-                openedPlaylist = enriched
-                refreshTopSnapshot()
-                enriched.tracks = await tracks
+                enriched.tracks = await enrichPlaylistTracks(detail.tracks, storefront: storefront, token: token)
                 guard generation == detailGeneration, !Task.isCancelled else { return }
                 openedPlaylist = enriched
                 refreshTopSnapshot()
@@ -1392,6 +1454,7 @@ final class AppleMusicDownloadModel: ObservableObject {
             URLQueryItem(name: "extend", value: "editorialVideo"),
             URLQueryItem(name: "extend[songs]", value: "editorialVideo"),
             URLQueryItem(name: "include", value: "tracks,albums,artists"),
+            URLQueryItem(name: "views", value: "featured-artists"),
             URLQueryItem(name: "limit[tracks]", value: "300"),
             URLQueryItem(name: "l", value: "en-US"),
         ]
@@ -1406,6 +1469,21 @@ final class AppleMusicDownloadModel: ObservableObject {
               let entries = root["data"] as? [[String: Any]],
               let entry = entries.first else { return nil }
 
+        let views = entry["views"] as? [String: [String: Any]]
+        let artistEntries = views?["featured-artists"]?["data"] as? [[String: Any]] ?? []
+        var artistIDs = Set<String>()
+        let featuredArtists = artistEntries.compactMap { entry -> CuratorItem? in
+            guard let id = entry["id"] as? String, artistIDs.insert(id).inserted,
+                  let attributes = entry["attributes"] as? [String: Any],
+                  let name = attributes["name"] as? String else { return nil }
+            let artwork = attributes["artwork"] as? [String: Any]
+            return CuratorItem(kind: .artist, title: name, subtitle: "",
+                               url: attributes["url"] as? String ?? "", itemID: id,
+                               artwork: artwork?["url"] as? String ?? "",
+                               originalArtwork: CatalogArtworkImage(original: artwork))
+        }
+        async let displayNames = chineseCatalogNames(artistIDs: featuredArtists.map(\.itemID), playlistIDs: [id],
+                                                     storefront: storefront, token: token)
         let attributes = entry["attributes"] as? [String: Any] ?? [:]
         let name = attributes["name"] as? String ?? "播放列表"
         let curator = attributes["curatorName"] as? String
@@ -1480,9 +1558,11 @@ final class AppleMusicDownloadModel: ObservableObject {
             return tracks
         }()
 
-        return PlaylistDetail(id: id, name: name, curator: curator,
+        let names = await displayNames
+        return PlaylistDetail(id: id, name: names[id] ?? name, curator: curator,
                               artworkURL: artworkPoster, description: notes, tracks: tracks,
                               hasMoreTracks: next?.isEmpty == false,
+                              featuredArtists: featuredArtists.map { $0.withCatalogName(names) },
                               animatedArtwork: animatedArtwork,
                               tallMotion: (tall?["video"] as? String).flatMap { URL(string: $0) },
                               tallPoster: artworkTemplate(tall?["previewFrame"] ?? tall?["preview"], size: 1200,
@@ -1505,6 +1585,15 @@ final class AppleMusicDownloadModel: ObservableObject {
             }
         }
 
+        let names = await chineseCatalogNames(artistIDs: tracks.flatMap(\.artistCredits).map(\.id),
+                                              storefront: storefront, token: token)
+        if !names.isEmpty {
+            for index in tracks.indices {
+                tracks[index].artistCredits = tracks[index].artistCredits.map { credit in
+                    MusicArtistCredit(id: credit.id, name: names[credit.id] ?? credit.name)
+                }
+            }
+        }
         return tracks
     }
 
@@ -1702,6 +1791,10 @@ final class AppleMusicDownloadModel: ObservableObject {
         let genre = (attributes["genreNames"] as? [String])?.first
         let entryViews = entry["views"] as? [String: Any] ?? [:]
 
+        func viewData(_ key: String) -> [[String: Any]] {
+            (entryViews[key] as? [String: Any])?["data"] as? [[String: Any]] ?? []
+        }
+
         let editorialVideo = attributes["editorialVideo"] as? [String: Any]
         let motion = (editorialVideo?["motionArtistWide16x9"]
             ?? editorialVideo?["motionArtistFullscreen16x9"]
@@ -1715,6 +1808,11 @@ final class AppleMusicDownloadModel: ObservableObject {
         let originalLogo = artistArtworkURL(logoArtwork, width: 640, height: 640, crop: "bb")
         async let webPage = fetchArtistWebPage(artistID: artistID, storefront: storefront)
         async let chinesePage = storefront == "cn" ? nil : fetchArtistWebPage(artistID: artistID, storefront: "cn")
+        var displayNames = await chineseCatalogNames(
+            artistIDs: [artistID] + viewData("similar-artists").compactMap { $0["id"] as? String },
+            playlistIDs: viewData("featured-playlists").compactMap { $0["id"] as? String },
+            storefront: storefront, token: token
+        )
 
         func nextPage(_ key: String) -> String? {
             (entryViews[key] as? [String: Any])?["next"] as? String
@@ -1769,10 +1867,6 @@ final class AppleMusicDownloadModel: ObservableObject {
                     ?? page?.media.backgroundHex ?? (attributes["artwork"] as? [String: Any])?["bgColor"] as? String,
                 keyColorHex: page?.media.keyColorHex
             )
-            func viewData(_ key: String) -> [[String: Any]] {
-                (entryViews[key] as? [String: Any])?["data"] as? [[String: Any]] ?? []
-            }
-
             // 专辑条目 → 展示模型。
             func albumItems(_ key: String, extra: [[String: Any]] = []) -> [MusicSearchResult] {
                 var seen = Set<String>()
@@ -1810,7 +1904,7 @@ final class AppleMusicDownloadModel: ObservableObject {
                         trackId: nil,
                         collectionId: nil,
                         trackName: nil,
-                        collectionName: listName,
+                        collectionName: (item["id"] as? String).flatMap { displayNames[$0] } ?? listName,
                         artistName: a["curatorName"] as? String,
                         artworkUrl100: artworkTemplate(a["artwork"], size: 300),
                         trackViewUrl: nil,
@@ -1898,7 +1992,7 @@ final class AppleMusicDownloadModel: ObservableObject {
             }
 
             return ArtistProfile(
-                id: artistID, name: name, artworkURL: artwork, genre: genre,
+                id: artistID, name: displayNames[artistID] ?? name, artworkURL: artwork, genre: genre,
                 topSongs: topSongs,
                 featuredAlbums: featuredAlbums,
                 albums: fullAlbums,
@@ -1911,8 +2005,9 @@ final class AppleMusicDownloadModel: ObservableObject {
                 latestRelease: page?.featured.map(withCatalogTraits) ?? albumItems("latest-release").first ?? newestFirst(fullAlbums + singlesAndEPs,
                     fullAlbumEntries + singles).first,
                 musicVideos: videos,
-                moreToSee: page?.moreToSee ?? [],
-                similarArtists: page?.similar ?? artistShelfItems(viewData("similar-artists"), isVideo: false),
+                moreToSee: (page?.moreToSee ?? []).map { $0.withCatalogName(displayNames) },
+                similarArtists: (page?.similar ?? artistShelfItems(viewData("similar-artists"), isVideo: false))
+                    .map { $0.withCatalogName(displayNames) },
                 origin: attributes["origin"] as? String,
                 birthDate: attributes["birthDate"] as? String
             )
@@ -1959,6 +2054,11 @@ final class AppleMusicDownloadModel: ObservableObject {
         refreshTopSnapshot()
 
         let page = await webPage
+        let webArtistIDs = ((page?.similar ?? []) + (page?.moreToSee ?? []))
+            .filter { $0.kind == "artist" }.compactMap(\.resolvedArtistID)
+        let webNames = await chineseCatalogNames(artistIDs: webArtistIDs.filter { displayNames[$0] == nil },
+                                                storefront: storefront, token: token)
+        displayNames.merge(webNames, uniquingKeysWith: { current, _ in current })
         guard !Task.isCancelled, generation == detailGeneration, let songs = openedArtist?.topSongs else { return nil }
         openedArtist = makeProfile(page: page, topSongs: songs, addedAlbums: addedAlbums,
                                    addedSingles: addedSingles)
@@ -2027,7 +2127,7 @@ final class AppleMusicDownloadModel: ObservableObject {
 
     func loadCollectionPoster(for id: String, playlist: Bool, tall: Bool) async {
         let kind = playlist ? "playlist" : "album"
-        let storefront = configValue("storefront") ?? "us"
+        let storefront = await catalogStorefront()
         let key = "\(storefront)/\(kind)/\(id)"
         if !checkedPosters.contains(key) {
             let url = URL(string: "https://music.apple.com")!
@@ -2077,6 +2177,7 @@ final class AppleMusicDownloadModel: ObservableObject {
         let request = URLRequest(url: url, timeoutInterval: 8)
         guard let (data, response) = try? await MusicCatalogRequests.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
+              response.url?.pathComponents.dropFirst().first == url.pathComponents.dropFirst().first,
               let html = String(data: data, encoding: .utf8),
               let script = html.range(of: #"id="serialized-server-data">"#),
               let end = html.range(of: "</script>", range: script.upperBound..<html.endIndex),
@@ -2312,15 +2413,15 @@ final class AppleMusicDownloadModel: ObservableObject {
     }
 
     func albumForPlayback(id: String, title: String, artist: String?, artworkURL: URL?) async -> MusicAlbumDetail? {
-        let storefront = configValue("storefront") ?? "us"
         if let openedAlbum, openedAlbum.id == id { return openedAlbum }
+        let storefront = await catalogStorefront()
         if let cached = albumDetails.object(forKey: "\(storefront):\(id)" as NSString) { return cached.detail }
         if let token = catalogToken(),
            let album = await fetchAlbumViaAPI(collectionID: id, storefront: storefront, token: token) {
             return album
         }
         guard !Task.isCancelled else { return nil }
-        return await fetchAlbumViaLookup(collectionID: id, name: title, artist: artist, artworkURL: artworkURL)
+        return await fetchAlbumViaLookup(collectionID: id, storefront: storefront, name: title, artist: artist, artworkURL: artworkURL)
     }
 
     private func fetchAlbumViaAPI(collectionID: String, storefront: String, token: String) async -> MusicAlbumDetail? {
@@ -2433,12 +2534,16 @@ final class AppleMusicDownloadModel: ObservableObject {
             let view = views?[key] as? [String: Any]
             return albumShelfCards(view?["data"] as? [[String: Any]] ?? [], excludingAlbum: collectionID)
         }
-        return (cards("appears-on"), cards("related-albums"))
+        let playlists = cards("appears-on")
+        let albums = cards("related-albums")
+        let names = await chineseCatalogNames(playlistIDs: (playlists + albums).compactMap(\.playlistID),
+                                              storefront: storefront, token: token)
+        return (playlists.map { $0.withCatalogName(names) }, albums.map { $0.withCatalogName(names) })
     }
 
     fileprivate func musicVideoCatalog(id: String) async -> (metadata: String, more: [MusicSearchResult], related: [MusicSearchResult]) {
         guard let token = catalogToken() else { return ("", [], []) }
-        let storefront = configValue("storefront") ?? "us"
+        let storefront = await catalogStorefront()
         let entries = await albumShelfEntries(path: "/music-videos/\(id)", query: [
             URLQueryItem(name: "include", value: "artists"),
             URLQueryItem(name: "views", value: "more-by-artist,more-in-genre")
@@ -2482,6 +2587,37 @@ final class AppleMusicDownloadModel: ObservableObject {
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return [] }
         return root["data"] as? [[String: Any]] ?? []
+    }
+
+    /// 按原曲库的条目 ID 查 Apple 提供的简体中文显示名。
+    private func chineseCatalogNames(artistIDs: [String] = [], playlistIDs: [String] = [],
+                                     storefront: String, token: String?) async -> [String: String] {
+        guard !MusicCatalogRequests.prefersEnglish, storefront != "cn", let token else { return [:] }
+        let artists = Set(artistIDs.filter { Int($0) != nil }).sorted()
+        let playlists = Set(playlistIDs.filter { $0.hasPrefix("pl.") }).sorted()
+        let batchSize = 25
+        var names: [String: String] = [:]
+        for start in stride(from: 0, to: max(artists.count, playlists.count), by: batchSize) {
+            guard !Task.isCancelled else { break }
+            var query = [
+                URLQueryItem(name: "l", value: "zh-Hans-CN"),
+                URLQueryItem(name: "omit[resource]", value: "relationships,views"),
+            ]
+            for (type, ids) in [("artists", artists), ("playlists", playlists)] where start < ids.count {
+                let batch = ids[start..<min(start + batchSize, ids.count)]
+                query.append(URLQueryItem(name: "ids[\(type)]", value: batch.joined(separator: ",")))
+                query.append(URLQueryItem(name: "fields[\(type)]", value: "name"))
+            }
+            let entries = await albumShelfEntries(path: "", query: query, storefront: "cn", token: token)
+            for entry in entries {
+                guard let id = entry["id"] as? String,
+                      let attributes = entry["attributes"] as? [String: Any],
+                      let name = attributes["name"] as? String,
+                      !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                names[id] = name
+            }
+        }
+        return names
     }
 
     private func albumShelfCards(_ entries: [[String: Any]], excludingAlbum: String) -> [MusicSearchResult] {
@@ -2546,13 +2682,14 @@ final class AppleMusicDownloadModel: ObservableObject {
     }
 
     /// 回退路径：iTunes lookup 没有 audioTraits 与动态封面，但足以列出曲目。
-    private func fetchAlbumViaLookup(collectionID: String, name: String,
+    private func fetchAlbumViaLookup(collectionID: String, storefront: String, name: String,
                                      artist: String?, artworkURL: URL?) async -> MusicAlbumDetail? {
         var components = URLComponents(string: "https://itunes.apple.com/lookup")!
         components.queryItems = [
             URLQueryItem(name: "id", value: collectionID),
             URLQueryItem(name: "entity", value: "song"),
             URLQueryItem(name: "limit", value: "200"),
+            URLQueryItem(name: "country", value: storefront),
         ]
         guard let url = components.url,
               let (data, _) = try? await MusicCatalogRequests.shared.data(for: URLRequest(url: url)),
@@ -2616,7 +2753,7 @@ final class AppleMusicDownloadModel: ObservableObject {
 
     private func enrichAudioTraits(_ results: inout [MusicSearchResult], term: String) async {
         guard let token = catalogToken() else { return }
-        let storefront = configValue("storefront") ?? "us"
+        let storefront = await catalogStorefront()
         let entity = searchMode == "album" ? "albums" : "songs"
         var components = URLComponents(string: "https://amp-api.music.apple.com/v1/catalog/\(storefront)/search")!
         components.queryItems = [URLQueryItem(name: "term", value: term), URLQueryItem(name: "types", value: entity), URLQueryItem(name: "limit", value: "40")]
@@ -2662,12 +2799,40 @@ final class AppleMusicDownloadModel: ObservableObject {
         return nil
     }
 
-    func browseStorefront(configured: String) async -> String {
-        guard let developerToken = catalogToken(),
-              let userToken = configValue("media-user-token"), !userToken.isEmpty,
-              let url = URL(string: "https://api.music.apple.com/v1/me/storefront") else { return configured }
+    var configuredStorefront: String {
+        Self.validStorefront(configValue("storefront")) ?? "us"
+    }
 
-        var request = URLRequest(url: url, timeoutInterval: 5)
+    private static func validStorefront(_ value: String?) -> String? {
+        guard let code = value?.lowercased(), code.utf8.count == 2,
+              code.utf8.allSatisfy({ (97...122).contains($0) }) else { return nil }
+        return code
+    }
+
+    private var accountStorefrontRequest: (userToken: String, date: Date, task: Task<String?, Never>)?
+
+    func catalogStorefront() async -> String {
+        let wrapper = wrapperTokens()
+        let wrapperStorefront = Self.validStorefront(wrapper?["storefront_id"] as? String)
+        guard let userToken = configValue("media-user-token"),
+              !userToken.isEmpty, userToken != "your-media-user-token" else {
+            return wrapperStorefront ?? configuredStorefront
+        }
+        if userToken == wrapper?["music_token"] as? String, let wrapperStorefront {
+            return wrapperStorefront
+        }
+        guard let developerToken = catalogToken() else { return configuredStorefront }
+        if let cached = accountStorefrontRequest, cached.userToken == userToken,
+           Date().timeIntervalSince(cached.date) < 60 {
+            return await cached.task.value ?? configuredStorefront
+        }
+        let task = Task { await Self.fetchAccountStorefront(userToken: userToken, developerToken: developerToken) }
+        accountStorefrontRequest = (userToken, Date(), task)
+        return await task.value ?? configuredStorefront
+    }
+
+    private static func fetchAccountStorefront(userToken: String, developerToken: String) async -> String? {
+        var request = URLRequest(url: URL(string: "https://api.music.apple.com/v1/me/storefront")!, timeoutInterval: 5)
         request.setValue("Bearer \(developerToken)", forHTTPHeaderField: "Authorization")
         request.setValue(userToken, forHTTPHeaderField: "Music-User-Token")
 
@@ -2678,9 +2843,8 @@ final class AppleMusicDownloadModel: ObservableObject {
 
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
-              let storefront = try? JSONDecoder().decode(StorefrontResponse.self, from: data).data.first?.id,
-              storefront.count == 2, storefront.utf8.allSatisfy({ (97...122).contains($0) }) else { return configured }
-        return storefront
+              let result = try? JSONDecoder().decode(StorefrontResponse.self, from: data) else { return nil }
+        return validStorefront(result.data.first?.id)
     }
 
     private func authorizationToken() -> String? { configValue("authorization-token") }
@@ -2785,10 +2949,7 @@ final class AppleMusicDownloadModel: ObservableObject {
            !configured.isEmpty, configured != "your-authorization-token" {
             return configured.replacingOccurrences(of: "Bearer ", with: "")
         }
-        let tokenCache = wrapperData.appendingPathComponent("token_cache.json")
-        if let data = try? Data(contentsOf: tokenCache),
-           let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let token = object["dev_token"] as? String, !token.isEmpty {
+        if let token = wrapperTokens()?["dev_token"] as? String, !token.isEmpty {
             return token
         }
         let devTokenURL = wrapperData.appendingPathComponent("DEV_TOKEN")
@@ -2799,12 +2960,17 @@ final class AppleMusicDownloadModel: ObservableObject {
         return nil
     }
 
+    private func wrapperTokens() -> [String: Any]? {
+        guard let data = try? Data(contentsOf: wrapperData.appendingPathComponent("token_cache.json")) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    }
+
     /// 拉取一首歌的音频档位：先拿 enhancedHls m3u8，再解析主播放列表变体。
     /// 拉取制作人员（出演艺人 / 作曲作词 / 制作混音）。
     /// 通过 amp-api 的 include=credits 直接获取，无需抓网页版 HTML。
     func fetchCredits(trackID: String) async -> [TrackCreditsSection]? {
         guard let token = catalogToken() else { return nil }
-        let storefront = configValue("storefront") ?? "us"
+        let storefront = await catalogStorefront()
 
         var components = URLComponents(string: "https://amp-api.music.apple.com/v1/catalog/\(storefront)/songs/\(trackID)")!
         components.queryItems = [URLQueryItem(name: "include", value: "credits")]
@@ -2850,13 +3016,14 @@ final class AppleMusicDownloadModel: ObservableObject {
 
     /// 抓网页版专辑页 HTML，解析每首歌的 showPopularityIndicator（热门标记）。
     /// 该字段只存在于网页版内嵌序列化 JSON，amp-api 不提供。
-    func fetchPopularity(collectionID: String) async -> [String: Bool]? {
-        guard let url = URL(string: "https://music.apple.com/us/album/\(collectionID)") else { return nil }
+    func fetchPopularity(collectionID: String, storefront: String) async -> [String: Bool]? {
+        guard let url = URL(string: "https://music.apple.com/\(storefront)/album/\(collectionID)") else { return nil }
         var request = URLRequest(url: url, timeoutInterval: 15)
         request.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36", forHTTPHeaderField: "User-Agent")
 
         guard let (data, response) = try? await MusicCatalogRequests.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
+              response.url?.pathComponents.dropFirst().first == storefront,
               let html = String(data: data, encoding: .utf8) else { return nil }
 
         // 解析 "id":"track-lockup - <album> - <trackID>" 与对应 showPopularityIndicator。
@@ -2886,7 +3053,7 @@ final class AppleMusicDownloadModel: ObservableObject {
     }
 
     func fetchAudioProfile(trackID: String) async -> TrackAudioProfile? {
-        let storefront = configValue("storefront") ?? "us"
+        let storefront = await catalogStorefront()
         let cacheKey = "\(storefront)/\(trackID)"
         if let cached = audioProfileCache[cacheKey] { return cached }
 
@@ -3417,7 +3584,7 @@ final class AppleMusicDownloadModel: ObservableObject {
     /// 返回 (square, tall)，任一可能为 nil。
     private func fetchMotionArtworkURLs(collectionID: String) async -> (square: URL?, tall: URL?)? {
         guard let token = catalogToken() else { return nil }
-        let storefront = configValue("storefront") ?? "us"
+        let storefront = await catalogStorefront()
         var components = URLComponents(string: "https://amp-api.music.apple.com/v1/catalog/\(storefront)/albums/\(collectionID)")!
         components.queryItems = [URLQueryItem(name: "extend", value: "editorialVideo")]
         var request = URLRequest(url: components.url!, timeoutInterval: 15)
@@ -3841,6 +4008,7 @@ struct AppleMusicDownloadView: View {
     @State private var editorialModal: MusicEditorialModal?
     @ObservedObject var model: AppleMusicDownloadModel
     let browserSize: CGSize
+    let combinesToolbarActions: Bool
     private var compactBrowser: Bool { browserSize.width < 668 }
     private var prefersPortrait: Bool {
         // Keep room for actions and the floating transport below the 3:4 image.
@@ -4285,7 +4453,7 @@ struct AppleMusicDownloadView: View {
     }
 
     private var browseHeaderContent: some View {
-        TimelineView(.periodic(from: .now, by: 30)) { context in
+        TimelineView(.periodic(from: .now, by: 2)) { context in
             let catalogExpired = model.catalogAuthorizationExpired(at: context.date)
             VStack(alignment: .leading, spacing: 8) {
                 headerBar(catalogExpired: catalogExpired)
@@ -4298,6 +4466,10 @@ struct AppleMusicDownloadView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(8)
                 }
+            }
+            .onChange(of: context.date) { _, _ in model.refreshLoginStatus() }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                model.refreshLoginStatus()
             }
         }
         .padding(.top, headerEdgeInset)
@@ -4327,16 +4499,14 @@ struct AppleMusicDownloadView: View {
                         .frame(minWidth: 0, maxWidth: 320)
                         .transition(.move(edge: .trailing).combined(with: .opacity))
                 } else {
-                    WorkspaceToolbarButton(label: "打开搜索", symbol: "magnifyingglass") {
-                        withAnimation(detailAnimation) {
-                            searchExpanded = true
-                            searchFocused = true
-                        }
-                    }
-                    .transition(.opacity)
+                    searchButton().transition(.opacity)
                 }
-                sectionToggle
-                statusControl(catalogExpired: catalogExpired)
+                if combinesToolbarActions {
+                    combinedToolbarControl(catalogExpired: catalogExpired)
+                } else {
+                    sectionToggle()
+                    statusControl(catalogExpired: catalogExpired)
+                }
             }
             .frame(width: bounds.size.width, height: headerControlHeight)
             .onChange(of: searchFits, initial: true) { _, fits in
@@ -4383,9 +4553,8 @@ struct AppleMusicDownloadView: View {
 
     /// 右侧「下载 / 设置」分段按钮。
     /// 搜索页没有单独的切换按钮：点左侧返回或直接输入关键词即可回到搜索。
-    private var sectionToggle: some View {
-        let segmentSpacing: CGFloat = 6
-        return HStack(spacing: segmentSpacing) {
+    private func sectionToggle() -> some View {
+        HStack(spacing: 6) {
             ForEach([MusicSection.download, .settings]) { section in
                 WorkspaceToolbarButton(label: section.rawValue,
                                        symbol: section == .download ? "arrow.down.circle" : "gearshape",
@@ -4401,6 +4570,15 @@ struct AppleMusicDownloadView: View {
     @State private var searchExpanded = false
     @State private var searchCanExpand = false
     @FocusState private var searchFocused: Bool
+
+    private func searchButton() -> some View {
+        WorkspaceToolbarButton(label: "打开搜索", symbol: "magnifyingglass") {
+            withAnimation(detailAnimation) {
+                searchExpanded = true
+                searchFocused = true
+            }
+        }
+    }
 
     /// 居中搜索框：回车或点放大镜发起搜索。
     private var searchField: some View {
@@ -4465,22 +4643,80 @@ struct AppleMusicDownloadView: View {
         .accessibilityLabel("登录与插件状态")
         .accessibilityValue(catalogExpired ? "目录授权已过期" : ready ? "目录已配置" : "目录未配置")
         .popover(isPresented: $model.statusExpanded, arrowEdge: .top) {
+            statusDetails(catalogExpired: catalogExpired)
+        }
+    }
+
+    @State private var toolbarActionsExpanded = false
+
+    private func combinedToolbarControl(catalogExpired: Bool) -> some View {
+        let ready = model.loginCached && !catalogExpired
+        return WorkspaceToolbarButton(label: "下载、设置、登录与插件状态",
+                                      symbol: ready ? "checkmark" : "exclamationmark") {
+            toolbarActionsExpanded.toggle()
+        }
+        .help("下载、设置、登录与插件状态")
+        .accessibilityLabel("下载、设置、登录与插件状态")
+        .accessibilityValue(catalogExpired ? "目录授权已过期" : ready ? "目录已配置" : "目录未配置")
+        .popover(isPresented: $toolbarActionsExpanded, arrowEdge: .top) {
             VStack(alignment: .leading, spacing: 12) {
-                statusRow("Apple Music", value: model.loginCached ? "已登录" : "未登录", good: model.loginCached)
-                if catalogExpired {
-                    statusRow("Apple Music 目录授权", value: "已过期", good: false)
+                HStack(spacing: 6) {
+                    Button("下载", systemImage: "arrow.down.circle") {
+                        toolbarActionsExpanded = false
+                        model.section = .download
+                    }
+                    Button("设置", systemImage: "gearshape") {
+                        toolbarActionsExpanded = false
+                        model.section = .settings
+                    }
                 }
-                statusRow("wrapper-lite", value: model.wrapperRunning ? "已连接" : "未运行", good: model.wrapperRunning)
-                statusRow("amdl 核心", value: model.coreURL == nil ? "未找到" : "就绪", good: model.coreURL != nil)
-                statusRow("ffmpeg", value: model.ffmpegAvailable ? "已安装" : "未安装", good: model.ffmpegAvailable)
                 Divider()
-                if model.loginCached { Button("启动 wrapper-lite", systemImage: "play.fill") { model.startWrapper() }.disabled(model.wrapperRunning || model.wrapperStarting || model.loginInProgress) }
-                Button("打开 Docker", systemImage: "arrow.up.forward.app") { model.openDocker() }
-                Button(model.loginCached ? "切换 Apple Music 账号…" : "登录 Apple Music…", systemImage: "person.crop.circle") { model.loginPresented = true }
-                if !model.statusMessage.isEmpty { Text(model.statusMessage).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                statusActions(compact: true)
+                Divider()
+                statusRows(catalogExpired: catalogExpired, compact: true)
             }
-                .padding(14)
-                .frame(width: 252, alignment: .leading)
+            .padding(14)
+            .frame(width: 164, alignment: .leading)
+            .onAppear { model.refresh() }
+        }
+    }
+
+    private func statusDetails(catalogExpired: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            statusRows(catalogExpired: catalogExpired)
+            Divider()
+            statusActions()
+        }
+        .padding(14)
+        .frame(width: 252, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func statusRows(catalogExpired: Bool, compact: Bool = false) -> some View {
+        statusRow("Apple Music", value: model.loginCached ? "已登录" : "未登录", good: model.loginCached)
+        if catalogExpired {
+            statusRow("Apple Music 目录授权", value: "已过期", good: false)
+        }
+        statusRow(compact ? "wrapper" : "wrapper-lite", value: model.wrapperRunning ? "已连接" : "未运行", good: model.wrapperRunning)
+        statusRow("amdl 核心", value: model.coreURL == nil ? "未找到" : "就绪", good: model.coreURL != nil)
+        statusRow("ffmpeg", value: model.ffmpegAvailable ? "已安装" : "未安装", good: model.ffmpegAvailable)
+    }
+
+    @ViewBuilder
+    private func statusActions(compact: Bool = false) -> some View {
+        if model.loginCached {
+            Button(compact ? "启动 wrapper" : "启动 wrapper-lite", systemImage: "play.fill") { model.startWrapper() }
+                .disabled(model.wrapperRunning || model.wrapperStarting || model.loginInProgress)
+        }
+        Button("打开 Docker", systemImage: "arrow.up.forward.app") { model.openDocker() }
+        Button(model.loginCached ? "切换 AM 账号" : "登录 Apple Music…", systemImage: "person.crop.circle") {
+            model.loginPresented = true
+        }
+        if !compact, !model.statusMessage.isEmpty {
+            Text(model.statusMessage)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -4821,16 +5057,15 @@ struct AppleMusicDownloadView: View {
             .padding(.bottom, transportBottomInset)
         }
         .task(id: "\(locale.identifier)-\(browseReloadID)") {
-            let storefront = (model.configValue("storefront") ?? "us").lowercased()
+            let storefront = await model.catalogStorefront()
+            guard !Task.isCancelled else { return }
             let reload = browseReloadID
             if let lastBrowseLoad, lastBrowseLoad.storefront == storefront,
                lastBrowseLoad.language == locale.identifier, lastBrowseLoad.reload == reload, browseCategories != nil,
                Date().timeIntervalSince(lastBrowseLoad.date) < 300 { return }
             if lastBrowseLoad?.storefront != storefront || lastBrowseLoad?.language != locale.identifier { browseCategories = nil }
             browseLoadFailed = false
-            let preferredStorefront = await model.browseStorefront(configured: storefront)
-            guard !Task.isCancelled else { return }
-            let categories = await CuratorScraper.fetchBrowseCategories(storefront: preferredStorefront)
+            let categories = await CuratorScraper.fetchBrowseCategories(storefront: storefront)
             guard !Task.isCancelled else { return }
             if let categories {
                 browseCategories = categories

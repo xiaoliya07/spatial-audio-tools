@@ -51,7 +51,7 @@ struct ContentView: View {
         GeometryReader { window in
             workspace(width: window.size.width)
         }
-            .frame(minWidth: WorkspacePanels.minimumDetailWidth, minHeight: 679)
+            .frame(minWidth: windowState.minimumWidth, minHeight: windowState.minimumHeight)
             .focusedSceneObject(player)
             .focusedSceneValue(\.workspacePage, Binding(get: { selectedSidebarPage }, set: selectSidebarPage))
             .focusedSceneObject(windowState)
@@ -453,7 +453,9 @@ struct ContentView: View {
         .frame(width: viewport.width, height: viewport.height, alignment: .topLeading)
         .overlay(alignment: .bottom) {
             GeometryReader { geometry in
-                transport(playlist: playlist, lyrics: lyrics)
+                transport(playlist: playlist, lyrics: lyrics,
+                          narrow: windowState.selectedLayoutPreset == .narrow ||
+                              viewport.width + sidebarInset + inspectorInset < WindowState.narrowLayoutThreshold)
                     .environment(\.colorScheme, albumOpen ? (lightAlbumSurface == nil ? .dark : .light) : colorScheme)
                     .frame(width: min(geometry.size.width, 1100, max(420, geometry.size.width * 0.88)))
                     .frame(width: geometry.size.width, height: PlaybackTransportView.height)
@@ -525,6 +527,8 @@ struct ContentView: View {
         AppleMusicDownloadView(
             model: musicDownload,
             browserSize: viewport,
+            combinesToolbarActions: windowState.selectedLayoutPreset == .narrow ||
+                viewport.width + sidebarInset + inspectorInset < WindowState.narrowLayoutThreshold,
             toolbarInset: max(0, WorkspaceToolbar.collapsedInset - sidebarInset),
             headerOverhang: 12 * min(1, sidebarInset / WorkspacePanels.sidebarWidth),
             transportBottomInset: PlaybackTransportView.contentClearance,
@@ -550,8 +554,8 @@ struct ContentView: View {
         )
     }
 
-    private func transport(playlist: Binding<Bool>, lyrics: Binding<Bool>) -> some View {
-        PlaybackTransportView(player: player, playlistPresented: playlist, lyricsPresented: lyrics, showFullscreenMonitor: {
+    private func transport(playlist: Binding<Bool>, lyrics: Binding<Bool>, narrow: Bool = false) -> some View {
+        PlaybackTransportView(player: player, playlistPresented: playlist, lyricsPresented: lyrics, narrow: narrow, showFullscreenMonitor: {
             navigation.presentFullscreenPlayback()
         })
     }
