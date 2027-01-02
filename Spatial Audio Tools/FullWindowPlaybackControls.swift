@@ -9,25 +9,36 @@ struct FullWindowPlaybackControls: View {
     var body: some View {
         VStack(spacing: spacing) {
             if !compact { FullWindowTrackInfo(player: player, compact: false) }
-            FullWindowPlaybackProgress(player: player, clock: player.clock, compact: compact)
-            HStack(spacing: compact ? 72 : 32) {
-                playbackButton("上一首", symbol: "backward.fill", size: compact ? 27 : 25, action: player.previousTrack)
-                    .disabled(player.file == nil)
-                playbackButton(player.playing && !player.paused ? "暂停" : "播放",
-                    symbol: player.playing && !player.paused ? "pause.fill" : "play.fill", size: compact ? 35 : 30) {
-                        if player.playing { player.pause() } else { player.play() }
-                    }
-                    .disabled(player.file == nil)
-                playbackButton("下一首", symbol: "forward.fill", size: compact ? 27 : 25, action: player.nextTrack)
-                    .disabled(!player.canPlayNext)
-            }
-            .opacity(player.file == nil ? 0.4 : 1)
-            .frame(maxWidth: .infinity)
-            .overlay(alignment: .bottom) {
-                if player.isDecoding || player.seeking {
-                    ProgressView().controlSize(.mini).offset(y: 20)
-                        .accessibilityLabel("正在解码")
+            progress
+            transport
+        }
+    }
+
+    var transportWidth: CGFloat?
+
+    var progress: some View {
+        FullWindowPlaybackProgress(player: player, clock: player.clock, compact: compact,
+                                   phoneLayout: transportWidth != nil)
+    }
+
+    var transport: some View {
+        HStack(spacing: transportWidth.map { max(0, $0 / 3 - 44) } ?? (compact ? 72 : 32)) {
+            playbackButton("上一首", symbol: "backward.fill", size: compact ? 27 : 25, action: player.previousTrack)
+                .disabled(player.file == nil)
+            playbackButton(player.playing && !player.paused ? "暂停" : "播放",
+                symbol: player.playing && !player.paused ? "pause.fill" : "play.fill", size: compact ? 35 : 30) {
+                    if player.playing { player.pause() } else { player.play() }
                 }
+                .disabled(player.file == nil)
+            playbackButton("下一首", symbol: "forward.fill", size: compact ? 27 : 25, action: player.nextTrack)
+                .disabled(!player.canPlayNext)
+        }
+        .opacity(player.file == nil ? 0.4 : 1)
+        .frame(maxWidth: .infinity)
+        .overlay(alignment: .bottom) {
+            if player.isDecoding || player.seeking {
+                ProgressView().controlSize(.mini).offset(y: 20)
+                    .accessibilityLabel("正在解码")
             }
         }
     }
@@ -53,6 +64,7 @@ private struct FullWindowPlaybackProgress: View {
     @ObservedObject var player: PlaybackModel
     @ObservedObject var clock: PlaybackClockState
     var compact = false
+    var phoneLayout = false
     @State private var scrubbing = false
     @State private var position = 0.0
     @State private var scrubbedFile: URL?
@@ -61,7 +73,7 @@ private struct FullWindowPlaybackProgress: View {
         VStack(spacing: 0) {
             PlaybackSeekTrack(value: Binding(
                 get: { scrubbing ? position : clock.elapsed }, set: { position = $0 }),
-                maximum: max(1, player.duration), trackHeight: 6, onEditingChanged: { editing in
+                maximum: max(1, player.duration), trackHeight: phoneLayout ? 7 : 6, onEditingChanged: { editing in
                     if editing {
                         position = clock.elapsed
                         scrubbedFile = player.file
@@ -83,15 +95,18 @@ private struct FullWindowPlaybackProgress: View {
             .font(.system(size: compact ? 12 : 10, weight: .medium).monospacedDigit())
             .foregroundStyle(.white.opacity(compact ? 0.74 : 0.5))
             .frame(height: 18)
-            .overlay {
+            .padding(.top, phoneLayout ? 3 : 0)
+            .overlay(alignment: .bottom) {
                 if let format = player.playbackDisplayFormat {
                     HStack(spacing: 1) {
                         if let logo = PlaybackFormatLogo.resolve(format) {
                             Image(logo.asset).renderingMode(.template)
                                 .resizable().scaledToFit().frame(width: 22, height: 15)
                         }
-                        Text(format).font(.system(size: compact ? 12 : 10, weight: .medium))
+                        Text(format)
+                            .font(.system(size: compact ? 12 : 10, weight: .medium))
                     }
+                    .frame(height: 18)
                     .foregroundStyle(.white.opacity(compact ? 0.76 : 0.55))
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("文件类型 \(format)")
@@ -231,18 +246,19 @@ struct FullWindowTrackInfo: View {
     @ObservedObject var player: PlaybackModel
     var compact: Bool
     var thumbnail = false
+    var phoneLyrics = false
     @StateObject private var scrollSync = ScrollingTextSync()
 
     var body: some View {
         HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: phoneLyrics ? 0 : 3) {
                 ScrollingText(text: player.file.map { player.title(for: $0) } ?? "未在播放",
-                              font: .system(size: compact && !thumbnail ? 22 : 18, weight: .semibold),
+                              font: .system(size: phoneLyrics ? 14 : (compact && !thumbnail ? 22 : 18), weight: .semibold),
                               foreground: .white.opacity(0.95),
                               sync: scrollSync)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 ScrollingText(text: player.file == nil ? " " : subtitle,
-                              font: .system(size: compact ? (thumbnail ? 15 : 17) : 13),
+                              font: .system(size: phoneLyrics ? 12 : (compact ? (thumbnail ? 15 : 17) : 13)),
                               foreground: .white.opacity(compact ? 0.76 : 0.6),
                               sync: scrollSync)
                     .frame(maxWidth: .infinity, alignment: .leading)

@@ -203,8 +203,9 @@ enum PlaybackMetadataReader {
         AudioImportFiles.isArtworkVideo(url)
     }
 
-    static func adjacentAnimatedArtwork(for audio: URL) -> URL? {
-        let candidate = audio.deletingLastPathComponent().appendingPathComponent("square_animated_artwork.mp4")
+    static func adjacentAnimatedArtwork(for audio: URL, portrait: Bool = false) -> URL? {
+        let filename = portrait ? "tall_animated_artwork.mp4" : "square_animated_artwork.mp4"
+        let candidate = audio.deletingLastPathComponent().appendingPathComponent(filename)
         guard let values = try? candidate.resourceValues(forKeys: [.isRegularFileKey, .isReadableKey]),
               values.isRegularFile == true, values.isReadable == true else { return nil }
         return candidate

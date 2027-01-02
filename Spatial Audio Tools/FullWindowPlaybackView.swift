@@ -10,11 +10,16 @@ struct FullWindowPlaybackView: View {
     var raOrbit: RAMonitorOrbitState
     enum Pane { case lyrics, playlist }
     @State private var compactPane: Pane?
+    @State private var localPortraitVideo: (file: URL, video: URL)?
     @State private var portraitVideo: (source: URL, playback: URL)?
     @Namespace private var compactTransition
     @State private var lastInteraction = Date()
     @State private var lyricsFocused = false
     @State private var hoveringControls = false
+    @State private var syncRequest: URL?
+    @State private var syncMessage: String?
+    @State private var syncVersions: [MusicSearchResult] = []
+    @State private var syncVersion: MusicSearchResult?
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @State private var compactMonitor = false
     @State private var pane: Pane? = .lyrics
@@ -48,8 +53,12 @@ struct FullWindowPlaybackView: View {
                     playing: player.playing && !player.paused, active: active)
                     .saturation(1.32)
                     .brightness(-0.045)
-                if compact {
+                if viewport.size.width < 450, compactPane == .lyrics {
+                    phoneLyricsPlayer(viewport.size)
+                        .transition(.opacity)
+                } else if compact {
                     compactPlayer(viewport.size)
+                        .transition(.opacity)
                 } else {
                     HStack(spacing: gap) {
                         VStack(spacing: controlsSpacing) {
@@ -106,6 +115,8 @@ struct FullWindowPlaybackView: View {
                     .padding(.bottom, 80)
                 }
             }
+            .animation(viewport.size.width < 450 && !reduceMotion
+                       ? .easeInOut(duration: 0.18) : nil, value: compactPane)
             .overlay(alignment: .top) { if !compact { header } }
             .overlay(alignment: .bottomTrailing) { if !compact { paneControls.padding(20) } }
         }
@@ -123,20 +134,227 @@ struct FullWindowPlaybackView: View {
         .animation(AppMotion.transition(reduceMotion: reduceMotion), value: pane)
     }
 
+    private func phoneLyricsPlayer(_ size: CGSize) -> some View {
+        // Positions are measured against the supplied 402 × 874 pt reference.
+        let width = size.width * 0.84
+        let center = size.width / 2
+        let thumbnail = size.width * (72.0 / 402)
+        let height = size.height
+        let headerCenter = max(height * 0.098, 48 + thumbnail / 2)
+        let lyricsTop = max(height * 0.18, headerCenter + thumbnail / 2 + 12)
+        let hideControls = canFocusCompactLyrics && lyricsFocused
+        let lyricsBottom = height * 0.94
+        let lyricsHeight = lyricsBottom - lyricsTop
+        let progressTop = height * 0.641 - 10
+        let transportCenter = height * 0.747
+        let transportGap = max(0, transportCenter - progressTop - 41 - 22)
+        let content = ZStack {
+            Color.black.opacity(0.24)
+            Button(action: exit) {
+                Capsule().fill(.white.opacity(0.55))
+                    .frame(width: size.width * 0.15, height: 4)
+                    .frame(width: 72, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("收起全窗口播放")
+            .accessibilityLabel("收起全窗口播放")
+            .position(x: center, y: height * 0.022)
+
+            HStack(spacing: size.width * 0.031) {
+                Button {
+                    compactPane = nil
+                    compactMonitor = false
+                    lyricsAnnotations = nil
+                } label: {
+                    artwork(size: thumbnail, compact: true, thumbnail: true)
+                }
+                .buttonStyle(.plain)
+                .help("显示完整专辑封面")
+                .accessibilityLabel("显示完整专辑封面")
+                FullWindowTrackInfo(player: player, compact: true, thumbnail: true, phoneLyrics: true)
+                syncButton
+            }
+            .frame(width: width, height: thumbnail)
+            .position(x: center, y: headerCenter)
+
+            paneContent(.lyrics, compact: true)
+                .environment(\.phoneLyricsAnchor, (max(height * 0.25, lyricsTop + 24) - lyricsTop) / max(1, lyricsHeight))
+                .frame(width: min(size.width, width + 48), height: lyricsHeight)
+                .mask(alignment: .top) {
+                    let visibleHeight = hideControls ? lyricsHeight : max(0, height * 0.565 - lyricsTop)
+                    VStack(spacing: 0) {
+                        Rectangle().frame(height: max(0, visibleHeight - 28))
+                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                            .frame(height: 28)
+                    }
+                }
+                .position(x: center, y: (lyricsTop + lyricsBottom) / 2)
+
+            ZStack {
+                PlaybackLyricsLanguageButton(
+                    annotations: lyricsAnnotations?.file == player.file ? lyricsAnnotations?.value ?? .init() : .init(),
+                    immersive: true)
+                    .padding(3)
+                    .modifier(PlaybackListeningGlass(interactive: true))
+                    .onHover { hoveringControls = $0 }
+                    .position(x: (size.width - width) / 2 + 19, y: height * 0.579)
+
+                FullWindowPlaybackControls(player: player, compact: true, spacing: transportGap, transportWidth: width)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(width: width)
+                    .onHover { hoveringControls = $0 }
+                    .position(x: center, y: progressTop + (85 + transportGap) / 2)
+
+                HStack(spacing: 12) {
+                    iconButton("静音或恢复音量", symbol: player.volume == 0 ? "speaker.slash.fill" : "speaker.fill",
+                               action: player.toggleMute)
+                    PlaybackVolumeSlider(volume: $player.volume, reduceMotion: reduceMotion)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 24)
+                    Image(systemName: "speaker.wave.3.fill")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.75))
+                        .frame(width: 24)
+                        .accessibilityHidden(true)
+                }
+                .frame(width: width)
+                .onHover { hoveringControls = $0 }
+                .position(x: center, y: height * 0.852)
+
+                compactButtons(horizontalInset: 0)
+                    .frame(width: size.width * 0.57 + 44)
+                    .onHover { hoveringControls = $0 }
+                    .position(x: center, y: height * 0.912)
+            }
+            .opacity(hideControls ? 0 : 1)
+            .allowsHitTesting(!hideControls)
+            .accessibilityHidden(hideControls)
+        }
+        .environment(\.colorScheme, .dark)
+        .onChange(of: player.file) { _, _ in
+            syncRequest = nil
+            syncMessage = nil
+            syncVersions = []
+            syncVersion = nil
+        }
+        .task(id: syncRequest) {
+            guard let file = syncRequest else { return }
+            let result = await MusicPlaybackBridge.shared.syncPlaybackPresentation(
+                for: file, player: player, version: syncVersion)
+            guard !Task.isCancelled, syncRequest == file else { return }
+            switch result {
+            case .message(let message):
+                syncMessage = message
+            case .chooseVersion(let versions):
+                syncVersions = versions
+            }
+            syncVersion = nil
+            syncRequest = nil
+        }
+        .onDisappear {
+            syncRequest = nil
+            syncMessage = nil
+            syncVersions = []
+            syncVersion = nil
+        }
+        return compactLyricsFocus(content, hideControls: hideControls)
+    }
+
+    private var syncButton: some View {
+        Button {
+            syncMessage = nil
+            syncVersions = []
+            syncVersion = nil
+            syncRequest = player.file
+        } label: {
+            Group {
+                if syncRequest != nil {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 15, weight: .medium))
+                }
+            }
+            .frame(width: 32, height: 32)
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .modifier(PlaybackListeningGlass(interactive: true))
+        .disabled(player.file == nil || syncRequest != nil)
+        .help(syncMessage ?? "同步 Apple Music 逐字歌词、翻译和动态封面")
+        .accessibilityLabel("同步 Apple Music 歌词和动态封面")
+        .accessibilityValue(syncMessage ?? (syncRequest == nil ? "" : "正在同步"))
+        .popover(isPresented: Binding(
+            get: { syncMessage != nil || !syncVersions.isEmpty },
+            set: { if !$0 { syncMessage = nil; syncVersions = [] } }
+        )) {
+            if let syncMessage {
+                Text(syncMessage)
+                    .font(.callout)
+                    .frame(width: 164, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(12)
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("选择 Apple Music 版本").font(.headline)
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(syncVersions) { version in
+                                Button {
+                                    syncVersion = version
+                                    syncVersions = []
+                                    syncRequest = player.file
+                                } label: {
+                                    VStack(alignment: .leading) {
+                                        Text(version.collectionName ?? version.title)
+                                        if let id = version.trackId {
+                                            Text("曲目 ID \(id)")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                        }
+                    }
+                    .frame(height: min(240, CGFloat(syncVersions.count) * 58))
+                }
+                .frame(width: 210)
+                .padding(12)
+            }
+        }
+    }
+
     private func compactPlayer(_ size: CGSize) -> some View {
         let gap = min(44, max(14, (size.height - 540) * 0.10))
         let width = min(480, size.width * 0.84, size.height * 0.54)
         let thumbnail = min(72, max(54, width * 0.16))
-        let portrait = player.file.flatMap { player.portraitArtwork[$0.standardizedFileURL] }
-        let immersive = portrait?.poster != nil || (!reduceMotion && portrait?.video != nil)
+        let file = player.file?.standardizedFileURL
+        let catalogPortrait = file.flatMap { player.portraitArtwork[$0] }
+        let embeddedPortrait = file.flatMap { player.artwork[$0] }.map {
+            $0.size.height > $0.size.width
+        } ?? false
+        let localVideo = localPortraitVideo?.file == file ? localPortraitVideo?.video : nil
+        let portrait = PlaybackModel.PortraitArtwork(poster: catalogPortrait?.poster,
+                                                    video: localVideo ?? catalogPortrait?.video)
+        let immersive = embeddedPortrait || portrait.poster != nil || (!reduceMotion && portrait.video != nil)
         let portraitHeight = size.height - 162 - gap * 4.4
-        let canFocus = active && compactPane == .lyrics && player.playing && !player.paused
-            && !voiceOver && !hoveringControls
-        let hideControls = canFocus && lyricsFocused
-        return ZStack(alignment: .top) {
+        let hideControls = canFocusCompactLyrics && lyricsFocused
+        let content = ZStack(alignment: .top) {
             Color.black.opacity(0.24)
-            if compactPane == nil, !compactMonitor, immersive, let portrait {
+            if compactPane == nil, !compactMonitor, immersive {
                 portraitCover(portrait, size: size, height: portraitHeight)
+                    .overlay(alignment: .top) {
+                        if size.width < 450 {
+                            coverLyricsButton {
+                                Color.clear.frame(width: width, height: max(0, portraitHeight - 96))
+                            }
+                            .padding(.top, 56)
+                        }
+                    }
             }
             VStack(spacing: 0) {
                 Button(action: exit) {
@@ -157,7 +375,7 @@ struct FullWindowPlaybackView: View {
                             lyricsAnnotations = nil
                         } label: {
                             artwork(size: thumbnail, compact: true, thumbnail: true)
-                                .modifier(CoverTransition(namespace: compactTransition, enabled: !reduceMotion, size: CGSize(width: thumbnail, height: thumbnail)))
+                                .modifier(CoverTransition(namespace: compactTransition, enabled: size.width >= 450 && !reduceMotion, size: CGSize(width: thumbnail, height: thumbnail)))
                         }
                         .buttonStyle(.plain)
                         .help("显示完整专辑封面")
@@ -187,8 +405,13 @@ struct FullWindowPlaybackView: View {
                             if compactMonitor {
                                 monitorScene(visible: true).frame(width: side, height: side)
                             } else if !immersive {
-                                artwork(size: side, compact: true)
-                                    .modifier(CoverTransition(namespace: compactTransition, enabled: !reduceMotion, size: CGSize(width: side, height: side)))
+                                let cover = artwork(size: side, compact: true)
+                                    .modifier(CoverTransition(namespace: compactTransition, enabled: size.width >= 450 && !reduceMotion, size: CGSize(width: side, height: side)))
+                                if size.width < 450 {
+                                    coverLyricsButton { cover }
+                                } else {
+                                    cover
+                                }
                             }
                         }
                         .frame(width: area.size.width, height: area.size.height)
@@ -217,7 +440,7 @@ struct FullWindowPlaybackView: View {
                         }
                         .frame(width: width)
                         .padding(.top, gap * 1.45)
-                        compactButtons.frame(width: min(390, width)).padding(.top, max(10, gap * 0.55))
+                        compactButtons().frame(width: min(390, width)).padding(.top, max(10, gap * 0.55))
                     }
                     .onHover { hoveringControls = $0 }
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
@@ -226,12 +449,48 @@ struct FullWindowPlaybackView: View {
             .padding(.bottom, max(24, gap * 1.4))
         }
         .environment(\.colorScheme, .dark)
+        .task(id: file) {
+            localPortraitVideo = nil
+            if let file, let video = PlaybackMetadataReader.adjacentAnimatedArtwork(for: file, portrait: true) {
+                localPortraitVideo = (file, video)
+            }
+        }
+        .animation(size.width < 450
+                   ? (reduceMotion ? nil : .easeInOut(duration: 0.18))
+                   : (reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.46, dampingFraction: 0.9)),
+                   value: compactPane)
+        return compactLyricsFocus(content, hideControls: hideControls)
+    }
+
+    private func coverLyricsButton<Label: View>(@ViewBuilder label: () -> Label) -> some View {
+        Button {
+            compactPane = .lyrics
+        } label: {
+            label().contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("显示歌词")
+        .accessibilityLabel("显示歌词")
+    }
+
+    private var canFocusCompactLyrics: Bool {
+        active && compactPane == .lyrics && player.playing && !player.paused
+            && !voiceOver && !hoveringControls && syncRequest == nil && syncMessage == nil && syncVersions.isEmpty
+    }
+
+    private func compactLyricsFocus<Content: View>(_ content: Content, hideControls: Bool) -> some View {
+        let canFocus = canFocusCompactLyrics
+        return content
         .onContinuousHover { phase in
             if case .active = phase { revealControls() }
         }
         .simultaneousGesture(TapGesture().onEnded { revealControls() })
         .onChange(of: canFocus) { _, enabled in
             if !enabled { revealControls() }
+        }
+        .onDisappear {
+            hoveringControls = false
+            revealControls()
         }
         .task(id: canFocus && !lyricsFocused) {
             guard canFocus else { revealControls(); return }
@@ -246,7 +505,6 @@ struct FullWindowPlaybackView: View {
                 do { try await Task.sleep(for: .seconds(remaining)) } catch { return }
             }
         }
-        .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.46, dampingFraction: 0.9), value: compactPane)
         .animation(AppMotion.transition(reduceMotion: reduceMotion), value: hideControls)
     }
 
@@ -297,7 +555,7 @@ struct FullWindowPlaybackView: View {
                 }
             }
             .clipped()
-            .modifier(CoverTransition(namespace: compactTransition, enabled: !reduceMotion, size: frame))
+            .modifier(CoverTransition(namespace: compactTransition, enabled: size.width >= 450 && !reduceMotion, size: frame))
             // Keep the native video surface outside the thumbnail's transform.
             .overlay {
                 if let source, let portraitVideo, portraitVideo.source == source {
@@ -322,7 +580,7 @@ struct FullWindowPlaybackView: View {
         .allowsHitTesting(false)
     }
 
-    private var compactButtons: some View {
+    private func compactButtons(horizontalInset: CGFloat = 32) -> some View {
         HStack {
             paneButton("显示歌词", symbol: compactPane == .lyrics ? "quote.bubble.fill" : "quote.bubble",
                        selected: compactPane == .lyrics, compact: true) {
@@ -340,7 +598,7 @@ struct FullWindowPlaybackView: View {
                 compactMonitor = false
             }
         }
-        .padding(.horizontal, 32)
+        .padding(.horizontal, horizontalInset)
     }
 
     @ViewBuilder private func paneContent(_ pane: Pane, compact: Bool = false) -> some View {

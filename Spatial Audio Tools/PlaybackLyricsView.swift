@@ -17,6 +17,7 @@ struct PlaybackLyricsView: View {
     private struct LyricsSource: Equatable {
         let file: URL?
         let downloadedText: String?
+        let syncedText: String?
         let hasMetadata: Bool
         let revision: Int
     }
@@ -26,7 +27,7 @@ struct PlaybackLyricsView: View {
         let metadata = file.flatMap { player.metadata[$0] }
         let source = LyricsSource(file: file, downloadedText: file.flatMap {
             player.downloadedLyrics[$0.standardizedFileURL]
-        }, hasMetadata: metadata != nil, revision: sidecarRevision)
+        }, syncedText: file.flatMap { player.syncedLyrics[$0.standardizedFileURL] }, hasMetadata: metadata != nil, revision: sidecarRevision)
         VStack(spacing: 0) {
             if let file = player.file {
                 if loading || loadedFile != file {
@@ -91,37 +92,52 @@ struct PlaybackLyricsView: View {
         }
         .task(id: source) {
             let file = source.file
-            lyrics = nil
-            loadedFile = nil
-            loading = file != nil
+            if loadedFile != file {
+                lyrics = nil
+                loadedFile = nil
+                loading = file != nil
+            }
             guard let file else { return }
-            var text = try? await PlaybackLyricsReader.readSidecar(file)
+            var text = source.syncedText
+            if text == nil { text = try? await PlaybackLyricsReader.readSidecar(file) }
             guard !Task.isCancelled else { return }
             if text == nil { text = source.downloadedText }
-            if text == nil {
-                text = try? await PlaybackLyricsReader.readFallback(file)
-                if let metadata, !Task.isCancelled {
-                    let localAnnotations = PlaybackLyricsAnnotations(document: text.map(PlaybackLyricsDocument.init))
-                    if !localAnnotations.translation || !localAnnotations.pronunciation,
-                       let online = await MusicPlaybackBridge.shared.lyricsForDownloadedFile(file, metadata: metadata),
-                       !Task.isCancelled {
-                        let onlineAnnotations = PlaybackLyricsAnnotations(document: PlaybackLyricsDocument(online))
-                        if text == nil
-                            || (onlineAnnotations.translation && !localAnnotations.translation)
-                            || (onlineAnnotations.pronunciation && !localAnnotations.pronunciation) {
-                            player.setLyrics(online, for: file)
-                            text = online
-                        }
-                    }
-                }
-            }
+            if text == nil { text = try? await PlaybackLyricsReader.readFallback(file) }
             guard !Task.isCancelled, player.file == file else { return }
-            lyrics = text.map(PlaybackLyricsDocument.init)
-            annotations = PlaybackLyricsAnnotations(document: lyrics)
+
+            let local = text.map(PlaybackLyricsDocument.init)
+            let localAnnotations = PlaybackLyricsAnnotations(document: local)
+            let hasWordTiming = local?.cues.contains { !$0.words.isEmpty } ?? false
+            lyrics = local
+            annotations = localAnnotations
             onAnnotationsLoaded?(file, annotations)
             loadedFile = file
             loading = false
+
+            if source.syncedText == nil, source.downloadedText == nil,
+               !hasWordTiming || !localAnnotations.translation || !localAnnotations.pronunciation,
+               let online = await onlineLyrics(for: file, metadata: metadata),
+               !Task.isCancelled, player.file == file {
+                let document = PlaybackLyricsDocument(online)
+                let onlineAnnotations = PlaybackLyricsAnnotations(document: document)
+                let onlineHasWordTiming = document.cues.contains { !$0.words.isEmpty }
+                let addsAnnotations = (onlineAnnotations.translation && !localAnnotations.translation)
+                    || (onlineAnnotations.pronunciation && !localAnnotations.pronunciation)
+                if text == nil || (!hasWordTiming && onlineHasWordTiming)
+                    || (addsAnnotations && (!hasWordTiming || onlineHasWordTiming)) {
+                    lyrics = document
+                    annotations = onlineAnnotations
+                    onAnnotationsLoaded?(file, annotations)
+                    MusicLyricsCache.store(online, for: file)
+                }
+            }
         }
+    }
+
+    private func onlineLyrics(for file: URL, metadata: PlaybackTrackMetadata?) async -> String? {
+        if let cached = MusicLyricsCache.text(for: file) { return cached }
+        guard let metadata else { return nil }
+        return await MusicPlaybackBridge.shared.lyricsForLocalFile(file, metadata: metadata)
     }
 
     private func documentWithCredits(_ lyrics: PlaybackLyricsDocument, file: URL) -> PlaybackLyricsDocument {

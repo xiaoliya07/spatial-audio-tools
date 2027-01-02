@@ -44,6 +44,7 @@ final class PlaybackModel: ObservableObject {
     let clock = PlaybackClockState()
     @Published var artwork: [URL: NSImage] = [:]
     @Published private(set) var downloadedLyrics: [URL: String] = [:]
+    @Published var syncedLyrics: [URL: String] = [:]
 
     func setLyrics(_ text: String, for file: URL) {
         let file = file.standardizedFileURL
@@ -1282,6 +1283,7 @@ final class PlaybackModel: ObservableObject {
         files.removeAll { $0 == url }
         artwork[url] = nil
         downloadedLyrics[url] = nil
+        syncedLyrics[url.standardizedFileURL] = nil
         catalogAnimatedArtwork[url] = nil
         portraitArtwork[url] = nil
         metadata[url] = nil
@@ -1327,6 +1329,7 @@ final class PlaybackModel: ObservableObject {
         metadata = [:]
         artwork = [:]
         downloadedLyrics = [:]
+        syncedLyrics = [:]
         catalogAnimatedArtwork = [:]
         portraitArtwork = [:]
         metadataRequests = [:]

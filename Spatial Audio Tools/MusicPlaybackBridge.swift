@@ -170,10 +170,31 @@ final class MusicPlaybackBridge: ObservableObject {
     }
 
     private func loadPlaybackArtwork(_ url: URL?, file: URL, player: PlaybackModel) async {
-        guard let url, player.artwork[file] == nil,
+        guard let url else { return }
+        if let larger = Self.largerPlaybackArtworkURL(url),
+           let image = await AlbumArtworkCache.load(larger),
+           !Task.isCancelled, player.files.contains(file) {
+            player.setArtwork(image, for: file)
+            return
+        }
+        guard !Task.isCancelled, player.artwork[file] == nil,
               let image = await AlbumArtworkCache.load(url), !Task.isCancelled,
-              player.files.contains(file) else { return }
+              player.files.contains(file), player.artwork[file] == nil else { return }
         player.setArtwork(image, for: file)
+    }
+
+    private static func largerPlaybackArtworkURL(_ url: URL) -> URL? {
+        guard url.host?.hasSuffix(".mzstatic.com") == true,
+              let size = url.lastPathComponent.prefixMatch(of: #/([0-9]+)x([0-9]+)/#),
+              let width = Int(size.1), let height = Int(size.2),
+              (1..<1200).contains(max(width, height)), min(width, height) > 0,
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        else { return nil }
+        let scale = 1200.0 / Double(max(width, height))
+        let suffix = url.lastPathComponent[size.range.upperBound...]
+        let filename = "\(Int((Double(width) * scale).rounded()))x\(Int((Double(height) * scale).rounded()))\(suffix)"
+        components.path = url.deletingLastPathComponent().path + "/" + filename
+        return components.url
     }
 
     func isPreparing(_ id: String) -> Bool { preparingID == id }
@@ -321,13 +342,15 @@ final class MusicPlaybackBridge: ObservableObject {
             } else if let collectionID,
                       let detail = await downloader?.albumForPlayback(id: collectionID, title: album,
                                                                      artist: artist, artworkURL: artworkURL) {
+                guard !Task.isCancelled, player.files.contains(anchor) else { return }
+                player.portraitArtwork[anchor] = .init(poster: detail.tallPosterURL, video: detail.animatedTallURL)
                 tracks = Self.albumQueue(detail)
             } else {
                 return
             }
-            guard !Task.isCancelled, let index = tracks.firstIndex(where: { $0.id == id }) else { return }
-            guard player.files.contains(anchor) else { return }
-            player.portraitArtwork[anchor.standardizedFileURL] = tracks[index].portrait
+            guard !Task.isCancelled, player.files.contains(anchor),
+                  let index = tracks.firstIndex(where: { $0.id == id }) else { return }
+            player.portraitArtwork[anchor] = tracks[index].portrait
             var tail = anchor
             // Buffer the songs the listener will hear next before filling in earlier tracks.
             let order = Array(tracks.indices.dropFirst(index + 1)) + Array(tracks.indices.prefix(index).reversed())
@@ -351,11 +374,9 @@ final class MusicPlaybackBridge: ObservableObject {
                                                         trackURL: track.url, albumURL: track.url,
                                                         title: track.title, artist: track.artist,
                                                         artworkURL: track.artworkURL, audioTraits: track.audioTraits)
-                    if let artwork = track.artworkURL, player.artwork[key] == nil,
-                       let image = await AlbumArtworkCache.load(artwork), !Task.isCancelled {
-                        player.setArtwork(image, for: key)
-                    }
                     player.portraitArtwork[key] = track.portrait
+                    await loadPlaybackArtwork(track.artworkURL, file: key, player: player)
+                    guard !Task.isCancelled, player.files.contains(key) else { return }
                     if let motion = PlaybackMetadataReader.adjacentAnimatedArtwork(for: file) ?? track.animatedArtworkURL {
                         player.setAnimatedArtwork(motion, for: file)
                     }
@@ -689,37 +710,151 @@ final class MusicPlaybackBridge: ObservableObject {
         return components.string ?? url
     }
 
-    func lyricsForDownloadedFile(_ file: URL, metadata: PlaybackTrackMetadata) async -> String? {
-        let root = downloadRoot.resolvingSymlinksInPath().standardizedFileURL.path
+    func lyricsForLocalFile(_ file: URL, metadata: PlaybackTrackMetadata) async -> String? {
         guard queuedOrigins[file.standardizedFileURL] == nil,
               !directlyRequestedLyrics.contains(file.standardizedFileURL),
-              file.resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(root + "/"),
-              !metadata.title.isEmpty, !metadata.artist.isEmpty, !metadata.album.isEmpty else { return nil }
+              file.isFileURL,
+              !metadata.title.isEmpty, !metadata.artist.isEmpty,
+              let matches = try? await localCatalogMatches(metadata), matches.count == 1 else { return nil }
 
-        let storefront = downloader?.configValue("storefront") ?? "us"
-        var components = URLComponents(string: "https://itunes.apple.com/search")
-        components?.queryItems = [
-            URLQueryItem(name: "term", value: "\(metadata.title) \(metadata.artist)"),
-            URLQueryItem(name: "entity", value: "song"),
-            URLQueryItem(name: "limit", value: "25"),
-            URLQueryItem(name: "country", value: storefront),
-        ]
-        guard let url = components?.url,
-              let (data, _) = try? await MusicCatalogRequests.shared.data(for: URLRequest(url: url, timeoutInterval: 8)),
-              let response = try? JSONDecoder().decode(MusicSearchResponse.self, from: data),
-              !Task.isCancelled else { return nil }
-
-        let matches = response.results.filter {
-            $0.trackName?.caseInsensitiveCompare(metadata.title) == .orderedSame
-                && $0.artistName?.caseInsensitiveCompare(metadata.artist) == .orderedSame
-                && $0.collectionName?.caseInsensitiveCompare(metadata.album) == .orderedSame
-        }
         for match in matches.prefix(3) {
             guard !Task.isCancelled else { return nil }
             guard let id = match.trackId else { continue }
             if let lyrics = await fetchSyllableLyrics(songID: String(id), url: "") { return lyrics }
         }
         return nil
+    }
+
+    private func localCatalogMatches(_ metadata: PlaybackTrackMetadata) async throws -> [MusicSearchResult] {
+        let storefront = downloader?.configValue("storefront") ?? "us"
+        var components = URLComponents(string: "https://itunes.apple.com/search")!
+        components.queryItems = [
+            URLQueryItem(name: "term", value: "\(metadata.title) \(metadata.artist)"),
+            URLQueryItem(name: "entity", value: "song"),
+            URLQueryItem(name: "limit", value: "25"),
+            URLQueryItem(name: "country", value: storefront),
+        ]
+        // Search decodes query values as form data, where a bare + means a space.
+        components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        guard let url = components.url else { throw URLError(.badURL) }
+        let (data, response) = try await MusicCatalogRequests.shared.data(for: URLRequest(url: url, timeoutInterval: 8))
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw URLError(.badServerResponse)
+        }
+        try Task.checkCancellation()
+
+        func normalized(_ value: String?) -> String {
+            (value ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                .folding(options: [.caseInsensitive, .widthInsensitive], locale: nil)
+        }
+
+        let title = normalized(metadata.title)
+        let artist = normalized(metadata.artist)
+        let album = normalized(metadata.album)
+        var seen: Set<Int> = []
+        let matches = try JSONDecoder().decode(MusicSearchResponse.self, from: data).results.filter {
+            guard let id = $0.trackId, normalized($0.trackName) == title,
+                  normalized($0.artistName) == artist else { return false }
+            return seen.insert(id).inserted
+        }
+        let exact = matches.filter { !album.isEmpty && normalized($0.collectionName) == album }
+        if !exact.isEmpty { return exact }
+        // Ignore edition suffixes while retaining the underlying album name.
+        func albumName(_ value: String) -> String {
+            value.replacingOccurrences(
+                of: #"\s*(?:\((?:deluxe(?: edition)?|expanded edition|explicit)\)|-\s*(?:deluxe(?: edition)?|expanded edition|explicit))$"#,
+                with: "", options: .regularExpression)
+        }
+        let sameAlbum = matches.filter { !album.isEmpty && albumName(normalized($0.collectionName)) == albumName(album) }
+        return sameAlbum.isEmpty ? matches : sameAlbum
+    }
+
+    enum PresentationSyncResult {
+        case message(String)
+        case chooseVersion([MusicSearchResult])
+    }
+
+    func syncPlaybackPresentation(for file: URL, player: PlaybackModel,
+                                  version: MusicSearchResult? = nil) async -> PresentationSyncResult {
+        let key = file.standardizedFileURL
+        let metadata = player.metadata[file]
+        var source = queuedOrigins[key] ?? (originFile == key ? origin : nil)
+        if source == nil {
+            guard let metadata, !metadata.title.isEmpty, !metadata.artist.isEmpty else {
+                return .message("缺少歌名或艺人，无法匹配曲目")
+            }
+            let match: MusicSearchResult
+            if let version {
+                match = version
+            } else {
+                let matches: [MusicSearchResult]
+                do {
+                    matches = try await localCatalogMatches(metadata)
+                } catch {
+                    return .message(Task.isCancelled ? "" : "Apple Music 曲目搜索失败，请稍后重试")
+                }
+                guard let first = matches.first else { return .message("Apple Music 未找到同名同艺人的曲目") }
+                guard matches.count == 1 else { return .chooseVersion(matches) }
+                match = first
+            }
+            source = PlaybackOrigin(trackID: match.trackId.map(String.init),
+                                    collectionID: match.collectionId.map(String.init),
+                                    trackURL: match.trackViewUrl ?? "", albumURL: match.collectionViewUrl,
+                                    title: match.collectionName ?? metadata.album, artist: metadata.artist,
+                                    artworkURL: match.artworkURL, audioTraits: [])
+        }
+        guard let source, !Task.isCancelled, player.file == file else { return .message("") }
+
+        async let lyrics = fetchPlaybackLyrics(songID: source.trackID, url: source.trackURL)
+        async let artwork = refreshPlaybackAlbum(source: source, metadata: metadata)
+        let result = await lyrics
+        let detail = await artwork
+        guard !Task.isCancelled, player.file == file else { return .message("") }
+
+        var updates: [String] = []
+        if let text = result.text {
+            let incoming = PlaybackLyricsDocument(text)
+            let incomingAnnotations = PlaybackLyricsAnnotations(document: incoming)
+            let incomingTimed = incoming.cues.contains { !$0.words.isEmpty }
+            var existing = player.syncedLyrics[key]
+            if existing == nil { existing = try? await PlaybackLyricsReader.readSidecar(file) }
+            if existing == nil { existing = player.downloadedLyrics[key] }
+            if existing == nil { existing = try? await PlaybackLyricsReader.readFallback(file) }
+            guard !Task.isCancelled, player.file == file else { return .message("") }
+            let previous = existing.map(PlaybackLyricsDocument.init)
+            let previousAnnotations = PlaybackLyricsAnnotations(document: previous)
+            if (!(previous?.cues.contains { !$0.words.isEmpty } ?? false) || incomingTimed),
+               (!previousAnnotations.translation || incomingAnnotations.translation),
+               (!previousAnnotations.pronunciation || incomingAnnotations.pronunciation),
+               (previous?.cues.isEmpty != false || !incoming.cues.isEmpty) {
+                player.syncedLyrics[key] = text
+                player.appleMusicLyricsErrorFile = nil
+                updates.append(incomingTimed ? "逐字歌词" : "歌词")
+                if incomingAnnotations.translation { updates.append("翻译") }
+            }
+        }
+        if let detail {
+            let video = detail.animatedTallURL ?? detail.animatedVideoURL
+            if detail.tallPosterURL != nil || video != nil {
+                let previous = player.portraitArtwork[key]
+                player.portraitArtwork[key] = .init(poster: detail.tallPosterURL ?? previous?.poster,
+                                                    video: video ?? previous?.video)
+            }
+            if let square = detail.animatedVideoURL {
+                player.setAnimatedArtwork(square, for: file)
+            }
+            if video != nil { updates.append("动态封面") }
+        }
+        if updates.isEmpty {
+            return .message(result.gatewayFailed ? "歌词服务暂不可用" : "未找到可用的歌词或封面更新")
+        }
+        return .message("已同步" + updates.joined(separator: "、"))
+    }
+
+    private func refreshPlaybackAlbum(source: PlaybackOrigin, metadata: PlaybackTrackMetadata?) async -> MusicAlbumDetail? {
+        guard let albumID = source.albumID else { return nil }
+        return await downloader?.albumForPlayback(id: albumID, title: metadata?.album ?? source.title,
+                                                 artist: source.artist, artworkURL: source.artworkURL, refresh: true)
     }
 
     private func fetchSyllableLyrics(songID: String?, url: String) async -> String? {

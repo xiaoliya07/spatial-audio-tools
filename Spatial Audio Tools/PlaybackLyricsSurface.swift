@@ -396,6 +396,7 @@ final class LyricsTextLayer: CATextLayer {
 
 extension EnvironmentValues {
     @Entry var immersiveLyricsCenterOffset: CGFloat = 0
+    @Entry var phoneLyricsAnchor: CGFloat? = nil
 }
 
 /// SwiftUI supplies discrete cue changes; native events and cached text layers
@@ -422,7 +423,8 @@ struct PlaybackLyricsSurface: NSViewRepresentable {
             canSeek: canSeek, isPresented: isPresented, reduceMotion: reduceMotion,
             increasedContrast: increasedContrast, seek: seek, playbackTime: playbackTime,
             isPlaying: isPlaying, immersive: immersive,
-            immersiveCenterOffset: context.environment.immersiveLyricsCenterOffset)
+            immersiveCenterOffset: context.environment.immersiveLyricsCenterOffset,
+            phoneAnchor: context.environment.phoneLyricsAnchor)
     }
 
     static func dismantleNSView(_ view: PlaybackLyricsCanvas, coordinator: ()) { view.suspend() }
@@ -535,6 +537,7 @@ final class PlaybackLyricsCanvas: NSView {
     private var isPlaying = false
     private var immersive = false
     private var immersiveCenterOffset: CGFloat = 0
+    private var phoneAnchor: CGFloat?
     private var reduceMotion = false
     private var increasedContrast = false
     private var seek: (Double) -> Void = { _ in }
@@ -580,6 +583,9 @@ final class PlaybackLyricsCanvas: NSView {
                 guard rows.indices.contains(index) else { return nil }
                 return document.cues[index].text.isEmpty ? rows[index].height : rows[index].compactHeight
             } ?? 0
+            if let phoneAnchor {
+                return min(bounds.height * phoneAnchor, max(16, bounds.height - height - 24))
+            }
             // Keep tall transport controls from pushing the lead into the top fade.
             let offset = max(immersiveCenterOffset, -bounds.height * 0.115)
             return bounds.midY + offset - height / 2
@@ -602,7 +608,10 @@ final class PlaybackLyricsCanvas: NSView {
         return index == 0 ? end - LyricsMotion.introLead : handoffStart(for: index)
     }
     private var hasIntroSpacer: Bool { introEnd != nil && firstVocalIndex == 0 }
-    private var lyricFontScale: CGFloat { immersive ? 1.256 : 1 }
+    private var lyricFontScale: CGFloat {
+        if phoneAnchor != nil { return 1 }
+        return immersive ? 1.256 : 1
+    }
     private var lyricFontSize: CGFloat { PlaybackLyricsTypography.fontSize(for: bounds.width) * lyricFontScale }
     private var lyricLayoutWidth: CGFloat { immersive ? min(bounds.width, 624) : bounds.width }
     private var introHeight: CGFloat { lyricFontSize * 1.3 + 26 }
@@ -660,7 +669,7 @@ final class PlaybackLyricsCanvas: NSView {
                    increasedContrast: Bool, seek: @escaping (Double) -> Void,
                    playbackTime: @escaping () -> TimeInterval = { 0 },
                    isPlaying: Bool = false, immersive: Bool = false,
-                   immersiveCenterOffset: CGFloat = 0) {
+                   immersiveCenterOffset: CGFloat = 0, phoneAnchor: CGFloat? = nil) {
         let changedDocument = self.document != document
         let animatesAnnotations = changedDocument && self.isPresented && isPresented && !reduceMotion
             && !rows.isEmpty
@@ -672,8 +681,8 @@ final class PlaybackLyricsCanvas: NSView {
         let changedContrast = self.increasedContrast != increasedContrast
         let changedMotion = self.reduceMotion != reduceMotion
         let changedPlaying = self.isPlaying != isPlaying
-        let changedPresentation = self.immersive != immersive
-        let changedCenter = self.immersiveCenterOffset != immersiveCenterOffset
+        let changedPresentation = self.immersive != immersive || (self.phoneAnchor == nil) != (phoneAnchor == nil)
+        let changedCenter = self.immersiveCenterOffset != immersiveCenterOffset || self.phoneAnchor != phoneAnchor
         let becamePresented = !self.isPresented && isPresented
         self.activeCue = activeCue
         self.scrollCue = scrollCue
@@ -685,6 +694,7 @@ final class PlaybackLyricsCanvas: NSView {
         self.isPlaying = isPlaying
         self.immersive = immersive
         self.immersiveCenterOffset = immersiveCenterOffset
+        self.phoneAnchor = phoneAnchor
         if changedPresentation { layoutSize = .zero; needsLayout = true }
         self.isPresented = isPresented
         if changedDocument || becamePresented {
@@ -852,7 +862,7 @@ final class PlaybackLyricsCanvas: NSView {
                                            reserveSubtitle: subtitleShouldReserveSpace(for: document.cues[index]))
                         let textLayout = LyricsTextLayout(text: text, width: lyricLayoutWidth - 48,
                                                           alignsRight: document.cues[index].alignsRight,
-                                                          alignedPronunciation: row.textPreparation?.pronunciationRanges ?? [], balanceLead: immersive)
+                                                          alignedPronunciation: row.textPreparation?.pronunciationRanges ?? [], balanceLead: immersive && phoneAnchor == nil)
                         let rendered = cueText(document.cues[index], at: document.cues[index].words.isEmpty ? nil : playbackTime(),
                                                revealSubtitle: subtitleShouldShow(for: document.cues[index]),
                                                reserveSubtitle: subtitleShouldReserveSpace(for: document.cues[index]),
@@ -862,7 +872,7 @@ final class PlaybackLyricsCanvas: NSView {
                         if visible, let prepared = row.textPreparation {
                             let lead = prepared.template.attributedSubstring(from:
                                 NSRange(location: 0, length: NSMaxRange(prepared.annotationRange)))
-                            row.compactHeight = LyricsTextLayout(text: lead, width: lyricLayoutWidth - 48, alignedPronunciation: prepared.pronunciationRanges, balanceLead: immersive).height
+                            row.compactHeight = LyricsTextLayout(text: lead, width: lyricLayoutWidth - 48, alignedPronunciation: prepared.pronunciationRanges, balanceLead: immersive && phoneAnchor == nil).height
                         }
                         row.layer.bounds = CGRect(x: 0, y: 0, width: lyricLayoutWidth - 48, height: row.height)
                         row.layer.anchorPoint = .zero
@@ -885,7 +895,7 @@ final class PlaybackLyricsCanvas: NSView {
                     // should leave an empty lyric slot between two verses.
                     let interludeBlank = interludes.contains { index > $0.previousIndex && index < $0.nextIndex }
                     if (!subtitleOnly || row.subtitleSpaceVisible) && !interludeBlank {
-                        top += row.spacingHeight + (cue.leadsMainVocal ? LyricsMotion.subtitleGap : (immersive ? 42 : LyricsMotion.rowGap))
+                        top += row.spacingHeight + (cue.leadsMainVocal ? LyricsMotion.subtitleGap : (phoneAnchor != nil ? 29 : (immersive ? 42 : LyricsMotion.rowGap)))
                     }
                 }
             }
@@ -1262,7 +1272,7 @@ final class PlaybackLyricsCanvas: NSView {
                 && lyricTime < preparationStart + LyricsMotion.glowPreparation + LyricsMotion.glowFadeOut
             let upcoming = lyricTime < cue.time
             let restingOpacity: CGFloat = immersive
-                ? (upcoming ? (increasedContrast ? 0.87 : 0.71) : (increasedContrast ? 0.65 : 0.36))
+                ? (upcoming ? (increasedContrast ? 0.55 : 0.34) : (increasedContrast ? 0.65 : 0.36))
                 : increasedContrast ? 0.65 : !cue.words.isEmpty ? 0.48
                 : max(0.2, 0.46 - CGFloat(max(1, abs(index - (activeCue ?? 0)))) * 0.06)
             let desiredOpacity: CGFloat = outgoing && !overlaps && !hovered
@@ -1366,8 +1376,10 @@ final class PlaybackLyricsCanvas: NSView {
         if introVisible {
             let gap = currentInterlude
             let row = rows[gap?.nextIndex ?? 0]
+            let rowPosition = row.y + displayedManualOffset - (gap != nil || hasIntroSpacer ? introHeight : 0)
             introIndicator.position = CGPoint(x: 24,
-                y: row.y + displayedManualOffset - (gap != nil || hasIntroSpacer ? introHeight : 0))
+                y: phoneAnchor != nil && gap == nil && positionedAnchor == -1
+                    ? readingAnchor : rowPosition)
             introIndicator.update(time: lyricTime,
                 start: gap?.start ?? (hasIntroSpacer ? 0 : (document.cues.first?.time ?? 0)),
                 end: gap?.end ?? introEnd ?? 0,
@@ -1414,7 +1426,7 @@ final class PlaybackLyricsCanvas: NSView {
         let bright = NSColor(srgbRed: gray, green: gray, blue: gray, alpha: 1)
         // Compensate the row fade so unsung glyphs keep their resting brightness.
         let dimOpacity: CGFloat = increasedContrast ? 0.65 : 0.48
-        let dim = bright.withAlphaComponent(immersive ? (increasedContrast ? 0.94 : 0.86)
+        let dim = bright.withAlphaComponent(immersive ? (increasedContrast ? 0.62 : 0.40)
             : min(1, dimOpacity / max(0.01, displayOpacity)))
         let mainText = preparation.mainText
         let showSubtitle = !cue.subtitle.isEmpty
@@ -1622,7 +1634,7 @@ final class PlaybackLyricsCanvas: NSView {
             let direction: CGFloat = subtitleAbove ? -1 : 1
             let offset = direction * (entranceOffset * (1 - retract) + returnOffset)
             let visibility = entrance * (1 - retract)
-            let subtitleDim = bright.withAlphaComponent((immersive ? 0.71 : 0.38) * visibility)
+            let subtitleDim = bright.withAlphaComponent((immersive ? (increasedContrast ? 0.54 : 0.32) : 0.38) * visibility)
             let subtitleBright = bright.withAlphaComponent((immersive ? 0.94 : 0.72) * visibility)
             let backgroundRange = NSRange(location: subtitleRange.location, length: result.length - subtitleRange.location)
             result.addAttribute(.foregroundColor, value: subtitleDim, range: backgroundRange)

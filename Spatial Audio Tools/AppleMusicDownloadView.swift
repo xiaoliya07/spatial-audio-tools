@@ -2412,10 +2412,11 @@ final class AppleMusicDownloadModel: ObservableObject {
         }
     }
 
-    func albumForPlayback(id: String, title: String, artist: String?, artworkURL: URL?) async -> MusicAlbumDetail? {
-        if let openedAlbum, openedAlbum.id == id { return openedAlbum }
+    func albumForPlayback(id: String, title: String, artist: String?, artworkURL: URL?,
+                          refresh: Bool = false) async -> MusicAlbumDetail? {
+        if !refresh, let openedAlbum, openedAlbum.id == id { return openedAlbum }
         let storefront = await catalogStorefront()
-        if let cached = albumDetails.object(forKey: "\(storefront):\(id)" as NSString) { return cached.detail }
+        if !refresh, let cached = albumDetails.object(forKey: "\(storefront):\(id)" as NSString) { return cached.detail }
         if let token = catalogToken(),
            let album = await fetchAlbumViaAPI(collectionID: id, storefront: storefront, token: token) {
             return album
@@ -3350,6 +3351,30 @@ final class AppleMusicDownloadModel: ObservableObject {
         queuedCount = pendingCommands.count + pendingLyrics.count + pendingAnimated.count
     }
 
+    private func translatedLyricsConfig(for kind: MusicDownloadJob.Kind?, jobID: UUID) throws -> URL? {
+        guard kind == .atmos || kind == .alac || kind == .aac else { return nil }
+        let source = try String(contentsOf: configURL, encoding: .utf8)
+        var values = AMDLConfigCodec.decodeValues(from: source)
+        guard values.lyricsEmbed else { return nil }
+
+        // amdl uses the download language for its lyric request. TTML keeps the
+        // original text, timing and translation metadata together.
+        values.language = "zh-Hans"
+        values.lyricsFormat = "ttml"
+        let directory = support.appendingPathComponent("Download-\(jobID.uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        let runtimeConfig = directory.appendingPathComponent("config.yaml")
+        do {
+            try AMDLConfigCodec.encode(values, into: source)
+                .write(to: runtimeConfig, atomically: true, encoding: .utf8)
+            return runtimeConfig
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            throw error
+        }
+    }
+
     private func runNext() {
         guard !isRunning, !pendingCommands.isEmpty else { return }
         let (binary, arguments, interactive, jobID) = pendingCommands.removeFirst()
@@ -3357,7 +3382,6 @@ final class AppleMusicDownloadModel: ObservableObject {
         markJob(jobID, .running(percent: nil))
         let task = Process()
         task.executableURL = binary
-        task.arguments = arguments
         task.currentDirectoryURL = downloadRoot
         var env = ProcessInfo.processInfo.environment
         let bundledBin = bundledResources?.path ?? ""
@@ -3379,7 +3403,21 @@ final class AppleMusicDownloadModel: ObservableObject {
                 self?.append(line.trimmingCharacters(in: .whitespacesAndNewlines))
             }
         }
+        let runtimeConfig: URL?
+        do {
+            runtimeConfig = try translatedLyricsConfig(for: jobs.first(where: { $0.id == jobID })?.kind,
+                                                       jobID: jobID)
+        } catch {
+            runtimeConfig = nil
+            append("无法启用本次下载的歌词翻译：\(error.localizedDescription)")
+        }
+        var launchArguments = arguments
+        if let runtimeConfig { launchArguments[1] = runtimeConfig.path }
+        task.arguments = launchArguments
         task.terminationHandler = { [weak self] finished in
+            if let runtimeConfig {
+                try? FileManager.default.removeItem(at: runtimeConfig.deletingLastPathComponent())
+            }
             pipe.fileHandleForReading.readabilityHandler = nil
             Task { @MainActor in
                 if let self, self.jobs.first(where: { $0.id == jobID })?.isActive == true {
@@ -3407,6 +3445,9 @@ final class AppleMusicDownloadModel: ObservableObject {
             awaitingSelection = interactive
             append("$ amdl \(arguments.dropFirst(2).joined(separator: " "))")
         } catch {
+            if let runtimeConfig {
+                try? FileManager.default.removeItem(at: runtimeConfig.deletingLastPathComponent())
+            }
             pipe.fileHandleForReading.readabilityHandler = nil
             pendingCommands.removeAll { $0.3 == jobID }
             updateQueuedCount()
@@ -6700,7 +6741,7 @@ struct AppleMusicDownloadView: View {
             collectionActions(album, playlist: playlist)
         }
         .frame(maxWidth: .infinity)
-        .padding(.bottom, 16)
+        .padding(.bottom, playlist == nil && !album.tracks.isEmpty ? 8 : 16)
     }
 
     private func albumDetailView(_ album: MusicAlbumDetail, viewport: CGSize) -> some View {
@@ -6714,6 +6755,7 @@ struct AppleMusicDownloadView: View {
                 browseScrollView {
                     LazyVStack(spacing: 0) {
                         collectionHeader(album, viewport: viewport)
+                        if !album.tracks.isEmpty { Divider() }
                         ForEach(discGroups(album), id: \.disc) { group in
                             // 多光盘专辑才显示「光盘 N」标题，单碟不显示。
                             if group.discs > 1 {
@@ -7536,6 +7578,7 @@ private struct MusicEditorialNotesView: View {
     @State private var isLoading = true
     static let metadataFontSize: CGFloat = 12
     private let previewLineHeight: CGFloat = 16
+    private let previewLineLimit = 2
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -7612,11 +7655,12 @@ private struct MusicEditorialNotesView: View {
                         Text(preview.lines[index])
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
-                        if preview.truncated && index == 2 {
+                        if preview.truncated && index == preview.lines.count - 1 {
                             Spacer(minLength: 0)
                             Button("更多") { showFullNotes?(MusicEditorialModal(title: title, notes: notes)) }
                                 .buttonStyle(.plain)
-                                .foregroundStyle(Color.accentColor)
+                                .fontWeight(.semibold)
+                                .foregroundStyle(.primary)
                                 .fixedSize()
                                 .accessibilityLabel("阅读完整简介")
                         }
@@ -7627,7 +7671,7 @@ private struct MusicEditorialNotesView: View {
             }
             .font(.system(size: Self.metadataFontSize))
         }
-        .frame(height: previewLineHeight * 3)
+        .frame(height: previewLineHeight * CGFloat(previewLineLimit))
     }
 
     private func previewLines(_ notes: AttributedString, width: CGFloat) -> (lines: [AttributedString], truncated: Bool) {
@@ -7648,13 +7692,14 @@ private struct MusicEditorialNotesView: View {
         }
         let text = measured.string as NSString
         let typesetter = CTTypesetterCreateWithAttributedString(measured)
-        let moreWidth = ceil(("更多" as NSString).size(withAttributes: [.font: font]).width) + 16
+        let moreFont = NSFont.systemFont(ofSize: Self.metadataFontSize, weight: .semibold)
+        let moreWidth = ceil(("更多" as NSString).size(withAttributes: [.font: moreFont]).width) + 16
         var lines: [AttributedString] = []
         var start = 0
-        for index in 0..<3 where start < text.length {
+        for index in 0..<previewLineLimit where start < text.length {
             let available = max(1, width - 2)
             var count = CTTypesetterSuggestLineBreak(typesetter, start, available)
-            let truncated = index == 2 && start + count < text.length
+            let truncated = index == previewLineLimit - 1 && start + count < text.length
             if truncated {
                 count = CTTypesetterSuggestLineBreak(typesetter, start, max(1, available - moreWidth))
             }

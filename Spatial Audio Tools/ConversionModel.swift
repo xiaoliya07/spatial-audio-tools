@@ -2460,7 +2460,7 @@ final class WindowState: ObservableObject {
         }
         var size: NSSize {
             switch self {
-            case .narrow: NSSize(width: 402, height: 874)
+            case .narrow: NSSize(width: 414, height: 900)
             case .tall: NSSize(width: 633, height: 844)
             case .medium: NSSize(width: 1125, height: 844)
             case .wide: NSSize(width: 1385, height: 844)
@@ -2499,8 +2499,8 @@ final class WindowState: ObservableObject {
         if preset == .narrow {
             let currentWidth = window.frame.width
             let aspectRatio = 19.5 / 9.0
-            let preferredWidth = currentWidth < Self.narrowLayoutThreshold ? currentWidth : preset.size.width
-            requestedHeight = (preferredWidth * aspectRatio).rounded()
+            let preferredWidth = currentWidth < Self.narrowLayoutThreshold ? min(currentWidth + 12, preset.size.width) : preset.size.width
+            requestedHeight = preset.size.height
             availableHeight = max(1, visible.height - 24)
             let fittingWidth = max(1, (min(visible.width, availableHeight / aspectRatio)).rounded(.down))
             let finalWidth = requestedHeight <= availableHeight && preferredWidth <= visible.width
